@@ -1,0 +1,34 @@
+use std.io
+use std.sync.Channel
+use std.task
+
+fn parallel_sum(workers: i32) -> i32 {
+    let ch = Channel<i32>.new(16)
+
+    task.scope(|s| {
+        for i in 1..=workers {
+            s.spawn(|| {
+                let val = i * i
+                ch.send(move val)
+            })
+        }
+    })
+
+    var total: i32 = 0
+    for _ in 0..workers {
+        total += ch.recv()
+    }
+    ch.close()
+    return total
+}
+
+fn main() {
+    let total = parallel_sum(5)
+    io.println(total)
+}
+
+@test
+fn test_parallel_sum() {
+    // 1^2 + 2^2 + 3^2 + 4^2 = 30
+    assert(parallel_sum(4) == 30)
+}

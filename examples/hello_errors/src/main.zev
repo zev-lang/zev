@@ -1,0 +1,57 @@
+use std.io
+
+enum ParseError {
+    NegativeInput
+    TooLarge
+}
+
+fn validate_port(port: i32) -> i32 ! ParseError {
+    if port < 0 {
+        return err(ParseError.NegativeInput)
+    }
+    if port > 65535 {
+        return err(ParseError.TooLarge)
+    }
+    return ok(port)
+}
+
+fn double_valid_port(port: i32) -> i32 ! ParseError {
+    let p = validate_port(port)?
+    return ok(p * 2)
+}
+
+fn main() {
+    defer io.println("cleanup complete")
+
+    match double_valid_port(8080) {
+        ok(v) => io.println(v),
+        err(_) => io.println("invalid port"),
+    }
+
+    match double_valid_port(-5) {
+        ok(v) => io.println(v),
+        err(e) => {
+            match e {
+                ParseError.NegativeInput => io.println("error: negative input"),
+                ParseError.TooLarge => io.println("error: too large"),
+            }
+        },
+    }
+}
+
+@test
+fn test_validate_port() {
+    match double_valid_port(4000) {
+        ok(v) => assert(v == 8000),
+        err(_) => assert(false),
+    }
+    match validate_port(70000) {
+        ok(_) => assert(false),
+        err(e) => {
+            match e {
+                ParseError.TooLarge => assert(true),
+                ParseError.NegativeInput => assert(false),
+            }
+        },
+    }
+}

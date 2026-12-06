@@ -1,0 +1,4 @@
+/target/
+.zev/
+*.o
+*.out

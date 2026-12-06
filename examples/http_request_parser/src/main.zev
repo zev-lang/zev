@@ -1,0 +1,34 @@
+use std.io
+use std.net
+
+fn main() {
+    let raw_req = "POST /api/score HTTP/1.1\r\nHost: localhost\r\n\r\n42"
+    region r = Arena.new(1024) {
+        var buf = r.alloc<u8>(47)
+        unsafe {
+            let p = raw_req as *u8
+            for i in 0..47 {
+                buf[i] = p[i]
+            }
+        }
+        let req = net.parse_http_request(buf[0..47])
+        if req.method == "POST" and req.path == "/api/score" and req.body == "42" {
+            io.println("http_parse_ok")
+        }
+    }
+}
+
+@test
+fn test_http_parser_example() {
+    let raw_resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"
+    region r = Arena.new(512) {
+        var buf = r.alloc<u8>(43)
+        unsafe {
+            let p = raw_resp as *u8
+            for i in 0..43 {
+                buf[i] = p[i]
+            }
+        }
+        assert(net.parse_http_status(buf[0..43]) == 201)
+    }
+}
