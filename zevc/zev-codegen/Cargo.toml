@@ -6,4 +6,5 @@ description = "Stage 1 native code generation backend for Zev"
 
 [dependencies]
 zev-diag = { path = "../zev-diag" }
+zev-sema = { path = "../zev-sema" }
 zev-syntax = { path = "../zev-syntax" }

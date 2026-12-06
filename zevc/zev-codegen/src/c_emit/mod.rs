@@ -1,5 +1,7 @@
+mod builtins_emit;
 mod closure;
 mod expr;
+mod gpu_emit;
 mod stmt;
 mod types;
 

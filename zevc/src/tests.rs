@@ -1,7 +1,15 @@
-use zev_syntax::load_program_with_imports;
+use std::fs;
+use std::process::Command;
+
 use super::*;
-use zev_codegen::compile_to_native;
-use zev_syntax::ast;
+use zev_codegen::{
+    compile_benches_to_native, compile_lib_with_options, compile_to_native, compile_with_options,
+    BuildOptions,
+};
+use zev_sema::check_program;
+use zev_syntax::{
+    ast, format_program, load_program_with_deps, load_program_with_imports, Lexer, Parser,
+};
 
 fn parse_ok(src: &str) -> ast::Program {
     let (tokens, lex_diags) = Lexer::new("test.zev", src).tokenize();

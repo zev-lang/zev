@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-and-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y clang glslang-tools libvulkan-dev
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+      - name: Run Zev stdlib tests
+        run: cargo run -p zevc -- test std
+      - name: Build showcase example
+        run: |
+          cd examples/zev_showcase
+          cargo run --manifest-path ../../Cargo.toml -p zevc -- build
+
+  docs:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile || bun install
+      - run: bun run types:check
+      - run: bun run build

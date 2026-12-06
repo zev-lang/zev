@@ -7,6 +7,7 @@ name = "zev-codegen"
 version = "0.1.0"
 dependencies = [
  "zev-diag",
+ "zev-sema",
  "zev-syntax",
 ]
 

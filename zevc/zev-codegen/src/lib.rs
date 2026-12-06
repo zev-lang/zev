@@ -14,6 +14,22 @@ use zev_syntax::ast::{Block, Item, Program};
 pub use c_emit::{emit_c, emit_c_header};
 pub use llvm_emit::emit_llvm_ir;
 
+pub fn emit_c_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
+    emit_c(&typed.program)
+}
+
+pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
+    emit_llvm_ir(&typed.program)
+}
+
+pub fn compile_typed_with_options(
+    typed: &zev_sema::TypedProgram,
+    output_bin: &Path,
+    opts: &BuildOptions,
+) -> Result<(), String> {
+    compile_with_options(&typed.program, output_bin, opts)
+}
+
 pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
