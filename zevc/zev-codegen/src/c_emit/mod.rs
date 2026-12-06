@@ -1,6 +1,12 @@
+mod closure;
 mod expr;
 mod stmt;
 mod types;
+
+const LIBC_PREDECLARED: &[&str] = &[
+    "abs", "puts", "strlen", "strcmp", "strncmp", "strstr", "malloc", "calloc", "realloc",
+    "free", "exit", "fopen", "fclose", "access", "remove", "getenv", "time", "sleep",
+];
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -641,27 +647,7 @@ impl CEmitter {
                 }
                 Item::ExternBlock { fns, .. } => {
                     for f in fns {
-                        if !matches!(
-                            f.name.as_str(),
-                            "abs"
-                                | "puts"
-                                | "strlen"
-                                | "strcmp"
-                                | "strncmp"
-                                | "strstr"
-                                | "malloc"
-                                | "calloc"
-                                | "realloc"
-                                | "free"
-                                | "exit"
-                                | "fopen"
-                                | "fclose"
-                                | "access"
-                                | "remove"
-                                | "getenv"
-                                | "time"
-                                | "sleep"
-                        ) {
+                        if !LIBC_PREDECLARED.contains(&f.name.as_str()) {
                             self.emit_fn_sig(f, None);
                             self.out.push_str(";\n");
                         }
