@@ -2144,4 +2144,45 @@ fn main() {
             "20\n10\n21\n99"
         );
     }
+
+    #[test]
+    fn builds_and_runs_llvm_structs() {
+        let src = r#"
+        use std.io
+
+        struct Vec2 {
+            x: i32
+            y: i32
+        }
+
+        fn dot(a: Vec2, b: Vec2) -> i32 {
+            return a.x * b.x + a.y * b.y
+        }
+
+        fn main() {
+            let a = Vec2 { x: 3, y: 4 }
+            let b = Vec2 { x: 5, y: 6 }
+            io.println(dot(a, b))
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("llvm_struct.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_llvm_struct_{}", std::process::id()));
+        compile_with_options(
+            &prog,
+            &bin,
+            &BuildOptions {
+                use_llvm: true,
+                release: true,
+                ..Default::default()
+            },
+        )
+        .expect("llvm struct build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "39");
+    }
 }

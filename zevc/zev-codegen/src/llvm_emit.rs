@@ -13,6 +13,7 @@ pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
         vars: HashMap::new(),
         unsigned_vars: HashSet::new(),
         fn_sigs: HashMap::new(),
+        structs: HashMap::new(),
         loop_stack: Vec::new(),
     };
     e.emit_program(&mono)?;
@@ -30,6 +31,7 @@ struct LlvmEmitter {
     vars: HashMap<String, (String, String)>, // zev_name -> (alloca_reg, llvm_ty)
     unsigned_vars: HashSet<String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
+    structs: HashMap<String, Vec<(String, String)>>, // struct_name -> [(field_name, llvm_ty)]
     loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
 }
 
@@ -86,7 +88,7 @@ impl LlvmEmitter {
         }
     }
 
-    fn llvm_ty(ty: &TypeExpr) -> String {
+    fn llvm_ty(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
             TypeExpr::Named { name, .. } => match name.as_str() {
@@ -98,6 +100,8 @@ impl LlvmEmitter {
                 "f32" => "float".to_string(),
                 "f64" => "double".to_string(),
                 "str" => "ptr".to_string(),
+                "Slice" | "MutSlice" | "DeviceSlice" => "{ ptr, i64 }".to_string(),
+                other if self.structs.contains_key(other) => format!("%struct.{other}"),
                 _ => "i64".to_string(),
             },
             TypeExpr::RawPtr { .. } | TypeExpr::View { .. } => "ptr".to_string(),
@@ -107,13 +111,31 @@ impl LlvmEmitter {
 
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
         for item in &prog.items {
+            if let Item::Struct(s) = item {
+                let mut fields = Vec::with_capacity(s.fields.len());
+                let mut field_tys = Vec::with_capacity(s.fields.len());
+                for f in &s.fields {
+                    let ft = self.llvm_ty(&f.ty);
+                    field_tys.push(ft.clone());
+                    fields.push((f.name.clone(), ft));
+                }
+                let _ = writeln!(
+                    self.globals,
+                    "%struct.{} = type {{ {} }}",
+                    s.name,
+                    field_tys.join(", ")
+                );
+                self.structs.insert(s.name.clone(), fields);
+            }
+        }
+        for item in &prog.items {
             if let Item::Fn(f) = item {
                 let ret = if f.name == "main" && f.ret_type.is_none() {
                     "i32".to_string()
                 } else {
                     f.ret_type
                         .as_ref()
-                        .map(Self::llvm_ty)
+                        .map(|t| self.llvm_ty(t))
                         .unwrap_or_else(|| "void".to_string())
                 };
                 self.fn_sigs.insert(f.name.clone(), ret);
@@ -122,13 +144,13 @@ impl LlvmEmitter {
                     let ret = f
                         .ret_type
                         .as_ref()
-                        .map(Self::llvm_ty)
+                        .map(|t| self.llvm_ty(t))
                         .unwrap_or_else(|| "void".to_string());
                     self.fn_sigs.insert(f.name.clone(), ret.clone());
                     let params: Vec<String> = f
                         .params
                         .iter()
-                        .map(|p| p.ty.as_ref().map(Self::llvm_ty).unwrap_or_else(|| "i64".to_string()))
+                        .map(|p| p.ty.as_ref().map(|t| self.llvm_ty(t)).unwrap_or_else(|| "i64".to_string()))
                         .collect();
                     let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
                 }
@@ -155,7 +177,7 @@ impl LlvmEmitter {
         } else {
             f.ret_type
                 .as_ref()
-                .map(Self::llvm_ty)
+                .map(|t| self.llvm_ty(t))
                 .unwrap_or_else(|| "void".to_string())
         };
 
@@ -164,7 +186,7 @@ impl LlvmEmitter {
             let ty = p
                 .ty
                 .as_ref()
-                .map(Self::llvm_ty)
+                .map(|t| self.llvm_ty(t))
                 .unwrap_or_else(|| "i64".to_string());
             sig_params.push(format!("{ty} %arg_{}", p.name));
         }
@@ -180,7 +202,7 @@ impl LlvmEmitter {
             let ty = p
                 .ty
                 .as_ref()
-                .map(Self::llvm_ty)
+                .map(|t| self.llvm_ty(t))
                 .unwrap_or_else(|| "i64".to_string());
             let ptr = self.next_tmp();
             let _ = writeln!(self.out, "  {ptr} = alloca {ty}");
@@ -223,7 +245,7 @@ impl LlvmEmitter {
                     return Err("LLVM IR emitter supports identifier bindings only".into());
                 };
                 let (val_reg, val_ty) = self.emit_expr(value)?;
-                let target_ty = ty.as_ref().map(Self::llvm_ty).unwrap_or(val_ty.clone());
+                let target_ty = ty.as_ref().map(|t| self.llvm_ty(t)).unwrap_or(val_ty.clone());
                 let coerced = self.coerce(&val_reg, &val_ty, &target_ty);
                 let ptr = self.next_tmp();
                 let _ = writeln!(self.out, "  {ptr} = alloca {target_ty}");
@@ -425,8 +447,50 @@ impl LlvmEmitter {
             }
             Expr::Cast { expr: inner, ty } => {
                 let (r, from) = self.emit_expr(inner)?;
-                let to = Self::llvm_ty(ty);
+                let to = self.llvm_ty(ty);
                 Ok((self.coerce(&r, &from, &to), to))
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let fdefs = self
+                    .structs
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown struct `{name}` in LLVM IR"))?;
+                let sty = format!("%struct.{name}");
+                let mut cur = "undef".to_string();
+                for (fname, fval) in fields {
+                    if let Some((idx, (_, fty))) =
+                        fdefs.iter().enumerate().find(|(_, (n, _))| n == fname)
+                    {
+                        let (vr, vt) = self.emit_expr(fval)?;
+                        let coerced = self.coerce(&vr, &vt, fty);
+                        let next = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {next} = insertvalue {sty} {cur}, {fty} {coerced}, {idx}"
+                        );
+                        cur = next;
+                    }
+                }
+                Ok((cur, sty))
+            }
+            Expr::Field { obj, name } => {
+                let (or, ot) = self.emit_expr(obj)?;
+                if let Some(sname) = ot.strip_prefix("%struct.") {
+                    if let Some(fdefs) = self.structs.get(sname).cloned() {
+                        if let Some((idx, (_, fty))) =
+                            fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
+                        {
+                            let res = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {res} = extractvalue {ot} {or}, {idx}"
+                            );
+                            return Ok((res, fty.clone()));
+                        }
+                    }
+                }
+                Err(format!("unsupported field `{name}` on `{ot}` in LLVM IR"))
             }
             Expr::Unary { op, expr: inner } => {
                 let (r, ty) = self.emit_expr(inner)?;
