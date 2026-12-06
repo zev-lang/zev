@@ -13,7 +13,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: zevc <lex|parse|check|fmt|build|run> <file.zev> [--json] [--write|-w] [--check] [-o <out>] [--emit-c]"
+            "Usage: zevc <lex|parse|check|fmt|build|run> <file.zev> [--json] [--stdout] [--check] [-o <out>] [--emit-c]"
         );
         process::exit(2);
     }
@@ -21,7 +21,7 @@ fn main() {
     let cmd = args[1].as_str();
     let file = args[2].as_str();
     let json = args.iter().any(|a| a == "--json");
-    let write_in_place = args.iter().any(|a| a == "--write" || a == "-w");
+    let to_stdout = args.iter().any(|a| a == "--stdout");
     let check_only = args.iter().any(|a| a == "--check");
     let emit_c_only = args.iter().any(|a| a == "--emit-c");
     let out_flag = args
@@ -135,21 +135,24 @@ fn main() {
                     eprintln!("fmt: `{file}` is not formatted");
                 }
                 process::exit(if is_formatted { 0 } else { 1 });
-            } else if write_in_place {
-                if let Err(e) = fs::write(file, &formatted) {
-                    eprintln!("zevc: failed to write `{file}`: {e}");
-                    process::exit(1);
+            } else if to_stdout {
+                print!("{formatted}");
+            } else {
+                if src != formatted {
+                    if let Err(e) = fs::write(file, &formatted) {
+                        eprintln!("zevc: failed to write `{file}`: {e}");
+                        process::exit(1);
+                    }
                 }
                 if json {
                     println!(
-                        "{{\"status\":\"ok\",\"file\":\"{}\",\"updated\":true}}",
-                        escape_json(file)
+                        "{{\"status\":\"ok\",\"file\":\"{}\",\"updated\":{}}}",
+                        escape_json(file),
+                        src != formatted
                     );
                 } else {
                     println!("formatted `{file}`");
                 }
-            } else {
-                print!("{formatted}");
             }
             process::exit(0);
         }
