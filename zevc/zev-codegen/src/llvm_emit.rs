@@ -11,16 +11,29 @@ pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
         tmp_id: 0,
         str_id: 0,
         vars: HashMap::new(),
+        var_slice_elems: HashMap::new(),
         unsigned_vars: HashSet::new(),
+        mut_vars: HashSet::new(),
         fn_sigs: HashMap::new(),
         structs: HashMap::new(),
+        impl_methods: HashMap::new(),
+        regions: HashMap::new(),
+        current_impl_type: None,
         loop_stack: Vec::new(),
     };
     e.emit_program(&mono)?;
     Ok(format!(
-        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndeclare i32 @printf(ptr, ...)\n\n{}\n{}",
+        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n{}\n{}",
         e.globals, e.out
     ))
+}
+
+#[derive(Clone)]
+struct LlvmImplInfo {
+    ir_name: String,
+    has_self: bool,
+    mut_self: bool,
+    ret_ty: String,
 }
 
 struct LlvmEmitter {
@@ -29,9 +42,14 @@ struct LlvmEmitter {
     tmp_id: usize,
     str_id: usize,
     vars: HashMap<String, (String, String)>, // zev_name -> (alloca_reg, llvm_ty)
+    var_slice_elems: HashMap<String, String>,
     unsigned_vars: HashSet<String>,
+    mut_vars: HashSet<String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
     structs: HashMap<String, Vec<(String, String)>>, // struct_name -> [(field_name, llvm_ty)]
+    impl_methods: HashMap<(String, String), LlvmImplInfo>,
+    regions: HashMap<String, (String, String)>, // region_name -> (buf_ptr_reg, off_alloca)
+    current_impl_type: Option<String>,
     loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
 }
 
@@ -67,6 +85,59 @@ impl LlvmEmitter {
             "{name} = private unnamed_addr constant [{byte_len} x i8] c\"{esc}\\00\", align 1"
         );
         (name, byte_len)
+    }
+
+    fn infer_slice_elem_expr(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Ident(n) => self.var_slice_elems.get(n).cloned(),
+            Expr::Call {
+                callee, type_args, ..
+            } => {
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::Ident(rname) = obj.as_ref() {
+                        if name == "alloc" && self.regions.contains_key(rname) {
+                            let elem_ty = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "i8".to_string());
+                            return Some(elem_ty);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn slice_elem_llvm(&self, ty: &TypeExpr) -> Option<String> {
+        if let TypeExpr::Named { name, args } = ty {
+            if matches!(name.as_str(), "Slice" | "MutSlice" | "DeviceSlice") {
+                let elem = args
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "i8".to_string());
+                return Some(elem);
+            }
+        }
+        None
+    }
+
+    fn llvm_sizeof(ty: &str) -> i64 {
+        match ty {
+            "i8" | "i1" => 1,
+            "i16" => 2,
+            "i32" | "float" => 4,
+            "i64" | "double" | "ptr" => 8,
+            "{ ptr, i64 }" => 16,
+            _ => 8,
+        }
     }
 
     fn is_unsigned_ty(ty: &TypeExpr) -> bool {
@@ -154,62 +225,138 @@ impl LlvmEmitter {
                         .collect();
                     let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
                 }
+            } else if let Item::Impl(im) = item {
+                if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                    for m in &im.methods {
+                        let ir_name = format!("{target_name}_{}", m.name);
+                        let has_self = m.params.first().is_some_and(|p| p.name == "self");
+                        let mut_self = m
+                            .params
+                            .first()
+                            .is_some_and(|p| p.name == "self" && p.intent == Intent::Mut);
+                        let ret_ty = m
+                            .ret_type
+                            .as_ref()
+                            .map(|t| match t {
+                                TypeExpr::SelfType => format!("%struct.{target_name}"),
+                                other => self.llvm_ty(other),
+                            })
+                            .unwrap_or_else(|| "void".to_string());
+                        self.impl_methods.insert(
+                            (target_name.clone(), m.name.clone()),
+                            LlvmImplInfo {
+                                ir_name,
+                                has_self,
+                                mut_self,
+                                ret_ty,
+                            },
+                        );
+                    }
+                }
             }
         }
 
         for item in &prog.items {
             if let Item::Fn(f) = item {
-                self.emit_fn(f)?;
+                self.emit_fn(f, None)?;
+            } else if let Item::Impl(im) = item {
+                if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                    self.current_impl_type = Some(target_name.clone());
+                    for m in &im.methods {
+                        let ir_name = format!("{target_name}_{}", m.name);
+                        self.emit_fn(m, Some(&ir_name))?;
+                    }
+                    self.current_impl_type = None;
+                }
             }
         }
         Ok(())
     }
 
-    fn emit_fn(&mut self, f: &FnDecl) -> Result<(), String> {
+    fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
         let Some(body) = &f.body else { return Ok(()) };
         self.vars.clear();
+        self.var_slice_elems.clear();
         self.unsigned_vars.clear();
+        self.mut_vars.clear();
         self.tmp_id = 0;
 
-        let is_main = f.name == "main" && f.ret_type.is_none();
+        let ir_name = override_name.unwrap_or(&f.name);
+        let is_main = ir_name == "main" && f.ret_type.is_none();
         let ret_ty = if is_main {
             "i32".to_string()
         } else {
             f.ret_type
                 .as_ref()
-                .map(|t| self.llvm_ty(t))
+                .map(|t| match t {
+                    TypeExpr::SelfType => self
+                        .current_impl_type
+                        .as_ref()
+                        .map(|n| format!("%struct.{n}"))
+                        .unwrap_or_else(|| "i64".to_string()),
+                    other => self.llvm_ty(other),
+                })
                 .unwrap_or_else(|| "void".to_string())
         };
 
         let mut sig_params = Vec::new();
         for p in &f.params {
-            let ty = p
-                .ty
-                .as_ref()
-                .map(|t| self.llvm_ty(t))
-                .unwrap_or_else(|| "i64".to_string());
+            let ty = if p.name == "self" {
+                if p.intent == Intent::Mut {
+                    "ptr".to_string()
+                } else {
+                    self.current_impl_type
+                        .as_ref()
+                        .map(|n| format!("%struct.{n}"))
+                        .unwrap_or_else(|| "i64".to_string())
+                }
+            } else if p.intent == Intent::Mut {
+                "ptr".to_string()
+            } else {
+                p.ty.as_ref()
+                    .map(|t| self.llvm_ty(t))
+                    .unwrap_or_else(|| "i64".to_string())
+            };
             sig_params.push(format!("{ty} %arg_{}", p.name));
         }
 
         let _ = writeln!(
             self.out,
-            "define {ret_ty} @{}({}) {{\nentry:",
-            f.name,
+            "define {ret_ty} @{ir_name}({}) {{\nentry:",
             sig_params.join(", ")
         );
 
         for p in &f.params {
-            let ty = p
-                .ty
-                .as_ref()
-                .map(|t| self.llvm_ty(t))
-                .unwrap_or_else(|| "i64".to_string());
+            if p.intent == Intent::Mut {
+                self.mut_vars.insert(p.name.clone());
+            }
+            let ty = if p.name == "self" {
+                if p.intent == Intent::Mut {
+                    "ptr".to_string()
+                } else {
+                    self.current_impl_type
+                        .as_ref()
+                        .map(|n| format!("%struct.{n}"))
+                        .unwrap_or_else(|| "i64".to_string())
+                }
+            } else if p.intent == Intent::Mut {
+                "ptr".to_string()
+            } else {
+                p.ty.as_ref()
+                    .map(|t| self.llvm_ty(t))
+                    .unwrap_or_else(|| "i64".to_string())
+            };
             let ptr = self.next_tmp();
             let _ = writeln!(self.out, "  {ptr} = alloca {ty}");
             let _ = writeln!(self.out, "  store {ty} %arg_{}, ptr {ptr}", p.name);
             self.vars.insert(p.name.clone(), (ptr, ty));
-            if p.ty.as_ref().is_some_and(Self::is_unsigned_ty) {
-                self.unsigned_vars.insert(p.name.clone());
+            if let Some(pty) = &p.ty {
+                if Self::is_unsigned_ty(pty) {
+                    self.unsigned_vars.insert(p.name.clone());
+                }
+                if let Some(elem) = self.slice_elem_llvm(pty) {
+                    self.var_slice_elems.insert(p.name.clone(), elem);
+                }
             }
         }
 
@@ -251,6 +398,13 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  {ptr} = alloca {target_ty}");
                 let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {ptr}");
                 self.vars.insert(name.clone(), (ptr, target_ty));
+                if let Some(elem) = ty
+                    .as_ref()
+                    .and_then(|t| self.slice_elem_llvm(t))
+                    .or_else(|| self.infer_slice_elem_expr(value))
+                {
+                    self.var_slice_elems.insert(name.clone(), elem);
+                }
                 if ty.as_ref().is_some_and(Self::is_unsigned_ty)
                     || (ty.is_none() && self.expr_is_unsigned(value))
                 {
@@ -258,11 +412,107 @@ impl LlvmEmitter {
                 }
                 Ok(false)
             }
+            Stmt::Region {
+                name, init, body, ..
+            } => {
+                let sz_reg = if let Expr::Call { args, .. } = init {
+                    if let Some(a) = args.first() {
+                        let (sr, st) = self.emit_expr(&a.value)?;
+                        self.coerce(&sr, &st, "i64")
+                    } else {
+                        "4096".to_string()
+                    }
+                } else {
+                    "4096".to_string()
+                };
+                let buf = self.next_tmp();
+                let _ = writeln!(self.out, "  {buf} = call ptr @malloc(i64 {sz_reg})");
+                let off = self.next_tmp();
+                let _ = writeln!(self.out, "  {off} = alloca i64");
+                let _ = writeln!(self.out, "  store i64 0, ptr {off}");
+                self.regions.insert(name.clone(), (buf.clone(), off));
+                let term = self.emit_block(body, ret_ty)?;
+                self.regions.remove(name);
+                if !term {
+                    let _ = writeln!(self.out, "  call void @free(ptr {buf})");
+                }
+                Ok(term)
+            }
             Stmt::Assign {
                 target, op, value, ..
             } => {
+                if let Expr::Index { obj, index } = target {
+                    let elem_ty = self
+                        .infer_slice_elem_expr(obj)
+                        .unwrap_or_else(|| "i32".to_string());
+                    let (sr, _) = self.emit_expr(obj)?;
+                    let sptr = self.next_tmp();
+                    let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {sr}, 0");
+                    let (ir, it) = self.emit_expr(index)?;
+                    let i64_reg = self.coerce(&ir, &it, "i64");
+                    let gep = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {gep} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {i64_reg}"
+                    );
+                    let (vr, vt) = self.emit_expr(value)?;
+                    let coerced = self.coerce(&vr, &vt, &elem_ty);
+                    let _ = writeln!(self.out, "  store {elem_ty} {coerced}, ptr {gep}");
+                    return Ok(false);
+                }
+                if let Expr::Field { obj, name } = target {
+                    let obj_ptr_and_ty = match obj.as_ref() {
+                        Expr::SelfVal => self.vars.get("self").cloned().and_then(|(p, t)| {
+                            if self.mut_vars.contains("self") {
+                                let loaded = self.next_tmp();
+                                let _ = writeln!(self.out, "  {loaded} = load {t}, ptr {p}");
+                                self.current_impl_type
+                                    .as_ref()
+                                    .map(|sn| (loaded, format!("%struct.{sn}")))
+                            } else {
+                                Some((p, t))
+                            }
+                        }),
+                        Expr::Ident(vname) => self.vars.get(vname).cloned(),
+                        _ => None,
+                    };
+                    if let Some((ptr, vty)) = obj_ptr_and_ty {
+                        if let Some(sname) = vty.strip_prefix("%struct.") {
+                            if let Some(fdefs) = self.structs.get(sname).cloned() {
+                                if let Some((idx, (_, fty))) =
+                                    fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
+                                {
+                                    let gep = self.next_tmp();
+                                    let _ = writeln!(
+                                        self.out,
+                                        "  {gep} = getelementptr inbounds {vty}, ptr {ptr}, i32 0, i32 {idx}"
+                                    );
+                                    let (vr, vt) = self.emit_expr(value)?;
+                                    let rhs = self.coerce(&vr, &vt, fty);
+                                    if op == "=" {
+                                        let _ = writeln!(self.out, "  store {fty} {rhs}, ptr {gep}");
+                                    } else {
+                                        let cur = self.next_tmp();
+                                        let _ = writeln!(self.out, "  {cur} = load {fty}, ptr {gep}");
+                                        let llvm_op = match op.as_str() {
+                                            "+=" => "add",
+                                            "-=" => "sub",
+                                            "*=" => "mul",
+                                            "/=" => "sdiv",
+                                            _ => return Err(format!("unsupported assign op `{op}` in LLVM IR")),
+                                        };
+                                        let res = self.next_tmp();
+                                        let _ = writeln!(self.out, "  {res} = {llvm_op} {fty} {cur}, {rhs}");
+                                        let _ = writeln!(self.out, "  store {fty} {res}, ptr {gep}");
+                                    }
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
+                }
                 let Expr::Ident(name) = target else {
-                    return Err("LLVM IR emitter supports variable assignment only".into());
+                    return Err("LLVM IR emitter supports variable/index/field assignment only".into());
                 };
                 let (ptr, var_ty) = self
                     .vars
@@ -435,6 +685,24 @@ impl LlvmEmitter {
                 let (gname, _) = self.add_global_str(s);
                 Ok((gname, "ptr".to_string()))
             }
+            Expr::SelfVal => {
+                let (ptr, ty) = self
+                    .vars
+                    .get("self")
+                    .cloned()
+                    .ok_or_else(|| "self used outside impl in LLVM IR".to_string())?;
+                let r = self.next_tmp();
+                let _ = writeln!(self.out, "  {r} = load {ty}, ptr {ptr}");
+                if self.mut_vars.contains("self") {
+                    if let Some(tname) = &self.current_impl_type {
+                        let sty = format!("%struct.{tname}");
+                        let deref = self.next_tmp();
+                        let _ = writeln!(self.out, "  {deref} = load {sty}, ptr {r}");
+                        return Ok((deref, sty));
+                    }
+                }
+                Ok((r, ty))
+            }
             Expr::Ident(n) => {
                 let (ptr, ty) = self
                     .vars
@@ -443,7 +711,29 @@ impl LlvmEmitter {
                     .ok_or_else(|| format!("unknown identifier `{n}` in LLVM IR"))?;
                 let r = self.next_tmp();
                 let _ = writeln!(self.out, "  {r} = load {ty}, ptr {ptr}");
+                if self.mut_vars.contains(n) && ty == "ptr" {
+                    // mut primitive/struct param passed as ptr
+                    return Ok((r, ty));
+                }
                 Ok((r, ty))
+            }
+            Expr::Index { obj, index } => {
+                let elem_ty = self
+                    .infer_slice_elem_expr(obj)
+                    .unwrap_or_else(|| "i32".to_string());
+                let (sr, _) = self.emit_expr(obj)?;
+                let sptr = self.next_tmp();
+                let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {sr}, 0");
+                let (ir, it) = self.emit_expr(index)?;
+                let i64_reg = self.coerce(&ir, &it, "i64");
+                let gep = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {gep} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {i64_reg}"
+                );
+                let val = self.next_tmp();
+                let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
+                Ok((val, elem_ty))
             }
             Expr::Cast { expr: inner, ty } => {
                 let (r, from) = self.emit_expr(inner)?;
@@ -623,9 +913,82 @@ impl LlvmEmitter {
                     _ => Err(format!("unsupported binary op `{op}` in LLVM IR")),
                 }
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+            } => {
                 if let Expr::Field { obj, name } = callee.as_ref() {
+                    if name == "len" && args.is_empty() && self.infer_slice_elem_expr(obj).is_some() {
+                        let (sr, _) = self.emit_expr(obj)?;
+                        let len = self.next_tmp();
+                        let _ = writeln!(self.out, "  {len} = extractvalue {{ ptr, i64 }} {sr}, 1");
+                        return Ok((len, "i64".to_string()));
+                    }
                     if let Expr::Ident(m) = obj.as_ref() {
+                        if name == "alloc" && self.regions.contains_key(m) {
+                            let (buf_reg, off_ptr) = self.regions.get(m).cloned().unwrap();
+                            let elem_ty = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "i8".to_string());
+                            let elem_sz = Self::llvm_sizeof(&elem_ty);
+                            let (cnt_r, cnt_t) = if let Some(a) = args.first() {
+                                self.emit_expr(&a.value)?
+                            } else {
+                                ("1".to_string(), "i64".to_string())
+                            };
+                            let cnt_i64 = self.coerce(&cnt_r, &cnt_t, "i64");
+                            let bytes = self.next_tmp();
+                            let _ = writeln!(self.out, "  {bytes} = mul i64 {cnt_i64}, {elem_sz}");
+                            let cur_off = self.next_tmp();
+                            let _ = writeln!(self.out, "  {cur_off} = load i64, ptr {off_ptr}");
+                            let next_off = self.next_tmp();
+                            let _ = writeln!(self.out, "  {next_off} = add i64 {cur_off}, {bytes}");
+                            let _ = writeln!(self.out, "  store i64 {next_off}, ptr {off_ptr}");
+                            let slice_ptr = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {slice_ptr} = getelementptr inbounds i8, ptr {buf_reg}, i64 {cur_off}"
+                            );
+                            let s0 = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {slice_ptr}, 0"
+                            );
+                            let s1 = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {cnt_i64}, 1"
+                            );
+                            return Ok((s1, "{ ptr, i64 }".to_string()));
+                        }
+                        if self.structs.contains_key(m) {
+                            if let Some(minfo) = self.impl_methods.get(&(m.clone(), name.clone())).cloned() {
+                                let mut cargs = Vec::new();
+                                for a in args {
+                                    let (ar, at) = self.emit_expr(&a.value)?;
+                                    cargs.push(format!("{at} {ar}"));
+                                }
+                                if minfo.ret_ty == "void" {
+                                    let _ = writeln!(self.out, "  call void @{}({})", minfo.ir_name, cargs.join(", "));
+                                    return Ok(("0".to_string(), "void".to_string()));
+                                } else {
+                                    let res = self.next_tmp();
+                                    let _ = writeln!(
+                                        self.out,
+                                        "  {res} = call {} @{}({})",
+                                        minfo.ret_ty,
+                                        minfo.ir_name,
+                                        cargs.join(", ")
+                                    );
+                                    return Ok((res, minfo.ret_ty));
+                                }
+                            }
+                        }
                         if m == "io" && (name == "println" || name == "print") {
                             let nl = if name == "println" { "\n" } else { "" };
                             if let Some(a) = args.first() {
@@ -661,6 +1024,42 @@ impl LlvmEmitter {
                                     "  {res} = call i32 (ptr, ...) @printf(ptr {gfmt}, {arg_ty} {arg_val})"
                                 );
                                 return Ok((res, "i32".to_string()));
+                            }
+                        }
+                    }
+                    // Instance method call: obj.method(args...)
+                    let (or, ot) = self.emit_expr(obj)?;
+                    if let Some(sname) = ot.strip_prefix("%struct.") {
+                        if let Some(minfo) = self.impl_methods.get(&(sname.to_string(), name.clone())).cloned() {
+                            if minfo.has_self {
+                                let mut cargs = Vec::new();
+                                if minfo.mut_self {
+                                    if let Expr::Ident(vname) = obj.as_ref() {
+                                        if let Some((ptr, _)) = self.vars.get(vname) {
+                                            cargs.push(format!("ptr {ptr}"));
+                                        }
+                                    }
+                                } else {
+                                    cargs.push(format!("{ot} {or}"));
+                                }
+                                for a in args {
+                                    let (ar, at) = self.emit_expr(&a.value)?;
+                                    cargs.push(format!("{at} {ar}"));
+                                }
+                                if minfo.ret_ty == "void" {
+                                    let _ = writeln!(self.out, "  call void @{}({})", minfo.ir_name, cargs.join(", "));
+                                    return Ok(("0".to_string(), "void".to_string()));
+                                } else {
+                                    let res = self.next_tmp();
+                                    let _ = writeln!(
+                                        self.out,
+                                        "  {res} = call {} @{}({})",
+                                        minfo.ret_ty,
+                                        minfo.ir_name,
+                                        cargs.join(", ")
+                                    );
+                                    return Ok((res, minfo.ret_ty));
+                                }
                             }
                         }
                     }

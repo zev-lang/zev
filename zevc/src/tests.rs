@@ -1604,3 +1604,71 @@ fn builds_and_runs_returning_closure_and_struct_fn_field() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12\n17");
 }
+
+#[test]
+fn builds_and_runs_llvm_region_slice_and_impl() {
+    let src = r#"
+    use std.io
+
+    struct Counter {
+        val: i32
+    }
+
+    impl Counter {
+        pub fn new(v: i32) -> Self {
+            return Counter { val: v }
+        }
+
+        pub fn add(mut self, d: i32) {
+            self.val += d
+        }
+
+        pub fn get(self) -> i32 {
+            return self.val
+        }
+    }
+
+    fn sum_slice(s: Slice<i32>) -> i32 {
+        var acc = 0
+        var i: usize = 0
+        while i < s.len() {
+            acc += s[i]
+            i = i + 1
+        }
+        return acc
+    }
+
+    fn main() {
+        var c = Counter.new(10)
+        c.add(5)
+        io.println(c.get())
+
+        region r = Arena.new(4096) {
+            var nums = r.alloc<i32>(3)
+            nums[0] = 10
+            nums[1] = 20
+            nums[2] = 30
+            io.println(sum_slice(nums))
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("llvm_full.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+    let bin = std::env::temp_dir().join(format!("zev_llvm_full_{}", std::process::id()));
+    compile_with_options(
+        &prog,
+        &bin,
+        &BuildOptions {
+            use_llvm: true,
+            release: true,
+            ..Default::default()
+        },
+    )
+    .expect("llvm full build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15\n60");
+}
