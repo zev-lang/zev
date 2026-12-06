@@ -785,7 +785,7 @@ fn build_subst(generics: &[GenericParam], concrete: &[TypeExpr]) -> HashMap<Stri
     map
 }
 
-fn mangle_type_name(base: &str, args: &[TypeExpr]) -> String {
+pub(crate) fn mangle_type_name(base: &str, args: &[TypeExpr]) -> String {
     let mut out = base.to_string();
     for arg in args {
         out.push_str("__");

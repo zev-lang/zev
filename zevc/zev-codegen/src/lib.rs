@@ -1,21 +1,75 @@
 #![allow(dead_code)]
 
-mod c_emit;
-mod gpu_vk;
+pub mod gpu_vk;
 mod llvm_emit;
 mod monomorph;
+mod zev_rt;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use zev_syntax::ast::{Block, Item, Program};
+use zev_syntax::ast::{Block, Item, Program, TypeExpr};
 
-pub use c_emit::{emit_c, emit_c_header};
 pub use llvm_emit::emit_llvm_ir;
 
-pub fn emit_c_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_c(&typed.program)
+pub fn emit_c_header(prog: &Program) -> String {
+    fn c_hdr_ty(ty: &TypeExpr) -> String {
+        match ty {
+            TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
+            TypeExpr::Named { name, .. } => match name.as_str() {
+                "i8" => "int8_t".to_string(),
+                "i16" => "int16_t".to_string(),
+                "i32" => "int32_t".to_string(),
+                "i64" => "int64_t".to_string(),
+                "isize" => "intptr_t".to_string(),
+                "u8" => "uint8_t".to_string(),
+                "u16" => "uint16_t".to_string(),
+                "u32" => "uint32_t".to_string(),
+                "u64" => "uint64_t".to_string(),
+                "usize" => "size_t".to_string(),
+                "f32" => "float".to_string(),
+                "f64" => "double".to_string(),
+                "bool" => "bool".to_string(),
+                "char" => "char".to_string(),
+                "str" => "const char*".to_string(),
+                other => other.to_string(),
+            },
+            TypeExpr::RawPtr { .. } => "void*".to_string(),
+            _ => "int64_t".to_string(),
+        }
+    }
+    let mut h = String::from("#pragma once\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n");
+    for item in &prog.items {
+        if let Item::Struct(s) = item {
+            if s.is_pub && s.generics.is_empty() {
+                let _ = writeln!(h, "typedef struct {{");
+                for f in &s.fields {
+                    let _ = writeln!(h, "    {} {};", c_hdr_ty(&f.ty), f.name);
+                }
+                let _ = writeln!(h, "}} {};\n", s.name);
+            }
+        }
+    }
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            if f.is_pub && f.generics.is_empty() && f.name != "main" {
+                let ret = f.ret_type.as_ref().map(c_hdr_ty).unwrap_or_else(|| "void".to_string());
+                let params: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let ty = p.ty.as_ref().map(c_hdr_ty).unwrap_or_else(|| "int64_t".to_string());
+                        format!("{ty} {}", p.name)
+                    })
+                    .collect();
+                let sig = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+                let _ = writeln!(h, "{ret} {}({sig});", f.name);
+            }
+        }
+    }
+    h
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
@@ -162,7 +216,14 @@ pub fn compile_tests_to_native(
         span,
     }));
 
-    compile_to_native(&test_prog, output_bin, false)?;
+    compile_with_options(
+        &test_prog,
+        output_bin,
+        &BuildOptions {
+            use_llvm: true,
+            ..Default::default()
+        },
+    )?;
     Ok(tests)
 }
 
@@ -187,29 +248,36 @@ pub fn compile_benches_to_native(
         .items
         .retain(|item| !matches!(item, Item::Fn(f) if f.name == "main"));
 
-    let mut c_src = emit_c(&bench_prog)?;
-    c_src.push_str("\n#include <time.h>\nint main(void) {\n");
-    for b in &benches {
-        c_src.push_str(&format!(
-            "    {{\n        clock_t __t0 = clock();\n        for (int __i = 0; __i < 1000; __i++) {{ {b}(); }}\n        clock_t __t1 = clock();\n        double __us = ((double)(__t1 - __t0) / (double)CLOCKS_PER_SEC) * 1000000.0;\n        printf(\"bench {b} ... %.2f us (1000 iters, %.3f us/iter)\\n\", __us, __us / 1000.0);\n    }}\n"
-        ));
+    let mut ll = emit_llvm_ir(&bench_prog)?;
+    ll.push_str("\n@__zev_bench_fmt = private unnamed_addr constant [22 x i8] c\"bench %s ... %.2f us\\0A\\00\"\ndeclare i64 @clock()\n\ndefine i32 @main() {\nentry:\n");
+    for (idx, b) in benches.iter().enumerate() {
+        let blen = b.len() + 1;
+        let mut esc = String::new();
+        for ch in b.bytes() {
+            esc.push(ch as char);
+        }
+        let _ = writeln!(
+            ll,
+            "  %t0_{idx} = call i64 @clock()\n  br label %loop_{idx}\nloop_{idx}:\n  %i_{idx} = phi i32 [ 0, %entry ], [ %ni_{idx}, %body_{idx} ]\n  %cond_{idx} = icmp slt i32 %i_{idx}, 1000\n  br i1 %cond_{idx}, label %body_{idx}, label %done_{idx}\nbody_{idx}:\n  call void @{b}()\n  %ni_{idx} = add i32 %i_{idx}, 1\n  br label %loop_{idx}\ndone_{idx}:\n  %t1_{idx} = call i64 @clock()\n  %dt_{idx} = sub i64 %t1_{idx}, %t0_{idx}\n  %us_{idx} = sitofp i64 %dt_{idx} to double\n  %bn_{idx} = alloca [{blen} x i8]\n  store [{blen} x i8] c\"{esc}\\00\", ptr %bn_{idx}\n  call i32 (ptr, ...) @printf(ptr @__zev_bench_fmt, ptr %bn_{idx}, double %us_{idx})"
+        );
     }
-    c_src.push_str("    return 0;\n}\n");
+    ll.push_str("  ret i32 0\n}\n");
 
-    let c_path = output_bin.with_extension("bench.c");
-    fs::write(&c_path, &c_src).map_err(|e| format!("failed to write C file: {e}"))?;
-    let mut cmd = Command::new("clang");
-    cmd.arg("-std=c11")
-        .arg("-O3")
-        .arg("-march=x86-64-v3")
-        .arg(&c_path)
+    let ll_path = output_bin.with_extension("bench.ll");
+    fs::write(&ll_path, &ll).map_err(|e| format!("failed to write LLVM IR file: {e}"))?;
+    let cc = pick_cc();
+    let mut cmd = Command::new(cc);
+    cmd.arg("-O3")
+        .arg("-x")
+        .arg("ir")
+        .arg(&ll_path)
         .arg("-o")
         .arg(output_bin)
-        .arg("-lpthread");
+        .arg("-pthread");
     let status = cmd
         .status()
-        .map_err(|e| format!("failed to invoke clang: {e}"))?;
-    let _ = fs::remove_file(&c_path);
+        .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
+    let _ = fs::remove_file(&ll_path);
     if !status.success() {
         return Err(format!("`clang` exited with status {status}"));
     }
@@ -264,89 +332,37 @@ pub fn compile_with_options(
         return Ok(());
     }
 
-    if opts.use_llvm {
-        let ll = emit_llvm_ir(program)?;
-        let key = build_cache_key("llvm", &ll, opts);
-        if try_restore_cached_bin(key, output_bin) {
-            return Ok(());
-        }
-        let tmp_ll = std::env::temp_dir().join(format!(
-            "zev_stage2_{}_{}.ll",
-            std::process::id(),
-            output_bin
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("out")
-        ));
-        fs::write(&tmp_ll, &ll)
-            .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
-        let cc = pick_cc();
-        let mut cmd = Command::new(cc);
-        apply_opt_flags(&mut cmd, opts);
-        cmd.arg("-x")
-            .arg("ir")
-            .arg(&tmp_ll)
-            .arg("-o")
-            .arg(output_bin);
-        for lib in &opts.link_libs {
-            cmd.arg(format!("-l{lib}"));
-        }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
-        let _ = fs::remove_file(&tmp_ll);
-        if !status.success() {
-            return Err(format!("`{cc}` exited with status {status}"));
-        }
-        store_cached_bin(key, output_bin);
-        return Ok(());
-    }
-
-    let c_source = emit_c(program)?;
-    if opts.emit_c_only {
-        fs::write(output_bin, &c_source)
-            .map_err(|e| format!("failed to write C output `{}`: {e}", output_bin.display()))?;
-        return Ok(());
-    }
-    let key = build_cache_key("c11", &c_source, opts);
+    let ll = emit_llvm_ir(program)?;
+    let key = build_cache_key("llvm", &ll, opts);
     if try_restore_cached_bin(key, output_bin) {
         return Ok(());
     }
-
-    let tmp_c = std::env::temp_dir().join(format!(
-        "zev_stage1_{}_{}.c",
+    let tmp_ll = std::env::temp_dir().join(format!(
+        "zev_stage2_{}_{}.ll",
         std::process::id(),
         output_bin
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("out")
     ));
-    fs::write(&tmp_c, &c_source)
-        .map_err(|e| format!("failed to write temp C file `{}`: {e}", tmp_c.display()))?;
-
+    fs::write(&tmp_ll, &ll)
+        .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
     let cc = pick_cc();
     let mut cmd = Command::new(cc);
-    cmd.arg("-std=c11");
     apply_opt_flags(&mut cmd, opts);
-    cmd.arg("-pthread")
-        .arg("-Wno-parentheses-equality")
-        .arg("-Wno-unused-value")
-        .arg(&tmp_c)
-        .arg("-o")
-        .arg(output_bin);
+    cmd.arg("-x").arg("ir").arg(&tmp_ll);
+    if ll.contains("@zev_") {
+        let rt_obj = zev_rt::ensure_rt_object(cc)?;
+        cmd.arg("-x").arg("none").arg(rt_obj).arg("-pthread");
+    }
+    cmd.arg("-o").arg(output_bin);
     for lib in &opts.link_libs {
         cmd.arg(format!("-l{lib}"));
     }
-    if c_source.contains("<vulkan/vulkan.h>") && !opts.link_libs.iter().any(|l| l == "vulkan") {
-        cmd.arg("-lvulkan");
-    }
-
     let status = cmd
         .status()
         .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
-
-    let _ = fs::remove_file(&tmp_c);
-
+    let _ = fs::remove_file(&tmp_ll);
     if !status.success() {
         return Err(format!("`{cc}` exited with status {status}"));
     }
@@ -365,7 +381,7 @@ pub fn compile_lib_with_options(
         .items
         .retain(|item| !matches!(item, Item::Fn(f) if f.name == "main"));
 
-    let c_source = emit_c(&lib_prog)?;
+    let ll_source = llvm_emit::emit_llvm_ir_lib(&lib_prog)?;
     let header_source = emit_c_header(&lib_prog);
 
     fs::create_dir_all(out_dir)
@@ -379,8 +395,8 @@ pub fn compile_lib_with_options(
     let shared_path = out_dir.join(format!("lib{lib_name}.{shared_ext}"));
     let static_path = out_dir.join(format!("lib{lib_name}.a"));
 
-    let tmp_c = std::env::temp_dir().join(format!(
-        "zev_lib_{}_{}.c",
+    let tmp_ll = std::env::temp_dir().join(format!(
+        "zev_lib_{}_{}.ll",
         std::process::id(),
         lib_name
     ));
@@ -389,20 +405,17 @@ pub fn compile_lib_with_options(
         std::process::id(),
         lib_name
     ));
-    fs::write(&tmp_c, &c_source)
-        .map_err(|e| format!("failed to write temp C file `{}`: {e}", tmp_c.display()))?;
+    fs::write(&tmp_ll, &ll_source)
+        .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
 
     let cc = pick_cc();
 
     // 1. Shared library (.so / .dylib)
     let mut shared_cmd = Command::new(cc);
-    shared_cmd.arg("-std=c11").arg("-fPIC").arg("-shared");
+    shared_cmd.arg("-fPIC").arg("-shared").arg("-x").arg("ir");
     apply_opt_flags(&mut shared_cmd, opts);
     shared_cmd
-        .arg("-pthread")
-        .arg("-Wno-parentheses-equality")
-        .arg("-Wno-unused-value")
-        .arg(&tmp_c)
+        .arg(&tmp_ll)
         .arg("-o")
         .arg(&shared_path);
     for lib in &opts.link_libs {
@@ -412,24 +425,22 @@ pub fn compile_lib_with_options(
         .status()
         .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
     if !shared_status.success() {
-        let _ = fs::remove_file(&tmp_c);
+        let _ = fs::remove_file(&tmp_ll);
         return Err(format!("`{cc}` shared build exited with status {shared_status}"));
     }
 
     // 2. Static archive (.a)
     let mut obj_cmd = Command::new(cc);
-    obj_cmd.arg("-std=c11").arg("-fPIC").arg("-c");
+    obj_cmd.arg("-fPIC").arg("-c").arg("-x").arg("ir");
     apply_opt_flags(&mut obj_cmd, opts);
     obj_cmd
-        .arg("-Wno-parentheses-equality")
-        .arg("-Wno-unused-value")
-        .arg(&tmp_c)
+        .arg(&tmp_ll)
         .arg("-o")
         .arg(&tmp_o);
     let obj_status = obj_cmd
         .status()
         .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
-    let _ = fs::remove_file(&tmp_c);
+    let _ = fs::remove_file(&tmp_ll);
     if !obj_status.success() {
         let _ = fs::remove_file(&tmp_o);
         return Err(format!("`{cc}` object build exited with status {obj_status}"));

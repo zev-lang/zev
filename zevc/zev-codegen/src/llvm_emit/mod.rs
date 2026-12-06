@@ -1,0 +1,782 @@
+mod calls;
+mod closure;
+mod expr;
+mod stmt;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use zev_syntax::ast::*;
+
+pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
+    emit_llvm_ir_opts(prog, false)
+}
+
+pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
+    emit_llvm_ir_opts(prog, true)
+}
+
+fn emit_llvm_ir_opts(prog: &Program, c_abi_exports: bool) -> Result<String, String> {
+    let mono = crate::monomorph::monomorphize(prog);
+    let mut e = LlvmEmitter {
+        c_abi_exports,
+        out: String::new(),
+        globals: String::new(),
+        extra_fns: String::new(),
+        tmp_id: 0,
+        str_id: 0,
+        closure_id: 0,
+        vars: HashMap::new(),
+        var_type_exprs: HashMap::new(),
+        var_slice_elems: HashMap::new(),
+        var_ptr_elems: HashMap::new(),
+        fn_var_sigs: HashMap::new(),
+        unsigned_vars: HashSet::new(),
+        mut_vars: HashSet::new(),
+        mut_var_types: HashMap::new(),
+        fn_sigs: HashMap::new(),
+        fn_mut_params: HashMap::new(),
+        fn_ret_type_exprs: HashMap::new(),
+        declared_externs: HashSet::new(),
+        imported_modules: HashSet::new(),
+        constants: HashMap::new(),
+        structs: HashMap::new(),
+        struct_field_type_exprs: HashMap::new(),
+        enums: HashMap::new(),
+        impl_methods: HashMap::new(),
+        task_scope_vars: HashSet::new(),
+        gpu_fn_params: HashMap::new(),
+        regions: HashMap::new(),
+        current_impl_type: None,
+        current_ret_type_expr: None,
+        current_ensures: Vec::new(),
+        current_lbl: "entry".to_string(),
+        loop_stack: Vec::new(),
+        defer_stack: Vec::new(),
+        uses_rt: false,
+    };
+    e.emit_program(&mono)?;
+    let mut rt_decls = String::from("@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n");
+    for (name, sig) in [
+        ("printf", "declare i32 @printf(ptr, ...)"),
+        ("malloc", "declare ptr @malloc(i64)"),
+        ("free", "declare void @free(ptr)"),
+        ("abort", "declare void @abort()"),
+        ("strlen", "declare i64 @strlen(ptr)"),
+        ("memcmp", "declare i32 @memcmp(ptr, ptr, i64)"),
+        ("memcpy", "declare ptr @memcpy(ptr, ptr, i64)"),
+        ("memset", "declare ptr @memset(ptr, i32, i64)"),
+        ("calloc", "declare ptr @calloc(i64, i64)"),
+        ("realloc", "declare ptr @realloc(ptr, i64)"),
+    ] {
+        if !e.declared_externs.contains(name) {
+            rt_decls.push_str(sig);
+            rt_decls.push('\n');
+        }
+    }
+    if e.uses_rt {
+        rt_decls.push_str(concat!(
+            "declare i32 @zev_tcp_bind(i16)\n",
+            "declare i16 @zev_tcp_local_port(i32)\n",
+            "declare i32 @zev_tcp_accept(i32)\n",
+            "declare i32 @zev_tcp_connect(ptr, i16)\n",
+            "declare i64 @zev_tcp_read(i32, ptr, i64)\n",
+            "declare i64 @zev_tcp_write_all(i32, ptr)\n",
+            "declare void @zev_tcp_close(i32)\n",
+            "declare ptr @zev_file_create(ptr)\n",
+            "declare ptr @zev_file_open(ptr)\n",
+            "declare void @zev_file_write_str(ptr, ptr)\n",
+            "declare i64 @zev_file_read(ptr, ptr, i64)\n",
+            "declare void @zev_file_close(ptr)\n",
+            "declare void @zev_contract_fail(ptr)\n",
+            "declare void @zev_npu_matmul_f32(ptr, ptr, ptr)\n",
+            "declare void @zev_npu_relu_f32(ptr, ptr)\n",
+            "declare void @zev_npu_matmul_i32(ptr, ptr, ptr)\n",
+            "declare void @zev_npu_relu_i32(ptr, ptr)\n",
+            "declare ptr @zev_chan_new(i64, i64)\n",
+            "declare void @zev_chan_send(ptr, ptr)\n",
+            "declare void @zev_chan_recv(ptr, ptr)\n",
+            "declare void @zev_chan_close(ptr)\n",
+            "declare ptr @zev_scope_new()\n",
+            "declare void @zev_scope_spawn(ptr, ptr, ptr)\n",
+            "declare void @zev_scope_join(ptr)\n",
+            "declare void @zev_gpu_parallel_for(i64, ptr, ptr)\n",
+        ));
+    }
+    rt_decls.push_str(
+        "define internal { { ptr, i64 }, { ptr, i64 } } @__zev_bytes_split_once({ ptr, i64 } %s, ptr %delim) {\nentry:\n  %sptr = extractvalue { ptr, i64 } %s, 0\n  %slen = extractvalue { ptr, i64 } %s, 1\n  %dlen = call i64 @strlen(ptr %delim)\n  %i_ptr = alloca i64\n  store i64 0, ptr %i_ptr\n  br label %loop\nloop:\n  %i = load i64, ptr %i_ptr\n  %end = add i64 %i, %dlen\n  %ok = icmp ule i64 %end, %slen\n  br i1 %ok, label %body, label %not_found\nbody:\n  %p = getelementptr inbounds i8, ptr %sptr, i64 %i\n  %c = call i32 @memcmp(ptr %p, ptr %delim, i64 %dlen)\n  %eq = icmp eq i32 %c, 0\n  br i1 %eq, label %found, label %step\nstep:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_ptr\n  br label %loop\nfound:\n  %l0 = insertvalue { ptr, i64 } undef, ptr %sptr, 0\n  %l1 = insertvalue { ptr, i64 } %l0, i64 %i, 1\n  %rp = getelementptr inbounds i8, ptr %sptr, i64 %end\n  %rl = sub i64 %slen, %end\n  %r0 = insertvalue { ptr, i64 } undef, ptr %rp, 0\n  %r1 = insertvalue { ptr, i64 } %r0, i64 %rl, 1\n  %p0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %l1, 0\n  %p1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %p0, { ptr, i64 } %r1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %p1\nnot_found:\n  %ep = getelementptr inbounds i8, ptr %sptr, i64 %slen\n  %e0 = insertvalue { ptr, i64 } undef, ptr %ep, 0\n  %e1 = insertvalue { ptr, i64 } %e0, i64 0, 1\n  %np0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %s, 0\n  %np1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %np0, { ptr, i64 } %e1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %np1\n}\n\n",
+    );
+    Ok(format!(
+        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n{rt_decls}\n{}\n{}\n{}",
+        e.globals, e.out, e.extra_fns
+    ))
+}
+
+fn split_llvm_tuple_types(ty: &str) -> Vec<String> {
+    let inner = ty.trim().trim_start_matches('{').trim_end_matches('}');
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut cur = String::new();
+    for ch in inner.chars() {
+        match ch {
+            '{' | '<' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            '}' | '>' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                let s = cur.trim().to_string();
+                if !s.is_empty() {
+                    out.push(s);
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let s = cur.trim().to_string();
+    if !s.is_empty() {
+        out.push(s);
+    }
+    out
+}
+
+fn ty_int_arg(args: &[TypeArg], idx: usize) -> Option<usize> {
+    args.get(idx).and_then(|a| match a {
+        TypeArg::Int(n) => n.parse::<usize>().ok(),
+        _ => None,
+    })
+}
+
+#[derive(Clone)]
+struct LlvmImplInfo {
+    ir_name: String,
+    has_self: bool,
+    mut_self: bool,
+    ret_ty: String,
+}
+
+#[derive(Clone)]
+struct LlvmVariantInfo {
+    name: String,
+    tag: usize,
+    payload_tys: Vec<String>,
+}
+
+struct LlvmEmitter {
+    c_abi_exports: bool,
+    out: String,
+    globals: String,
+    extra_fns: String,
+    tmp_id: usize,
+    str_id: usize,
+    closure_id: usize,
+    vars: HashMap<String, (String, String)>, // zev_name -> (alloca_reg, llvm_ty)
+    var_type_exprs: HashMap<String, TypeExpr>,
+    var_slice_elems: HashMap<String, String>,
+    var_ptr_elems: HashMap<String, String>,
+    fn_var_sigs: HashMap<String, (Vec<String>, String)>,
+    unsigned_vars: HashSet<String>,
+    mut_vars: HashSet<String>,
+    mut_var_types: HashMap<String, String>,
+    fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
+    fn_mut_params: HashMap<String, Vec<bool>>,
+    fn_ret_type_exprs: HashMap<String, TypeExpr>,
+    declared_externs: HashSet<String>,
+    imported_modules: HashSet<String>,
+    constants: HashMap<String, (String, String)>,
+    structs: HashMap<String, Vec<(String, String)>>, // struct_name -> [(field_name, llvm_ty)]
+    struct_field_type_exprs: HashMap<(String, String), TypeExpr>,
+    enums: HashMap<String, Vec<LlvmVariantInfo>>,
+    impl_methods: HashMap<(String, String), LlvmImplInfo>,
+    task_scope_vars: HashSet<String>,
+    gpu_fn_params: HashMap<String, Vec<(String, String)>>,
+    regions: HashMap<String, (String, String)>, // region_name -> (buf_ptr_reg, off_alloca)
+    current_impl_type: Option<String>,
+    current_ret_type_expr: Option<TypeExpr>,
+    current_ensures: Vec<Expr>,
+    current_lbl: String,
+    loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
+    defer_stack: Vec<Vec<Stmt>>,
+    uses_rt: bool,
+}
+
+impl LlvmEmitter {
+    fn next_tmp(&mut self) -> String {
+        let id = self.tmp_id;
+        self.tmp_id += 1;
+        format!("%t{id}")
+    }
+
+    fn next_lbl(&mut self, prefix: &str) -> String {
+        let id = self.tmp_id;
+        self.tmp_id += 1;
+        format!("{prefix}_{id}")
+    }
+
+    fn self_llvm_ty(&self, name: &str) -> String {
+        if self.enums.contains_key(name) {
+            format!("%enum.{name}")
+        } else {
+            format!("%struct.{name}")
+        }
+    }
+
+    fn emit_lbl(&mut self, lbl: &str) {
+        self.current_lbl = lbl.to_string();
+        let _ = writeln!(self.out, "{lbl}:");
+    }
+
+    fn add_global_str(&mut self, text: &str) -> (String, usize) {
+        let id = self.str_id;
+        self.str_id += 1;
+        let mut esc = String::new();
+        let mut byte_len = 1usize; // NUL
+        for b in text.bytes() {
+            byte_len += 1;
+            if b.is_ascii_graphic() && b != b'"' && b != b'\\' {
+                esc.push(b as char);
+            } else {
+                let _ = write!(esc, "\\{b:02X}");
+            }
+        }
+        let name = format!("@.str.{id}");
+        let _ = writeln!(
+            self.globals,
+            "{name} = private unnamed_addr constant [{byte_len} x i8] c\"{esc}\\00\", align 1"
+        );
+        (name, byte_len)
+    }
+
+    fn infer_slice_elem_expr(&self, expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Ident(n) => self.var_slice_elems.get(n).cloned(),
+            Expr::Field { obj, name } => {
+                let owner = match obj.as_ref() {
+                    Expr::SelfVal => self.current_impl_type.clone(),
+                    Expr::Ident(vn) => self.vars.get(vn).and_then(|(_, t)| t.strip_prefix("%struct.").map(|s| s.to_string())),
+                    _ => None,
+                }?;
+                if let Some(te) = self.struct_field_type_exprs.get(&(owner, name.clone())) {
+                    return self.slice_elem_llvm(te);
+                }
+                None
+            }
+            Expr::Index { obj, index } if matches!(index.as_ref(), Expr::Range { .. }) => {
+                self.infer_slice_elem_expr(obj)
+            }
+            Expr::Call {
+                callee, type_args, ..
+            } => {
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::Ident(rname) = obj.as_ref() {
+                        if name == "alloc" && self.regions.contains_key(rname) {
+                            let elem_ty = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "i8".to_string());
+                            return Some(elem_ty);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn slice_elem_llvm(&self, ty: &TypeExpr) -> Option<String> {
+        if let TypeExpr::Named { name, args } = ty {
+            if matches!(name.as_str(), "Slice" | "MutSlice" | "DeviceSlice") {
+                let elem = args
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "i8".to_string());
+                return Some(elem);
+            }
+        }
+        None
+    }
+
+    fn llvm_sizeof(ty: &str) -> i64 {
+        match ty {
+            "i8" | "i1" => 1,
+            "i16" => 2,
+            "i32" | "float" => 4,
+            "i64" | "double" | "ptr" => 8,
+            "{ ptr, i64 }" => 16,
+            _ => 8,
+        }
+    }
+
+    fn is_unsigned_ty(ty: &TypeExpr) -> bool {
+        matches!(
+            ty,
+            TypeExpr::Named { name, .. }
+                if matches!(name.as_str(), "u8" | "u16" | "u32" | "u64" | "usize")
+        )
+    }
+
+    fn infer_ptr_elem(&self, obj: &Expr) -> String {
+        match obj {
+            Expr::Ident(n) => self.var_ptr_elems.get(n).cloned().unwrap_or_else(|| "i8".to_string()),
+            Expr::Field { obj: fobj, name: fname } => {
+                let owner = match fobj.as_ref() {
+                    Expr::SelfVal => self.current_impl_type.clone(),
+                    Expr::Ident(vn) => self.vars.get(vn).and_then(|(_, t)| t.strip_prefix("%struct.").map(|s| s.to_string())),
+                    _ => None,
+                };
+                owner
+                    .and_then(|o| self.struct_field_type_exprs.get(&(o, fname.clone())))
+                    .and_then(|te| match te {
+                        TypeExpr::RawPtr { inner, .. } => Some(self.llvm_ty(inner)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "i8".to_string())
+            }
+            _ => "i8".to_string(),
+        }
+    }
+
+    fn expr_is_unsigned(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Ident(n) => self.unsigned_vars.contains(n),
+            Expr::Field { obj, name } => {
+                let owner = match obj.as_ref() {
+                    Expr::SelfVal => self.current_impl_type.clone(),
+                    Expr::Ident(vn) => self.vars.get(vn).and_then(|(_, t)| t.strip_prefix("%struct.").map(|s| s.to_string())),
+                    _ => None,
+                };
+                owner
+                    .and_then(|o| self.struct_field_type_exprs.get(&(o, name.clone())))
+                    .is_some_and(Self::is_unsigned_ty)
+            }
+            Expr::Cast { ty, .. } => Self::is_unsigned_ty(ty),
+            Expr::Binary { left, right, .. } => {
+                self.expr_is_unsigned(left) || self.expr_is_unsigned(right)
+            }
+            _ => false,
+        }
+    }
+
+    fn llvm_ty(&self, ty: &TypeExpr) -> String {
+        match ty {
+            TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
+            TypeExpr::Named { name, args } => match name.as_str() {
+                "i8" | "u8" | "char" => "i8".to_string(),
+                "i16" | "u16" => "i16".to_string(),
+                "i32" | "u32" => "i32".to_string(),
+                "i64" | "u64" | "isize" | "usize" => "i64".to_string(),
+                "bool" => "i1".to_string(),
+                "f16" => "half".to_string(),
+                "f32" => "float".to_string(),
+                "f64" => "double".to_string(),
+                "str" => "ptr".to_string(),
+                "Slice" | "MutSlice" | "DeviceSlice" => "{ ptr, i64 }".to_string(),
+                "Simd" => {
+                    let lanes = ty_int_arg(args, 0).unwrap_or(4);
+                    let elem = args
+                        .get(1)
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "float".to_string());
+                    format!("<{lanes} x {elem}>")
+                }
+                "Tensor" => "{ ptr, i64, i64, i64 }".to_string(),
+                "TcpListener" | "TcpStream" => "i32".to_string(),
+                "File" | "Channel" => "ptr".to_string(),
+                "GpuDevice" => "i64".to_string(),
+                other if self.structs.contains_key(other) => format!("%struct.{other}"),
+                other if self.enums.contains_key(other) => format!("%enum.{other}"),
+                _ => "i64".to_string(),
+            },
+            TypeExpr::ErrorUnion { ok, err } => {
+                let ok_sz = Self::llvm_sizeof(&self.llvm_ty(ok)) as usize;
+                let err_sz = Self::llvm_sizeof(&self.llvm_ty(err)) as usize;
+                let words = ok_sz.max(err_sz).div_ceil(8).max(1);
+                format!("{{ i1, [{words} x i64] }}")
+            }
+            TypeExpr::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().map(|t| self.llvm_ty(t)).collect();
+                format!("{{ {} }}", parts.join(", "))
+            }
+            TypeExpr::RawPtr { .. } | TypeExpr::View { .. } => "ptr".to_string(),
+            TypeExpr::Fn { .. } => "{ ptr, ptr }".to_string(),
+            _ => "i64".to_string(),
+        }
+    }
+
+    fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
+        for u in &prog.uses {
+            if let Some(last) = u.path.last() {
+                self.imported_modules.insert(last.clone());
+            }
+        }
+        for item in &prog.items {
+            if let Item::Struct(s) = item {
+                let mut fields = Vec::with_capacity(s.fields.len());
+                let mut field_tys = Vec::with_capacity(s.fields.len());
+                for f in &s.fields {
+                    let ft = self.llvm_ty(&f.ty);
+                    field_tys.push(ft.clone());
+                    fields.push((f.name.clone(), ft));
+                    self.struct_field_type_exprs
+                        .insert((s.name.clone(), f.name.clone()), f.ty.clone());
+                }
+                let _ = writeln!(
+                    self.globals,
+                    "%struct.{} = type {{ {} }}",
+                    s.name,
+                    field_tys.join(", ")
+                );
+                self.structs.insert(s.name.clone(), fields);
+            } else if let Item::Enum(e) = item {
+                let mut variants = Vec::with_capacity(e.variants.len());
+                let mut max_bytes = 0usize;
+                for (tag, v) in e.variants.iter().enumerate() {
+                    let payload_tys: Vec<String> =
+                        v.payload.iter().map(|(_, t)| self.llvm_ty(t)).collect();
+                    let bytes: usize = payload_tys
+                        .iter()
+                        .map(|t| Self::llvm_sizeof(t) as usize)
+                        .sum();
+                    if bytes > max_bytes {
+                        max_bytes = bytes;
+                    }
+                    variants.push(LlvmVariantInfo {
+                        name: v.name.clone(),
+                        tag,
+                        payload_tys,
+                    });
+                }
+                if max_bytes == 0 {
+                    let _ = writeln!(self.globals, "%enum.{} = type {{ i32 }}", e.name);
+                } else {
+                    let words = max_bytes.div_ceil(8);
+                    let _ = writeln!(
+                        self.globals,
+                        "%enum.{} = type {{ i32, [{words} x i64] }}",
+                        e.name
+                    );
+                }
+                self.enums.insert(e.name.clone(), variants);
+            }
+        }
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                let ret = if f.name == "main" && f.ret_type.is_none() {
+                    "i32".to_string()
+                } else {
+                    f.ret_type
+                        .as_ref()
+                        .map(|t| self.llvm_ty(t))
+                        .unwrap_or_else(|| "void".to_string())
+                };
+                if let Some(rt) = &f.ret_type {
+                    self.fn_ret_type_exprs.insert(f.name.clone(), rt.clone());
+                }
+                self.fn_mut_params.insert(
+                    f.name.clone(),
+                    f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
+                );
+                self.fn_sigs.insert(f.name.clone(), ret);
+            } else if let Item::ExternBlock { fns, .. } = item {
+                for f in fns {
+                    let ret = f
+                        .ret_type
+                        .as_ref()
+                        .map(|t| self.llvm_ty(t))
+                        .unwrap_or_else(|| "void".to_string());
+                    self.fn_sigs.insert(f.name.clone(), ret.clone());
+                    let params: Vec<String> = f
+                        .params
+                        .iter()
+                        .map(|p| p.ty.as_ref().map(|t| self.llvm_ty(t)).unwrap_or_else(|| "i64".to_string()))
+                        .collect();
+                    self.declared_externs.insert(f.name.clone());
+                    let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
+                }
+            } else if let Item::Impl(im) = item {
+                if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                    for m in &im.methods {
+                        let ir_name = format!("{target_name}_{}", m.name);
+                        let has_self = m.params.first().is_some_and(|p| p.name == "self");
+                        let mut_self = m
+                            .params
+                            .first()
+                            .is_some_and(|p| p.name == "self" && p.intent == Intent::Mut);
+                        let ret_ty = m
+                            .ret_type
+                            .as_ref()
+                            .map(|t| match t {
+                                TypeExpr::SelfType => self.self_llvm_ty(target_name),
+                                other => self.llvm_ty(other),
+                            })
+                            .unwrap_or_else(|| "void".to_string());
+                        self.impl_methods.insert(
+                            (target_name.clone(), m.name.clone()),
+                            LlvmImplInfo {
+                                ir_name,
+                                has_self,
+                                mut_self,
+                                ret_ty,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                self.emit_fn(f, None)?;
+            } else if let Item::Impl(im) = item {
+                if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                    self.current_impl_type = Some(target_name.clone());
+                    for m in &im.methods {
+                        let ir_name = format!("{target_name}_{}", m.name);
+                        self.emit_fn(m, Some(&ir_name))?;
+                    }
+                    self.current_impl_type = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
+        let Some(body) = &f.body else { return Ok(()) };
+        self.vars.clear();
+        self.var_type_exprs.clear();
+        self.var_slice_elems.clear();
+        self.var_ptr_elems.clear();
+        self.fn_var_sigs.clear();
+        self.defer_stack.clear();
+        self.unsigned_vars.clear();
+        self.mut_vars.clear();
+        self.mut_var_types.clear();
+        self.tmp_id = 0;
+        self.current_lbl = "entry".to_string();
+        self.current_ret_type_expr = f.ret_type.clone();
+        self.current_ensures = f
+            .contracts
+            .iter()
+            .filter(|c| c.is_ensures)
+            .map(|c| c.expr.clone())
+            .collect();
+
+        let ir_name = override_name.unwrap_or(&f.name);
+        let is_main = ir_name == "main" && f.ret_type.is_none();
+        let ret_ty = if is_main {
+            "i32".to_string()
+        } else {
+            f.ret_type
+                .as_ref()
+                .map(|t| match t {
+                    TypeExpr::SelfType => self
+                        .current_impl_type
+                        .as_ref()
+                        .map(|n| self.self_llvm_ty(n))
+                        .unwrap_or_else(|| "i64".to_string()),
+                    other => self.llvm_ty(other),
+                })
+                .unwrap_or_else(|| "void".to_string())
+        };
+
+        let is_gpu = f.attrs.iter().any(|a| a.name == "gpu");
+        let mut sig_params = Vec::new();
+        if is_gpu {
+            sig_params.push("i64 %arg___zev_gid".to_string());
+        }
+        let mut gpu_ptys = Vec::new();
+        for p in &f.params {
+            let ty = if p.name == "self" {
+                if p.intent == Intent::Mut {
+                    "ptr".to_string()
+                } else {
+                    self.current_impl_type
+                        .as_ref()
+                        .map(|n| self.self_llvm_ty(n))
+                        .unwrap_or_else(|| "i64".to_string())
+                }
+            } else if p.intent == Intent::Mut {
+                "ptr".to_string()
+            } else {
+                p.ty.as_ref()
+                    .map(|t| self.llvm_ty(t))
+                    .unwrap_or_else(|| "i64".to_string())
+            };
+            gpu_ptys.push((ty.clone(), p.name.clone()));
+            let sig_ty = if self.c_abi_exports && f.is_pub && !is_main && ty.starts_with("%struct.") {
+                if let Some(sname) = ty.strip_prefix("%struct.") {
+                    if self.structs.get(sname).is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32")) {
+                        "i64".to_string()
+                    } else {
+                        ty.clone()
+                    }
+                } else {
+                    ty.clone()
+                }
+            } else {
+                ty.clone()
+            };
+            sig_params.push(format!("{sig_ty} %arg_{}", p.name));
+        }
+        if is_gpu {
+            self.gpu_fn_params.insert(ir_name.to_string(), gpu_ptys);
+        }
+
+        if is_main && f.params.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "define i32 @main(i32 %__argc, ptr %__argv) {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv"
+            );
+        } else {
+            let _ = writeln!(
+                self.out,
+                "define {ret_ty} @{ir_name}({}) {{\nentry:",
+                sig_params.join(", ")
+            );
+        }
+
+        for p in &f.params {
+            if p.intent == Intent::Mut {
+                self.mut_vars.insert(p.name.clone());
+            }
+            let ty = if p.name == "self" {
+                if p.intent == Intent::Mut {
+                    "ptr".to_string()
+                } else {
+                    self.current_impl_type
+                        .as_ref()
+                        .map(|n| self.self_llvm_ty(n))
+                        .unwrap_or_else(|| "i64".to_string())
+                }
+            } else if p.intent == Intent::Mut {
+                "ptr".to_string()
+            } else {
+                p.ty.as_ref()
+                    .map(|t| self.llvm_ty(t))
+                    .unwrap_or_else(|| "i64".to_string())
+            };
+            let ptr = self.next_tmp();
+            let _ = writeln!(self.out, "  {ptr} = alloca {ty}");
+            if self.c_abi_exports && f.is_pub && !is_main && ty.starts_with("%struct.") && self.structs.get(ty.strip_prefix("%struct.").unwrap_or("")).is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32")) {
+                let x = self.next_tmp();
+                let _ = writeln!(self.out, "  {x} = trunc i64 %arg_{} to i32", p.name);
+                let sh = self.next_tmp();
+                let _ = writeln!(self.out, "  {sh} = lshr i64 %arg_{}, 32", p.name);
+                let y = self.next_tmp();
+                let _ = writeln!(self.out, "  {y} = trunc i64 {sh} to i32");
+                let s0 = self.next_tmp();
+                let _ = writeln!(self.out, "  {s0} = insertvalue {ty} undef, i32 {x}, 0");
+                let s1 = self.next_tmp();
+                let _ = writeln!(self.out, "  {s1} = insertvalue {ty} {s0}, i32 {y}, 1");
+                let _ = writeln!(self.out, "  store {ty} {s1}, ptr {ptr}");
+            } else {
+                let _ = writeln!(self.out, "  store {ty} %arg_{}, ptr {ptr}", p.name);
+            }
+            self.vars.insert(p.name.clone(), (ptr, ty));
+            if let Some(pty) = &p.ty {
+                self.var_type_exprs.insert(p.name.clone(), pty.clone());
+                if p.intent == Intent::Mut {
+                    self.mut_var_types.insert(p.name.clone(), self.llvm_ty(pty));
+                }
+                if Self::is_unsigned_ty(pty) {
+                    self.unsigned_vars.insert(p.name.clone());
+                }
+                if let Some(elem) = self.slice_elem_llvm(pty) {
+                    self.var_slice_elems.insert(p.name.clone(), elem);
+                }
+                if let TypeExpr::Fn { params: fp, ret: fr } = pty {
+                    let ptys: Vec<String> = fp.iter().map(|t| self.llvm_ty(t)).collect();
+                    let rty = self.llvm_ty(fr);
+                    self.fn_var_sigs.insert(p.name.clone(), (ptys, rty));
+                }
+            }
+        }
+
+        for c in &f.contracts {
+            if !c.is_ensures {
+                self.uses_rt = true;
+                let (cr, ct) = self.emit_expr(&c.expr)?;
+                let cbool = self.coerce(&cr, &ct, "i1");
+                let ok_lbl = self.next_lbl("req_ok");
+                let fail_lbl = self.next_lbl("req_fail");
+                let _ = writeln!(self.out, "  br i1 {cbool}, label %{ok_lbl}, label %{fail_lbl}");
+                self.emit_lbl(&fail_lbl);
+                let (gmsg, _) = self.add_global_str("requires");
+                let _ = writeln!(self.out, "  call void @zev_contract_fail(ptr {gmsg})");
+                self.out.push_str("  unreachable\n");
+                self.emit_lbl(&ok_lbl);
+            }
+        }
+
+        let terminated = self.emit_block(body, &ret_ty)?;
+        if !terminated {
+            if is_main {
+                self.out.push_str("  ret i32 0\n");
+            } else if ret_ty == "void" {
+                self.out.push_str("  ret void\n");
+            } else {
+                let _ = writeln!(self.out, "  ret {ret_ty} 0");
+            }
+        }
+        self.out.push_str("}\n\n");
+        Ok(())
+    }
+
+
+    fn coerce(&mut self, reg: &str, from: &str, to: &str) -> String {
+        if from == to || to == "void" {
+            return reg.to_string();
+        }
+        let res = self.next_tmp();
+        match (from, to) {
+            ("i32", "i64") | ("i16", "i64") | ("i8", "i64") | ("i16", "i32") | ("i8", "i32") => {
+                let _ = writeln!(self.out, "  {res} = sext {from} {reg} to {to}");
+            }
+            ("i1", "i32") | ("i1", "i64") => {
+                let _ = writeln!(self.out, "  {res} = zext i1 {reg} to {to}");
+            }
+            ("i64", "i32") | ("i64", "i16") | ("i64", "i8") | ("i32", "i16") | ("i32", "i8") => {
+                let _ = writeln!(self.out, "  {res} = trunc {from} {reg} to {to}");
+            }
+            ("i64", "i1") | ("i32", "i1") => {
+                let _ = writeln!(self.out, "  {res} = icmp ne {from} {reg}, 0");
+            }
+            ("ptr", "i64") | ("ptr", "i32") => {
+                let _ = writeln!(self.out, "  {res} = ptrtoint ptr {reg} to {to}");
+            }
+            ("i64", "ptr") | ("i32", "ptr") => {
+                let _ = writeln!(self.out, "  {res} = inttoptr {from} {reg} to ptr");
+            }
+            ("float", "double") => {
+                let _ = writeln!(self.out, "  {res} = fpext float {reg} to double");
+            }
+            ("double", "float") => {
+                let _ = writeln!(self.out, "  {res} = fptrunc double {reg} to float");
+            }
+            ("i32", "float") | ("i64", "float") | ("i32", "double") | ("i64", "double") => {
+                let _ = writeln!(self.out, "  {res} = sitofp {from} {reg} to {to}");
+            }
+            ("float", "i32") | ("float", "i64") | ("double", "i32") | ("double", "i64") => {
+                let _ = writeln!(self.out, "  {res} = fptosi {from} {reg} to {to}");
+            }
+            _ => return reg.to_string(),
+        }
+        res
+    }
+
+}

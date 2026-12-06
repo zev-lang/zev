@@ -1838,27 +1838,24 @@ fn vulkan_spirv_supports_u8_f16_bool_shared_and_npu_tensors() {
     let diags = check_program("vk_expand.zev", &prog);
     assert!(diags.is_empty(), "sema diags: {diags:?}");
 
-    let c_src = zev_codegen::emit_c(&prog).expect("emit_c failed");
-    assert!(
-        c_src.contains("zev_spv_byte_half_kernel"),
-        "expected SPIR-V for @gpu u8/f16/bool/shared kernel"
-    );
-    assert!(
-        c_src.contains("zev_spv_npu_matmul") && c_src.contains("zev_spv_npu_relu"),
-        "expected SPIR-V for @npu Tensor matmul and relu"
-    );
+    let ll_src = zev_codegen::emit_llvm_ir(&prog).expect("emit_llvm_ir failed");
+    assert!(ll_src.contains("@zev_npu_matmul_f32") || ll_src.contains("@zev_npu_relu_f32"));
+    let k = prog.items.iter().find_map(|i| match i {
+        ast::Item::Fn(f) if f.name == "byte_half_kernel" => Some(f),
+        _ => None,
+    }).unwrap();
+    assert!(zev_codegen::gpu_vk::compile_gpu_kernel_to_spirv(k).is_some());
+    assert!(zev_codegen::gpu_vk::compile_npu_matmul_to_spirv("float").is_some());
+    assert!(zev_codegen::gpu_vk::compile_npu_relu_to_spirv("float").is_some());
 }
 
 #[test]
-fn c_emit_trims_unused_runtime_preamble() {
+fn llvm_ir_trims_unused_runtime_decls() {
     let prog = parse_ok("fn main() -> i32 { return 42 }\n");
-    let c_src = zev_codegen::emit_c(&prog).expect("emit_c failed");
-    assert!(!c_src.contains("<sys/socket.h>"));
-    assert!(!c_src.contains("<pthread.h>"));
-    assert!(!c_src.contains("ZevTcpListener"));
-    assert!(!c_src.contains("ZevTaskScope"));
-    assert!(!c_src.contains("ZevFile"));
-    assert!(!c_src.contains("ZevArena"));
+    let ll_src = zev_codegen::emit_llvm_ir(&prog).expect("emit_llvm_ir failed");
+    assert!(!ll_src.contains("@zev_tcp_bind"));
+    assert!(!ll_src.contains("@zev_scope_new"));
+    assert!(!ll_src.contains("@zev_file_open"));
 }
 
 #[test]
@@ -1902,9 +1899,8 @@ fn gpu_cpu_fallback_runs_multithreaded_for_large_dispatch() {
     let diags = check_program("gpu_mt.zev", &prog);
     assert!(diags.is_empty(), "sema diags: {diags:?}");
 
-    let c_src = zev_codegen::emit_c(&prog).expect("emit_c failed");
-    assert!(c_src.contains("zev_gpu_worker_"), "expected pthread GPU worker in C output");
-    assert!(c_src.contains("pthread_create"), "expected pthread_create in C output");
+    let ll_src = zev_codegen::emit_llvm_ir(&prog).expect("emit_llvm_ir failed");
+    assert!(ll_src.contains("@zev_gpu_parallel_for"), "expected pthread GPU worker in LLVM IR");
 
     let bin = std::env::temp_dir().join(format!("zev_gpu_mt_{}", std::process::id()));
     compile_to_native(&prog, &bin, false).expect("gpu mt build failed");

@@ -1,0 +1,561 @@
+use std::fmt::Write;
+
+use zev_syntax::ast::*;
+
+use super::LlvmEmitter;
+
+impl LlvmEmitter {
+    pub(super) fn emit_expr(&mut self, expr: &Expr) -> Result<(String, String), String> {
+        match expr {
+            Expr::Int(n) => {
+                let clean: String = n.chars().filter(|&c| c != '_').collect();
+                let (val, is_wide) = if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+                    let v = u64::from_str_radix(hex, 16).unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u64)
+                } else if let Some(bin) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
+                    let v = u64::from_str_radix(bin, 2).unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u64)
+                } else {
+                    let v = clean.parse::<i64>().unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as i64 || v < i32::MIN as i64)
+                };
+                Ok((val, if is_wide { "i64" } else { "i32" }.to_string()))
+            }
+            Expr::Float(f) => {
+                let norm = if f.contains('.') {
+                    f.clone()
+                } else {
+                    format!("{f}.0")
+                };
+                Ok((norm, "double".to_string()))
+            }
+            Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.to_string(), "i1".to_string())),
+            Expr::Char(c) => Ok(((*c as u8).to_string(), "i8".to_string())),
+            Expr::Tuple(items) => {
+                let mut vals = Vec::with_capacity(items.len());
+                let mut tys = Vec::with_capacity(items.len());
+                for it in items {
+                    let (r, t) = self.emit_expr(it)?;
+                    vals.push(r);
+                    tys.push(t);
+                }
+                let tup_ty = format!("{{ {} }}", tys.join(", "));
+                let mut cur = "undef".to_string();
+                for (idx, (r, t)) in vals.iter().zip(tys.iter()).enumerate() {
+                    let nxt = self.next_tmp();
+                    let _ = writeln!(self.out, "  {nxt} = insertvalue {tup_ty} {cur}, {t} {r}, {idx}");
+                    cur = nxt;
+                }
+                Ok((cur, tup_ty))
+            }
+            Expr::String(s) => {
+                let (gname, _) = self.add_global_str(s);
+                Ok((gname, "ptr".to_string()))
+            }
+            Expr::SelfVal => {
+                let (ptr, ty) = self
+                    .vars
+                    .get("self")
+                    .cloned()
+                    .ok_or_else(|| "self used outside impl in LLVM IR".to_string())?;
+                let r = self.next_tmp();
+                let _ = writeln!(self.out, "  {r} = load {ty}, ptr {ptr}");
+                if self.mut_vars.contains("self") {
+                    if let Some(tname) = &self.current_impl_type {
+                        let sty = format!("%struct.{tname}");
+                        let deref = self.next_tmp();
+                        let _ = writeln!(self.out, "  {deref} = load {sty}, ptr {r}");
+                        return Ok((deref, sty));
+                    }
+                }
+                Ok((r, ty))
+            }
+            Expr::Ident(n) => {
+                let (ptr, ty) = self
+                    .vars
+                    .get(n)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown identifier `{n}` in LLVM IR"))?;
+                let r = self.next_tmp();
+                let _ = writeln!(self.out, "  {r} = load {ty}, ptr {ptr}");
+                if self.mut_vars.contains(n) && ty == "ptr" {
+                    if let Some(inner_ty) = self.mut_var_types.get(n).cloned() {
+                        let deref = self.next_tmp();
+                        let _ = writeln!(self.out, "  {deref} = load {inner_ty}, ptr {r}");
+                        return Ok((deref, inner_ty));
+                    }
+                    return Ok((r, ty));
+                }
+                Ok((r, ty))
+            }
+            Expr::Index { obj, index } => {
+                if let Expr::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = index.as_ref()
+                {
+                    let elem_ty = self
+                        .infer_slice_elem_expr(obj)
+                        .unwrap_or_else(|| "i8".to_string());
+                    let (sr, _) = self.emit_expr(obj)?;
+                    let sptr = self.next_tmp();
+                    let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {sr}, 0");
+                    let (st_r, st_t) = self.emit_expr(start)?;
+                    let st_64 = self.coerce(&st_r, &st_t, "i64");
+                    let (en_r, en_t) = self.emit_expr(end)?;
+                    let mut en_64 = self.coerce(&en_r, &en_t, "i64");
+                    if *inclusive {
+                        let inc = self.next_tmp();
+                        let _ = writeln!(self.out, "  {inc} = add i64 {en_64}, 1");
+                        en_64 = inc;
+                    }
+                    let new_ptr = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {new_ptr} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {st_64}"
+                    );
+                    let new_len = self.next_tmp();
+                    let _ = writeln!(self.out, "  {new_len} = sub i64 {en_64}, {st_64}");
+                    let s0 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {new_ptr}, 0"
+                    );
+                    let s1 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {new_len}, 1"
+                    );
+                    return Ok((s1, "{ ptr, i64 }".to_string()));
+                }
+                let (sr, st) = self.emit_expr(obj)?;
+                let (ir, it) = self.emit_expr(index)?;
+                let i64_reg = self.coerce(&ir, &it, "i64");
+                if st.starts_with('<') && st.ends_with('>') {
+                    let elem_ty = st
+                        .trim_start_matches('<')
+                        .trim_end_matches('>')
+                        .split(" x ")
+                        .nth(1)
+                        .unwrap_or("float")
+                        .trim()
+                        .to_string();
+                    let ext = self.next_tmp();
+                    let _ = writeln!(self.out, "  {ext} = extractelement {st} {sr}, {it} {ir}");
+                    return Ok((ext, elem_ty));
+                }
+                if st == "{ ptr, i64, i64, i64 }" {
+                    let elem_ty = match obj.as_ref() {
+                        Expr::Ident(vn) => self
+                            .var_type_exprs
+                            .get(vn)
+                            .and_then(|te| match te {
+                                TypeExpr::Named { args, .. } => args.first().and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                    _ => None,
+                                }),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "i32".to_string()),
+                        _ => "i32".to_string(),
+                    };
+                    let sptr = self.next_tmp();
+                    let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64, i64, i64 }} {sr}, 0");
+                    let gep = self.next_tmp();
+                    let _ = writeln!(self.out, "  {gep} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {i64_reg}");
+                    let val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
+                    return Ok((val, elem_ty));
+                }
+                if st == "ptr" {
+                    let elem_ty = self.infer_ptr_elem(obj);
+                    let gep = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {gep} = getelementptr inbounds {elem_ty}, ptr {sr}, i64 {i64_reg}"
+                    );
+                    let val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
+                    return Ok((val, elem_ty));
+                }
+                let elem_ty = self
+                    .infer_slice_elem_expr(obj)
+                    .unwrap_or_else(|| "i32".to_string());
+                let sptr = self.next_tmp();
+                let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {sr}, 0");
+                let gep = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {gep} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {i64_reg}"
+                );
+                let val = self.next_tmp();
+                let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
+                Ok((val, elem_ty))
+            }
+            Expr::Cast { expr: inner, ty } => {
+                let (r, from) = self.emit_expr(inner)?;
+                let to = self.llvm_ty(ty);
+                Ok((self.coerce(&r, &from, &to), to))
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let fdefs = self
+                    .structs
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown struct `{name}` in LLVM IR"))?;
+                let sty = format!("%struct.{name}");
+                let mut cur = "undef".to_string();
+                for (fname, fval) in fields {
+                    if let Some((idx, (_, fty))) =
+                        fdefs.iter().enumerate().find(|(_, (n, _))| n == fname)
+                    {
+                        let (vr, vt) = self.emit_expr(fval)?;
+                        let coerced = self.coerce(&vr, &vt, fty);
+                        let next = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {next} = insertvalue {sty} {cur}, {fty} {coerced}, {idx}"
+                        );
+                        cur = next;
+                    }
+                }
+                Ok((cur, sty))
+            }
+            Expr::Field { obj, name } => {
+                if let Expr::Ident(ename) = obj.as_ref() {
+                    if let Some(vinfo) = self
+                        .enums
+                        .get(ename)
+                        .and_then(|vs| vs.iter().find(|v| v.name == *name))
+                        .cloned()
+                    {
+                        let ety = format!("%enum.{ename}");
+                        let res = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {res} = insertvalue {ety} zeroinitializer, i32 {}, 0",
+                            vinfo.tag
+                        );
+                        return Ok((res, ety));
+                    }
+                }
+                let (or, ot) = self.emit_expr(obj)?;
+                if let Ok(idx) = name.parse::<usize>() {
+                    if ot.starts_with('{') {
+                        let parts: Vec<&str> = ot
+                            .trim_start_matches('{')
+                            .trim_end_matches('}')
+                            .split(',')
+                            .map(|s| s.trim())
+                            .collect();
+                        if let Some(fty) = parts.get(idx) {
+                            let res = self.next_tmp();
+                            let _ = writeln!(self.out, "  {res} = extractvalue {ot} {or}, {idx}");
+                            return Ok((res, (*fty).to_string()));
+                        }
+                    }
+                }
+                if ot == "{ ptr, i64, i64, i64 }" {
+                    let idx = match name.as_str() {
+                        "rows" => Some(1),
+                        "cols" => Some(2),
+                        "len" => Some(3),
+                        _ => None,
+                    };
+                    if let Some(i) = idx {
+                        let res = self.next_tmp();
+                        let _ = writeln!(self.out, "  {res} = extractvalue {{ ptr, i64, i64, i64 }} {or}, {i}");
+                        return Ok((res, "i64".to_string()));
+                    }
+                }
+                if ot == "{ ptr, i64 }" {
+                    if name == "ptr" {
+                        let res = self.next_tmp();
+                        let _ = writeln!(self.out, "  {res} = extractvalue {{ ptr, i64 }} {or}, 0");
+                        return Ok((res, "ptr".to_string()));
+                    }
+                    if name == "len" {
+                        let res = self.next_tmp();
+                        let _ = writeln!(self.out, "  {res} = extractvalue {{ ptr, i64 }} {or}, 1");
+                        return Ok((res, "i64".to_string()));
+                    }
+                }
+                if let Some(sname) = ot.strip_prefix("%struct.") {
+                    if let Some(fdefs) = self.structs.get(sname).cloned() {
+                        if let Some((idx, (_, fty))) =
+                            fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
+                        {
+                            let res = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {res} = extractvalue {ot} {or}, {idx}"
+                            );
+                            return Ok((res, fty.clone()));
+                        }
+                    }
+                }
+                Err(format!("unsupported field `{name}` on `{ot}` in LLVM IR"))
+            }
+            Expr::Unary { op, expr: inner } => {
+                let (r, ty) = self.emit_expr(inner)?;
+                let res = self.next_tmp();
+                if op == "-" {
+                    let _ = writeln!(self.out, "  {res} = sub {ty} 0, {r}");
+                    Ok((res, ty))
+                } else if op == "not" || op == "!" {
+                    let b = self.coerce(&r, &ty, "i1");
+                    let _ = writeln!(self.out, "  {res} = xor i1 {b}, true");
+                    Ok((res, "i1".to_string()))
+                } else {
+                    Ok((r, ty))
+                }
+            }
+            Expr::Binary { left, op, right } => {
+                let (lr, lt) = self.emit_expr(left)?;
+                let (rr, rt) = self.emit_expr(right)?;
+                if (op == "==" || op == "!=") && lt == "{ ptr, i64 }" && rt == "ptr" {
+                    let sptr = self.next_tmp();
+                    let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {lr}, 0");
+                    let slen = self.next_tmp();
+                    let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {lr}, 1");
+                    let dlen = self.next_tmp();
+                    let _ = writeln!(self.out, "  {dlen} = call i64 @strlen(ptr {rr})");
+                    let len_eq = self.next_tmp();
+                    let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {slen}, {dlen}");
+                    let cmp_lbl = self.next_lbl("streq_cmp");
+                    let done_lbl = self.next_lbl("streq_done");
+                    let entry_lbl = self.current_lbl.clone();
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {len_eq}, label %{cmp_lbl}, label %{done_lbl}"
+                    );
+                    self.emit_lbl(&cmp_lbl);
+                    let mc = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {mc} = call i32 @memcmp(ptr {sptr}, ptr {rr}, i64 {slen})"
+                    );
+                    let mceq = self.next_tmp();
+                    let _ = writeln!(self.out, "  {mceq} = icmp eq i32 {mc}, 0");
+                    let _ = writeln!(self.out, "  br label %{done_lbl}");
+                    self.emit_lbl(&done_lbl);
+                    let phi = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {phi} = phi i1 [ false, %{entry_lbl} ], [ {mceq}, %{cmp_lbl} ]"
+                    );
+                    if op == "!=" {
+                        let inv = self.next_tmp();
+                        let _ = writeln!(self.out, "  {inv} = xor i1 {phi}, true");
+                        return Ok((inv, "i1".to_string()));
+                    }
+                    return Ok((phi, "i1".to_string()));
+                }
+                if lt.starts_with('<') && lt == rt {
+                    let is_vec_float = lt.contains("float") || lt.contains("double");
+                    let vop = match (op.as_str(), is_vec_float) {
+                        ("+", true) => "fadd",
+                        ("-", true) => "fsub",
+                        ("*", true) => "fmul",
+                        ("/", true) => "fdiv",
+                        ("+", false) => "add",
+                        ("-", false) => "sub",
+                        ("*", false) => "mul",
+                        ("/", false) => "sdiv",
+                        _ => return Err(format!("unsupported vector op `{op}` in LLVM IR")),
+                    };
+                    let res = self.next_tmp();
+                    let _ = writeln!(self.out, "  {res} = {vop} {lt} {lr}, {rr}");
+                    return Ok((res, lt));
+                }
+                let is_float = lt == "double" || rt == "double" || lt == "float" || rt == "float";
+                let is_unsigned = self.expr_is_unsigned(left) || self.expr_is_unsigned(right);
+                let common = if is_float {
+                    if lt == "double" || rt == "double" {
+                        "double"
+                    } else {
+                        "float"
+                    }
+                } else if lt == "i64" || rt == "i64" {
+                    "i64"
+                } else {
+                    &lt
+                };
+                let l = self.coerce(&lr, &lt, common);
+                let r = self.coerce(&rr, &rt, common);
+                let res = self.next_tmp();
+                if is_float {
+                    match op.as_str() {
+                        "+" => {
+                            let _ = writeln!(self.out, "  {res} = fadd {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "-" => {
+                            let _ = writeln!(self.out, "  {res} = fsub {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "*" => {
+                            let _ = writeln!(self.out, "  {res} = fmul {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "/" => {
+                            let _ = writeln!(self.out, "  {res} = fdiv {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                            let pred = match op.as_str() {
+                                "==" => "oeq",
+                                "!=" => "one",
+                                "<" => "olt",
+                                "<=" => "ole",
+                                ">" => "ogt",
+                                ">=" => "oge",
+                                _ => unreachable!(),
+                            };
+                            let _ = writeln!(self.out, "  {res} = fcmp {pred} {common} {l}, {r}");
+                            return Ok((res, "i1".to_string()));
+                        }
+                        _ => return Err(format!("unsupported float op `{op}` in LLVM IR")),
+                    }
+                }
+                match op.as_str() {
+                    "+" => {
+                        let _ = writeln!(self.out, "  {res} = add {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "-" => {
+                        let _ = writeln!(self.out, "  {res} = sub {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "*" => {
+                        let _ = writeln!(self.out, "  {res} = mul {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "/" => {
+                        let op_name = if is_unsigned { "udiv" } else { "sdiv" };
+                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "%" => {
+                        let op_name = if is_unsigned { "urem" } else { "srem" };
+                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "^" => {
+                        let _ = writeln!(self.out, "  {res} = xor {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "<<" => {
+                        let _ = writeln!(self.out, "  {res} = shl {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    ">>" => {
+                        let op_name = if is_unsigned { "lshr" } else { "ashr" };
+                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                        let pred = match (op.as_str(), is_unsigned) {
+                            ("==", _) => "eq",
+                            ("!=", _) => "ne",
+                            ("<", true) => "ult",
+                            ("<", false) => "slt",
+                            ("<=", true) => "ule",
+                            ("<=", false) => "sle",
+                            (">", true) => "ugt",
+                            (">", false) => "sgt",
+                            (">=", true) => "uge",
+                            (">=", false) => "sge",
+                            _ => unreachable!(),
+                        };
+                        let _ = writeln!(self.out, "  {res} = icmp {pred} {common} {l}, {r}");
+                        Ok((res, "i1".to_string()))
+                    }
+                    "and" => {
+                        let _ = writeln!(self.out, "  {res} = and i1 {l}, {r}");
+                        Ok((res, "i1".to_string()))
+                    }
+                    "or" => {
+                        let _ = writeln!(self.out, "  {res} = or i1 {l}, {r}");
+                        Ok((res, "i1".to_string()))
+                    }
+                    _ => Err(format!("unsupported binary op `{op}` in LLVM IR")),
+                }
+            }
+            Expr::Call { callee, type_args, args } => self.emit_call_expr(callee, type_args, args),
+            Expr::Closure { params, ret, body } => self.emit_closure_expr(params, ret.as_ref(), body),
+            Expr::Match { scrutinee, arms } => {
+                let (val_opt, _) = self.emit_match(scrutinee, arms, "void", true)?;
+                Ok(val_opt.unwrap_or_else(|| ("0".to_string(), "i64".to_string())))
+            }
+            Expr::Try(inner) => {
+                let ok_ty = if let Expr::Call { callee, .. } = inner.as_ref() {
+                    if let Expr::Ident(fname) = callee.as_ref() {
+                        match self.fn_ret_type_exprs.get(fname) {
+                            Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
+                            _ => "i64".to_string(),
+                        }
+                    } else {
+                        "i64".to_string()
+                    }
+                } else {
+                    "i64".to_string()
+                };
+                let (res_reg, res_ty) = self.emit_expr(inner)?;
+                let tmp = self.next_tmp();
+                let _ = writeln!(self.out, "  {tmp} = alloca {res_ty}");
+                let _ = writeln!(self.out, "  store {res_ty} {res_reg}, ptr {tmp}");
+                let tag = self.next_tmp();
+                let _ = writeln!(self.out, "  {tag} = extractvalue {res_ty} {res_reg}, 0");
+                let err_lbl = self.next_lbl("try_err");
+                let ok_lbl = self.next_lbl("try_ok");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {tag}, label %{err_lbl}, label %{ok_lbl}"
+                );
+                self.emit_lbl(&err_lbl);
+                let fn_ret_eu = self
+                    .current_ret_type_expr
+                    .as_ref()
+                    .map(|t| self.llvm_ty(t))
+                    .unwrap_or_else(|| res_ty.clone());
+                if fn_ret_eu == res_ty {
+                    let _ = writeln!(self.out, "  ret {res_ty} {res_reg}");
+                } else {
+                    let err_ty = match &self.current_ret_type_expr {
+                        Some(TypeExpr::ErrorUnion { err, .. }) => self.llvm_ty(err),
+                        _ => "i64".to_string(),
+                    };
+                    let ep_in = self.next_tmp();
+                    let _ = writeln!(self.out, "  {ep_in} = getelementptr inbounds {res_ty}, ptr {tmp}, i32 0, i32 1");
+                    let ev = self.next_tmp();
+                    let _ = writeln!(self.out, "  {ev} = load {err_ty}, ptr {ep_in}");
+                    let ret_tmp = self.next_tmp();
+                    let _ = writeln!(self.out, "  {ret_tmp} = alloca {fn_ret_eu}");
+                    let _ = writeln!(self.out, "  store {fn_ret_eu} zeroinitializer, ptr {ret_tmp}");
+                    let rt_tag = self.next_tmp();
+                    let _ = writeln!(self.out, "  {rt_tag} = getelementptr inbounds {fn_ret_eu}, ptr {ret_tmp}, i32 0, i32 0");
+                    let _ = writeln!(self.out, "  store i1 1, ptr {rt_tag}");
+                    let rt_pay = self.next_tmp();
+                    let _ = writeln!(self.out, "  {rt_pay} = getelementptr inbounds {fn_ret_eu}, ptr {ret_tmp}, i32 0, i32 1");
+                    let _ = writeln!(self.out, "  store {err_ty} {ev}, ptr {rt_pay}");
+                    let r_val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {r_val} = load {fn_ret_eu}, ptr {ret_tmp}");
+                    let _ = writeln!(self.out, "  ret {fn_ret_eu} {r_val}");
+                }
+                self.emit_lbl(&ok_lbl);
+                let pay_ptr = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {pay_ptr} = getelementptr inbounds {res_ty}, ptr {tmp}, i32 0, i32 1"
+                );
+                let ok_val = self.next_tmp();
+                let _ = writeln!(self.out, "  {ok_val} = load {ok_ty}, ptr {pay_ptr}");
+                Ok((ok_val, ok_ty))
+            }
+            _ => Err("unsupported expression in Stage 2 LLVM IR emitter".into()),
+        }
+    }
+
+}
