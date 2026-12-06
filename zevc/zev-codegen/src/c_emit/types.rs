@@ -260,14 +260,25 @@ impl CEmitter {
 
     pub(super) fn infer_type_expr(&self, expr: &Expr) -> Option<TypeExpr> {
         match expr {
+            Expr::SelfVal => self.var_types.get("self").cloned().or_else(|| {
+                self.current_impl_type.as_ref().map(|tname| TypeExpr::Named {
+                    name: tname.clone(),
+                    args: Vec::new(),
+                })
+            }),
             Expr::Ident(n) => self.var_types.get(n).cloned(),
-            Expr::Field { obj, .. } => {
+            Expr::Field { obj, name } => {
                 if let Expr::Ident(enum_name) = obj.as_ref() {
                     if self.enums.contains_key(enum_name) {
                         return Some(TypeExpr::Named {
                             name: enum_name.clone(),
                             args: Vec::new(),
                         });
+                    }
+                }
+                if let Some(TypeExpr::Named { name: struct_name, .. }) = self.infer_type_expr(obj) {
+                    if let Some(fty) = self.struct_fields.get(&(struct_name, name.clone())) {
+                        return Some(fty.clone());
                     }
                 }
                 None
@@ -315,6 +326,15 @@ impl CEmitter {
                             return ch_args.first().and_then(|a| match a {
                                 TypeArg::Type(t) => Some(t.clone()),
                                 _ => None,
+                            });
+                        }
+                        if let Some(minfo) = self.impl_methods.get(&(ch_name.clone(), name.clone())) {
+                            return minfo.ret_type.clone().map(|t| match t {
+                                TypeExpr::SelfType => TypeExpr::Named {
+                                    name: ch_name.clone(),
+                                    args: Vec::new(),
+                                },
+                                other => other,
                             });
                         }
                     }
@@ -386,16 +406,18 @@ impl CEmitter {
                     None
                 }
             }
-            Expr::Binary { left, op, .. } => {
-                if !matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") {
-                    if let Some(t) = self.infer_type_expr(left) {
-                        if matches!(&t, TypeExpr::Named { name, .. } if name == "Simd") {
-                            return Some(t);
-                        }
-                    }
+            Expr::Binary { left, op, right } => {
+                if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") {
+                    Some(TypeExpr::Named {
+                        name: "bool".to_string(),
+                        args: Vec::new(),
+                    })
+                } else {
+                    self.infer_type_expr(left)
+                        .or_else(|| self.infer_type_expr(right))
                 }
-                None
             }
+            Expr::Cast { ty, .. } => Some(ty.clone()),
             Expr::Try(inner) => {
                 if let Some(TypeExpr::ErrorUnion { ok, .. }) = self.infer_type_expr(inner) {
                     Some(*ok)

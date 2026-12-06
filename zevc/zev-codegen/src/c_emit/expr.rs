@@ -296,6 +296,14 @@ impl CEmitter {
                                 let mut rendered_args = Vec::new();
                                 for a in args {
                                     if a.intent == Intent::Mut {
+                                        if matches!(&a.value, Expr::SelfVal) {
+                                            if self.mut_vars.contains("self") {
+                                                rendered_args.push("self".to_string());
+                                            } else {
+                                                rendered_args.push("&self".to_string());
+                                            }
+                                            continue;
+                                        }
                                         if let Expr::Ident(n) = &a.value {
                                             if self.mut_vars.contains(n) {
                                                 rendered_args.push(n.clone());
@@ -470,7 +478,13 @@ impl CEmitter {
                             if minfo.has_self {
                                 let mut rendered_args = Vec::new();
                                 let self_arg = if minfo.mut_self {
-                                    if let Expr::Ident(n) = obj.as_ref() {
+                                    if matches!(obj.as_ref(), Expr::SelfVal) {
+                                        if self.mut_vars.contains("self") {
+                                            "self".to_string()
+                                        } else {
+                                            "&self".to_string()
+                                        }
+                                    } else if let Expr::Ident(n) = obj.as_ref() {
                                         if self.mut_vars.contains(n) {
                                             n.clone()
                                         } else {
@@ -486,6 +500,14 @@ impl CEmitter {
                                 rendered_args.push(self_arg);
                                 for a in args {
                                     if a.intent == Intent::Mut {
+                                        if matches!(&a.value, Expr::SelfVal) {
+                                            if self.mut_vars.contains("self") {
+                                                rendered_args.push("self".to_string());
+                                            } else {
+                                                rendered_args.push("&self".to_string());
+                                            }
+                                            continue;
+                                        }
                                         if let Expr::Ident(n) = &a.value {
                                             if self.mut_vars.contains(n) {
                                                 rendered_args.push(n.clone());

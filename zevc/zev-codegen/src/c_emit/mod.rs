@@ -18,6 +18,7 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         var_types: HashMap::new(),
         imported_modules: HashSet::new(),
         structs: HashSet::new(),
+        struct_fields: HashMap::new(),
         impl_methods: HashMap::new(),
         enums: HashMap::new(),
         slice_types: HashMap::new(),
@@ -53,6 +54,7 @@ pub fn emit_c_header(prog: &Program) -> String {
         var_types: HashMap::new(),
         imported_modules: HashSet::new(),
         structs: HashSet::new(),
+        struct_fields: HashMap::new(),
         impl_methods: HashMap::new(),
         enums: HashMap::new(),
         slice_types: HashMap::new(),
@@ -167,6 +169,7 @@ struct CEmitter {
     var_types: HashMap<String, TypeExpr>,
     imported_modules: HashSet<String>,
     structs: HashSet<String>,
+    struct_fields: HashMap<(String, String), TypeExpr>,
     impl_methods: HashMap<(String, String), ImplMethodInfo>,
     enums: HashMap<String, EnumInfo>,
     slice_types: HashMap<String, SliceTypeInfo>,
@@ -302,6 +305,25 @@ impl CEmitter {
                     self.structs.insert(s.name.clone());
                     for field in &s.fields {
                         self.register_slices_in_type(&field.ty);
+                        self.struct_fields
+                            .insert((s.name.clone(), field.name.clone()), field.ty.clone());
+                    }
+                }
+                Item::ExternBlock { fns, .. } => {
+                    for f in fns {
+                        self.fn_mut_params.insert(
+                            f.name.clone(),
+                            f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
+                        );
+                        for p in &f.params {
+                            if let Some(ty) = &p.ty {
+                                self.register_slices_in_type(ty);
+                            }
+                        }
+                        if let Some(ret) = &f.ret_type {
+                            self.register_slices_in_type(ret);
+                            self.fn_ret_types.insert(f.name.clone(), ret.clone());
+                        }
                     }
                 }
                 Item::Impl(im) => {
