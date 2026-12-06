@@ -1,0 +1,551 @@
+use zev_syntax::ast::*;
+
+use crate::c_emit::CEmitter;
+
+impl CEmitter {
+    pub(super) fn emit_expr_str(&mut self, expr: &Expr) -> Result<String, String> {
+        Ok(match expr {
+            Expr::Int(n) => n
+                .split('_')
+                .filter(|p| {
+                    !matches!(
+                        *p,
+                        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(""),
+            Expr::Float(f) => f
+                .split('_')
+                .filter(|p| !matches!(*p, "f16" | "bf16" | "f32" | "f64"))
+                .collect::<Vec<_>>()
+                .join(""),
+            Expr::String(s) => {
+                let mut out = String::from("\"");
+                for ch in s.chars() {
+                    match ch {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        '\0' => out.push_str("\\0"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+                out
+            }
+            Expr::Char(c) => format!("'{}'", c.escape_default()),
+            Expr::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+            Expr::SelfVal => {
+                if self.mut_vars.contains("self") {
+                    "(*self)".to_string()
+                } else {
+                    "self".to_string()
+                }
+            }
+            Expr::Ident(name) => {
+                if self.mut_vars.contains(name) {
+                    format!("(*{name})")
+                } else {
+                    name.clone()
+                }
+            }
+            Expr::Try(inner) => {
+                let inner_ty = self.infer_type_expr(inner);
+                let inner_c_ty = inner_ty
+                    .as_ref()
+                    .map(|t| self.c_type(t))
+                    .unwrap_or_else(|| "int64_t".to_string());
+                let inner_str = self.emit_expr_str(inner)?;
+                let tmp = self.next_tmp("try");
+                self.pre_stmts.push(format!("{inner_c_ty} {tmp} = {inner_str};"));
+
+                let ret_c = self
+                    .current_fn_ret
+                    .as_ref()
+                    .map(|t| self.c_type(t))
+                    .unwrap_or_else(|| inner_c_ty.clone());
+                let mut err_block = format!("if (!{tmp}.is_ok) {{ ");
+                for scope in self.defer_stack.iter().rev() {
+                    for d in scope.iter().rev() {
+                        err_block.push_str(d);
+                        err_block.push_str("; ");
+                    }
+                }
+                err_block.push_str(&format!(
+                    "return ({ret_c}){{ .is_ok = false, .data.err = {tmp}.data.err }}; }}"
+                ));
+                self.pre_stmts.push(err_block);
+
+                if let Some(TypeExpr::ErrorUnion { ok, .. }) = inner_ty {
+                    if matches!(*ok, TypeExpr::Unit) {
+                        "0".to_string()
+                    } else {
+                        format!("{tmp}.data.ok")
+                    }
+                } else {
+                    format!("{tmp}.data.ok")
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                let out_ty = arms
+                    .iter()
+                    .find_map(|a| match &a.body {
+                        MatchBody::Expr(e) => self.infer_type_expr(e),
+                        MatchBody::Block(_) => None,
+                    })
+                    .map(|t| self.c_type(&t))
+                    .unwrap_or_else(|| "int64_t".to_string());
+                let out_var = self.next_tmp("mval");
+                self.pre_stmts.push(format!("{out_ty} {out_var};"));
+
+                // Emit match into a temporary string buffer, then append to pre_stmts
+                let saved_out = std::mem::take(&mut self.out);
+                let saved_indent = self.indent;
+                self.indent = 0;
+                self.emit_match_stmt(scrutinee, arms, Some(&out_var))?;
+                let match_code = std::mem::replace(&mut self.out, saved_out);
+                self.indent = saved_indent;
+                for line in match_code.lines() {
+                    self.pre_stmts.push(line.to_string());
+                }
+                out_var
+            }
+            Expr::Unary { op, expr } => {
+                let inner = self.emit_expr_str(expr)?;
+                match op.as_str() {
+                    "not" => format!("(!({inner}))"),
+                    "mut" => {
+                        if let Expr::Ident(n) = expr.as_ref() {
+                            if self.mut_vars.contains(n) {
+                                n.clone()
+                            } else {
+                                format!("(&{n})")
+                            }
+                        } else {
+                            format!("(&({inner}))")
+                        }
+                    }
+                    "move" => inner,
+                    other => format!("({other}{inner})"),
+                }
+            }
+            Expr::Binary { left, op, right } => {
+                let l = self.emit_expr_str(left)?;
+                let r = self.emit_expr_str(right)?;
+                if (op == "==" || op == "!=")
+                    && self.slice_elem_c_of_expr(left).as_deref() == Some("uint8_t")
+                    && matches!(right.as_ref(), Expr::String(_))
+                {
+                    let eq_call = format!("zev_u8slice_eq_str({l}, {r})");
+                    return Ok(if op == "!=" {
+                        format!("(!{eq_call})")
+                    } else {
+                        eq_call
+                    });
+                }
+                let c_op = match op.as_str() {
+                    "and" => "&&",
+                    "or" => "||",
+                    other => other,
+                };
+                format!("({l} {c_op} {r})")
+            }
+            Expr::Cast { expr, ty } => {
+                let inner = self.emit_expr_str(expr)?;
+                let c_ty = self.c_type(ty);
+                format!("(({c_ty})({inner}))")
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let mut parts = Vec::new();
+                for (fname, fval) in fields {
+                    let v = self.emit_expr_str(fval)?;
+                    parts.push(format!(".{fname} = {v}"));
+                }
+                format!("({name}){{ {} }}", parts.join(", "))
+            }
+            Expr::Field { obj, name } => {
+                if let Expr::Ident(base) = obj.as_ref() {
+                    if let Some(einfo) = self.enums.get(base) {
+                        if !einfo.has_payload {
+                            return Ok(format!("{base}_{name}"));
+                        } else if let Some(vinfo) = einfo.variants.get(name) {
+                            return Ok(format!("({base}){{ .tag = {} }}", vinfo.tag));
+                        }
+                    }
+                    if self.mut_vars.contains(base) {
+                        return Ok(format!("{base}->{name}"));
+                    }
+                }
+                let o = self.emit_expr_str(obj)?;
+                format!("{o}.{name}")
+            }
+            Expr::Index { obj, index } => {
+                if let Some(elem_c) = self.slice_elem_c_of_expr(obj) {
+                    if let Some(sinfo) = self.slice_types.get(&elem_c).cloned() {
+                        let o = self.emit_expr_str(obj)?;
+                        if let Expr::Range { start, end, .. } = index.as_ref() {
+                            let st = self.emit_expr_str(start)?;
+                            let en = self.emit_expr_str(end)?;
+                            return Ok(format!("{}({o}, (size_t)({st}), (size_t)({en}))", sinfo.sub_fn));
+                        }
+                        let i = self.emit_expr_str(index)?;
+                        return Ok(format!("(*{}({o}, (size_t)({i})))", sinfo.at_fn));
+                    }
+                }
+                let o = self.emit_expr_str(obj)?;
+                let i = self.emit_expr_str(index)?;
+                format!("{o}[{i}]")
+            }
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+            } => {
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if name == "len" && args.is_empty() && self.slice_elem_c_of_expr(obj).is_some() {
+                        let o = self.emit_expr_str(obj)?;
+                        return Ok(format!("((size_t)({o}.len))"));
+                    }
+                    if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if mod_name == "io" && (name == "println" || name == "print") {
+                            return self.emit_io_print(name == "println", args);
+                        }
+                        if mod_name == "bytes" && name == "split_once" && args.len() >= 2 {
+                            let s = self.emit_expr_str(&args[0].value)?;
+                            let d = self.emit_expr_str(&args[1].value)?;
+                            return Ok(format!("zev_bytes_split_once({s}, {d})"));
+                        }
+                        if mod_name == "TcpListener" && name == "bind" {
+                            let port = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "8080".to_string());
+                            return Ok(format!("zev_tcp_bind((uint16_t)({port}))"));
+                        }
+                        if mod_name == "TcpStream" && name == "connect" && args.len() >= 2 {
+                            let host = self.emit_expr_str(&args[0].value)?;
+                            let port = self.emit_expr_str(&args[1].value)?;
+                            return Ok(format!("zev_tcp_connect({host}, (uint16_t)({port}))"));
+                        }
+                        if mod_name == "File" && (name == "create" || name == "open") {
+                            let p = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "\"\"".to_string());
+                            return Ok(format!("zev_file_{name}({p})"));
+                        }
+                        if name == "new" {
+                            if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                                if gname == "Channel" {
+                                    let elem_c = gargs
+                                        .first()
+                                        .and_then(|a| match a {
+                                            TypeArg::Type(t) => Some(self.c_type(t)),
+                                            _ => None,
+                                        })
+                                        .unwrap_or_else(|| "int32_t".to_string());
+                                    let cinfo = self.get_or_register_channel(&elem_c);
+                                    let cap_s = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "16".to_string());
+                                    return Ok(format!("{}( (size_t)({}) )", cinfo.new_fn, cap_s));
+                                }
+                            }
+                        }
+                        if name == "alloc" && self.active_regions.contains(mod_name) {
+                            let elem_c = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            let count_s = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "1".to_string());
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            return Ok(format!(
+                                "({}){{ .ptr = ({elem_c}*)zev_arena_alloc(&{mod_name}, sizeof({elem_c}) * (size_t)({count_s}), _Alignof({elem_c})), .len = (size_t)({count_s}) }}",
+                                sinfo.c_name
+                            ));
+                        }
+                        // Associated function call: Struct.method(args...)
+                        if self.structs.contains(mod_name) {
+                            if let Some(minfo) = self.impl_methods.get(&(mod_name.clone(), name.clone())).cloned() {
+                                let mut rendered_args = Vec::new();
+                                for a in args {
+                                    if a.intent == Intent::Mut {
+                                        if let Expr::Ident(n) = &a.value {
+                                            if self.mut_vars.contains(n) {
+                                                rendered_args.push(n.clone());
+                                            } else {
+                                                rendered_args.push(format!("&{n}"));
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    rendered_args.push(self.emit_expr_str(&a.value)?);
+                                }
+                                return Ok(format!("{}({})", minfo.c_name, rendered_args.join(", ")));
+                            }
+                        }
+                        // Tagged enum variant construction: Enum.Variant(args...)
+                        if let Some(einfo) = self.enums.get(mod_name).cloned() {
+                            if let Some(vinfo) = einfo.variants.get(name) {
+                                let mut inits = Vec::new();
+                                for (idx, a) in args.iter().enumerate() {
+                                    let val = self.emit_expr_str(&a.value)?;
+                                    if let Some((Some(fname), _)) = vinfo.payload.get(idx) {
+                                        inits.push(format!(".{fname} = {val}"));
+                                    }
+                                }
+                                return Ok(format!(
+                                    "({mod_name}){{ .tag = {}, .data.{name} = {{ {} }} }}",
+                                    vinfo.tag,
+                                    inits.join(", ")
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Simd" {
+                            let (lanes, elem_c) = self.extract_simd_args(gargs);
+                            let sv = self.get_or_register_simd(&elem_c, lanes);
+                            if name == "splat" {
+                                let v = args
+                                    .first()
+                                    .map(|a| self.emit_expr_str(&a.value))
+                                    .transpose()?
+                                    .unwrap_or_else(|| "0".to_string());
+                                return Ok(format!("{}({v})", sv.splat_fn));
+                            }
+                            if name == "from" {
+                                let mut vals = Vec::new();
+                                for a in args {
+                                    vals.push(self.emit_expr_str(&a.value)?);
+                                }
+                                return Ok(format!("({}){{ {} }}", sv.c_name, vals.join(", ")));
+                            }
+                        }
+                        if gname == "Channel" && name == "new" {
+                            let elem_c = gargs
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "int32_t".to_string());
+                            let cinfo = self.get_or_register_channel(&elem_c);
+                            let cap_s = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "16".to_string());
+                            return Ok(format!("{}((size_t)({}))", cinfo.new_fn, cap_s));
+                        }
+                    }
+                    if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "TcpListener" {
+                            let o = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "local_port" => return Ok(format!("zev_tcp_local_port({o})")),
+                                "accept" => return Ok(format!("zev_tcp_accept({o})")),
+                                "close" => return Ok(format!("close({o}.fd)")),
+                                _ => {}
+                            }
+                        }
+                        if ch_name == "TcpStream" {
+                            let o = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "read" => {
+                                    let buf = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "0".to_string());
+                                    return Ok(format!("read({o}.fd, {buf}.ptr, {buf}.len)"));
+                                }
+                                "write_all" => {
+                                    let data = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "\"\"".to_string());
+                                    return Ok(format!("write({o}.fd, {data}, strlen({data}))"));
+                                }
+                                "close" => return Ok(format!("close({o}.fd)")),
+                                _ => {}
+                            }
+                        }
+                        if ch_name == "File" {
+                            let o = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "write_str" => {
+                                    let s = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "\"\"".to_string());
+                                    return Ok(format!("fwrite({s}, 1, strlen({s}), {o}.fp)"));
+                                }
+                                "read" => {
+                                    let buf = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "0".to_string());
+                                    return Ok(format!("fread({buf}.ptr, 1, {buf}.len, {o}.fp)"));
+                                }
+                                "close" => return Ok(format!("fclose({o}.fp)")),
+                                _ => {}
+                            }
+                        }
+                        if ch_name == "Simd" {
+                            let (lanes, elem_c) = self.extract_simd_args(&ch_args);
+                            let sv = self.get_or_register_simd(&elem_c, lanes);
+                            let v_expr = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "reduce_add" => return Ok(format!("{}({v_expr})", sv.reduce_add_fn)),
+                                "reduce_max" => return Ok(format!("{}({v_expr})", sv.reduce_max_fn)),
+                                _ => {}
+                            }
+                        }
+                        if ch_name == "Channel" {
+                            let elem_c = ch_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "int32_t".to_string());
+                            let cinfo = self.get_or_register_channel(&elem_c);
+                            let ch_expr = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "send" => {
+                                    let val = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "0".to_string());
+                                    return Ok(format!("{}({ch_expr}, {val})", cinfo.send_fn));
+                                }
+                                "recv" => {
+                                    return Ok(format!("{}({ch_expr})", cinfo.recv_fn));
+                                }
+                                "close" => {
+                                    return Ok(format!("{}({ch_expr})", cinfo.close_fn));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                // Instance method call: obj.method(args...)
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Some(TypeExpr::Named { name: struct_name, .. }) = self.infer_type_expr(obj) {
+                        if let Some(minfo) = self.impl_methods.get(&(struct_name, name.clone())).cloned() {
+                            if minfo.has_self {
+                                let mut rendered_args = Vec::new();
+                                let self_arg = if minfo.mut_self {
+                                    if let Expr::Ident(n) = obj.as_ref() {
+                                        if self.mut_vars.contains(n) {
+                                            n.clone()
+                                        } else {
+                                            format!("&{n}")
+                                        }
+                                    } else {
+                                        let o = self.emit_expr_str(obj)?;
+                                        format!("&({o})")
+                                    }
+                                } else {
+                                    self.emit_expr_str(obj)?
+                                };
+                                rendered_args.push(self_arg);
+                                for a in args {
+                                    if a.intent == Intent::Mut {
+                                        if let Expr::Ident(n) = &a.value {
+                                            if self.mut_vars.contains(n) {
+                                                rendered_args.push(n.clone());
+                                            } else {
+                                                rendered_args.push(format!("&{n}"));
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    rendered_args.push(self.emit_expr_str(&a.value)?);
+                                }
+                                return Ok(format!("{}({})", minfo.c_name, rendered_args.join(", ")));
+                            }
+                        }
+                    }
+                }
+                let c = if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if self.imported_modules.contains(mod_name) && !self.var_types.contains_key(mod_name) {
+                            name.clone()
+                        } else {
+                            self.emit_expr_str(callee)?
+                        }
+                    } else {
+                        self.emit_expr_str(callee)?
+                    }
+                } else {
+                    self.emit_expr_str(callee)?
+                };
+                let mut rendered_args = Vec::new();
+                for a in args {
+                    if a.intent == Intent::Mut {
+                        if let Expr::Ident(n) = &a.value {
+                            if self.mut_vars.contains(n) {
+                                rendered_args.push(n.clone());
+                            } else {
+                                rendered_args.push(format!("&{n}"));
+                            }
+                            continue;
+                        }
+                    }
+                    rendered_args.push(self.emit_expr_str(&a.value)?);
+                }
+                format!("{c}({})", rendered_args.join(", "))
+            }
+            _ => return Err("unsupported expression in Stage 1 codegen".into()),
+        })
+    }
+
+    pub(super) fn emit_io_print(&mut self, newline: bool, args: &[CallArg]) -> Result<String, String> {
+        if args.is_empty() {
+            return Ok(if newline {
+                "printf(\"\\n\")".to_string()
+            } else {
+                "0".to_string()
+            });
+        }
+        let arg = &args[0].value;
+        let rendered = self.emit_expr_str(arg)?;
+        let nl = if newline { "\\n" } else { "" };
+        let fmt = match arg {
+            Expr::String(_) => format!("\"%s{nl}\""),
+            Expr::Float(_) => format!("\"%f{nl}\""),
+            Expr::Bool(_) => format!("\"%d{nl}\""),
+            _ => format!("\"%lld{nl}\""),
+        };
+        let cast = match arg {
+            Expr::String(_) => rendered,
+            Expr::Float(_) => format!("(double)({rendered})"),
+            _ => format!("(long long)({rendered})"),
+        };
+        Ok(format!("printf({fmt}, {cast})"))
+    }
+
+}

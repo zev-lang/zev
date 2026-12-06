@@ -1,0 +1,680 @@
+mod expr;
+mod stmt;
+mod types;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+
+use zev_syntax::ast::*;
+
+pub fn emit_c(prog: &Program) -> Result<String, String> {
+    let mut e = CEmitter {
+        out: String::new(),
+        indent: 0,
+        mut_vars: HashSet::new(),
+        active_regions: HashSet::new(),
+        fn_mut_params: HashMap::new(),
+        fn_ret_types: HashMap::new(),
+        var_types: HashMap::new(),
+        imported_modules: HashSet::new(),
+        structs: HashSet::new(),
+        impl_methods: HashMap::new(),
+        enums: HashMap::new(),
+        slice_types: HashMap::new(),
+        slice_defs: Vec::new(),
+        channel_types: HashMap::new(),
+        channel_defs: Vec::new(),
+        simd_types: HashMap::new(),
+        simd_defs: Vec::new(),
+        result_types: HashMap::new(),
+        result_defs: Vec::new(),
+        task_fns: Vec::new(),
+        task_scope_var: None,
+        defer_stack: Vec::new(),
+        pre_stmts: Vec::new(),
+        tmp_counter: 0,
+        current_fn_ret: None,
+        current_fn_name: String::new(),
+        current_ensures: Vec::new(),
+        current_impl_type: None,
+    };
+    e.emit_program(prog)?;
+    Ok(e.out)
+}
+
+#[derive(Debug, Clone)]
+struct EnumVariantInfo {
+    tag: usize,
+    payload: Vec<(Option<String>, String)>, // (field_name, c_type)
+}
+
+#[derive(Debug, Clone)]
+struct EnumInfo {
+    has_payload: bool,
+    variants: HashMap<String, EnumVariantInfo>,
+}
+
+#[derive(Debug, Clone)]
+struct SliceTypeInfo {
+    c_name: String,
+    elem_c: String,
+    at_fn: String,
+    sub_fn: String,
+}
+
+#[derive(Debug, Clone)]
+struct ChannelTypeInfo {
+    c_name: String,
+    elem_c: String,
+    new_fn: String,
+    send_fn: String,
+    recv_fn: String,
+    close_fn: String,
+}
+
+#[derive(Debug, Clone)]
+struct SimdTypeInfo {
+    c_name: String,
+    elem_c: String,
+    lanes: usize,
+    splat_fn: String,
+    reduce_add_fn: String,
+    reduce_max_fn: String,
+}
+
+#[derive(Debug, Clone)]
+struct ResultTypeInfo {
+    c_name: String,
+    ok_c: String,  // "void" when ()
+    err_c: String,
+}
+
+#[derive(Debug, Clone)]
+struct ImplMethodInfo {
+    c_name: String,
+    has_self: bool,
+    mut_self: bool,
+    ret_type: Option<TypeExpr>,
+}
+
+struct CEmitter {
+    out: String,
+    indent: usize,
+    mut_vars: HashSet<String>,
+    active_regions: HashSet<String>,
+    fn_mut_params: HashMap<String, Vec<bool>>,
+    fn_ret_types: HashMap<String, TypeExpr>,
+    var_types: HashMap<String, TypeExpr>,
+    imported_modules: HashSet<String>,
+    structs: HashSet<String>,
+    impl_methods: HashMap<(String, String), ImplMethodInfo>,
+    enums: HashMap<String, EnumInfo>,
+    slice_types: HashMap<String, SliceTypeInfo>,
+    slice_defs: Vec<SliceTypeInfo>,
+    channel_types: HashMap<String, ChannelTypeInfo>,
+    channel_defs: Vec<ChannelTypeInfo>,
+    simd_types: HashMap<(String, usize), SimdTypeInfo>,
+    simd_defs: Vec<SimdTypeInfo>,
+    result_types: HashMap<(String, String), ResultTypeInfo>,
+    result_defs: Vec<ResultTypeInfo>,
+    task_fns: Vec<String>,
+    task_scope_var: Option<String>,
+    defer_stack: Vec<Vec<String>>,
+    pre_stmts: Vec<String>,
+    tmp_counter: usize,
+    current_fn_ret: Option<TypeExpr>,
+    current_fn_name: String,
+    current_ensures: Vec<Expr>,
+    current_impl_type: Option<String>,
+}
+
+impl CEmitter {
+    fn next_tmp(&mut self, prefix: &str) -> String {
+        let id = self.tmp_counter;
+        self.tmp_counter += 1;
+        format!("__zev_{prefix}_{id}")
+    }
+
+    fn write_indent(&mut self) {
+        for _ in 0..self.indent {
+            self.out.push_str("    ");
+        }
+    }
+
+    fn flush_pre_stmts(&mut self) {
+        let stmts: Vec<String> = self.pre_stmts.drain(..).collect();
+        for s in stmts {
+            self.write_indent();
+            self.out.push_str(&s);
+            self.out.push('\n');
+        }
+    }
+
+
+    fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
+        let mut header = String::new();
+        header.push_str(
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n\n",
+        );
+        header.push_str(concat!(
+            "typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n",
+            "typedef struct { int fd; } ZevTcpListener;\n",
+            "typedef struct { int fd; } ZevTcpStream;\n",
+            "typedef struct { FILE* fp; } ZevFile;\n",
+            "static inline ZevTcpListener zev_tcp_bind(uint16_t port) {\n",
+            "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
+            "    int opt = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));\n",
+            "    struct sockaddr_in addr = {0};\n",
+            "    addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons(port);\n",
+            "    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 128) < 0) { perror(\"zev_tcp_bind\"); abort(); }\n",
+            "    return (ZevTcpListener){ .fd = fd };\n",
+            "}\n",
+            "static inline uint16_t zev_tcp_local_port(ZevTcpListener l) {\n",
+            "    struct sockaddr_in addr = {0}; socklen_t len = sizeof(addr);\n",
+            "    getsockname(l.fd, (struct sockaddr*)&addr, &len);\n",
+            "    return ntohs(addr.sin_port);\n",
+            "}\n",
+            "static inline ZevTcpStream zev_tcp_accept(ZevTcpListener l) {\n",
+            "    int cfd = accept(l.fd, NULL, NULL);\n",
+            "    return (ZevTcpStream){ .fd = cfd };\n",
+            "}\n",
+            "static inline ZevTcpStream zev_tcp_connect(const char* host, uint16_t port) {\n",
+            "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
+            "    struct sockaddr_in addr = {0};\n",
+            "    addr.sin_family = AF_INET; addr.sin_port = htons(port); inet_pton(AF_INET, host, &addr.sin_addr);\n",
+            "    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) { perror(\"zev_tcp_connect\"); abort(); }\n",
+            "    return (ZevTcpStream){ .fd = fd };\n",
+            "}\n",
+            "static inline ZevFile zev_file_create(const char* path) {\n",
+            "    FILE* fp = fopen(path, \"wb\"); if (!fp) { perror(\"zev_file_create\"); abort(); }\n",
+            "    return (ZevFile){ .fp = fp };\n",
+            "}\n",
+            "static inline ZevFile zev_file_open(const char* path) {\n",
+            "    FILE* fp = fopen(path, \"rb\"); if (!fp) { perror(\"zev_file_open\"); abort(); }\n",
+            "    return (ZevFile){ .fp = fp };\n",
+            "}\n",
+            "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
+            "static inline ZevArena zev_arena_new(size_t cap) {\n",
+            "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
+            "}\n",
+            "static inline void* zev_arena_alloc(ZevArena* a, size_t size, size_t align) {\n",
+            "    size_t aligned = (a->offset + (align - 1)) & ~(align - 1);\n",
+            "    if (aligned + size > a->cap) { fprintf(stderr, \"zev: region arena out of memory\\n\"); abort(); }\n",
+            "    a->offset = aligned + size;\n",
+            "    return a->buf + aligned;\n",
+            "}\n",
+            "static inline void zev_arena_free(ZevArena* a) {\n",
+            "    free(a->buf); a->buf = NULL; a->cap = 0; a->offset = 0;\n",
+            "}\n\n"
+        ));
+
+        for u in &prog.uses {
+            if let Some(last) = u.path.last() {
+                self.imported_modules.insert(last.clone());
+            }
+        }
+
+        // Collect function signatures, slice types, and enum metadata
+        for item in &prog.items {
+            match item {
+                Item::Fn(f) => {
+                    self.fn_mut_params.insert(
+                        f.name.clone(),
+                        f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
+                    );
+                    for p in &f.params {
+                        if let Some(ty) = &p.ty {
+                            self.register_slices_in_type(ty);
+                        }
+                    }
+                    if let Some(ret) = &f.ret_type {
+                        self.register_slices_in_type(ret);
+                        self.fn_ret_types.insert(f.name.clone(), ret.clone());
+                        if let TypeExpr::ErrorUnion { ok, err } = ret {
+                            self.get_or_register_result(ok, err);
+                        }
+                    }
+                    if let Some(body) = &f.body {
+                        self.collect_slices_in_block(body);
+                    }
+                }
+                Item::Struct(s) => {
+                    self.structs.insert(s.name.clone());
+                    for field in &s.fields {
+                        self.register_slices_in_type(&field.ty);
+                    }
+                }
+                Item::Impl(im) => {
+                    if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                        for m in &im.methods {
+                            let c_name = format!("{target_name}_{}", m.name);
+                            let has_self = m.params.first().is_some_and(|p| p.name == "self");
+                            let mut_self = m.params.first().is_some_and(|p| p.name == "self" && p.intent == Intent::Mut);
+                            for p in &m.params {
+                                if let Some(ty) = &p.ty {
+                                    self.register_slices_in_type(ty);
+                                }
+                            }
+                            if let Some(ret) = &m.ret_type {
+                                self.register_slices_in_type(ret);
+                                if let TypeExpr::ErrorUnion { ok, err } = ret {
+                                    self.get_or_register_result(ok, err);
+                                }
+                            }
+                            if let Some(body) = &m.body {
+                                self.collect_slices_in_block(body);
+                            }
+                            self.impl_methods.insert(
+                                (target_name.clone(), m.name.clone()),
+                                ImplMethodInfo {
+                                    c_name,
+                                    has_self,
+                                    mut_self,
+                                    ret_type: m.ret_type.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Forward-declare structs
+        for item in &prog.items {
+            if let Item::Struct(s) = item {
+                let _ = writeln!(header, "typedef struct {} {};", s.name, s.name);
+            }
+        }
+        if prog.items.iter().any(|i| matches!(i, Item::Struct(_))) {
+            header.push('\n');
+        }
+
+        // Emit enums first (needed by Result typedefs)
+        for item in &prog.items {
+            if let Item::Enum(en) = item {
+                header.push_str(&self.emit_enum_str(en));
+            }
+        }
+
+        // Emit Slice typedefs & bounds-checked helpers
+        for s in &self.slice_defs {
+            let _ = writeln!(header, "typedef struct {{ {}* ptr; size_t len; }} {};", s.elem_c, s.c_name);
+            let _ = writeln!(
+                header,
+                "static inline {}* {}({} s, size_t idx) {{ if (idx >= s.len) {{ fprintf(stderr, \"zev: slice index %zu out of bounds (len=%zu)\\n\", idx, s.len); abort(); }} return &s.ptr[idx]; }}",
+                s.elem_c, s.at_fn, s.c_name
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} s, size_t start, size_t end) {{ if (start > end || end > s.len) {{ fprintf(stderr, \"zev: slice range %zu..%zu out of bounds (len=%zu)\\n\", start, end, s.len); abort(); }} return ({}){{ .ptr = s.ptr + start, .len = end - start }}; }}",
+                s.c_name, s.sub_fn, s.c_name, s.c_name
+            );
+            if s.elem_c == "uint8_t" {
+                let _ = writeln!(
+                    header,
+                    "static inline bool zev_u8slice_eq_str({} s, const char* lit) {{ size_t n = strlen(lit); return s.len == n && memcmp(s.ptr, lit, n) == 0; }}",
+                    s.c_name
+                );
+                let _ = writeln!(
+                    header,
+                    "typedef struct {{ {} left; {} right; }} ZevSplitPair;",
+                    s.c_name, s.c_name
+                );
+                let _ = writeln!(
+                    header,
+                    "static inline ZevSplitPair zev_bytes_split_once({} s, const char* delim) {{ size_t dlen = strlen(delim); for (size_t i = 0; i + dlen <= s.len; i++) {{ if (memcmp(s.ptr + i, delim, dlen) == 0) {{ return (ZevSplitPair){{ .left = ({}){{ .ptr = s.ptr, .len = i }}, .right = ({}){{ .ptr = s.ptr + i + dlen, .len = s.len - i - dlen }} }}; }} }} return (ZevSplitPair){{ .left = s, .right = ({}){{ .ptr = s.ptr + s.len, .len = 0 }} }}; }}",
+                    s.c_name, s.c_name, s.c_name, s.c_name
+                );
+            }
+        }
+        if !self.slice_defs.is_empty() {
+            header.push('\n');
+        }
+
+        // Emit Channel typedefs & thread-safe ring buffer helpers
+        for ch in &self.channel_defs {
+            let _ = writeln!(
+                header,
+                "typedef struct {{ {}* buf; size_t cap; size_t head; size_t tail; size_t count; bool closed; pthread_mutex_t mu; pthread_cond_t not_empty; pthread_cond_t not_full; }} {};",
+                ch.elem_c, ch.c_name
+            );
+            let _ = writeln!(
+                header,
+                "static inline {}* {}(size_t cap) {{ {}* c = ({}*)calloc(1, sizeof({})); c->cap = cap > 0 ? cap : 1; c->buf = ({}*)calloc(c->cap, sizeof({})); pthread_mutex_init(&c->mu, NULL); pthread_cond_init(&c->not_empty, NULL); pthread_cond_init(&c->not_full, NULL); return c; }}",
+                ch.c_name, ch.new_fn, ch.c_name, ch.c_name, ch.c_name, ch.elem_c, ch.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline void {}({}* c, {} val) {{ pthread_mutex_lock(&c->mu); while (c->count == c->cap && !c->closed) {{ pthread_cond_wait(&c->not_full, &c->mu); }} if (!c->closed) {{ c->buf[c->tail] = val; c->tail = (c->tail + 1) % c->cap; c->count++; pthread_cond_signal(&c->not_empty); }} pthread_mutex_unlock(&c->mu); }}",
+                ch.send_fn, ch.c_name, ch.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({}* c) {{ pthread_mutex_lock(&c->mu); while (c->count == 0 && !c->closed) {{ pthread_cond_wait(&c->not_empty, &c->mu); }} {} val = ({})0; if (c->count > 0) {{ val = c->buf[c->head]; c->head = (c->head + 1) % c->cap; c->count--; pthread_cond_signal(&c->not_full); }} pthread_mutex_unlock(&c->mu); return val; }}",
+                ch.elem_c, ch.recv_fn, ch.c_name, ch.elem_c, ch.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline void {}({}* c) {{ pthread_mutex_lock(&c->mu); c->closed = true; pthread_cond_broadcast(&c->not_empty); pthread_cond_broadcast(&c->not_full); pthread_mutex_unlock(&c->mu); }}\n",
+                ch.close_fn, ch.c_name
+            );
+        }
+
+        // Emit Simd<N, T> vector typedefs & lane helpers
+        for sv in &self.simd_defs {
+            let _ = writeln!(
+                header,
+                "typedef {} {} __attribute__((vector_size({} * sizeof({}))));",
+                sv.elem_c, sv.c_name, sv.lanes, sv.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} v) {{ {} r; for (size_t i = 0; i < {}; i++) r[i] = v; return r; }}",
+                sv.c_name, sv.splat_fn, sv.elem_c, sv.c_name, sv.lanes
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} v) {{ {} acc = 0; for (size_t i = 0; i < {}; i++) acc += v[i]; return acc; }}",
+                sv.elem_c, sv.reduce_add_fn, sv.c_name, sv.elem_c, sv.lanes
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} v) {{ {} m = v[0]; for (size_t i = 1; i < {}; i++) if (v[i] > m) m = v[i]; return m; }}\n",
+                sv.elem_c, sv.reduce_max_fn, sv.c_name, sv.elem_c, sv.lanes
+            );
+        }
+
+        // Emit Result typedefs
+        for r in &self.result_defs {
+            let _ = writeln!(header, "typedef struct {{");
+            let _ = writeln!(header, "    bool is_ok;");
+            let _ = writeln!(header, "    union {{");
+            if r.ok_c != "void" {
+                let _ = writeln!(header, "        {} ok;", r.ok_c);
+            }
+            let _ = writeln!(header, "        {} err;", r.err_c);
+            let _ = writeln!(header, "    }} data;");
+            let _ = writeln!(header, "}} {};\n", r.c_name);
+        }
+
+        // Emit structs, type aliases, consts
+        for item in &prog.items {
+            match item {
+                Item::Struct(s) => header.push_str(&self.emit_struct_str(s)),
+                Item::TypeAlias { name, ty, .. } => {
+                    let c_ty = self.c_type(ty);
+                    let _ = writeln!(header, "typedef {c_ty} {name};");
+                }
+                Item::Const {
+                    name, ty, value, ..
+                } => {
+                    let c_ty = ty
+                        .as_ref()
+                        .map(|t| self.c_type(t))
+                        .unwrap_or_else(|| "int64_t".to_string());
+                    let val = self.emit_expr_str(value)?;
+                    let _ = writeln!(header, "static const {c_ty} {name} = {val};");
+                }
+                _ => {}
+            }
+        }
+
+        self.out.push_str(&header);
+
+        // Forward-declare functions and impl methods
+        for item in &prog.items {
+            match item {
+                Item::Fn(f) => {
+                    self.emit_fn_sig(f, None);
+                    self.out.push_str(";\n");
+                }
+                Item::ExternBlock { fns, .. } => {
+                    for f in fns {
+                        if !matches!(
+                            f.name.as_str(),
+                            "abs" | "puts" | "strlen" | "malloc" | "free" | "exit" | "fopen" | "fclose"
+                        ) {
+                            self.emit_fn_sig(f, None);
+                            self.out.push_str(";\n");
+                        }
+                    }
+                }
+                Item::Impl(im) => {
+                    if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                        self.current_impl_type = Some(target_name.clone());
+                        for m in &im.methods {
+                            let mangled = format!("{target_name}_{}", m.name);
+                            self.emit_fn_sig(m, Some(&mangled));
+                            self.out.push_str(";\n");
+                        }
+                        self.current_impl_type = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.out.push('\n');
+
+        // Emit function and impl method bodies into a temporary buffer so task_fns can be placed above them
+        let saved_out = std::mem::take(&mut self.out);
+        for item in &prog.items {
+            match item {
+                Item::Fn(f) => self.emit_fn(f, None)?,
+                Item::Impl(im) => {
+                    if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                        self.current_impl_type = Some(target_name.clone());
+                        for m in &im.methods {
+                            let mangled = format!("{target_name}_{}", m.name);
+                            self.emit_fn(m, Some(&mangled))?;
+                        }
+                        self.current_impl_type = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let fn_bodies = std::mem::replace(&mut self.out, saved_out);
+        for tfn in &self.task_fns {
+            self.out.push_str(tfn);
+            self.out.push('\n');
+        }
+        self.out.push_str(&fn_bodies);
+
+        Ok(())
+    }
+
+    fn emit_struct_str(&self, s: &StructDecl) -> String {
+        let mut buf = String::new();
+        let mut align_attr = String::new();
+        for a in &s.attrs {
+            if a.name == "align" {
+                if let Some(Expr::Int(n)) = a.args.first() {
+                    align_attr = format!("_Alignas({n}) ");
+                }
+            }
+        }
+        let _ = writeln!(buf, "struct {} {{", s.name);
+        for (idx, field) in s.fields.iter().enumerate() {
+            let c_ty = self.c_type(&field.ty);
+            let prefix = if idx == 0 { align_attr.as_str() } else { "" };
+            let _ = writeln!(buf, "    {prefix}{c_ty} {};", field.name);
+        }
+        buf.push_str("};\n\n");
+        buf
+    }
+
+    fn emit_enum_str(&mut self, e: &EnumDecl) -> String {
+        let mut buf = String::new();
+        let has_payload = e.variants.iter().any(|v| !v.payload.is_empty());
+        let mut variants_map = HashMap::new();
+
+        if !has_payload {
+            let _ = writeln!(buf, "typedef enum {{");
+            for (idx, v) in e.variants.iter().enumerate() {
+                let _ = writeln!(buf, "    {}_{} = {},", e.name, v.name, idx);
+                variants_map.insert(
+                    v.name.clone(),
+                    EnumVariantInfo {
+                        tag: idx,
+                        payload: Vec::new(),
+                    },
+                );
+            }
+            let _ = writeln!(buf, "}} {};\n", e.name);
+        } else {
+            let _ = writeln!(buf, "typedef struct {{");
+            let _ = writeln!(buf, "    int32_t tag;");
+            let _ = writeln!(buf, "    union {{");
+            for (idx, v) in e.variants.iter().enumerate() {
+                let mut fields_info = Vec::new();
+                if !v.payload.is_empty() {
+                    let _ = writeln!(buf, "        struct {{");
+                    for (p_idx, (p_name, p_ty)) in v.payload.iter().enumerate() {
+                        let fname = p_name
+                            .clone()
+                            .unwrap_or_else(|| format!("f{p_idx}"));
+                        let c_ty = self.c_type(p_ty);
+                        let _ = writeln!(buf, "            {c_ty} {fname};");
+                        fields_info.push((Some(fname), c_ty));
+                    }
+                    let _ = writeln!(buf, "        }} {};", v.name);
+                }
+                variants_map.insert(
+                    v.name.clone(),
+                    EnumVariantInfo {
+                        tag: idx,
+                        payload: fields_info,
+                    },
+                );
+            }
+            let _ = writeln!(buf, "    }} data;");
+            let _ = writeln!(buf, "}} {};\n", e.name);
+        }
+
+        self.enums.insert(
+            e.name.clone(),
+            EnumInfo {
+                has_payload,
+                variants: variants_map,
+            },
+        );
+        buf
+    }
+
+    fn emit_fn_sig(&mut self, f: &FnDecl, override_name: Option<&str>) {
+        let fn_name = override_name.unwrap_or(&f.name);
+        let ret = if fn_name == "main" && f.ret_type.is_none() {
+            "int".to_string()
+        } else {
+            f.ret_type
+                .as_ref()
+                .map(|t| self.c_type(t))
+                .unwrap_or_else(|| "void".to_string())
+        };
+        let _ = write!(self.out, "{ret} {fn_name}(");
+        if f.params.is_empty() {
+            self.out.push_str("void");
+        } else {
+            for (i, p) in f.params.iter().enumerate() {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                let mut c_ty = if p.name == "self" {
+                    self.current_impl_type
+                        .clone()
+                        .unwrap_or_else(|| "int64_t".to_string())
+                } else {
+                    p.ty.as_ref()
+                        .map(|t| self.c_type(t))
+                        .unwrap_or_else(|| "int64_t".to_string())
+                };
+                if p.intent == Intent::Mut {
+                    c_ty.push('*');
+                }
+                let _ = write!(self.out, "{c_ty} {}", p.name);
+            }
+        }
+        self.out.push(')');
+    }
+
+    fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
+        let Some(body) = &f.body else { return Ok(()) };
+        self.mut_vars.clear();
+        self.var_types.clear();
+        self.current_fn_ret = f.ret_type.clone();
+        self.current_fn_name = override_name.unwrap_or(&f.name).to_string();
+        self.current_ensures = f
+            .contracts
+            .iter()
+            .filter(|c| c.is_ensures)
+            .map(|c| c.expr.clone())
+            .collect();
+        for p in &f.params {
+            if p.intent == Intent::Mut {
+                self.mut_vars.insert(p.name.clone());
+            }
+            if p.name == "self" {
+                if let Some(tname) = &self.current_impl_type {
+                    self.var_types.insert(
+                        "self".to_string(),
+                        TypeExpr::Named {
+                            name: tname.clone(),
+                            args: Vec::new(),
+                        },
+                    );
+                }
+            } else if let Some(ty) = &p.ty {
+                self.var_types.insert(p.name.clone(), ty.clone());
+            }
+        }
+
+        self.emit_fn_sig(f, override_name);
+        self.out.push_str(" {\n");
+        self.indent += 1;
+        for c in f.contracts.iter().filter(|c| !c.is_ensures) {
+            let cond = self.emit_expr_str(&c.expr)?;
+            self.flush_pre_stmts();
+            self.write_indent();
+            let _ = writeln!(
+                self.out,
+                "if (!({cond})) {{ fprintf(stderr, \"zev: contract `requires` failed in `{}`\\n\"); abort(); }}",
+                self.current_fn_name
+            );
+        }
+        self.defer_stack.push(Vec::new());
+        for stmt in &body.stmts {
+            self.emit_stmt(stmt)?;
+        }
+        if f.ret_type.is_none() {
+            self.emit_ensures_checks()?;
+        }
+        self.emit_defers_for_current_scope()?;
+        self.defer_stack.pop();
+        if f.name == "main" && f.ret_type.is_none() {
+            self.write_indent();
+            self.out.push_str("return 0;\n");
+        }
+        self.indent -= 1;
+        self.out.push_str("}\n\n");
+        self.current_fn_ret = None;
+        self.current_ensures.clear();
+        Ok(())
+    }
+
+    fn emit_ensures_checks(&mut self) -> Result<(), String> {
+        let ensures = self.current_ensures.clone();
+        for expr in ensures {
+            let cond = self.emit_expr_str(&expr)?;
+            self.flush_pre_stmts();
+            self.write_indent();
+            let _ = writeln!(
+                self.out,
+                "if (!({cond})) {{ fprintf(stderr, \"zev: contract `ensures` failed in `{}`\\n\"); abort(); }}",
+                self.current_fn_name
+            );
+        }
+        Ok(())
+    }
+
+}
