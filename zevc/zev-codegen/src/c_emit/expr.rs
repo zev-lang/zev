@@ -204,6 +204,18 @@ impl CEmitter {
                 type_args,
                 args,
             } => {
+                if let Expr::Ident(fname) = callee.as_ref() {
+                    if fname == "assert" {
+                        let cond = args
+                            .first()
+                            .map(|a| self.emit_expr_str(&a.value))
+                            .transpose()?
+                            .unwrap_or_else(|| "true".to_string());
+                        return Ok(format!(
+                            "(({cond}) ? 0 : (fprintf(stderr, \"zev: assertion failed\\n\"), abort(), 0))"
+                        ));
+                    }
+                }
                 if let Expr::Field { obj, name } = callee.as_ref() {
                     if name == "len" && args.is_empty() && self.slice_elem_c_of_expr(obj).is_some() {
                         let o = self.emit_expr_str(obj)?;

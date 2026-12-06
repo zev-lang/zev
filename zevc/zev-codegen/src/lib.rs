@@ -6,9 +6,58 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use zev_syntax::ast::Program;
+use zev_syntax::ast::{Block, Item, Program};
 
 pub use c_emit::emit_c;
+
+pub fn collect_test_names(program: &Program) -> Vec<String> {
+    program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test") => Some(f.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn compile_tests_to_native(
+    program: &Program,
+    output_bin: &Path,
+) -> Result<Vec<String>, String> {
+    let tests = collect_test_names(program);
+    let mut test_prog = program.clone();
+    test_prog
+        .items
+        .retain(|item| !matches!(item, Item::Fn(f) if f.name == "main"));
+
+    let mut stmts = Vec::new();
+    let span = zev_diag::Span::new(1, 1, 0, 0);
+    for t in &tests {
+        stmts.push(zev_syntax::ast::Stmt::Expr(
+            zev_syntax::ast::Expr::Call {
+                callee: Box::new(zev_syntax::ast::Expr::Ident(t.clone())),
+                type_args: Vec::new(),
+                args: Vec::new(),
+            },
+            span,
+        ));
+    }
+    test_prog.items.push(Item::Fn(zev_syntax::ast::FnDecl {
+        attrs: Vec::new(),
+        is_pub: true,
+        name: "main".to_string(),
+        generics: Vec::new(),
+        params: Vec::new(),
+        ret_type: None,
+        contracts: Vec::new(),
+        body: Some(Block { stmts, span }),
+        span,
+    }));
+
+    compile_to_native(&test_prog, output_bin, false)?;
+    Ok(tests)
+}
 
 pub fn compile_to_native(
     program: &Program,

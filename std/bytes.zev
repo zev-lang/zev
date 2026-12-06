@@ -46,3 +46,27 @@ pub fn count_byte(haystack: Slice<u8>, target: u8) -> usize {
     }
     return count
 }
+
+@test
+fn test_bytes_helpers() {
+    region r = Arena.new(1024) {
+        var buf = r.alloc<u8>(4)
+        buf[0] = 65
+        buf[1] = 66
+        buf[2] = 65
+        buf[3] = 67
+
+        var prefix = r.alloc<u8>(2)
+        prefix[0] = 65
+        prefix[1] = 66
+
+        var suffix = r.alloc<u8>(2)
+        suffix[0] = 65
+        suffix[1] = 67
+
+        assert(starts_with(buf, prefix))
+        assert(ends_with(buf, suffix))
+        assert(eq(buf, buf))
+        assert(count_byte(buf, 65) == 2)
+    }
+}

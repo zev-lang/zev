@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Instant;
 
-use zev_codegen::compile_to_native;
+use zev_codegen::{compile_tests_to_native, compile_to_native};
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
 use zev_syntax::{format_program, load_program_with_imports, Lexer, Parser};
@@ -13,7 +13,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: zevc <lex|parse|check|fmt|build|run> <file.zev> [--json] [--stdout] [--check] [-o <out>] [--emit-c]"
+            "Usage: zevc <lex|parse|check|fmt|build|run|test> <file_or_dir> [--json] [--stdout] [--check] [-o <out>] [--emit-c]"
         );
         process::exit(2);
     }
@@ -30,6 +30,110 @@ fn main() {
         .map(|w| PathBuf::from(&w[1]));
 
     let start = Instant::now();
+    if cmd == "test" {
+        let target_path = Path::new(file);
+        let mut test_files = Vec::new();
+        if target_path.is_dir() {
+            if let Ok(entries) = fs::read_dir(target_path) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    if p.extension().and_then(|s| s.to_str()) == Some("zev") {
+                        test_files.push(p);
+                    }
+                }
+            }
+            test_files.sort();
+        } else {
+            test_files.push(target_path.to_path_buf());
+        }
+
+        let mut total_tests = 0usize;
+        let mut failed_files = 0usize;
+        for tf in &test_files {
+            let tf_str = tf.display().to_string();
+            let (program, mut diags) = match load_program_with_imports(tf) {
+                Ok(res) => res,
+                Err(e) => {
+                    eprintln!("zevc test: {e}");
+                    process::exit(1);
+                }
+            };
+            if diags.is_empty() {
+                diags.extend(check_program(&tf_str, &program));
+            }
+            if !diags.is_empty() {
+                failed_files += 1;
+                if json {
+                    println!(
+                        "{}",
+                        format_diagnostics_json(&tf_str, &diags, 0.0, program.items.len())
+                    );
+                } else {
+                    for d in &diags {
+                        eprint!("{d}");
+                    }
+                }
+                continue;
+            }
+
+            let test_bin = std::env::temp_dir().join(format!(
+                "zev_test_{}_{}",
+                std::process::id(),
+                tf.file_stem().and_then(|s| s.to_str()).unwrap_or("t")
+            ));
+            let names = match compile_tests_to_native(&program, &test_bin) {
+                Ok(n) => n,
+                Err(e) => {
+                    failed_files += 1;
+                    eprintln!("zevc test: codegen failed for `{tf_str}`: {e}");
+                    continue;
+                }
+            };
+            if names.is_empty() {
+                let _ = fs::remove_file(&test_bin);
+                continue;
+            }
+            let status = Command::new(&test_bin).status();
+            let _ = fs::remove_file(&test_bin);
+            match status {
+                Ok(s) if s.success() => {
+                    total_tests += names.len();
+                    if !json {
+                        for n in &names {
+                            println!("test `{tf_str}`::{n} ... ok");
+                        }
+                    }
+                }
+                _ => {
+                    failed_files += 1;
+                    if !json {
+                        eprintln!("test `{tf_str}` ... FAILED");
+                    }
+                }
+            }
+        }
+
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if json {
+            println!(
+                "{{\"status\":\"{}\",\"passed\":{},\"failed_files\":{},\"compile_time_ms\":{:.3}}}",
+                if failed_files == 0 { "ok" } else { "failed" },
+                total_tests,
+                failed_files,
+                elapsed_ms
+            );
+        } else {
+            println!(
+                "\ntest result: {}. {} passed; {} failed file(s) in {:.2}ms",
+                if failed_files == 0 { "ok" } else { "FAILED" },
+                total_tests,
+                failed_files,
+                elapsed_ms
+            );
+        }
+        process::exit(if failed_files == 0 { 0 } else { 1 });
+    }
+
     if matches!(cmd, "check" | "build" | "run") {
         let (program, mut diags) = match load_program_with_imports(Path::new(file)) {
             Ok(res) => res,

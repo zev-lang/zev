@@ -273,6 +273,20 @@ impl<'a> Checker<'a> {
         }
 
         let sig = if let Expr::Ident(fname) = callee {
+            if fname == "assert" {
+                for a in args {
+                    let ty = self.check_expr(&a.value, span);
+                    if ty != Type::Bool && ty != Type::Unknown {
+                        self.error(
+                            "E0202",
+                            "type_mismatch",
+                            span,
+                            format!("`assert` expects `bool`, found `{ty}`"),
+                        );
+                    }
+                }
+                return Type::Unit;
+            }
             self.env.functions.get(fname).cloned()
         } else {
             None
