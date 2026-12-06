@@ -37,6 +37,11 @@ pub enum Item {
     Enum(EnumDecl),
     Trait(TraitDecl),
     Impl(ImplDecl),
+    ExternBlock {
+        abi: String,
+        fns: Vec<FnDecl>,
+        span: Span,
+    },
     TypeAlias {
         is_pub: bool,
         name: String,

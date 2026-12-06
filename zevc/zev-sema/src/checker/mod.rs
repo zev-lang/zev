@@ -15,6 +15,7 @@ pub struct Checker<'a> {
     pub diagnostics: Vec<Diagnostic>,
     current_target: Target,
     current_ret: Type,
+    in_unsafe: bool,
     in_region_escape_check: Option<String>,
 }
 
@@ -26,6 +27,7 @@ impl<'a> Checker<'a> {
             diagnostics: Vec::new(),
             current_target: Target::Cpu,
             current_ret: Type::Unit,
+            in_unsafe: false,
             in_region_escape_check: None,
         }
     }
@@ -49,10 +51,15 @@ impl<'a> Checker<'a> {
                 Item::Enum(e) => {
                     self.env.enums.insert(e.name.clone());
                 }
-                Item::Fn(f) => self.collect_fn(f),
+                Item::Fn(f) => self.collect_fn(f, false),
+                Item::ExternBlock { fns, .. } => {
+                    for f in fns {
+                        self.collect_fn(f, true);
+                    }
+                }
                 Item::Impl(im) => {
                     for m in &im.methods {
-                        self.collect_fn(m);
+                        self.collect_fn(m, false);
                     }
                 }
                 _ => {}
@@ -112,7 +119,7 @@ impl<'a> Checker<'a> {
         );
     }
 
-    fn collect_fn(&mut self, f: &FnDecl) {
+    fn collect_fn(&mut self, f: &FnDecl, is_extern: bool) {
         let target = Self::fn_target(&f.attrs);
         let params = f
             .params
@@ -136,6 +143,7 @@ impl<'a> Checker<'a> {
             f.name.clone(),
             FnSig {
                 target,
+                is_extern,
                 params,
                 ret,
             },

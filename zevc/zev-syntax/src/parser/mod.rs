@@ -139,6 +139,29 @@ impl<'a> Parser<'a> {
             Ok(Item::Trait(self.parse_trait_decl(is_pub)?))
         } else if self.check_kw(Keyword::Impl) {
             Ok(Item::Impl(self.parse_impl_decl()?))
+        } else if self.eat_kw(Keyword::Extern) {
+            let abi = match &self.peek().kind {
+                TokenKind::StringLit(s) => {
+                    let out = s.clone();
+                    self.advance();
+                    out
+                }
+                _ => {
+                    self.error_here("E0105", "expected ABI string literal after `extern`, e.g. `extern \"c\"`");
+                    return Err(());
+                }
+            };
+            self.expect(TokenKind::LBrace)?;
+            self.skip_sep();
+            let mut fns = Vec::new();
+            while !self.check(TokenKind::RBrace) && !self.is_eof() {
+                let m_attrs = self.parse_attrs()?;
+                let m_pub = self.eat_kw(Keyword::Pub);
+                fns.push(self.parse_fn_decl(m_attrs, m_pub, false)?);
+                self.skip_sep();
+            }
+            self.expect(TokenKind::RBrace)?;
+            Ok(Item::ExternBlock { abi, fns, span })
         } else if self.eat_kw(Keyword::Type) {
             let name = self.expect_ident()?;
             self.expect(TokenKind::Eq)?;

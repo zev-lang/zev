@@ -108,7 +108,9 @@ impl<'a> Formatter<'a> {
             Item::Enum(e) => e.span.line,
             Item::Trait(t) => t.span.line,
             Item::Impl(im) => im.span.line,
-            Item::TypeAlias { span, .. } | Item::Const { span, .. } => span.line,
+            Item::ExternBlock { span, .. }
+            | Item::TypeAlias { span, .. }
+            | Item::Const { span, .. } => span.line,
         }
     }
 
@@ -120,6 +122,22 @@ impl<'a> Formatter<'a> {
             Item::Enum(e) => self.write_enum(e),
             Item::Trait(t) => self.write_trait(t),
             Item::Impl(im) => self.write_impl(im),
+            Item::ExternBlock { abi, fns, .. } => {
+                self.write_indent();
+                self.out.push_str("extern \"");
+                self.out.push_str(abi);
+                self.out.push_str("\" {\n");
+                self.indent += 1;
+                for (i, f) in fns.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push('\n');
+                    }
+                    self.write_fn(f);
+                }
+                self.indent -= 1;
+                self.write_indent();
+                self.out.push_str("}\n");
+            }
             Item::TypeAlias {
                 is_pub, name, ty, ..
             } => {

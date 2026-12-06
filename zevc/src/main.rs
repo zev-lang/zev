@@ -782,4 +782,60 @@ fn add(a: i32, b: i32) -> i32 {
         let f2 = format_program(&p2);
         assert_eq!(f1, f2);
     }
+
+    #[test]
+    fn rejects_extern_call_outside_unsafe() {
+        let diags = check_diags(
+            r#"
+            extern "c" {
+                fn abs(x: i32) -> i32
+            }
+            fn main() {
+                let y = abs(-42)
+            }
+            "#,
+        );
+        assert!(diags.iter().any(|d| d.code == "E0303"), "{diags:?}");
+    }
+
+    #[test]
+    fn builds_and_runs_extern_c_ffi() {
+        let src = r#"
+        use std.io
+
+        extern "c" {
+            fn abs(x: i32) -> i32
+            fn strlen(s: str) -> usize
+        }
+
+        @repr("c")
+        struct CPoint {
+            x: i32
+            y: i32
+        }
+
+        fn main() {
+            let p = CPoint { x: 1, y: 2 }
+            var a: i32 = 0
+            var n: usize = 0
+            unsafe {
+                a = abs(-42)
+                n = strlen("hello Zev")
+            }
+            io.println(a + p.x)
+            io.println(n)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("ffi_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_ffi_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("ffi build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "43\n9");
+    }
 }

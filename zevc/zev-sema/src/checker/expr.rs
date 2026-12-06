@@ -279,6 +279,18 @@ impl<'a> Checker<'a> {
         };
 
         if let Some(fn_sig) = &sig {
+            if fn_sig.is_extern && !self.in_unsafe {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0303",
+                        "unsafe_required",
+                        self.file,
+                        span,
+                        "calling an `extern \"c\"` function requires an `unsafe` block",
+                    )
+                    .with_hint("wrap the FFI call in `unsafe { ... }`"),
+                );
+            }
             if self.current_target != Target::Cpu && fn_sig.target == Target::Cpu {
                 self.error(
                     "E0302",

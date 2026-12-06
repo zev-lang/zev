@@ -264,7 +264,7 @@ impl CEmitter {
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
         let mut header = String::new();
         header.push_str(
-            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <pthread.h>\n\n",
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <pthread.h>\n\n",
         );
         header.push_str(concat!(
             "typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n",
@@ -486,6 +486,17 @@ impl CEmitter {
                 Item::Fn(f) => {
                     self.emit_fn_sig(f, None);
                     self.out.push_str(";\n");
+                }
+                Item::ExternBlock { fns, .. } => {
+                    for f in fns {
+                        if !matches!(
+                            f.name.as_str(),
+                            "abs" | "puts" | "strlen" | "malloc" | "free" | "exit" | "fopen" | "fclose"
+                        ) {
+                            self.emit_fn_sig(f, None);
+                            self.out.push_str(";\n");
+                        }
+                    }
                 }
                 Item::Impl(im) => {
                     if let TypeExpr::Named { name: target_name, .. } = &im.target {

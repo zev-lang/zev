@@ -261,7 +261,12 @@ impl<'a> Checker<'a> {
                 self.env.active_regions.pop();
                 self.env.pop_scope();
             }
-            Stmt::Unsafe { body, .. } => self.check_block(body),
+            Stmt::Unsafe { body, .. } => {
+                let prev = self.in_unsafe;
+                self.in_unsafe = true;
+                self.check_block(body);
+                self.in_unsafe = prev;
+            }
             Stmt::Expr(expr, span) => {
                 self.check_expr(expr, *span);
             }

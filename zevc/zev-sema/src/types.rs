@@ -190,6 +190,7 @@ pub struct FnParamSig {
 #[derive(Debug, Clone)]
 pub struct FnSig {
     pub target: Target,
+    pub is_extern: bool,
     pub params: Vec<FnParamSig>,
     pub ret: Type,
 }
