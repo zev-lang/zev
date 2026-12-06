@@ -16,6 +16,16 @@ pub fn load_program_with_deps(
     entry_file: &Path,
     deps: &HashMap<String, PathBuf>,
 ) -> Result<(Program, Vec<Diagnostic>), String> {
+    let src = fs::read_to_string(entry_file)
+        .map_err(|e| format!("failed to read `{}`: {e}", entry_file.display()))?;
+    load_program_from_source(entry_file, &src, deps)
+}
+
+pub fn load_program_from_source(
+    entry_file: &Path,
+    entry_src: &str,
+    deps: &HashMap<String, PathBuf>,
+) -> Result<(Program, Vec<Diagnostic>), String> {
     let mut visited = HashSet::new();
     let mut all_items = Vec::new();
     let mut all_uses = Vec::new();
@@ -23,8 +33,9 @@ pub fn load_program_with_deps(
     let mut all_diags = Vec::new();
     let mut entry_module = None;
 
-    load_recursive(
+    load_recursive_with_src(
         entry_file,
+        Some(entry_src),
         true,
         deps,
         &mut visited,
@@ -47,8 +58,9 @@ pub fn load_program_with_deps(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn load_recursive(
+fn load_recursive_with_src(
     file_path: &Path,
+    override_src: Option<&str>,
     is_entry: bool,
     deps: &HashMap<String, PathBuf>,
     visited: &mut HashSet<PathBuf>,
@@ -64,8 +76,15 @@ fn load_recursive(
     }
 
     let file_str = file_path.display().to_string();
-    let src = fs::read_to_string(file_path)
-        .map_err(|e| format!("failed to read `{}`: {e}", file_path.display()))?;
+    let owned_src;
+    let src = match override_src {
+        Some(s) => s,
+        None => {
+            owned_src = fs::read_to_string(file_path)
+                .map_err(|e| format!("failed to read `{}`: {e}", file_path.display()))?;
+            &owned_src
+        }
+    };
 
     let (tokens, lex_diags) = Lexer::new(&file_str, &src).tokenize();
     all_diags.extend(lex_diags);
@@ -84,8 +103,9 @@ fn load_recursive(
         }
         if u.path.first().map(|s| s.as_str()) == Some("std") {
             if let Some(std_file) = resolve_std_path(base_dir, &u.path) {
-                load_recursive(
+                load_recursive_with_src(
                     &std_file,
+                    None,
                     false,
                     deps,
                     visited,
@@ -102,8 +122,9 @@ fn load_recursive(
         if let Some(dep_name) = u.path.first() {
             if let Some(dep_root) = deps.get(dep_name) {
                 if let Some(dep_file) = resolve_dep_path(dep_root, &u.path[1..]) {
-                    load_recursive(
+                    load_recursive_with_src(
                         &dep_file,
+                        None,
                         false,
                         deps,
                         visited,
@@ -119,8 +140,9 @@ fn load_recursive(
         }
 
         if let Some(target_file) = resolve_import_path(base_dir, &u.path) {
-            load_recursive(
+            load_recursive_with_src(
                 &target_file,
+                None,
                 false,
                 deps,
                 visited,

@@ -6,6 +6,46 @@ use zev_syntax::ast::*;
 use crate::c_emit::CEmitter;
 
 impl CEmitter {
+    fn bind_tuple_pattern(
+        &mut self,
+        pattern: &Pattern,
+        val_expr: &str,
+        c_ty: &str,
+        ty_opt: Option<&TypeExpr>,
+    ) {
+        match pattern {
+            Pattern::Wildcard => {}
+            Pattern::Ident(vname) => {
+                let ety = ty_opt.cloned().unwrap_or(TypeExpr::Named {
+                    name: "i64".to_string(),
+                    args: Vec::new(),
+                });
+                let ec = self.c_type(&ety);
+                self.var_types.insert(vname.clone(), ety);
+                self.write_indent();
+                let _ = writeln!(self.out, "{ec} {vname} = {val_expr};");
+            }
+            Pattern::Tuple(pats) => {
+                let tmp = self.next_tmp("tup");
+                self.write_indent();
+                let _ = writeln!(self.out, "{c_ty} {tmp} = {val_expr};");
+                let elem_tys: Vec<TypeExpr> = match ty_opt {
+                    Some(TypeExpr::Tuple(ts)) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                for (idx, p) in pats.iter().enumerate() {
+                    let sub_ty = elem_tys.get(idx);
+                    let sub_c = sub_ty
+                        .map(|t| self.c_type(t))
+                        .unwrap_or_else(|| "int64_t".to_string());
+                    let sub_val = format!("{tmp}.f{idx}");
+                    self.bind_tuple_pattern(p, &sub_val, &sub_c, sub_ty);
+                }
+            }
+            Pattern::Variant { .. } => {}
+        }
+    }
+
     pub(super) fn emit_block(&mut self, block: &Block) -> Result<(), String> {
         self.out.push_str("{\n");
         self.indent += 1;
@@ -104,33 +144,15 @@ impl CEmitter {
                         return Ok(());
                     }
                 }
-                if let Pattern::Tuple(pats) = pattern {
+                if let Pattern::Tuple(_) = pattern {
+                    let val = self.emit_expr_str(value)?;
+                    self.flush_pre_stmts();
                     let inferred_ty = ty.clone().or_else(|| self.infer_type_expr(value));
                     let c_ty = inferred_ty
                         .as_ref()
                         .map(|t| self.c_type(t))
                         .unwrap_or_else(|| self.infer_c_type(value));
-                    let val = self.emit_expr_str(value)?;
-                    self.flush_pre_stmts();
-                    let tmp = self.next_tmp("tup");
-                    self.write_indent();
-                    let _ = writeln!(self.out, "{c_ty} {tmp} = {val};");
-                    let elem_tys: Vec<TypeExpr> = match &inferred_ty {
-                        Some(TypeExpr::Tuple(ts)) => ts.clone(),
-                        _ => Vec::new(),
-                    };
-                    for (idx, p) in pats.iter().enumerate() {
-                        if let Pattern::Ident(vname) = p {
-                            let ety = elem_tys.get(idx).cloned().unwrap_or(TypeExpr::Named {
-                                name: "i64".to_string(),
-                                args: Vec::new(),
-                            });
-                            let ec = self.c_type(&ety);
-                            self.var_types.insert(vname.clone(), ety);
-                            self.write_indent();
-                            let _ = writeln!(self.out, "{ec} {vname} = {tmp}.f{idx};");
-                        }
-                    }
+                    self.bind_tuple_pattern(pattern, &val, &c_ty, inferred_ty.as_ref());
                     return Ok(());
                 }
                 let name = match pattern {
@@ -161,6 +183,18 @@ impl CEmitter {
                     }
                 } else {
                     self.last_closure_info = None;
+                    if let Some(TypeExpr::Fn { params: fp, ret: fr }) = &inferred_ty {
+                        let pcs: Vec<String> = fp.iter().map(|t| self.c_type(t)).collect();
+                        let rc = self.c_type(fr);
+                        let finfo = self.get_or_register_fn_type(&pcs, &rc);
+                        self.closure_vars.insert(
+                            name.clone(),
+                            crate::c_emit::ClosureInfo {
+                                c_name: finfo.c_name,
+                                ret_ty: Some((**fr).clone()),
+                            },
+                        );
+                    }
                     inferred_ty
                         .as_ref()
                         .map(|t| self.c_type(t))

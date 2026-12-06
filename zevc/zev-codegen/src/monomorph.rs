@@ -577,6 +577,29 @@ impl Monomorphizer {
                             }
                         }
                     }
+                } else if let Expr::Field { obj, name: fname } = callee.as_ref() {
+                    if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if !self.var_types.contains_key(mod_name)
+                            && !self.generic_structs.contains_key(mod_name)
+                            && !self.generic_enums.contains_key(mod_name)
+                            && self.generic_fns.contains_key(fname)
+                        {
+                            if !concrete_args.is_empty() && concrete_args.len() == type_args.len() {
+                                if let Some(mangled) = self.enqueue_fn(fname, &concrete_args) {
+                                    *callee = Box::new(Expr::Ident(mangled));
+                                    type_args.clear();
+                                    return;
+                                }
+                            } else if type_args.is_empty() {
+                                if let Some(inferred_args) = self.infer_call_type_args(fname, args) {
+                                    if let Some(mangled) = self.enqueue_fn(fname, &inferred_args) {
+                                        *callee = Box::new(Expr::Ident(mangled));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if let Expr::GenericRef { name: fname, args: ref_args } = callee.as_mut() {
                     let mut g_concrete = Vec::new();
                     for ta in ref_args.iter_mut() {

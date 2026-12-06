@@ -592,6 +592,21 @@ impl CEmitter {
             header.push('\n');
         }
 
+        // Emit FnType typedefs known from signatures and structs before struct definitions
+        let early_fn_defs = self.fn_defs.len();
+        for fty in &self.fn_defs {
+            let sig = if fty.param_cs.is_empty() {
+                "void*".to_string()
+            } else {
+                format!("void*, {}", fty.param_cs.join(", "))
+            };
+            let _ = writeln!(
+                header,
+                "typedef struct {{ void* env; {} (*fn)({sig}); }} {};",
+                fty.ret_c, fty.c_name
+            );
+        }
+
         // Emit structs, type aliases, consts
         for item in &prog.items {
             match item {
@@ -703,7 +718,7 @@ impl CEmitter {
         if !self.tuple_defs.is_empty() {
             self.out.push('\n');
         }
-        for fty in &self.fn_defs {
+        for fty in self.fn_defs.iter().skip(early_fn_defs) {
             let sig = if fty.param_cs.is_empty() {
                 "void*".to_string()
             } else {
@@ -715,7 +730,7 @@ impl CEmitter {
                 fty.ret_c, fty.c_name
             );
         }
-        if !self.fn_defs.is_empty() {
+        if self.fn_defs.len() > early_fn_defs {
             self.out.push('\n');
         }
         for tfn in &self.task_fns {

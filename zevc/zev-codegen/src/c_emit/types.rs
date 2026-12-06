@@ -371,6 +371,10 @@ impl CEmitter {
                 }
                 Some(TypeExpr::Tuple(tys))
             }
+            Expr::Closure { params, ret, .. } => Some(TypeExpr::Fn {
+                params: params.iter().filter_map(|p| p.ty.clone()).collect(),
+                ret: Box::new(ret.clone().unwrap_or(TypeExpr::Unit)),
+            }),
             Expr::Ident(n) => self.var_types.get(n).cloned(),
             Expr::StructLit { name, args, .. } => Some(TypeExpr::Named {
                 name: name.clone(),

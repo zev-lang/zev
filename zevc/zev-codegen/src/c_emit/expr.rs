@@ -795,8 +795,16 @@ impl CEmitter {
                         }
                     }
                 }
-                // Instance method call: obj.method(args...)
+                // Instance method call: obj.method(args...) or struct fn-field call: obj.cb(args...)
                 if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Some(TypeExpr::Fn { .. }) = self.infer_type_expr(callee) {
+                        let f_expr = self.emit_expr_str(callee)?;
+                        let mut call_args = vec![format!("{f_expr}.env")];
+                        for a in args {
+                            call_args.push(self.emit_call_arg_str(a)?);
+                        }
+                        return Ok(format!("{f_expr}.fn({})", call_args.join(", ")));
+                    }
                     if let Some(TypeExpr::Named { name: struct_name, .. }) = self.infer_type_expr(obj) {
                         if let Some(minfo) = self.impl_methods.get(&(struct_name, name.clone())).cloned() {
                             if minfo.has_self {

@@ -233,4 +233,21 @@ fn host() {
         let (_, exit3) = handle_rpc_line(req3, &mut cache).unwrap();
         assert!(exit3);
     }
+
+    #[test]
+    fn resolves_imports_in_zevd_check() {
+        let dir = std::env::temp_dir().join(format!("zevd_imp_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("helper.zev"),
+            "pub fn helper_add(a: i32, b: i32) -> i32 {\n    return a + b\n}\n",
+        )
+        .unwrap();
+        let main_path = dir.join("main.zev");
+        let main_src = "use helper\n\nfn main() {\n    let v = helper_add(1, 2)\n}\n";
+        let (_, diags, _) = inspect::check_source(&main_path.display().to_string(), main_src);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
+    }
 }

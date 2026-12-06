@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+use std::path::Path;
 use std::time::Instant;
 
 use zev_diag::{Diagnostic, escape_json, format_diagnostics_json};
 use zev_sema::check_program;
 use zev_syntax::ast::*;
-use zev_syntax::{Lexer, Parser, TokenKind};
+use zev_syntax::{load_program_from_source, Lexer, Parser, TokenKind};
 
 #[derive(Debug, Clone)]
 pub struct SymbolInfo {
@@ -66,9 +68,15 @@ impl InspectReport {
 
 pub fn check_source(file: &str, src: &str) -> (Program, Vec<Diagnostic>, f64) {
     let start = Instant::now();
-    let (tokens, mut diags) = Lexer::new(file, src).tokenize();
-    let (prog, parse_diags) = Parser::new(file, &tokens).parse_program();
-    diags.extend(parse_diags);
+    let (prog, mut diags) = match load_program_from_source(Path::new(file), src, &HashMap::new()) {
+        Ok(res) => res,
+        Err(_) => {
+            let (tokens, mut d) = Lexer::new(file, src).tokenize();
+            let (p, pd) = Parser::new(file, &tokens).parse_program();
+            d.extend(pd);
+            (p, d)
+        }
+    };
     if diags.is_empty() {
         diags.extend(check_program(file, &prog));
     }
@@ -83,7 +91,7 @@ pub fn check_json(file: &str, src: &str) -> String {
 
 pub fn inspect_at(file: &str, src: &str, line: usize, col: usize) -> InspectReport {
     let start = Instant::now();
-    let (tokens, mut diags) = Lexer::new(file, src).tokenize();
+    let (tokens, _) = Lexer::new(file, src).tokenize();
     let ident_at_cursor = tokens.iter().find_map(|t| {
         if t.span.line == line {
             let len = t.span.end.saturating_sub(t.span.start).max(1);
@@ -96,11 +104,7 @@ pub fn inspect_at(file: &str, src: &str, line: usize, col: usize) -> InspectRepo
         None
     });
 
-    let (prog, parse_diags) = Parser::new(file, &tokens).parse_program();
-    diags.extend(parse_diags);
-    if diags.is_empty() {
-        diags.extend(check_program(file, &prog));
-    }
+    let (prog, diags, _) = check_source(file, src);
 
     let symbol = ident_at_cursor.and_then(|name| find_symbol_info(&prog, &name, line));
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;

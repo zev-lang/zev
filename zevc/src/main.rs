@@ -2121,11 +2121,11 @@ fn main() {
 
         fn main() {
             let (x, y) = swap_pair(10, 20)
-            let t = (x + 1, true)
+            let ((nested, _), flag) = ((x + 1, 999), true)
             io.println(x)
             io.println(y)
-            io.println(t.0)
-            if t.1 {
+            io.println(nested)
+            if flag {
                 io.println(99)
             }
         }
@@ -2216,5 +2216,64 @@ fn main() {
         let _ = fs::remove_file(&bin);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "16\n20");
+    }
+
+    #[test]
+    fn rejects_trait_method_type_mismatch() {
+        let src = r#"
+        trait Scale {
+            fn scale(self, factor: i32) -> i32
+        }
+
+        struct Boxed {
+            v: i32
+        }
+
+        impl Scale for Boxed {
+            pub fn scale(self, factor: bool) -> i32 {
+                return self.v
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("trait_sig_err.zev", &prog);
+        assert!(
+            diags.iter().any(|d| d.code == "E0403"),
+            "expected E0403 trait_signature_mismatch, got {diags:?}"
+        );
+    }
+
+    #[test]
+    fn builds_and_runs_returning_closure_and_struct_fn_field() {
+        let src = r#"
+        use std.io
+
+        struct Handler {
+            cb: fn(i32) -> i32
+        }
+
+        fn make_adder(k: i32) -> fn(i32) -> i32 {
+            return |x: i32| -> i32 {
+                return x + k
+            }
+        }
+
+        fn main() {
+            let add5 = make_adder(5)
+            let h = Handler { cb: make_adder(10) }
+            io.println(add5(7))
+            io.println(h.cb(7))
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("ret_closure.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_ret_closure_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("ret closure build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12\n17");
     }
 }

@@ -127,21 +127,82 @@ impl<'a> Checker<'a> {
                         ),
                     ));
                 }
-                Some(m) if m.params.len() != req.params.len() => {
-                    self.diagnostics.push(Diagnostic::error(
-                        "E0403",
-                        "trait_signature_mismatch",
-                        self.file,
-                        m.span,
-                        format!(
-                            "method `{}` in `impl {trait_name}` has {} param(s), expected {}",
-                            m.name,
-                            m.params.len(),
-                            req.params.len()
-                        ),
-                    ));
+                Some(m) => {
+                    if m.params.len() != req.params.len() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0403",
+                            "trait_signature_mismatch",
+                            self.file,
+                            m.span,
+                            format!(
+                                "method `{}` in `impl {trait_name}` has {} param(s), expected {}",
+                                m.name,
+                                m.params.len(),
+                                req.params.len()
+                            ),
+                        ));
+                        continue;
+                    }
+                    for (idx, (mp, rp)) in m.params.iter().zip(req.params.iter()).enumerate() {
+                        if mp.intent != rp.intent {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0403",
+                                "trait_signature_mismatch",
+                                self.file,
+                                mp.span,
+                                format!(
+                                    "method `{}` param {} intent mismatch in `impl {trait_name}`",
+                                    m.name,
+                                    idx + 1
+                                ),
+                            ));
+                        }
+                        if mp.name != "self" && rp.name != "self" {
+                            if let (Some(mt), Some(rt)) = (&mp.ty, &rp.ty) {
+                                let mty = self.resolve_type(mt);
+                                let rty = self.resolve_type(rt);
+                                if mty != Type::Unknown
+                                    && rty != Type::Unknown
+                                    && !mty.is_compatible_with(&rty)
+                                {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "E0403",
+                                        "trait_signature_mismatch",
+                                        self.file,
+                                        mp.span,
+                                        format!(
+                                            "method `{}` param {} type mismatch: expected `{rty}`, found `{mty}`",
+                                            m.name,
+                                            idx + 1
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    let mret = m
+                        .ret_type
+                        .as_ref()
+                        .map(|t| self.resolve_type(t))
+                        .unwrap_or(Type::Unit);
+                    let rret = req
+                        .ret_type
+                        .as_ref()
+                        .map(|t| self.resolve_type(t))
+                        .unwrap_or(Type::Unit);
+                    if mret != Type::Unknown && rret != Type::Unknown && !mret.is_compatible_with(&rret) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0403",
+                            "trait_signature_mismatch",
+                            self.file,
+                            m.span,
+                            format!(
+                                "method `{}` return type mismatch in `impl {trait_name}`: expected `{rret}`, found `{mret}`",
+                                m.name
+                            ),
+                        ));
+                    }
                 }
-                _ => {}
             }
         }
     }
