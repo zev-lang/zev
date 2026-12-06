@@ -281,62 +281,6 @@ impl CEmitter {
 
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
         let mut header = String::new();
-        header.push_str(
-            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n\n",
-        );
-        header.push_str(concat!(
-            "static int __zev_argc = 0;\n",
-            "static char** __zev_argv = NULL;\n",
-            "typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n",
-            "typedef struct { int fd; } ZevTcpListener;\n",
-            "typedef struct { int fd; } ZevTcpStream;\n",
-            "typedef struct { FILE* fp; } ZevFile;\n",
-            "static inline ZevTcpListener zev_tcp_bind(uint16_t port) {\n",
-            "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
-            "    int opt = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));\n",
-            "    struct sockaddr_in addr = {0};\n",
-            "    addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons(port);\n",
-            "    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 128) < 0) { perror(\"zev_tcp_bind\"); abort(); }\n",
-            "    return (ZevTcpListener){ .fd = fd };\n",
-            "}\n",
-            "static inline uint16_t zev_tcp_local_port(ZevTcpListener l) {\n",
-            "    struct sockaddr_in addr = {0}; socklen_t len = sizeof(addr);\n",
-            "    getsockname(l.fd, (struct sockaddr*)&addr, &len);\n",
-            "    return ntohs(addr.sin_port);\n",
-            "}\n",
-            "static inline ZevTcpStream zev_tcp_accept(ZevTcpListener l) {\n",
-            "    int cfd = accept(l.fd, NULL, NULL);\n",
-            "    return (ZevTcpStream){ .fd = cfd };\n",
-            "}\n",
-            "static inline ZevTcpStream zev_tcp_connect(const char* host, uint16_t port) {\n",
-            "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
-            "    struct sockaddr_in addr = {0};\n",
-            "    addr.sin_family = AF_INET; addr.sin_port = htons(port); inet_pton(AF_INET, host, &addr.sin_addr);\n",
-            "    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) { perror(\"zev_tcp_connect\"); abort(); }\n",
-            "    return (ZevTcpStream){ .fd = fd };\n",
-            "}\n",
-            "static inline ZevFile zev_file_create(const char* path) {\n",
-            "    FILE* fp = fopen(path, \"wb\"); if (!fp) { perror(\"zev_file_create\"); abort(); }\n",
-            "    return (ZevFile){ .fp = fp };\n",
-            "}\n",
-            "static inline ZevFile zev_file_open(const char* path) {\n",
-            "    FILE* fp = fopen(path, \"rb\"); if (!fp) { perror(\"zev_file_open\"); abort(); }\n",
-            "    return (ZevFile){ .fp = fp };\n",
-            "}\n",
-            "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
-            "static inline ZevArena zev_arena_new(size_t cap) {\n",
-            "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
-            "}\n",
-            "static inline void* zev_arena_alloc(ZevArena* a, size_t size, size_t align) {\n",
-            "    size_t aligned = (a->offset + (align - 1)) & ~(align - 1);\n",
-            "    if (aligned + size > a->cap) { fprintf(stderr, \"zev: region arena out of memory\\n\"); abort(); }\n",
-            "    a->offset = aligned + size;\n",
-            "    return a->buf + aligned;\n",
-            "}\n",
-            "static inline void zev_arena_free(ZevArena* a) {\n",
-            "    free(a->buf); a->buf = NULL; a->cap = 0; a->offset = 0;\n",
-            "}\n\n"
-        ));
 
         for u in &prog.uses {
             if let Some(last) = u.path.last() {
@@ -758,6 +702,95 @@ impl CEmitter {
             self.out.push('\n');
         }
         self.out.push_str(&fn_bodies);
+
+        let need_pthread = self.out.contains("ZevTaskScope") || self.out.contains("pthread_");
+        let need_tcp = self.out.contains("ZevTcp") || self.out.contains("zev_tcp_");
+        let need_file = self.out.contains("ZevFile") || self.out.contains("zev_file_");
+        let need_arena = self.out.contains("ZevArena") || self.out.contains("zev_arena_");
+        let need_argv = self.out.contains("__zev_argc") || self.out.contains("__zev_argv");
+        let need_unistd = need_tcp || self.out.contains("close(") || self.out.contains("read(") || self.out.contains("write(") || self.out.contains("usleep(");
+
+        let mut preamble = String::from(
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n",
+        );
+        if need_pthread {
+            preamble.push_str("#include <pthread.h>\n");
+        }
+        if need_unistd {
+            preamble.push_str("#include <unistd.h>\n");
+        }
+        if need_tcp {
+            preamble.push_str("#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n");
+        }
+        preamble.push('\n');
+        if need_argv {
+            preamble.push_str("static int __zev_argc = 0;\nstatic char** __zev_argv = NULL;\n");
+        }
+        if need_pthread {
+            preamble.push_str("typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n");
+        }
+        if need_tcp {
+            preamble.push_str(concat!(
+                "typedef struct { int fd; } ZevTcpListener;\n",
+                "typedef struct { int fd; } ZevTcpStream;\n",
+                "static inline ZevTcpListener zev_tcp_bind(uint16_t port) {\n",
+                "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
+                "    int opt = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));\n",
+                "    struct sockaddr_in addr = {0};\n",
+                "    addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons(port);\n",
+                "    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 128) < 0) { perror(\"zev_tcp_bind\"); abort(); }\n",
+                "    return (ZevTcpListener){ .fd = fd };\n",
+                "}\n",
+                "static inline uint16_t zev_tcp_local_port(ZevTcpListener l) {\n",
+                "    struct sockaddr_in addr = {0}; socklen_t len = sizeof(addr);\n",
+                "    getsockname(l.fd, (struct sockaddr*)&addr, &len);\n",
+                "    return ntohs(addr.sin_port);\n",
+                "}\n",
+                "static inline ZevTcpStream zev_tcp_accept(ZevTcpListener l) {\n",
+                "    int cfd = accept(l.fd, NULL, NULL);\n",
+                "    return (ZevTcpStream){ .fd = cfd };\n",
+                "}\n",
+                "static inline ZevTcpStream zev_tcp_connect(const char* host, uint16_t port) {\n",
+                "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
+                "    struct sockaddr_in addr = {0};\n",
+                "    addr.sin_family = AF_INET; addr.sin_port = htons(port); inet_pton(AF_INET, host, &addr.sin_addr);\n",
+                "    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) { perror(\"zev_tcp_connect\"); abort(); }\n",
+                "    return (ZevTcpStream){ .fd = fd };\n",
+                "}\n",
+            ));
+        }
+        if need_file {
+            preamble.push_str(concat!(
+                "typedef struct { FILE* fp; } ZevFile;\n",
+                "static inline ZevFile zev_file_create(const char* path) {\n",
+                "    FILE* fp = fopen(path, \"wb\"); if (!fp) { perror(\"zev_file_create\"); abort(); }\n",
+                "    return (ZevFile){ .fp = fp };\n",
+                "}\n",
+                "static inline ZevFile zev_file_open(const char* path) {\n",
+                "    FILE* fp = fopen(path, \"rb\"); if (!fp) { perror(\"zev_file_open\"); abort(); }\n",
+                "    return (ZevFile){ .fp = fp };\n",
+                "}\n",
+            ));
+        }
+        if need_arena {
+            preamble.push_str(concat!(
+                "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
+                "static inline ZevArena zev_arena_new(size_t cap) {\n",
+                "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
+                "}\n",
+                "static inline void* zev_arena_alloc(ZevArena* a, size_t size, size_t align) {\n",
+                "    size_t aligned = (a->offset + (align - 1)) & ~(align - 1);\n",
+                "    if (aligned + size > a->cap) { fprintf(stderr, \"zev: region arena out of memory\\n\"); abort(); }\n",
+                "    a->offset = aligned + size;\n",
+                "    return a->buf + aligned;\n",
+                "}\n",
+                "static inline void zev_arena_free(ZevArena* a) {\n",
+                "    free(a->buf); a->buf = NULL; a->cap = 0; a->offset = 0;\n",
+                "}\n",
+            ));
+        }
+        preamble.push('\n');
+        self.out = format!("{preamble}{}", self.out);
 
         Ok(())
     }

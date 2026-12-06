@@ -1840,3 +1840,15 @@ fn vulkan_spirv_supports_u8_f16_bool_shared_and_npu_tensors() {
         "expected SPIR-V for @npu Tensor matmul and relu"
     );
 }
+
+#[test]
+fn c_emit_trims_unused_runtime_preamble() {
+    let prog = parse_ok("fn main() -> i32 { return 42 }\n");
+    let c_src = zev_codegen::emit_c(&prog).expect("emit_c failed");
+    assert!(!c_src.contains("<sys/socket.h>"));
+    assert!(!c_src.contains("<pthread.h>"));
+    assert!(!c_src.contains("ZevTcpListener"));
+    assert!(!c_src.contains("ZevTaskScope"));
+    assert!(!c_src.contains("ZevFile"));
+    assert!(!c_src.contains("ZevArena"));
+}
