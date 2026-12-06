@@ -42,6 +42,66 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
     Ok(e.out)
 }
 
+pub fn emit_c_header(prog: &Program) -> String {
+    let mut e = CEmitter {
+        out: String::new(),
+        indent: 0,
+        mut_vars: HashSet::new(),
+        active_regions: HashSet::new(),
+        fn_mut_params: HashMap::new(),
+        fn_ret_types: HashMap::new(),
+        var_types: HashMap::new(),
+        imported_modules: HashSet::new(),
+        structs: HashSet::new(),
+        impl_methods: HashMap::new(),
+        enums: HashMap::new(),
+        slice_types: HashMap::new(),
+        slice_defs: Vec::new(),
+        channel_types: HashMap::new(),
+        channel_defs: Vec::new(),
+        simd_types: HashMap::new(),
+        simd_defs: Vec::new(),
+        result_types: HashMap::new(),
+        result_defs: Vec::new(),
+        task_fns: Vec::new(),
+        task_scope_var: None,
+        defer_stack: Vec::new(),
+        pre_stmts: Vec::new(),
+        tmp_counter: 0,
+        current_fn_ret: None,
+        current_fn_name: String::new(),
+        current_ensures: Vec::new(),
+        current_impl_type: None,
+    };
+
+    let mut hdr = String::new();
+    hdr.push_str("#ifndef ZEV_GENERATED_H\n#define ZEV_GENERATED_H\n\n");
+    hdr.push_str("#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n");
+    hdr.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+
+    for item in &prog.items {
+        if let Item::Struct(s) = item {
+            if s.is_pub || s.attrs.iter().any(|a| a.name == "repr") {
+                hdr.push_str(&format!("typedef struct {} {};\n", s.name, s.name));
+                hdr.push_str(&e.emit_struct_str(s));
+            }
+        }
+    }
+
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            let is_test = f.attrs.iter().any(|a| a.name == "test");
+            if f.is_pub && f.name != "main" && !is_test {
+                e.emit_fn_sig(f, None);
+                e.out.push_str(";\n");
+            }
+        }
+    }
+    hdr.push_str(&e.out);
+    hdr.push_str("\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* ZEV_GENERATED_H */\n");
+    hdr
+}
+
 #[derive(Debug, Clone)]
 struct EnumVariantInfo {
     tag: usize,

@@ -3,12 +3,27 @@
 mod c_emit;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use zev_syntax::ast::{Block, Item, Program};
 
-pub use c_emit::emit_c;
+pub use c_emit::{emit_c, emit_c_header};
+
+#[derive(Debug, Clone, Default)]
+pub struct BuildOptions {
+    pub release: bool,
+    pub debug: bool,
+    pub emit_c_only: bool,
+    pub link_libs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LibArtifacts {
+    pub shared_lib: PathBuf,
+    pub static_lib: PathBuf,
+    pub header: PathBuf,
+}
 
 pub fn collect_test_names(program: &Program) -> Vec<String> {
     program
@@ -64,8 +79,44 @@ pub fn compile_to_native(
     output_bin: &Path,
     emit_c_only: bool,
 ) -> Result<(), String> {
+    compile_with_options(
+        program,
+        output_bin,
+        &BuildOptions {
+            emit_c_only,
+            ..Default::default()
+        },
+    )
+}
+
+fn pick_cc() -> &'static str {
+    if Command::new("clang").arg("--version").output().is_ok() {
+        "clang"
+    } else {
+        "cc"
+    }
+}
+
+fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
+    if opts.release {
+        cmd.arg("-O3");
+        if cfg!(target_arch = "x86_64") {
+            cmd.arg("-march=x86-64-v3");
+        }
+    } else if opts.debug {
+        cmd.arg("-O0").arg("-g");
+    } else {
+        cmd.arg("-O2");
+    }
+}
+
+pub fn compile_with_options(
+    program: &Program,
+    output_bin: &Path,
+    opts: &BuildOptions,
+) -> Result<(), String> {
     let c_source = emit_c(program)?;
-    if emit_c_only {
+    if opts.emit_c_only {
         fs::write(output_bin, &c_source)
             .map_err(|e| format!("failed to write C output `{}`: {e}", output_bin.display()))?;
         return Ok(());
@@ -82,21 +133,21 @@ pub fn compile_to_native(
     fs::write(&tmp_c, &c_source)
         .map_err(|e| format!("failed to write temp C file `{}`: {e}", tmp_c.display()))?;
 
-    let cc = if Command::new("clang").arg("--version").output().is_ok() {
-        "clang"
-    } else {
-        "cc"
-    };
-
-    let status = Command::new(cc)
-        .arg("-std=c11")
-        .arg("-O2")
-        .arg("-pthread")
+    let cc = pick_cc();
+    let mut cmd = Command::new(cc);
+    cmd.arg("-std=c11");
+    apply_opt_flags(&mut cmd, opts);
+    cmd.arg("-pthread")
         .arg("-Wno-parentheses-equality")
         .arg("-Wno-unused-value")
         .arg(&tmp_c)
         .arg("-o")
-        .arg(output_bin)
+        .arg(output_bin);
+    for lib in &opts.link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+
+    let status = cmd
         .status()
         .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
 
@@ -106,4 +157,103 @@ pub fn compile_to_native(
         return Err(format!("`{cc}` exited with status {status}"));
     }
     Ok(())
+}
+
+pub fn compile_lib_with_options(
+    program: &Program,
+    out_dir: &Path,
+    lib_name: &str,
+    opts: &BuildOptions,
+) -> Result<LibArtifacts, String> {
+    let mut lib_prog = program.clone();
+    lib_prog
+        .items
+        .retain(|item| !matches!(item, Item::Fn(f) if f.name == "main"));
+
+    let c_source = emit_c(&lib_prog)?;
+    let header_source = emit_c_header(&lib_prog);
+
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed to create output dir `{}`: {e}", out_dir.display()))?;
+
+    let header_path = out_dir.join(format!("{lib_name}.h"));
+    fs::write(&header_path, &header_source)
+        .map_err(|e| format!("failed to write header `{}`: {e}", header_path.display()))?;
+
+    let shared_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let shared_path = out_dir.join(format!("lib{lib_name}.{shared_ext}"));
+    let static_path = out_dir.join(format!("lib{lib_name}.a"));
+
+    let tmp_c = std::env::temp_dir().join(format!(
+        "zev_lib_{}_{}.c",
+        std::process::id(),
+        lib_name
+    ));
+    let tmp_o = std::env::temp_dir().join(format!(
+        "zev_lib_{}_{}.o",
+        std::process::id(),
+        lib_name
+    ));
+    fs::write(&tmp_c, &c_source)
+        .map_err(|e| format!("failed to write temp C file `{}`: {e}", tmp_c.display()))?;
+
+    let cc = pick_cc();
+
+    // 1. Shared library (.so / .dylib)
+    let mut shared_cmd = Command::new(cc);
+    shared_cmd.arg("-std=c11").arg("-fPIC").arg("-shared");
+    apply_opt_flags(&mut shared_cmd, opts);
+    shared_cmd
+        .arg("-pthread")
+        .arg("-Wno-parentheses-equality")
+        .arg("-Wno-unused-value")
+        .arg(&tmp_c)
+        .arg("-o")
+        .arg(&shared_path);
+    for lib in &opts.link_libs {
+        shared_cmd.arg(format!("-l{lib}"));
+    }
+    let shared_status = shared_cmd
+        .status()
+        .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
+    if !shared_status.success() {
+        let _ = fs::remove_file(&tmp_c);
+        return Err(format!("`{cc}` shared build exited with status {shared_status}"));
+    }
+
+    // 2. Static archive (.a)
+    let mut obj_cmd = Command::new(cc);
+    obj_cmd.arg("-std=c11").arg("-fPIC").arg("-c");
+    apply_opt_flags(&mut obj_cmd, opts);
+    obj_cmd
+        .arg("-Wno-parentheses-equality")
+        .arg("-Wno-unused-value")
+        .arg(&tmp_c)
+        .arg("-o")
+        .arg(&tmp_o);
+    let obj_status = obj_cmd
+        .status()
+        .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
+    let _ = fs::remove_file(&tmp_c);
+    if !obj_status.success() {
+        let _ = fs::remove_file(&tmp_o);
+        return Err(format!("`{cc}` object build exited with status {obj_status}"));
+    }
+
+    let ar_status = Command::new("ar")
+        .arg("rcs")
+        .arg(&static_path)
+        .arg(&tmp_o)
+        .status()
+        .map_err(|e| format!("failed to invoke `ar`: {e}"))?;
+    let _ = fs::remove_file(&tmp_o);
+    if !ar_status.success() {
+        return Err(format!("`ar` exited with status {ar_status}"));
+    }
+
+    Ok(LibArtifacts {
+        shared_lib: shared_path,
+        static_lib: static_path,
+        header: header_path,
+    })
 }

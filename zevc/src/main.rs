@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Instant;
 
-use zev_codegen::{compile_tests_to_native, compile_to_native};
+use zev_codegen::{
+    compile_lib_with_options, compile_tests_to_native, compile_to_native, compile_with_options,
+    BuildOptions,
+};
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
 use zev_syntax::{format_program, load_program_with_imports, Lexer, Parser};
@@ -13,7 +16,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: zevc <lex|parse|check|fmt|build|run|test> <file_or_dir> [--json] [--stdout] [--check] [-o <out>] [--emit-c]"
+            "Usage: zevc <lex|parse|check|fmt|build|run|test> <file_or_dir> [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]"
         );
         process::exit(2);
     }
@@ -24,6 +27,14 @@ fn main() {
     let to_stdout = args.iter().any(|a| a == "--stdout");
     let check_only = args.iter().any(|a| a == "--check");
     let emit_c_only = args.iter().any(|a| a == "--emit-c");
+    let is_lib = args.iter().any(|a| a == "--lib");
+    let is_release = args.iter().any(|a| a == "--release");
+    let is_debug = args.iter().any(|a| a == "--debug");
+    let link_libs: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "-l")
+        .map(|w| w[1].clone())
+        .collect();
     let out_flag = args
         .windows(2)
         .find(|w| w[0] == "-o")
@@ -182,6 +193,69 @@ fn main() {
             process::exit(1);
         }
 
+        let build_opts = BuildOptions {
+            release: is_release,
+            debug: is_debug,
+            emit_c_only,
+            link_libs,
+        };
+
+        if cmd == "build" && is_lib {
+            let stem = Path::new(file)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("zevlib");
+            let (out_dir, lib_name) = match &out_flag {
+                Some(p) => (
+                    p.parent()
+                        .filter(|d| !d.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."))
+                        .to_path_buf(),
+                    p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(stem)
+                        .trim_start_matches("lib")
+                        .to_string(),
+                ),
+                None => (
+                    Path::new(file)
+                        .parent()
+                        .filter(|d| !d.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."))
+                        .to_path_buf(),
+                    stem.to_string(),
+                ),
+            };
+            match compile_lib_with_options(&program, &out_dir, &lib_name, &build_opts) {
+                Ok(art) => {
+                    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                    if json {
+                        println!(
+                            "{{\"status\":\"ok\",\"file\":\"{}\",\"shared\":\"{}\",\"static\":\"{}\",\"header\":\"{}\",\"compile_time_ms\":{:.3}}}",
+                            escape_json(file),
+                            escape_json(&art.shared_lib.display().to_string()),
+                            escape_json(&art.static_lib.display().to_string()),
+                            escape_json(&art.header.display().to_string()),
+                            elapsed_ms
+                        );
+                    } else {
+                        println!(
+                            "built library in {:.2}ms:\n  shared: {}\n  static: {}\n  header: {}",
+                            elapsed_ms,
+                            art.shared_lib.display(),
+                            art.static_lib.display(),
+                            art.header.display()
+                        );
+                    }
+                    process::exit(0);
+                }
+                Err(err) => {
+                    eprintln!("zevc: library build failed: {err}");
+                    process::exit(1);
+                }
+            }
+        }
+
         let default_out = if cmd == "run" {
             std::env::temp_dir().join(format!("zev_run_{}", std::process::id()))
         } else {
@@ -197,7 +271,7 @@ fn main() {
         };
         let out_path = out_flag.unwrap_or(default_out);
 
-        if let Err(err) = compile_to_native(&program, &out_path, emit_c_only) {
+        if let Err(err) = compile_with_options(&program, &out_path, &build_opts) {
             eprintln!("zevc: codegen failed: {err}");
             process::exit(1);
         }
@@ -1155,5 +1229,76 @@ fn add(a: i32, b: i32) -> i32 {
 
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "100\n6\n2");
+    }
+
+    #[test]
+    fn builds_shared_static_lib_and_c_header() {
+        let src = r#"
+        @repr("c")
+        pub struct Vec2 {
+            pub x: i32
+            pub y: i32
+        }
+
+        pub fn dot(a: Vec2, b: Vec2) -> i32 {
+            return a.x * b.x + a.y * b.y
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("vecmath.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let dir = std::env::temp_dir().join(format!("zev_lib_test_{}", std::process::id()));
+        let art = compile_lib_with_options(
+            &prog,
+            &dir,
+            "vecmath",
+            &BuildOptions {
+                release: true,
+                ..Default::default()
+            },
+        )
+        .expect("lib build failed");
+
+        assert!(art.shared_lib.exists());
+        assert!(art.static_lib.exists());
+        assert!(art.header.exists());
+
+        let c_caller = dir.join("caller.c");
+        fs::write(
+            &c_caller,
+            r#"#include <stdio.h>
+#include "vecmath.h"
+int main(void) {
+    Vec2 a = { .x = 3, .y = 4 };
+    Vec2 b = { .x = 5, .y = 6 };
+    printf("%d\n", dot(a, b));
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+
+        let caller_bin = dir.join("caller");
+        let cc = if Command::new("clang").arg("--version").output().is_ok() {
+            "clang"
+        } else {
+            "cc"
+        };
+        let status = Command::new(cc)
+            .arg(&c_caller)
+            .arg(&art.static_lib)
+            .arg("-I")
+            .arg(&dir)
+            .arg("-o")
+            .arg(&caller_bin)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let out = Command::new(&caller_bin).output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "39");
     }
 }
