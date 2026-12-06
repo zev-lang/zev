@@ -1,7 +1,7 @@
 mod expr;
 mod stmt;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use zev_diag::{Diagnostic, Span};
 use zev_syntax::ast::*;
@@ -18,6 +18,9 @@ pub struct Checker<'a> {
     in_unsafe: bool,
     in_region_escape_check: Option<String>,
     traits: HashMap<String, Vec<FnDecl>>,
+    impl_traits: HashSet<(String, String)>,
+    fn_generic_bounds: HashMap<String, Vec<(usize, Vec<String>)>>,
+    fn_param_type_names: HashMap<String, Vec<Option<String>>>,
 }
 
 impl<'a> Checker<'a> {
@@ -31,6 +34,9 @@ impl<'a> Checker<'a> {
             in_unsafe: false,
             in_region_escape_check: None,
             traits: HashMap::new(),
+            impl_traits: HashSet::new(),
+            fn_generic_bounds: HashMap::new(),
+            fn_param_type_names: HashMap::new(),
         }
     }
 
@@ -63,6 +69,12 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Impl(im) => {
+                    if let (Some(trait_name), TypeExpr::Named { name: target_name, .. }) =
+                        (&im.trait_name, &im.target)
+                    {
+                        self.impl_traits
+                            .insert((target_name.clone(), trait_name.clone()));
+                    }
                     for m in &im.methods {
                         self.collect_fn(m, false);
                     }
@@ -181,6 +193,30 @@ impl<'a> Checker<'a> {
     }
 
     fn collect_fn(&mut self, f: &FnDecl, is_extern: bool) {
+        let mut bounds_list = Vec::new();
+        let mut t_idx = 0usize;
+        for g in &f.generics {
+            match g {
+                GenericParam::Type(_) => t_idx += 1,
+                GenericParam::Bounded { bounds, .. } => {
+                    bounds_list.push((t_idx, bounds.clone()));
+                    t_idx += 1;
+                }
+                GenericParam::Region(_) => {}
+            }
+        }
+        if !bounds_list.is_empty() {
+            self.fn_generic_bounds.insert(f.name.clone(), bounds_list);
+            let pnames: Vec<Option<String>> = f
+                .params
+                .iter()
+                .map(|p| match &p.ty {
+                    Some(TypeExpr::Named { name, args }) if args.is_empty() => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            self.fn_param_type_names.insert(f.name.clone(), pnames);
+        }
         let target = Self::fn_target(&f.attrs);
         let params = f
             .params

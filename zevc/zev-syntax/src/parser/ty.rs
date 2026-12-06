@@ -12,7 +12,16 @@ impl<'a> Parser<'a> {
             if self.eat_kw(Keyword::Region) {
                 params.push(GenericParam::Region(self.expect_ident()?));
             } else {
-                params.push(GenericParam::Type(self.expect_ident()?));
+                let name = self.expect_ident()?;
+                if self.eat(TokenKind::Colon) {
+                    let mut bounds = vec![self.expect_ident()?];
+                    while self.eat(TokenKind::Plus) {
+                        bounds.push(self.expect_ident()?);
+                    }
+                    params.push(GenericParam::Bounded { name, bounds });
+                } else {
+                    params.push(GenericParam::Type(name));
+                }
             }
             if self.pending_gt || !self.eat(TokenKind::Comma) {
                 break;

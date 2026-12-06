@@ -1690,4 +1690,73 @@ int main(void) {
             "2\n2\n0\n2\n18\n0"
         );
     }
+
+    #[test]
+    fn builds_and_runs_generic_trait_bound() {
+        let src = r#"
+        use std.io
+
+        trait Area {
+            fn area(self) -> i32
+        }
+
+        struct Square {
+            side: i32
+        }
+
+        impl Area for Square {
+            pub fn area(self) -> i32 {
+                return self.side * self.side
+            }
+        }
+
+        fn double_area<T: Area>(shape: T) -> i32 {
+            return shape.area() * 2
+        }
+
+        fn main() {
+            let s = Square { side: 5 }
+            io.println(double_area(s))
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("trait_bound_ok.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_tbound_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("trait bound build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "50");
+    }
+
+    #[test]
+    fn rejects_unsatisfied_trait_bound() {
+        let src = r#"
+        trait Area {
+            fn area(self) -> i32
+        }
+
+        struct Point {
+            x: i32
+            y: i32
+        }
+
+        fn double_area<T: Area>(shape: T) -> i32 {
+            return shape.area() * 2
+        }
+
+        fn main() {
+            let p = Point { x: 1, y: 2 }
+            let _ = double_area<Point>(p)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("trait_bound_err.zev", &prog);
+        assert!(
+            diags.iter().any(|d| d.code == "E0404"),
+            "expected E0404 trait_bound_not_satisfied, got {diags:?}"
+        );
+    }
 }

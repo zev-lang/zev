@@ -205,6 +205,11 @@ impl<'a> Formatter<'a> {
             }
             match p {
                 GenericParam::Type(name) => self.out.push_str(name),
+                GenericParam::Bounded { name, bounds } => {
+                    self.out.push_str(name);
+                    self.out.push_str(": ");
+                    self.out.push_str(&bounds.join(" + "));
+                }
                 GenericParam::Region(name) => {
                     self.out.push_str("region ");
                     self.out.push_str(name);

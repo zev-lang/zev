@@ -243,12 +243,22 @@ impl<'a> Checker<'a> {
                     _ => Type::Unknown,
                 }
             }
-            Expr::Call { callee, args, .. } => self.check_call(callee, args, span),
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+            } => self.check_call(callee, type_args, args, span),
             Expr::GenericRef { .. } => Type::Unknown,
         }
     }
 
-    fn check_call(&mut self, callee: &Expr, args: &[CallArg], span: Span) -> Type {
+    fn check_call(
+        &mut self,
+        callee: &Expr,
+        type_args: &[TypeArg],
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
         // Check target isolation for @gpu / @npu functions
         if self.current_target != Target::Cpu {
             if let Expr::Field { obj, .. } = callee {
@@ -315,6 +325,7 @@ impl<'a> Checker<'a> {
             }
         }
 
+        let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             // Check mutability if passing `mut x`
             if arg.intent == Intent::Mut {
@@ -389,6 +400,40 @@ impl<'a> Checker<'a> {
                                 param_sig.ty
                             ),
                         );
+                    }
+                }
+            }
+            arg_types.push(arg_ty);
+        }
+
+        let (fn_name_opt, eff_type_args): (Option<&str>, Vec<TypeArg>) = match callee {
+            Expr::Ident(fname) => (Some(fname.as_str()), type_args.to_vec()),
+            Expr::GenericRef { name: fname, args: gargs } => (Some(fname.as_str()), gargs.clone()),
+            _ => (None, Vec::new()),
+        };
+        if let Some(fname) = fn_name_opt {
+            if let Some(bounds_list) = self.fn_generic_bounds.get(fname).cloned() {
+                for (param_idx, bounds) in bounds_list {
+                    let concrete_name = match eff_type_args.get(param_idx) {
+                        Some(TypeArg::Type(TypeExpr::Named { name, .. })) => Some(name.clone()),
+                        _ => arg_types.get(param_idx).and_then(|t| match t {
+                            Type::Struct { name, .. } => Some(name.clone()),
+                            _ => None,
+                        }),
+                    };
+                    if let Some(cname) = concrete_name {
+                        for bound in bounds {
+                            if !self.impl_traits.contains(&(cname.clone(), bound.clone())) {
+                                self.error(
+                                    "E0404",
+                                    "trait_bound_not_satisfied",
+                                    span,
+                                    format!(
+                                        "type `{cname}` does not implement required trait `{bound}`"
+                                    ),
+                                );
+                            }
+                        }
                     }
                 }
             }

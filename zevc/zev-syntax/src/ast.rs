@@ -60,7 +60,17 @@ pub enum Item {
 #[derive(Debug, Clone)]
 pub enum GenericParam {
     Type(String),
+    Bounded { name: String, bounds: Vec<String> },
     Region(String),
+}
+
+impl GenericParam {
+    pub fn type_name(&self) -> Option<&str> {
+        match self {
+            GenericParam::Type(n) | GenericParam::Bounded { name: n, .. } => Some(n),
+            GenericParam::Region(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

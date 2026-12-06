@@ -611,10 +611,7 @@ impl Monomorphizer {
         let type_param_names: Vec<String> = tpl
             .generics
             .iter()
-            .filter_map(|g| match g {
-                GenericParam::Type(n) => Some(n.clone()),
-                _ => None,
-            })
+            .filter_map(|g| g.type_name().map(str::to_string))
             .collect();
         if type_param_names.is_empty() {
             return None;
@@ -742,18 +739,16 @@ fn unify_type_param(
 }
 
 fn has_type_generics(generics: &[GenericParam]) -> bool {
-    generics
-        .iter()
-        .any(|g| matches!(g, GenericParam::Type(_)))
+    generics.iter().any(|g| g.type_name().is_some())
 }
 
 fn build_subst(generics: &[GenericParam], concrete: &[TypeExpr]) -> HashMap<String, TypeExpr> {
     let mut map = HashMap::new();
     let mut idx = 0;
     for g in generics {
-        if let GenericParam::Type(name) = g {
+        if let Some(name) = g.type_name() {
             if let Some(ty) = concrete.get(idx) {
-                map.insert(name.clone(), ty.clone());
+                map.insert(name.to_string(), ty.clone());
             }
             idx += 1;
         }
