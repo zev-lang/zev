@@ -5,7 +5,8 @@ mod types;
 
 const LIBC_PREDECLARED: &[&str] = &[
     "abs", "puts", "strlen", "strcmp", "strncmp", "strstr", "malloc", "calloc", "realloc",
-    "free", "exit", "fopen", "fclose", "access", "remove", "getenv", "time", "sleep",
+    "free", "exit", "fopen", "fclose", "fread", "fwrite", "access", "remove", "getenv", "time",
+    "sleep",
 ];
 
 use std::collections::{HashMap, HashSet};

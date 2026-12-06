@@ -2,6 +2,8 @@ extern "c" {
     fn malloc(size: usize) -> *mut u8
     fn calloc(count: usize, size: usize) -> *mut u8
     fn free(ptr: *mut u8)
+    fn strcmp(a: str, b: str) -> i32
+    fn strlen(s: str) -> usize
 }
 
 pub struct IntMap<V> {
@@ -176,4 +178,152 @@ fn test_map_helpers() {
     assert(m.len() == 19)
 
     m.free_buf()
+
+    var sm = StrMap<i32>.new()
+    sm.insert("alpha", 10)
+    sm.insert("beta", 20)
+    assert(sm.len() == 2)
+    assert(sm.contains("alpha"))
+    assert(sm.get_or("beta", -1) == 20)
+    assert(sm.get_or("gamma", -1) == -1)
+    sm.free_buf()
+}
+
+pub struct StrMap<V> {
+    keys: *mut usize
+    vals: *mut V
+    used: *mut u8
+    cap: usize
+    count: usize
+}
+
+fn fnv1a_str(s: str) -> u64 {
+    var h: u64 = 0xcbf29ce484222325
+    unsafe {
+        let n = strlen(s)
+        let bytes = s as *u8
+        var i: usize = 0
+        while i < n {
+            h = h ^ (bytes[i] as u64)
+            h = h * 1099511628211
+            i = i + 1
+        }
+    }
+    return h
+}
+
+impl StrMap<V> {
+    pub fn new() -> Self {
+        let init_cap: usize = 16
+        unsafe {
+            let k = calloc(init_cap, 8) as *mut usize
+            let v = malloc(init_cap * sizeof<V>()) as *mut V
+            let u = calloc(init_cap, 1) as *mut u8
+            return StrMap<V> {
+                keys: k,
+                vals: v,
+                used: u,
+                cap: init_cap,
+                count: 0,
+            }
+        }
+    }
+
+    pub fn len(self) -> usize {
+        return self.count
+    }
+
+    pub fn insert(mut self, key: str, val: V) {
+        if (self.count + 1) * 2 > self.cap {
+            let new_cap = self.cap * 2
+            unsafe {
+                let nk = calloc(new_cap, 8) as *mut usize
+                let nv = malloc(new_cap * sizeof<V>()) as *mut V
+                let nu = calloc(new_cap, 1) as *mut u8
+                var i: usize = 0
+                while i < self.cap {
+                    if self.used[i] == 1 {
+                        let k = self.keys[i]
+                        var idx = (fnv1a_str(k as str) as usize) % new_cap
+                        while nu[idx] == 1 {
+                            idx = (idx + 1) % new_cap
+                        }
+                        nu[idx] = 1
+                        nk[idx] = k
+                        nv[idx] = self.vals[i]
+                    }
+                    i = i + 1
+                }
+                free(self.keys as *mut u8)
+                free(self.vals as *mut u8)
+                free(self.used as *mut u8)
+                self.keys = nk
+                self.vals = nv
+                self.used = nu
+                self.cap = new_cap
+            }
+        }
+        var idx = (fnv1a_str(key) as usize) % self.cap
+        while self.used[idx] != 0 {
+            unsafe {
+                if self.used[idx] == 1 and strcmp(self.keys[idx] as str, key) == 0 {
+                    self.vals[idx] = val
+                    return
+                }
+            }
+            idx = (idx + 1) % self.cap
+        }
+        self.used[idx] = 1
+        self.keys[idx] = key as usize
+        self.vals[idx] = val
+        self.count = self.count + 1
+    }
+
+    pub fn contains(self, key: str) -> bool {
+        var idx = (fnv1a_str(key) as usize) % self.cap
+        var steps: usize = 0
+        while steps < self.cap {
+            let state = self.used[idx]
+            if state == 0 {
+                return false
+            }
+            unsafe {
+                if state == 1 and strcmp(self.keys[idx] as str, key) == 0 {
+                    return true
+                }
+            }
+            idx = (idx + 1) % self.cap
+            steps = steps + 1
+        }
+        return false
+    }
+
+    pub fn get_or(self, key: str, fallback: V) -> V {
+        var idx = (fnv1a_str(key) as usize) % self.cap
+        var steps: usize = 0
+        while steps < self.cap {
+            let state = self.used[idx]
+            if state == 0 {
+                return fallback
+            }
+            unsafe {
+                if state == 1 and strcmp(self.keys[idx] as str, key) == 0 {
+                    return self.vals[idx]
+                }
+            }
+            idx = (idx + 1) % self.cap
+            steps = steps + 1
+        }
+        return fallback
+    }
+
+    pub fn free_buf(mut self) {
+        unsafe {
+            free(self.keys as *mut u8)
+            free(self.vals as *mut u8)
+            free(self.used as *mut u8)
+        }
+        self.cap = 0
+        self.count = 0
+    }
 }

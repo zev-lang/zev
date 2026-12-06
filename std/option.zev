@@ -29,6 +29,16 @@ impl Option<T> {
             None => return fallback
         }
     }
+
+    pub fn unwrap(self) -> T {
+        match self {
+            Some(v) => return v
+            None => {
+                assert(false)
+                return self.unwrap_or(0 as T)
+            }
+        }
+    }
 }
 
 @test
@@ -39,5 +49,6 @@ fn test_option_helpers() {
     assert(not a.is_none())
     assert(b.is_none())
     assert(a.unwrap_or(0) == 42)
+    assert(a.unwrap() == 42)
     assert(b.unwrap_or(99) == 99)
 }

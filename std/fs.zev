@@ -1,6 +1,11 @@
 extern "c" {
     fn access(path: str, mode: i32) -> i32
     fn remove(path: str) -> i32
+    fn fopen(path: str, mode: str) -> *mut FILE
+    fn fclose(fp: *mut FILE) -> i32
+    fn fwrite(ptr: *u8, size: usize, count: usize, fp: *mut FILE) -> usize
+    fn fread(ptr: *u8, size: usize, count: usize, fp: *mut FILE) -> usize
+    fn strlen(s: str) -> usize
 }
 
 pub fn exists(path: str) -> bool {
@@ -15,7 +20,42 @@ pub fn remove_file(path: str) -> bool {
     }
 }
 
+pub fn write_string(path: str, content: str) -> bool {
+    unsafe {
+        let fp = fopen(path, "wb")
+        if (fp as usize) == 0 {
+            return false
+        }
+        let n = strlen(content)
+        let wrote = fwrite(content as *u8, 1, n, fp)
+        let _ = fclose(fp)
+        return wrote == n
+    }
+}
+
+pub fn read_bytes(path: str, mut buf: MutSlice<u8>) -> usize {
+    unsafe {
+        let fp = fopen(path, "rb")
+        if (fp as usize) == 0 {
+            return 0
+        }
+        let n = fread(buf.ptr, 1, buf.len(), fp)
+        let _ = fclose(fp)
+        return n
+    }
+}
+
 @test
 fn test_fs_helpers() {
-    assert(not exists("/tmp/zev_nonexistent_file_check_99999.txt"))
+    let tmp = "/tmp/zev_std_fs_test_file.txt"
+    assert(write_string(tmp, "hello zev"))
+    assert(exists(tmp))
+    region r = Arena.new(1024) {
+        var buf = r.alloc<u8>(32)
+        let n = read_bytes(tmp, mut buf)
+        assert(n == 9)
+        assert(buf[0] == 104)
+    }
+    assert(remove_file(tmp))
+    assert(not exists(tmp))
 }
