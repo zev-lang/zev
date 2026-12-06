@@ -45,6 +45,7 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         fn_defs: Vec::new(),
         task_fns: Vec::new(),
         vk_kernels: HashMap::new(),
+        gpu_fn_params: HashMap::new(),
         closure_vars: HashMap::new(),
         last_closure_info: None,
         task_scope_var: None,
@@ -91,6 +92,7 @@ pub fn emit_c_header(prog: &Program) -> String {
         fn_defs: Vec::new(),
         task_fns: Vec::new(),
         vk_kernels: HashMap::new(),
+        gpu_fn_params: HashMap::new(),
         closure_vars: HashMap::new(),
         last_closure_info: None,
         task_scope_var: None,
@@ -244,6 +246,7 @@ struct CEmitter {
     fn_defs: Vec<FnTypeInfo>,
     task_fns: Vec<String>,
     vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
+    gpu_fn_params: HashMap<String, Vec<(String, String)>>,
     closure_vars: HashMap<String, ClosureInfo>,
     last_closure_info: Option<ClosureInfo>,
     task_scope_var: Option<String>,
@@ -312,6 +315,22 @@ impl CEmitter {
                         self.collect_slices_in_block(body);
                     }
                     if f.attrs.iter().any(|a| a.name == "gpu") {
+                        let gparams: Vec<(String, String)> = f
+                            .params
+                            .iter()
+                            .map(|p| {
+                                let mut cty = p
+                                    .ty
+                                    .as_ref()
+                                    .map(|t| self.c_type(t))
+                                    .unwrap_or_else(|| "int64_t".to_string());
+                                if p.intent == Intent::Mut {
+                                    cty.push('*');
+                                }
+                                (cty, p.name.clone())
+                            })
+                            .collect();
+                        self.gpu_fn_params.insert(f.name.clone(), gparams);
                         if let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
                             self.vk_kernels.insert(f.name.clone(), vk);
                         }
@@ -708,7 +727,7 @@ impl CEmitter {
         let need_file = self.out.contains("ZevFile") || self.out.contains("zev_file_");
         let need_arena = self.out.contains("ZevArena") || self.out.contains("zev_arena_");
         let need_argv = self.out.contains("__zev_argc") || self.out.contains("__zev_argv");
-        let need_unistd = need_tcp || self.out.contains("close(") || self.out.contains("read(") || self.out.contains("write(") || self.out.contains("usleep(");
+        let need_unistd = need_tcp || self.out.contains("sysconf(") || self.out.contains("close(") || self.out.contains("read(") || self.out.contains("write(") || self.out.contains("usleep(");
 
         let mut preamble = String::from(
             "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n",

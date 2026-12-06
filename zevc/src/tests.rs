@@ -1868,3 +1868,40 @@ fn incremental_cache_writes_and_reuses_artifacts() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "77");
 }
+
+#[test]
+fn gpu_cpu_fallback_runs_multithreaded_for_large_dispatch() {
+    let src = r#"
+    use std.io
+
+    @gpu
+    fn fill_sq(mut out: DeviceSlice<i32>, scale: i32) {
+        let idx = gpu.global_id()
+        out[idx] = (idx as i32) * scale
+    }
+
+    fn main() {
+        region r = Arena.new(16384) {
+            var buf = r.alloc<i32>(1024)
+            gpu.launch(fill_sq, 1024, mut buf, 2)
+            io.println(buf[0])
+            io.println(buf[512])
+            io.println(buf[1023])
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("gpu_mt.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+    let c_src = zev_codegen::emit_c(&prog).expect("emit_c failed");
+    assert!(c_src.contains("zev_gpu_worker_"), "expected pthread GPU worker in C output");
+    assert!(c_src.contains("pthread_create"), "expected pthread_create in C output");
+
+    let bin = std::env::temp_dir().join(format!("zev_gpu_mt_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("gpu mt build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0\n1024\n2046");
+}

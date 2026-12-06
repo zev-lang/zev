@@ -43,13 +43,30 @@ fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
     h
 }
 
+fn next_cache_tmp_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
     let cached = cache_dir().join(format!("bin_{key:016x}"));
     if cached.exists() {
         if let Some(parent) = output_bin.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        return fs::copy(&cached, output_bin).is_ok();
+        #[cfg(unix)]
+        {
+            return Command::new("cp")
+                .arg("-f")
+                .arg(&cached)
+                .arg(output_bin)
+                .status()
+                .is_ok_and(|s| s.success());
+        }
+        #[cfg(not(unix))]
+        {
+            return fs::copy(&cached, output_bin).is_ok();
+        }
     }
     false
 }
@@ -58,7 +75,12 @@ fn store_cached_bin(key: u64, output_bin: &Path) {
     let dir = cache_dir();
     if fs::create_dir_all(&dir).is_ok() {
         let cached = dir.join(format!("bin_{key:016x}"));
-        let _ = fs::copy(output_bin, cached);
+        let tmp = dir.join(format!("bin_{key:016x}.tmp.{}", next_cache_tmp_id()));
+        if fs::copy(output_bin, &tmp).is_ok() {
+            let _ = fs::rename(&tmp, &cached);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
     }
 }
 
