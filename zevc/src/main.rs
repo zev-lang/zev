@@ -1,13 +1,13 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Instant;
 
 use zev_codegen::compile_to_native;
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
-use zev_syntax::{format_program, Lexer, Parser};
+use zev_syntax::{format_program, load_program_with_imports, Lexer, Parser};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -29,6 +29,101 @@ fn main() {
         .find(|w| w[0] == "-o")
         .map(|w| PathBuf::from(&w[1]));
 
+    let start = Instant::now();
+    if matches!(cmd, "check" | "build" | "run") {
+        let (program, mut diags) = match load_program_with_imports(Path::new(file)) {
+            Ok(res) => res,
+            Err(e) => {
+                eprintln!("zevc: {e}");
+                process::exit(1);
+            }
+        };
+        if diags.is_empty() {
+            diags.extend(check_program(file, &program));
+        }
+
+        if cmd == "check" {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if json {
+                println!(
+                    "{}",
+                    format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
+                );
+            } else if diags.is_empty() {
+                println!(
+                    "ok: `{file}` checked {} top-level item(s) in {:.2}ms",
+                    program.items.len(),
+                    elapsed_ms
+                );
+            } else {
+                for d in &diags {
+                    eprint!("{d}");
+                }
+            }
+            process::exit(if diags.is_empty() { 0 } else { 1 });
+        }
+
+        if !diags.is_empty() {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if json {
+                println!(
+                    "{}",
+                    format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
+                );
+            } else {
+                for d in &diags {
+                    eprint!("{d}");
+                }
+            }
+            process::exit(1);
+        }
+
+        let default_out = if cmd == "run" {
+            std::env::temp_dir().join(format!("zev_run_{}", std::process::id()))
+        } else {
+            let stem = Path::new(file)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("a.out");
+            PathBuf::from(if emit_c_only {
+                format!("{stem}.c")
+            } else {
+                stem.to_string()
+            })
+        };
+        let out_path = out_flag.unwrap_or(default_out);
+
+        if let Err(err) = compile_to_native(&program, &out_path, emit_c_only) {
+            eprintln!("zevc: codegen failed: {err}");
+            process::exit(1);
+        }
+
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if cmd == "build" {
+            if json {
+                println!(
+                    "{{\"status\":\"ok\",\"file\":\"{}\",\"output\":\"{}\",\"compile_time_ms\":{:.3}}}",
+                    escape_json(file),
+                    escape_json(&out_path.display().to_string()),
+                    elapsed_ms
+                );
+            } else {
+                println!("built `{}` in {:.2}ms", out_path.display(), elapsed_ms);
+            }
+            process::exit(0);
+        }
+
+        let status = Command::new(&out_path).status();
+        let _ = fs::remove_file(&out_path);
+        match status {
+            Ok(s) => process::exit(s.code().unwrap_or(1)),
+            Err(e) => {
+                eprintln!("zevc: failed to execute binary: {e}");
+                process::exit(1);
+            }
+        }
+    }
+
     let src = match fs::read_to_string(file) {
         Ok(s) => s,
         Err(e) => {
@@ -37,7 +132,6 @@ fn main() {
         }
     };
 
-    let start = Instant::now();
     let (tokens, mut diags) = Lexer::new(file, &src).tokenize();
 
     if cmd == "lex" {
@@ -69,29 +163,6 @@ fn main() {
             } else if diags.is_empty() {
                 println!(
                     "ok: `{file}` parsed {} top-level item(s) in {:.2}ms",
-                    program.items.len(),
-                    elapsed_ms
-                );
-            } else {
-                for d in &diags {
-                    eprint!("{d}");
-                }
-            }
-            process::exit(if diags.is_empty() { 0 } else { 1 });
-        }
-        "check" => {
-            if diags.is_empty() {
-                diags.extend(check_program(file, &program));
-            }
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            if json {
-                println!(
-                    "{}",
-                    format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
-                );
-            } else if diags.is_empty() {
-                println!(
-                    "ok: `{file}` checked {} top-level item(s) in {:.2}ms",
                     program.items.len(),
                     elapsed_ms
                 );
@@ -155,70 +226,6 @@ fn main() {
                 }
             }
             process::exit(0);
-        }
-        "build" | "run" => {
-            if diags.is_empty() {
-                diags.extend(check_program(file, &program));
-            }
-            if !diags.is_empty() {
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                if json {
-                    println!(
-                        "{}",
-                        format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
-                    );
-                } else {
-                    for d in &diags {
-                        eprint!("{d}");
-                    }
-                }
-                process::exit(1);
-            }
-
-            let default_out = if cmd == "run" {
-                std::env::temp_dir().join(format!("zev_run_{}", std::process::id()))
-            } else {
-                let stem = std::path::Path::new(file)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("a.out");
-                PathBuf::from(if emit_c_only {
-                    format!("{stem}.c")
-                } else {
-                    stem.to_string()
-                })
-            };
-            let out_path = out_flag.unwrap_or(default_out);
-
-            if let Err(err) = compile_to_native(&program, &out_path, emit_c_only) {
-                eprintln!("zevc: codegen failed: {err}");
-                process::exit(1);
-            }
-
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            if cmd == "build" {
-                if json {
-                    println!(
-                        "{{\"status\":\"ok\",\"file\":\"{}\",\"output\":\"{}\",\"compile_time_ms\":{:.3}}}",
-                        escape_json(file),
-                        escape_json(&out_path.display().to_string()),
-                        elapsed_ms
-                    );
-                } else {
-                    println!("built `{}` in {:.2}ms", out_path.display(), elapsed_ms);
-                }
-                process::exit(0);
-            }
-
-            let status = Command::new(&out_path).status();
-            let _ = fs::remove_file(&out_path);
-            match status {
-                Ok(s) => process::exit(s.code().unwrap_or(1)),
-                Err(e) => {
-                    eprintln!("zevc: failed to execute binary: {e}");
-                    process::exit(1);
-                }
-            }
         }
         other => {
             eprintln!("zevc: unknown command `{other}` (expected `lex`, `parse`, `check`, `fmt`, `build`, or `run`)");
@@ -573,5 +580,74 @@ fn main() {
         assert!(output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(stdout.trim(), "35\n-99\n15");
+    }
+
+    #[test]
+    fn builds_and_runs_slice_subslices_and_iteration() {
+        let src = r#"
+        use std.io
+
+        fn sum_slice(s: Slice<u32>) -> u32 {
+            var acc: u32 = 0
+            for v in s {
+                acc += v
+            }
+            return acc
+        }
+
+        fn main() {
+            region r = Arena.new(4096) {
+                var buf = r.alloc<u32>(5)
+                for i in 0..5 {
+                    buf[i] = (i as u32) + 1
+                }
+                let sub = buf[1..4]
+                io.println(sub.len())
+                io.println(sum_slice(sub))
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("slice_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_slice_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("slice build failed");
+        let output = Command::new(&out_bin).output().expect("failed to run slice binary");
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), "3\n9");
+    }
+
+    #[test]
+    fn loads_and_runs_multi_file_imports() {
+        let dir = std::env::temp_dir().join(format!("zev_multifile_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("math.zev"),
+            "module math\npub fn square(n: i32) -> i32 { return n * n }\n",
+        )
+        .unwrap();
+        let entry = dir.join("main.zev");
+        fs::write(
+            &entry,
+            "module app\nuse std.io\nuse math\nfn main() { io.println(math.square(9)) }\n",
+        )
+        .unwrap();
+
+        let (prog, diags) = load_program_with_imports(&entry).unwrap();
+        assert!(diags.is_empty(), "load diags: {diags:?}");
+        let sema_diags = check_program("main.zev", &prog);
+        assert!(sema_diags.is_empty(), "sema diags: {sema_diags:?}");
+
+        let out_bin = dir.join("app_bin");
+        compile_to_native(&prog, &out_bin, false).expect("multi-file build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "81");
     }
 }

@@ -12,7 +12,10 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         fn_mut_params: HashMap::new(),
         fn_ret_types: HashMap::new(),
         var_types: HashMap::new(),
+        imported_modules: HashSet::new(),
         enums: HashMap::new(),
+        slice_types: HashMap::new(),
+        slice_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         defer_stack: Vec::new(),
@@ -37,6 +40,14 @@ struct EnumInfo {
 }
 
 #[derive(Debug, Clone)]
+struct SliceTypeInfo {
+    c_name: String,
+    elem_c: String,
+    at_fn: String,
+    sub_fn: String,
+}
+
+#[derive(Debug, Clone)]
 struct ResultTypeInfo {
     c_name: String,
     ok_c: String,  // "void" when ()
@@ -51,7 +62,10 @@ struct CEmitter {
     fn_mut_params: HashMap<String, Vec<bool>>,
     fn_ret_types: HashMap<String, TypeExpr>,
     var_types: HashMap<String, TypeExpr>,
+    imported_modules: HashSet<String>,
     enums: HashMap<String, EnumInfo>,
+    slice_types: HashMap<String, SliceTypeInfo>,
+    slice_defs: Vec<SliceTypeInfo>,
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
     defer_stack: Vec<Vec<String>>,
@@ -79,6 +93,52 @@ impl CEmitter {
             self.write_indent();
             self.out.push_str(&s);
             self.out.push('\n');
+        }
+    }
+
+    fn sanitize_c_ident(s: &str) -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect()
+    }
+
+    fn get_or_register_slice(&mut self, elem_c: &str) -> SliceTypeInfo {
+        if let Some(existing) = self.slice_types.get(elem_c) {
+            return existing.clone();
+        }
+        let safe = Self::sanitize_c_ident(elem_c);
+        let c_name = format!("ZevSlice_{safe}_{}", self.slice_defs.len());
+        let at_fn = format!("zev_slice_at_{safe}_{}", self.slice_defs.len());
+        let sub_fn = format!("zev_slice_sub_{safe}_{}", self.slice_defs.len());
+        let info = SliceTypeInfo {
+            c_name,
+            elem_c: elem_c.to_string(),
+            at_fn,
+            sub_fn,
+        };
+        self.slice_types.insert(elem_c.to_string(), info.clone());
+        self.slice_defs.push(info.clone());
+        info
+    }
+
+    fn register_slices_in_type(&mut self, ty: &TypeExpr) {
+        match ty {
+            TypeExpr::Named { name, args } if name == "Slice" || name == "MutSlice" => {
+                let elem_c = args
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.c_type(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "uint8_t".to_string());
+                self.get_or_register_slice(&elem_c);
+            }
+            TypeExpr::View { inner, .. } => self.register_slices_in_type(inner),
+            TypeExpr::ErrorUnion { ok, err } => {
+                self.register_slices_in_type(ok);
+                self.register_slices_in_type(err);
+            }
+            _ => {}
         }
     }
 
@@ -121,19 +181,42 @@ impl CEmitter {
             "}\n\n"
         ));
 
-        // Collect function signatures and enum metadata
+        for u in &prog.uses {
+            if let Some(last) = u.path.last() {
+                self.imported_modules.insert(last.clone());
+            }
+        }
+
+        // Collect function signatures, slice types, and enum metadata
         for item in &prog.items {
-            if let Item::Fn(f) = item {
-                self.fn_mut_params.insert(
-                    f.name.clone(),
-                    f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
-                );
-                if let Some(ret) = &f.ret_type {
-                    self.fn_ret_types.insert(f.name.clone(), ret.clone());
-                    if let TypeExpr::ErrorUnion { ok, err } = ret {
-                        self.get_or_register_result(ok, err);
+            match item {
+                Item::Fn(f) => {
+                    self.fn_mut_params.insert(
+                        f.name.clone(),
+                        f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
+                    );
+                    for p in &f.params {
+                        if let Some(ty) = &p.ty {
+                            self.register_slices_in_type(ty);
+                        }
+                    }
+                    if let Some(ret) = &f.ret_type {
+                        self.register_slices_in_type(ret);
+                        self.fn_ret_types.insert(f.name.clone(), ret.clone());
+                        if let TypeExpr::ErrorUnion { ok, err } = ret {
+                            self.get_or_register_result(ok, err);
+                        }
+                    }
+                    if let Some(body) = &f.body {
+                        self.collect_slices_in_block(body);
                     }
                 }
+                Item::Struct(s) => {
+                    for field in &s.fields {
+                        self.register_slices_in_type(&field.ty);
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -152,6 +235,24 @@ impl CEmitter {
             if let Item::Enum(en) = item {
                 header.push_str(&self.emit_enum_str(en));
             }
+        }
+
+        // Emit Slice typedefs & bounds-checked helpers
+        for s in &self.slice_defs {
+            let _ = writeln!(header, "typedef struct {{ {}* ptr; size_t len; }} {};", s.elem_c, s.c_name);
+            let _ = writeln!(
+                header,
+                "static inline {}* {}({} s, size_t idx) {{ if (idx >= s.len) {{ fprintf(stderr, \"zev: slice index %zu out of bounds (len=%zu)\\n\", idx, s.len); abort(); }} return &s.ptr[idx]; }}",
+                s.elem_c, s.at_fn, s.c_name
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} s, size_t start, size_t end) {{ if (start > end || end > s.len) {{ fprintf(stderr, \"zev: slice range %zu..%zu out of bounds (len=%zu)\\n\", start, end, s.len); abort(); }} return ({}){{ .ptr = s.ptr + start, .len = end - start }}; }}",
+                s.c_name, s.sub_fn, s.c_name, s.c_name
+            );
+        }
+        if !self.slice_defs.is_empty() {
+            header.push('\n');
         }
 
         // Emit Result typedefs
@@ -488,8 +589,31 @@ impl CEmitter {
                     );
                     self.emit_block(body)?;
                     self.out.push('\n');
+                } else if let Some(elem_c) = self.slice_elem_c_of_expr(iter) {
+                    let iter_s = self.emit_expr_str(iter)?;
+                    self.flush_pre_stmts();
+                    let s_var = self.next_tmp("slice");
+                    let idx_var = self.next_tmp("i");
+                    self.write_indent();
+                    let slice_info = self.slice_types.get(&elem_c).cloned().unwrap();
+                    let _ = writeln!(self.out, "{} {s_var} = {iter_s};", slice_info.c_name);
+                    self.write_indent();
+                    let _ = write!(
+                        self.out,
+                        "for (size_t {idx_var} = 0; {idx_var} < {s_var}.len; {idx_var}++) {{ {elem_c} {var_name} = {s_var}.ptr[{idx_var}]; "
+                    );
+                    self.indent += 1;
+                    self.defer_stack.push(Vec::new());
+                    for stmt in &body.stmts {
+                        self.emit_stmt(stmt)?;
+                    }
+                    self.emit_defers_for_current_scope()?;
+                    self.defer_stack.pop();
+                    self.indent -= 1;
+                    self.write_indent();
+                    self.out.push_str("}\n");
                 } else {
-                    return Err("Stage 1 `for` codegen supports integer ranges `a..b` / `a..=b`".into());
+                    return Err("Stage 1 `for` codegen supports integer ranges `a..b` / `a..=b` and `Slice<T>`".into());
                 }
             }
             Stmt::While { cond, body, .. } => {
@@ -951,6 +1075,18 @@ impl CEmitter {
                 format!("{o}.{name}")
             }
             Expr::Index { obj, index } => {
+                if let Some(elem_c) = self.slice_elem_c_of_expr(obj) {
+                    if let Some(sinfo) = self.slice_types.get(&elem_c).cloned() {
+                        let o = self.emit_expr_str(obj)?;
+                        if let Expr::Range { start, end, .. } = index.as_ref() {
+                            let st = self.emit_expr_str(start)?;
+                            let en = self.emit_expr_str(end)?;
+                            return Ok(format!("{}({o}, (size_t)({st}), (size_t)({en}))", sinfo.sub_fn));
+                        }
+                        let i = self.emit_expr_str(index)?;
+                        return Ok(format!("(*{}({o}, (size_t)({i})))", sinfo.at_fn));
+                    }
+                }
                 let o = self.emit_expr_str(obj)?;
                 let i = self.emit_expr_str(index)?;
                 format!("{o}[{i}]")
@@ -961,6 +1097,10 @@ impl CEmitter {
                 args,
             } => {
                 if let Expr::Field { obj, name } = callee.as_ref() {
+                    if name == "len" && args.is_empty() && self.slice_elem_c_of_expr(obj).is_some() {
+                        let o = self.emit_expr_str(obj)?;
+                        return Ok(format!("((size_t)({o}.len))"));
+                    }
                     if let Expr::Ident(mod_name) = obj.as_ref() {
                         if mod_name == "io" && (name == "println" || name == "print") {
                             return self.emit_io_print(name == "println", args);
@@ -978,8 +1118,10 @@ impl CEmitter {
                                 .map(|a| self.emit_expr_str(&a.value))
                                 .transpose()?
                                 .unwrap_or_else(|| "1".to_string());
+                            let sinfo = self.get_or_register_slice(&elem_c);
                             return Ok(format!(
-                                "(({elem_c}*)zev_arena_alloc(&{mod_name}, sizeof({elem_c}) * (size_t)({count_s}), _Alignof({elem_c})))"
+                                "({}){{ .ptr = ({elem_c}*)zev_arena_alloc(&{mod_name}, sizeof({elem_c}) * (size_t)({count_s}), _Alignof({elem_c})), .len = (size_t)({count_s}) }}",
+                                sinfo.c_name
                             ));
                         }
                         // Tagged enum variant construction: Enum.Variant(args...)
@@ -1001,7 +1143,19 @@ impl CEmitter {
                         }
                     }
                 }
-                let c = self.emit_expr_str(callee)?;
+                let c = if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if self.imported_modules.contains(mod_name) && !self.var_types.contains_key(mod_name) {
+                            name.clone()
+                        } else {
+                            self.emit_expr_str(callee)?
+                        }
+                    } else {
+                        self.emit_expr_str(callee)?
+                    }
+                } else {
+                    self.emit_expr_str(callee)?
+                };
                 let mut rendered_args = Vec::new();
                 for a in args {
                     if a.intent == Intent::Mut {
@@ -1047,6 +1201,86 @@ impl CEmitter {
         Ok(format!("printf({fmt}, {cast})"))
     }
 
+    fn collect_slices_in_block(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Binding { ty, value, .. } => {
+                    if let Some(t) = ty {
+                        self.register_slices_in_type(t);
+                    }
+                    self.collect_slices_in_expr(value);
+                }
+                Stmt::Region { name, body, .. } => {
+                    self.active_regions.insert(name.clone());
+                    self.collect_slices_in_block(body);
+                    self.active_regions.remove(name);
+                }
+                Stmt::If {
+                    then_block,
+                    else_branch,
+                    ..
+                } => {
+                    self.collect_slices_in_block(then_block);
+                    if let Some(eb) = else_branch {
+                        if let Stmt::If { then_block: b, .. } = eb.as_ref() {
+                            self.collect_slices_in_block(b);
+                        }
+                    }
+                }
+                Stmt::For { body, .. }
+                | Stmt::While { body, .. }
+                | Stmt::Loop { body, .. }
+                | Stmt::Unsafe { body, .. } => self.collect_slices_in_block(body),
+                Stmt::Expr(e, _) => self.collect_slices_in_expr(e),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_slices_in_expr(&mut self, expr: &Expr) {
+        if let Expr::Call {
+            callee, type_args, ..
+        } = expr
+        {
+            if let Expr::Field { obj, name } = callee.as_ref() {
+                if let Expr::Ident(rname) = obj.as_ref() {
+                    if name == "alloc" && self.active_regions.contains(rname) {
+                        let elem_c = type_args
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.c_type(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "uint8_t".to_string());
+                        self.get_or_register_slice(&elem_c);
+                    }
+                }
+            }
+        }
+    }
+
+    fn slice_elem_c_of_expr(&self, expr: &Expr) -> Option<String> {
+        let ty = self.infer_type_expr(expr)?;
+        self.slice_elem_c_of_type(&ty)
+    }
+
+    fn slice_elem_c_of_type(&self, ty: &TypeExpr) -> Option<String> {
+        match ty {
+            TypeExpr::Named { name, args } if name == "Slice" || name == "MutSlice" => {
+                let elem_c = args
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.c_type(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "uint8_t".to_string());
+                Some(elem_c)
+            }
+            TypeExpr::View { inner, .. } => self.slice_elem_c_of_type(inner),
+            _ => None,
+        }
+    }
+
     fn extract_arena_cap(expr: &Expr) -> &Expr {
         let inner = match expr {
             Expr::Try(e) => e.as_ref(),
@@ -1074,19 +1308,47 @@ impl CEmitter {
                 }
                 None
             }
-            Expr::Call { callee, .. } => {
+            Expr::Call {
+                callee, type_args, ..
+            } => {
                 if let Expr::Ident(fname) = callee.as_ref() {
                     self.fn_ret_types.get(fname).cloned()
-                } else if let Expr::Field { obj, .. } = callee.as_ref() {
-                    if let Expr::Ident(enum_name) = obj.as_ref() {
-                        if self.enums.contains_key(enum_name) {
+                } else if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::Ident(obj_name) = obj.as_ref() {
+                        if name == "alloc" && self.active_regions.contains(obj_name) {
+                            let inner = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(t.clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or(TypeExpr::Named {
+                                    name: "u8".to_string(),
+                                    args: Vec::new(),
+                                });
                             return Some(TypeExpr::Named {
-                                name: enum_name.clone(),
+                                name: "Slice".to_string(),
+                                args: vec![TypeArg::Type(inner)],
+                            });
+                        }
+                        if self.enums.contains_key(obj_name) {
+                            return Some(TypeExpr::Named {
+                                name: obj_name.clone(),
                                 args: Vec::new(),
                             });
                         }
+                        if self.imported_modules.contains(obj_name) {
+                            return self.fn_ret_types.get(name).cloned();
+                        }
                     }
                     None
+                } else {
+                    None
+                }
+            }
+            Expr::Index { obj, index } => {
+                if matches!(index.as_ref(), Expr::Range { .. }) {
+                    self.infer_type_expr(obj)
                 } else {
                     None
                 }
@@ -1126,7 +1388,9 @@ impl CEmitter {
                                     _ => None,
                                 })
                                 .unwrap_or_else(|| "uint8_t".to_string());
-                            return format!("{elem_c}*");
+                            if let Some(sinfo) = self.slice_types.get(&elem_c) {
+                                return sinfo.c_name.clone();
+                            }
                         }
                     }
                 }
@@ -1139,6 +1403,7 @@ impl CEmitter {
     fn c_type(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Unit => "void".to_string(),
+            TypeExpr::View { inner, .. } => self.c_type(inner),
             TypeExpr::ErrorUnion { ok, err } => {
                 let key = (self.c_type(ok), self.c_type(err));
                 self.result_types
@@ -1146,7 +1411,20 @@ impl CEmitter {
                     .map(|r| r.c_name.clone())
                     .unwrap_or_else(|| "int64_t".to_string())
             }
-            TypeExpr::Named { name, .. } => match name.as_str() {
+            TypeExpr::Named { name, args } => match name.as_str() {
+                "Slice" | "MutSlice" => {
+                    let elem_c = args
+                        .first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.c_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "uint8_t".to_string());
+                    self.slice_types
+                        .get(&elem_c)
+                        .map(|s| s.c_name.clone())
+                        .unwrap_or_else(|| "int64_t".to_string())
+                }
                 "i8" => "int8_t".to_string(),
                 "i16" => "int16_t".to_string(),
                 "i32" => "int32_t".to_string(),
