@@ -1,0 +1,93 @@
+{
+  "name": "zev-lang",
+  "displayName": "Zev",
+  "description": "Language support, live diagnostics, hover inspection, formatting, and build/test commands for Zev (.zev)",
+  "version": "0.1.0",
+  "publisher": "zev-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "zev",
+        "aliases": [
+          "Zev",
+          "zev"
+        ],
+        "extensions": [
+          ".zev"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zev",
+        "scopeName": "source.zev",
+        "path": "./syntaxes/zev.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "zev.run",
+        "title": "Zev: Run"
+      },
+      {
+        "command": "zev.build",
+        "title": "Zev: Build"
+      },
+      {
+        "command": "zev.test",
+        "title": "Zev: Test"
+      },
+      {
+        "command": "zev.restartDaemon",
+        "title": "Zev: Restart zevd Daemon"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "zev.run",
+          "when": "resourceLangId == zev",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Zev",
+      "properties": {
+        "zev.zevcPath": {
+          "type": "string",
+          "default": "zevc",
+          "description": "Path to the zevc compiler executable."
+        },
+        "zev.zevdPath": {
+          "type": "string",
+          "default": "zevd",
+          "description": "Path to the zevd language daemon executable."
+        },
+        "zev.stdDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override for ZEV_STD_DIR."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.6.0"
+  }
+}
