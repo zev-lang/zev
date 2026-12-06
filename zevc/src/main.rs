@@ -692,4 +692,44 @@ fn main() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
     }
+
+    #[test]
+    fn builds_and_runs_task_scope_and_channel() {
+        let src = r#"
+        use std.io
+        use std.sync.Channel
+        use std.task
+
+        fn main() {
+            let ch = Channel<i32>.new(8)
+
+            task.scope(|s| {
+                for i in 1..=4 {
+                    s.spawn(|| {
+                        let val = (i as i32) * 10
+                        ch.send(move val)
+                    })
+                }
+            })
+
+            var sum: i32 = 0
+            for _ in 0..4 {
+                sum += ch.recv()
+            }
+            ch.close()
+            io.println(sum)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("task_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_task_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("task.scope build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "100");
+    }
 }

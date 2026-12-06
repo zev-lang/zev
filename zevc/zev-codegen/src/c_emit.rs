@@ -18,8 +18,12 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         enums: HashMap::new(),
         slice_types: HashMap::new(),
         slice_defs: Vec::new(),
+        channel_types: HashMap::new(),
+        channel_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
+        task_fns: Vec::new(),
+        task_scope_var: None,
         defer_stack: Vec::new(),
         pre_stmts: Vec::new(),
         tmp_counter: 0,
@@ -51,6 +55,16 @@ struct SliceTypeInfo {
 }
 
 #[derive(Debug, Clone)]
+struct ChannelTypeInfo {
+    c_name: String,
+    elem_c: String,
+    new_fn: String,
+    send_fn: String,
+    recv_fn: String,
+    close_fn: String,
+}
+
+#[derive(Debug, Clone)]
 struct ResultTypeInfo {
     c_name: String,
     ok_c: String,  // "void" when ()
@@ -79,8 +93,12 @@ struct CEmitter {
     enums: HashMap<String, EnumInfo>,
     slice_types: HashMap<String, SliceTypeInfo>,
     slice_defs: Vec<SliceTypeInfo>,
+    channel_types: HashMap<String, ChannelTypeInfo>,
+    channel_defs: Vec<ChannelTypeInfo>,
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
+    task_fns: Vec<String>,
+    task_scope_var: Option<String>,
     defer_stack: Vec<Vec<String>>,
     pre_stmts: Vec<String>,
     tmp_counter: usize,
@@ -137,6 +155,16 @@ impl CEmitter {
 
     fn register_slices_in_type(&mut self, ty: &TypeExpr) {
         match ty {
+            TypeExpr::Named { name, args } if name == "Channel" => {
+                let elem_c = args
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.c_type(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "int32_t".to_string());
+                self.get_or_register_channel(&elem_c);
+            }
             TypeExpr::Named { name, args } if name == "Slice" || name == "MutSlice" => {
                 let elem_c = args
                     .first()
@@ -154,6 +182,26 @@ impl CEmitter {
             }
             _ => {}
         }
+    }
+
+    fn get_or_register_channel(&mut self, elem_c: &str) -> ChannelTypeInfo {
+        if let Some(existing) = self.channel_types.get(elem_c) {
+            return existing.clone();
+        }
+        let safe = Self::sanitize_c_ident(elem_c);
+        let id = self.channel_defs.len();
+        let c_name = format!("ZevChan_{safe}_{id}");
+        let info = ChannelTypeInfo {
+            c_name,
+            elem_c: elem_c.to_string(),
+            new_fn: format!("zev_chan_new_{safe}_{id}"),
+            send_fn: format!("zev_chan_send_{safe}_{id}"),
+            recv_fn: format!("zev_chan_recv_{safe}_{id}"),
+            close_fn: format!("zev_chan_close_{safe}_{id}"),
+        };
+        self.channel_types.insert(elem_c.to_string(), info.clone());
+        self.channel_defs.push(info.clone());
+        info
     }
 
     fn get_or_register_result(&mut self, ok_ty: &TypeExpr, err_ty: &TypeExpr) -> ResultTypeInfo {
@@ -177,9 +225,10 @@ impl CEmitter {
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
         let mut header = String::new();
         header.push_str(
-            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n",
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <pthread.h>\n\n",
         );
         header.push_str(concat!(
+            "typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n",
             "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
             "static inline ZevArena zev_arena_new(size_t cap) {\n",
             "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
@@ -302,6 +351,35 @@ impl CEmitter {
             header.push('\n');
         }
 
+        // Emit Channel typedefs & thread-safe ring buffer helpers
+        for ch in &self.channel_defs {
+            let _ = writeln!(
+                header,
+                "typedef struct {{ {}* buf; size_t cap; size_t head; size_t tail; size_t count; bool closed; pthread_mutex_t mu; pthread_cond_t not_empty; pthread_cond_t not_full; }} {};",
+                ch.elem_c, ch.c_name
+            );
+            let _ = writeln!(
+                header,
+                "static inline {}* {}(size_t cap) {{ {}* c = ({}*)calloc(1, sizeof({})); c->cap = cap > 0 ? cap : 1; c->buf = ({}*)calloc(c->cap, sizeof({})); pthread_mutex_init(&c->mu, NULL); pthread_cond_init(&c->not_empty, NULL); pthread_cond_init(&c->not_full, NULL); return c; }}",
+                ch.c_name, ch.new_fn, ch.c_name, ch.c_name, ch.c_name, ch.elem_c, ch.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline void {}({}* c, {} val) {{ pthread_mutex_lock(&c->mu); while (c->count == c->cap && !c->closed) {{ pthread_cond_wait(&c->not_full, &c->mu); }} if (!c->closed) {{ c->buf[c->tail] = val; c->tail = (c->tail + 1) % c->cap; c->count++; pthread_cond_signal(&c->not_empty); }} pthread_mutex_unlock(&c->mu); }}",
+                ch.send_fn, ch.c_name, ch.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({}* c) {{ pthread_mutex_lock(&c->mu); while (c->count == 0 && !c->closed) {{ pthread_cond_wait(&c->not_empty, &c->mu); }} {} val = ({})0; if (c->count > 0) {{ val = c->buf[c->head]; c->head = (c->head + 1) % c->cap; c->count--; pthread_cond_signal(&c->not_full); }} pthread_mutex_unlock(&c->mu); return val; }}",
+                ch.elem_c, ch.recv_fn, ch.c_name, ch.elem_c, ch.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline void {}({}* c) {{ pthread_mutex_lock(&c->mu); c->closed = true; pthread_cond_broadcast(&c->not_empty); pthread_cond_broadcast(&c->not_full); pthread_mutex_unlock(&c->mu); }}\n",
+                ch.close_fn, ch.c_name
+            );
+        }
+
         // Emit Result typedefs
         for r in &self.result_defs {
             let _ = writeln!(header, "typedef struct {{");
@@ -362,7 +440,8 @@ impl CEmitter {
         }
         self.out.push('\n');
 
-        // Emit function and impl method bodies
+        // Emit function and impl method bodies into a temporary buffer so task_fns can be placed above them
+        let saved_out = std::mem::take(&mut self.out);
         for item in &prog.items {
             match item {
                 Item::Fn(f) => self.emit_fn(f, None)?,
@@ -379,6 +458,12 @@ impl CEmitter {
                 _ => {}
             }
         }
+        let fn_bodies = std::mem::replace(&mut self.out, saved_out);
+        for tfn in &self.task_fns {
+            self.out.push_str(tfn);
+            self.out.push('\n');
+        }
+        self.out.push_str(&fn_bodies);
 
         Ok(())
     }
@@ -668,6 +753,13 @@ impl CEmitter {
                     let s = self.emit_expr_str(start)?;
                     let e = self.emit_expr_str(end)?;
                     self.flush_pre_stmts();
+                    self.var_types.insert(
+                        var_name.clone(),
+                        TypeExpr::Named {
+                            name: "i64".to_string(),
+                            args: Vec::new(),
+                        },
+                    );
                     let cmp = if *inclusive { "<=" } else { "<" };
                     self.write_indent();
                     let _ = write!(
@@ -751,6 +843,9 @@ impl CEmitter {
                 self.out.push('\n');
             }
             Stmt::Expr(expr, _) => {
+                if self.try_emit_task_scope_or_spawn(expr)? {
+                    return Ok(());
+                }
                 let s = self.emit_expr_str(expr)?;
                 self.flush_pre_stmts();
                 self.write_indent();
@@ -1199,6 +1294,26 @@ impl CEmitter {
                         if mod_name == "io" && (name == "println" || name == "print") {
                             return self.emit_io_print(name == "println", args);
                         }
+                        if name == "new" {
+                            if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                                if gname == "Channel" {
+                                    let elem_c = gargs
+                                        .first()
+                                        .and_then(|a| match a {
+                                            TypeArg::Type(t) => Some(self.c_type(t)),
+                                            _ => None,
+                                        })
+                                        .unwrap_or_else(|| "int32_t".to_string());
+                                    let cinfo = self.get_or_register_channel(&elem_c);
+                                    let cap_s = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "16".to_string());
+                                    return Ok(format!("{}( (size_t)({}) )", cinfo.new_fn, cap_s));
+                                }
+                            }
+                        }
                         if name == "alloc" && self.active_regions.contains(mod_name) {
                             let elem_c = type_args
                                 .first()
@@ -1253,6 +1368,56 @@ impl CEmitter {
                                     vinfo.tag,
                                     inits.join(", ")
                                 ));
+                            }
+                        }
+                    }
+                }
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Channel" && name == "new" {
+                            let elem_c = gargs
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "int32_t".to_string());
+                            let cinfo = self.get_or_register_channel(&elem_c);
+                            let cap_s = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "16".to_string());
+                            return Ok(format!("{}((size_t)({}))", cinfo.new_fn, cap_s));
+                        }
+                    }
+                    if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "Channel" {
+                            let elem_c = ch_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "int32_t".to_string());
+                            let cinfo = self.get_or_register_channel(&elem_c);
+                            let ch_expr = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "send" => {
+                                    let val = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "0".to_string());
+                                    return Ok(format!("{}({ch_expr}, {val})", cinfo.send_fn));
+                                }
+                                "recv" => {
+                                    return Ok(format!("{}({ch_expr})", cinfo.recv_fn));
+                                }
+                                "close" => {
+                                    return Ok(format!("{}({ch_expr})", cinfo.close_fn));
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -1392,10 +1557,22 @@ impl CEmitter {
 
     fn collect_slices_in_expr(&mut self, expr: &Expr) {
         if let Expr::Call {
-            callee, type_args, ..
+            callee, type_args, args, ..
         } = expr
         {
             if let Expr::Field { obj, name } = callee.as_ref() {
+                if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                    if gname == "Channel" && name == "new" {
+                        let elem_c = gargs
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.c_type(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "int32_t".to_string());
+                        self.get_or_register_channel(&elem_c);
+                    }
+                }
                 if let Expr::Ident(rname) = obj.as_ref() {
                     if name == "alloc" && self.active_regions.contains(rname) {
                         let elem_c = type_args
@@ -1409,6 +1586,230 @@ impl CEmitter {
                     }
                 }
             }
+            for a in args {
+                if let Expr::Closure { body, .. } = &a.value {
+                    self.collect_slices_in_block(body);
+                }
+            }
+        } else if let Expr::Try(inner) = expr {
+            self.collect_slices_in_expr(inner);
+        }
+    }
+
+    fn try_emit_task_scope_or_spawn(&mut self, expr: &Expr) -> Result<bool, String> {
+        let inner = match expr {
+            Expr::Try(e) => e.as_ref(),
+            other => other,
+        };
+        let Expr::Call { callee, args, .. } = inner else {
+            return Ok(false);
+        };
+        let Expr::Field { obj, name } = callee.as_ref() else {
+            return Ok(false);
+        };
+        let Expr::Ident(obj_name) = obj.as_ref() else {
+            return Ok(false);
+        };
+
+        // 1. task.scope(|s| { ... })
+        if obj_name == "task" && name == "scope" {
+            if let Some(arg0) = args.first() {
+                if let Expr::Closure { params, body, .. } = &arg0.value {
+                    let scope_param = params
+                        .first()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| "_s".to_string());
+                    let scope_var = self.next_tmp("scope");
+                    let prev_scope = self.task_scope_var.replace(scope_var.clone());
+
+                    self.write_indent();
+                    self.out.push_str("{\n");
+                    self.indent += 1;
+                    self.write_indent();
+                    let _ = writeln!(self.out, "ZevTaskScope {scope_var} = {{ .count = 0 }};");
+                    self.var_types.insert(
+                        scope_param,
+                        TypeExpr::Named {
+                            name: "TaskScope".to_string(),
+                            args: Vec::new(),
+                        },
+                    );
+                    for s in &body.stmts {
+                        self.emit_stmt(s)?;
+                    }
+                    let join_idx = self.next_tmp("join");
+                    self.write_indent();
+                    let _ = writeln!(
+                        self.out,
+                        "for (size_t {join_idx} = 0; {join_idx} < {scope_var}.count; {join_idx}++) {{ pthread_join({scope_var}.threads[{join_idx}], NULL); }}"
+                    );
+                    self.indent -= 1;
+                    self.write_indent();
+                    self.out.push_str("}\n");
+
+                    self.task_scope_var = prev_scope;
+                    return Ok(true);
+                }
+            }
+        }
+
+        // 2. s.spawn(|| { ... })
+        if name == "spawn" {
+            if let Some(scope_var) = self.task_scope_var.clone() {
+                if let Some(arg0) = args.first() {
+                    if let Expr::Closure { body, .. } = &arg0.value {
+                        let mut free_vars = Vec::new();
+                        let mut seen = HashSet::new();
+                        self.collect_idents_in_block(body, &mut seen, &mut free_vars);
+
+                        let task_id = self.task_fns.len();
+                        let env_struct = format!("__ZevTaskEnv_{task_id}");
+                        let task_fn = format!("__zev_task_fn_{task_id}");
+
+                        let mut tfn = String::new();
+                        let _ = writeln!(tfn, "typedef struct {{");
+                        for v in &free_vars {
+                            let ty = self
+                                .var_types
+                                .get(v)
+                                .map(|t| self.c_type(t))
+                                .unwrap_or_else(|| "int64_t".to_string());
+                            let _ = writeln!(tfn, "    {ty} {v};");
+                        }
+                        if free_vars.is_empty() {
+                            let _ = writeln!(tfn, "    int _dummy;");
+                        }
+                        let _ = writeln!(tfn, "}} {env_struct};");
+                        let _ = writeln!(tfn, "static void* {task_fn}(void* __arg) {{");
+                        let _ = writeln!(tfn, "    {env_struct}* __env = ({env_struct}*)__arg;");
+                        for v in &free_vars {
+                            let ty = self
+                                .var_types
+                                .get(v)
+                                .map(|t| self.c_type(t))
+                                .unwrap_or_else(|| "int64_t".to_string());
+                            let _ = writeln!(tfn, "    {ty} {v} = __env->{v};");
+                        }
+                        let _ = writeln!(tfn, "    free(__env);");
+
+                        let saved_out = std::mem::take(&mut self.out);
+                        let saved_indent = self.indent;
+                        self.indent = 1;
+                        self.defer_stack.push(Vec::new());
+                        for s in &body.stmts {
+                            self.emit_stmt(s)?;
+                        }
+                        self.emit_defers_for_current_scope()?;
+                        self.defer_stack.pop();
+                        let body_code = std::mem::replace(&mut self.out, saved_out);
+                        self.indent = saved_indent;
+
+                        tfn.push_str(&body_code);
+                        let _ = writeln!(tfn, "    return NULL;");
+                        let _ = writeln!(tfn, "}}");
+                        self.task_fns.push(tfn);
+
+                        let env_var = self.next_tmp("env");
+                        self.write_indent();
+                        let _ = writeln!(
+                            self.out,
+                            "{env_struct}* {env_var} = ({env_struct}*)malloc(sizeof({env_struct}));"
+                        );
+                        for v in &free_vars {
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{env_var}->{v} = {v};");
+                        }
+                        self.write_indent();
+                        let _ = writeln!(
+                            self.out,
+                            "pthread_create(&{scope_var}.threads[{scope_var}.count++], NULL, {task_fn}, {env_var});"
+                        );
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        Ok(false)
+    }
+
+    fn collect_idents_in_block(
+        &self,
+        block: &Block,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        for s in &block.stmts {
+            match s {
+                Stmt::Binding { value, .. } | Stmt::Defer(value, _) | Stmt::Expr(value, _) => {
+                    self.collect_idents_in_expr(value, seen, out);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.collect_idents_in_expr(target, seen, out);
+                    self.collect_idents_in_expr(value, seen, out);
+                }
+                Stmt::Return(Some(e), _) => self.collect_idents_in_expr(e, seen, out),
+                Stmt::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                    ..
+                } => {
+                    self.collect_idents_in_expr(cond, seen, out);
+                    self.collect_idents_in_block(then_block, seen, out);
+                    if let Some(eb) = else_branch {
+                        if let Stmt::If { then_block: b, .. } = eb.as_ref() {
+                            self.collect_idents_in_block(b, seen, out);
+                        }
+                    }
+                }
+                Stmt::For { iter, body, .. } => {
+                    self.collect_idents_in_expr(iter, seen, out);
+                    self.collect_idents_in_block(body, seen, out);
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.collect_idents_in_expr(cond, seen, out);
+                    self.collect_idents_in_block(body, seen, out);
+                }
+                Stmt::Loop { body, .. } | Stmt::Unsafe { body, .. } => {
+                    self.collect_idents_in_block(body, seen, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_idents_in_expr(
+        &self,
+        expr: &Expr,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        match expr {
+            Expr::Ident(n) => {
+                if self.var_types.contains_key(n) && seen.insert(n.clone()) {
+                    out.push(n.clone());
+                }
+            }
+            Expr::Unary { expr, .. } | Expr::Try(expr) | Expr::Cast { expr, .. } => {
+                self.collect_idents_in_expr(expr, seen, out);
+            }
+            Expr::Binary { left, right, .. } => {
+                self.collect_idents_in_expr(left, seen, out);
+                self.collect_idents_in_expr(right, seen, out);
+            }
+            Expr::Field { obj, .. } => self.collect_idents_in_expr(obj, seen, out),
+            Expr::Index { obj, index } => {
+                self.collect_idents_in_expr(obj, seen, out);
+                self.collect_idents_in_expr(index, seen, out);
+            }
+            Expr::Call { callee, args, .. } => {
+                self.collect_idents_in_expr(callee, seen, out);
+                for a in args {
+                    self.collect_idents_in_expr(&a.value, seen, out);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1467,6 +1868,22 @@ impl CEmitter {
                 if let Expr::Ident(fname) = callee.as_ref() {
                     self.fn_ret_types.get(fname).cloned()
                 } else if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Channel" && name == "new" {
+                            return Some(TypeExpr::Named {
+                                name: "Channel".to_string(),
+                                args: gargs.clone(),
+                            });
+                        }
+                    }
+                    if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "Channel" && name == "recv" {
+                            return ch_args.first().and_then(|a| match a {
+                                TypeArg::Type(t) => Some(t.clone()),
+                                _ => None,
+                            });
+                        }
+                    }
                     if let Expr::Ident(obj_name) = obj.as_ref() {
                         if name == "alloc" && self.active_regions.contains(obj_name) {
                             let inner = type_args
@@ -1580,6 +1997,19 @@ impl CEmitter {
                     .unwrap_or_else(|| "int64_t".to_string())
             }
             TypeExpr::Named { name, args } => match name.as_str() {
+                "Channel" => {
+                    let elem_c = args
+                        .first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.c_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "int32_t".to_string());
+                    self.channel_types
+                        .get(&elem_c)
+                        .map(|c| format!("{}*", c.c_name))
+                        .unwrap_or_else(|| "void*".to_string())
+                }
                 "Slice" | "MutSlice" => {
                     let elem_c = args
                         .first()
