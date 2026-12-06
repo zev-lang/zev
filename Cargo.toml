@@ -6,4 +6,5 @@ members = [
     "zevc/zev-syntax",
     "zevc/zev-sema",
     "zevc/zev-codegen",
+    "zevd",
 ]

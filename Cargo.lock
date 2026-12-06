@@ -38,3 +38,12 @@ dependencies = [
  "zev-sema",
  "zev-syntax",
 ]
+
+[[package]]
+name = "zevd"
+version = "0.1.0"
+dependencies = [
+ "zev-diag",
+ "zev-sema",
+ "zev-syntax",
+]
