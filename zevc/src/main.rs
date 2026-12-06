@@ -1006,4 +1006,50 @@ fn add(a: i32, b: i32) -> i32 {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "http_ok");
     }
+
+    #[test]
+    fn loads_and_runs_zev_stdlib_math_and_bytes() {
+        let dir = std::env::temp_dir().join(format!("zev_std_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("app.zev");
+        fs::write(
+            &entry,
+            r#"
+            use std.io
+            use std.math
+            use std.bytes
+
+            fn main() {
+                let c = math.clamp_i32(150, 0, 100)
+                let g = math.gcd_u64(48, 18)
+                io.println(c)
+                io.println(g)
+
+                region r = Arena.new(1024) {
+                    var buf = r.alloc<u8>(4)
+                    buf[0] = 65
+                    buf[1] = 66
+                    buf[2] = 65
+                    buf[3] = 67
+                    let cnt = bytes.count_byte(buf, 65)
+                    io.println(cnt)
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let (prog, diags) = load_program_with_imports(&entry).unwrap();
+        assert!(diags.is_empty(), "load diags: {diags:?}");
+        let sema_diags = check_program("app.zev", &prog);
+        assert!(sema_diags.is_empty(), "sema diags: {sema_diags:?}");
+
+        let out_bin = dir.join("app_std_bin");
+        compile_to_native(&prog, &out_bin, false).expect("std build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "100\n6\n2");
+    }
 }

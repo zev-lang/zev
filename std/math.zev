@@ -1,0 +1,46 @@
+module std.math
+
+pub fn abs_i32(x: i32) -> i32 {
+    if x < 0 {
+        return -x
+    }
+    return x
+}
+
+pub fn min_i32(a: i32, b: i32) -> i32 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+pub fn max_i32(a: i32, b: i32) -> i32 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+pub fn clamp_i32(val: i32, lo: i32, hi: i32) -> i32
+    requires lo <= hi
+    ensures result >= lo and result <= hi
+{
+    if val < lo {
+        return lo
+    }
+    if val > hi {
+        return hi
+    }
+    return val
+}
+
+pub fn gcd_u64(a: u64, b: u64) -> u64 {
+    var x = a
+    var y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    return x
+}

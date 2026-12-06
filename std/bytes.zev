@@ -1,0 +1,48 @@
+module std.bytes
+
+pub fn eq(a: Slice<u8>, b: Slice<u8>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn starts_with(haystack: Slice<u8>, prefix: Slice<u8>) -> bool {
+    if prefix.len() > haystack.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if haystack[i] != prefix[i] {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn ends_with(haystack: Slice<u8>, suffix: Slice<u8>) -> bool {
+    if suffix.len() > haystack.len() {
+        return false
+    }
+    let offset = haystack.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if haystack[offset + i] != suffix[i] {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn count_byte(haystack: Slice<u8>, target: u8) -> usize {
+    var count: usize = 0
+    for b in haystack {
+        if b == target {
+            count += 1
+        }
+    }
+    return count
+}

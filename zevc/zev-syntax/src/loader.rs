@@ -69,16 +69,25 @@ fn load_recursive(
 
     let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
     for u in &prog.uses {
+        if is_entry {
+            all_uses.push(u.clone());
+        }
         if u.path.first().map(|s| s.as_str()) == Some("std") {
-            if is_entry {
-                all_uses.push(u.clone());
+            if let Some(std_file) = resolve_std_path(base_dir, &u.path) {
+                load_recursive(
+                    &std_file,
+                    false,
+                    visited,
+                    entry_module,
+                    all_uses,
+                    all_items,
+                    all_comments,
+                    all_diags,
+                )?;
             }
             continue;
         }
 
-        if is_entry {
-            all_uses.push(u.clone());
-        }
         if let Some(target_file) = resolve_import_path(base_dir, &u.path) {
             load_recursive(
                 &target_file,
@@ -101,6 +110,37 @@ fn load_recursive(
     }
 
     Ok(())
+}
+
+fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
+    if path.len() < 2 {
+        return None;
+    }
+    let rel = &path[1..];
+    if let Ok(env_dir) = std::env::var("ZEV_STD_DIR") {
+        if let Some(found) = resolve_import_path(Path::new(&env_dir), rel) {
+            return Some(found);
+        }
+    }
+
+    let mut cur = Some(base_dir);
+    while let Some(dir) = cur {
+        let candidate = dir.join("std");
+        if candidate.is_dir() {
+            if let Some(found) = resolve_import_path(&candidate, rel) {
+                return Some(found);
+            }
+        }
+        cur = dir.parent();
+    }
+
+    let builtin_std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    if builtin_std.is_dir() {
+        if let Some(found) = resolve_import_path(&builtin_std, rel) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn resolve_import_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
