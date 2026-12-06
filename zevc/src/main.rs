@@ -50,6 +50,7 @@ fn main() {
     let to_stdout = args.iter().any(|a| a == "--stdout");
     let check_only = args.iter().any(|a| a == "--check");
     let emit_c_only = args.iter().any(|a| a == "--emit-c");
+    let emit_llvm_only = args.iter().any(|a| a == "--emit-llvm");
     let mut is_lib = args.iter().any(|a| a == "--lib");
     let mut is_release = args.iter().any(|a| a == "--release");
     let is_debug = args.iter().any(|a| a == "--debug");
@@ -431,6 +432,7 @@ fn main() {
             release: is_release,
             debug: is_debug,
             emit_c_only,
+            emit_llvm_only,
             link_libs,
         };
 
@@ -501,7 +503,9 @@ fn main() {
         } else if let Some((ref root, ref m)) = discovered_manifest {
             let target_dir = root.join("target");
             let _ = fs::create_dir_all(&target_dir);
-            target_dir.join(if emit_c_only {
+            target_dir.join(if emit_llvm_only {
+                format!("{}.ll", m.name)
+            } else if emit_c_only {
                 format!("{}.c", m.name)
             } else {
                 m.name.clone()
@@ -511,7 +515,9 @@ fn main() {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("a.out");
-            PathBuf::from(if emit_c_only {
+            PathBuf::from(if emit_llvm_only {
+                format!("{stem}.ll")
+            } else if emit_c_only {
                 format!("{stem}.c")
             } else {
                 stem.to_string()
@@ -2001,5 +2007,67 @@ fn main() {
         let _ = fs::remove_file(&bin);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "37\n19");
+    }
+
+    #[test]
+    fn builds_and_runs_direct_llvm_ir_backend() {
+        let src = r#"
+        use std.io
+
+        fn fib(n: i32) -> i32 {
+            if n <= 1 {
+                return n
+            }
+            var a = 0
+            var b = 1
+            var i = 2
+            while i <= n {
+                let next = a + b
+                a = b
+                b = next
+                i = i + 1
+            }
+            return b
+        }
+
+        fn main() {
+            io.println(fib(10))
+            io.println("llvm_ok")
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("llvm_test.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let dir = std::env::temp_dir().join(format!("zev_llvm_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ll_path = dir.join("out.ll");
+        let bin_path = dir.join("out_bin");
+
+        compile_with_options(
+            &prog,
+            &ll_path,
+            &BuildOptions {
+                emit_llvm_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("emit-llvm failed");
+
+        let status = Command::new("clang")
+            .arg("-O3")
+            .arg("-x")
+            .arg("ir")
+            .arg(&ll_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "clang failed to compile .ll");
+
+        let out = Command::new(&bin_path).output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55\nllvm_ok");
     }
 }

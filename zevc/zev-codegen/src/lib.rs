@@ -2,6 +2,7 @@
 
 mod c_emit;
 mod gpu_vk;
+mod llvm_emit;
 mod monomorph;
 
 use std::fs;
@@ -11,12 +12,14 @@ use std::process::Command;
 use zev_syntax::ast::{Block, Item, Program};
 
 pub use c_emit::{emit_c, emit_c_header};
+pub use llvm_emit::emit_llvm_ir;
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
     pub release: bool,
     pub debug: bool,
     pub emit_c_only: bool,
+    pub emit_llvm_only: bool,
     pub link_libs: Vec<String>,
 }
 
@@ -167,6 +170,13 @@ pub fn compile_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
+    if opts.emit_llvm_only {
+        let ll = emit_llvm_ir(program)?;
+        fs::write(output_bin, ll)
+            .map_err(|e| format!("failed to write LLVM IR `{}`: {e}", output_bin.display()))?;
+        return Ok(());
+    }
+
     let c_source = emit_c(program)?;
     if opts.emit_c_only {
         fs::write(output_bin, &c_source)
