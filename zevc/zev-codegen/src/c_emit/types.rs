@@ -1,12 +1,34 @@
 use zev_syntax::ast::*;
 
-use crate::c_emit::{CEmitter, ChannelTypeInfo, ResultTypeInfo, SimdTypeInfo, SliceTypeInfo};
+use crate::c_emit::{
+    CEmitter, ChannelTypeInfo, ResultTypeInfo, SimdTypeInfo, SliceTypeInfo, TensorTypeInfo,
+};
 
 impl CEmitter {
     pub(super) fn sanitize_c_ident(s: &str) -> String {
         s.chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect()
+    }
+
+    pub(super) fn get_or_register_tensor(&mut self, elem_c: &str) -> TensorTypeInfo {
+        if let Some(existing) = self.tensor_types.get(elem_c) {
+            return existing.clone();
+        }
+        self.get_or_register_slice(elem_c);
+        let safe = Self::sanitize_c_ident(elem_c);
+        let c_name = format!("ZevTensor_{safe}_{}", self.tensor_defs.len());
+        let info = TensorTypeInfo {
+            c_name: c_name.clone(),
+            elem_c: elem_c.to_string(),
+            new_fn: format!("{c_name}_new"),
+            from_slice_fn: format!("{c_name}_from_slice"),
+            matmul_fn: format!("{c_name}_matmul"),
+            relu_fn: format!("{c_name}_relu"),
+        };
+        self.tensor_types.insert(elem_c.to_string(), info.clone());
+        self.tensor_defs.push(info.clone());
+        info
     }
 
     pub(super) fn get_or_register_slice(&mut self, elem_c: &str) -> SliceTypeInfo {
@@ -43,6 +65,16 @@ impl CEmitter {
                     })
                     .unwrap_or_else(|| "int32_t".to_string());
                 self.get_or_register_channel(&elem_c);
+            }
+            TypeExpr::Named { name, args } if name == "Tensor" => {
+                let elem_c = args
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.c_type(t)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "float".to_string());
+                self.get_or_register_tensor(&elem_c);
             }
             TypeExpr::Named { name, args }
                 if name == "Slice" || name == "MutSlice" || name == "DeviceSlice" => {
@@ -316,6 +348,25 @@ impl CEmitter {
                                 args: gargs.clone(),
                             });
                         }
+                        if gname == "Tensor" && (name == "zeros" || name == "from_slice") {
+                            return Some(TypeExpr::Named {
+                                name: "Tensor".to_string(),
+                                args: gargs.clone(),
+                            });
+                        }
+                    }
+                    if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if mod_name == "npu" && (name == "matmul" || name == "relu") {
+                            if let Some(a) = args.first() {
+                                if let Some(ref t @ TypeExpr::Named { name: ref tn, .. }) =
+                                    self.infer_type_expr(&a.value)
+                                {
+                                    if tn == "Tensor" {
+                                        return Some(t.clone());
+                                    }
+                                }
+                            }
+                        }
                     }
                     if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
                         if ch_name == "TcpListener" && name == "accept" {
@@ -383,6 +434,12 @@ impl CEmitter {
                             return Some(TypeExpr::Named {
                                 name: "Slice".to_string(),
                                 args: ch_args,
+                            });
+                        }
+                        if ch_name == "Tensor" && (name == "rows" || name == "cols" || name == "len") {
+                            return Some(TypeExpr::Named {
+                                name: "usize".to_string(),
+                                args: Vec::new(),
                             });
                         }
                     }
@@ -564,6 +621,19 @@ impl CEmitter {
                         .unwrap_or_else(|| "void*".to_string())
                 }
                 "GpuDevice" => "int64_t".to_string(),
+                "Tensor" => {
+                    let elem_c = args
+                        .first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.c_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "float".to_string());
+                    self.tensor_types
+                        .get(&elem_c)
+                        .map(|t| t.c_name.clone())
+                        .unwrap_or_else(|| "int64_t".to_string())
+                }
                 "Slice" | "MutSlice" | "DeviceSlice" => {
                     let elem_c = args
                         .first()

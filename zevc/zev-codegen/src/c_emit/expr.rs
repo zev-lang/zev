@@ -183,6 +183,14 @@ impl CEmitter {
                 format!("{o}.{name}")
             }
             Expr::Index { obj, index } => {
+                if let Some(TypeExpr::Named { name: ref tn, args: ref targs }) = self.infer_type_expr(obj) {
+                    if tn == "Tensor" {
+                        let o = self.emit_expr_str(obj)?;
+                        let i = self.emit_expr_str(index)?;
+                        let _ = targs;
+                        return Ok(format!("{o}.data[(size_t)({i})]"));
+                    }
+                }
                 if let Some(elem_c) = self.slice_elem_c_of_expr(obj) {
                     if let Some(sinfo) = self.slice_types.get(&elem_c).cloned() {
                         let o = self.emit_expr_str(obj)?;
@@ -239,11 +247,78 @@ impl CEmitter {
                     }
                 }
                 if let Expr::Field { obj, name } = callee.as_ref() {
+                    if (name == "len" || name == "rows" || name == "cols")
+                        && args.is_empty()
+                        && matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "Tensor")
+                    {
+                        let o = self.emit_expr_str(obj)?;
+                        return Ok(format!("((size_t)({o}.{name}))"));
+                    }
                     if name == "len" && args.is_empty() && self.slice_elem_c_of_expr(obj).is_some() {
                         let o = self.emit_expr_str(obj)?;
                         return Ok(format!("((size_t)({o}.len))"));
                     }
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Tensor" {
+                            let elem_c = gargs
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let dims: Vec<String> = gargs
+                                .iter()
+                                .skip(1)
+                                .filter_map(|a| match a {
+                                    TypeArg::Int(n) => Some(n.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                            let rows = dims.first().cloned().unwrap_or_else(|| "1".to_string());
+                            let cols = dims.get(1).cloned().unwrap_or_else(|| "1".to_string());
+                            let tinfo = self.get_or_register_tensor(&elem_c);
+                            if name == "zeros" {
+                                return Ok(format!("{}( (size_t)({rows}), (size_t)({cols}) )", tinfo.new_fn));
+                            }
+                            if name == "from_slice" && !args.is_empty() {
+                                let s = self.emit_expr_str(&args[0].value)?;
+                                return Ok(format!("{}( (size_t)({rows}), (size_t)({cols}), {s} )", tinfo.from_slice_fn));
+                            }
+                        }
+                    }
                     if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if mod_name == "npu" && name == "matmul" && args.len() >= 2 {
+                            let elem_c = self
+                                .infer_type_expr(&args[0].value)
+                                .and_then(|t| match t {
+                                    TypeExpr::Named { args: targs, .. } => targs.first().and_then(|a| match a {
+                                        TypeArg::Type(ty) => Some(self.c_type(ty)),
+                                        _ => None,
+                                    }),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let tinfo = self.get_or_register_tensor(&elem_c);
+                            let a_s = self.emit_expr_str(&args[0].value)?;
+                            let b_s = self.emit_expr_str(&args[1].value)?;
+                            return Ok(format!("{}({a_s}, {b_s})", tinfo.matmul_fn));
+                        }
+                        if mod_name == "npu" && name == "relu" && !args.is_empty() {
+                            let elem_c = self
+                                .infer_type_expr(&args[0].value)
+                                .and_then(|t| match t {
+                                    TypeExpr::Named { args: targs, .. } => targs.first().and_then(|a| match a {
+                                        TypeArg::Type(ty) => Some(self.c_type(ty)),
+                                        _ => None,
+                                    }),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let tinfo = self.get_or_register_tensor(&elem_c);
+                            let a_s = self.emit_expr_str(&args[0].value)?;
+                            return Ok(format!("{}({a_s})", tinfo.relu_fn));
+                        }
                         if mod_name == "gpu" && name == "global_id" {
                             return Ok("__zev_gid".to_string());
                         }
@@ -393,8 +468,35 @@ impl CEmitter {
                                 .unwrap_or_else(|| "\"\"".to_string());
                             return Ok(format!("zev_file_{name}({p})"));
                         }
-                        if name == "new" {
+                        if name == "new" || name == "zeros" || name == "from_slice" {
                             if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                                if gname == "Tensor" {
+                                    let elem_c = gargs
+                                        .first()
+                                        .and_then(|a| match a {
+                                            TypeArg::Type(t) => Some(self.c_type(t)),
+                                            _ => None,
+                                        })
+                                        .unwrap_or_else(|| "float".to_string());
+                                    let dims: Vec<String> = gargs
+                                        .iter()
+                                        .skip(1)
+                                        .filter_map(|a| match a {
+                                            TypeArg::Int(n) => Some(n.clone()),
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    let rows = dims.first().cloned().unwrap_or_else(|| "1".to_string());
+                                    let cols = dims.get(1).cloned().unwrap_or_else(|| "1".to_string());
+                                    let tinfo = self.get_or_register_tensor(&elem_c);
+                                    if name == "zeros" {
+                                        return Ok(format!("{}( (size_t)({rows}), (size_t)({cols}) )", tinfo.new_fn));
+                                    }
+                                    if name == "from_slice" && !args.is_empty() {
+                                        let s = self.emit_expr_str(&args[0].value)?;
+                                        return Ok(format!("{}( (size_t)({rows}), (size_t)({cols}), {s} )", tinfo.from_slice_fn));
+                                    }
+                                }
                                 if gname == "Channel" {
                                     let elem_c = gargs
                                         .first()
@@ -667,7 +769,67 @@ impl CEmitter {
                     }
                 }
                 let c = if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Tensor" {
+                            let elem_c = gargs
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let dims: Vec<String> = gargs
+                                .iter()
+                                .skip(1)
+                                .filter_map(|a| match a {
+                                    TypeArg::Int(n) => Some(n.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                            let rows = dims.first().cloned().unwrap_or_else(|| "1".to_string());
+                            let cols = dims.get(1).cloned().unwrap_or_else(|| "1".to_string());
+                            let tinfo = self.get_or_register_tensor(&elem_c);
+                            if name == "zeros" {
+                                return Ok(format!("{}( (size_t)({rows}), (size_t)({cols}) )", tinfo.new_fn));
+                            }
+                            if name == "from_slice" && !args.is_empty() {
+                                let s = self.emit_expr_str(&args[0].value)?;
+                                return Ok(format!("{}( (size_t)({rows}), (size_t)({cols}), {s} )", tinfo.from_slice_fn));
+                            }
+                        }
+                    }
                     if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if mod_name == "npu" && name == "matmul" && args.len() >= 2 {
+                            let elem_c = self
+                                .infer_type_expr(&args[0].value)
+                                .and_then(|t| match t {
+                                    TypeExpr::Named { args: targs, .. } => targs.first().and_then(|a| match a {
+                                        TypeArg::Type(ty) => Some(self.c_type(ty)),
+                                        _ => None,
+                                    }),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let tinfo = self.get_or_register_tensor(&elem_c);
+                            let a_s = self.emit_expr_str(&args[0].value)?;
+                            let b_s = self.emit_expr_str(&args[1].value)?;
+                            return Ok(format!("{}({a_s}, {b_s})", tinfo.matmul_fn));
+                        }
+                        if mod_name == "npu" && name == "relu" && !args.is_empty() {
+                            let elem_c = self
+                                .infer_type_expr(&args[0].value)
+                                .and_then(|t| match t {
+                                    TypeExpr::Named { args: targs, .. } => targs.first().and_then(|a| match a {
+                                        TypeArg::Type(ty) => Some(self.c_type(ty)),
+                                        _ => None,
+                                    }),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let tinfo = self.get_or_register_tensor(&elem_c);
+                            let a_s = self.emit_expr_str(&args[0].value)?;
+                            return Ok(format!("{}({a_s})", tinfo.relu_fn));
+                        }
                         if mod_name == "gpu" && name == "global_id" {
                             return Ok("__zev_gid".to_string());
                         }

@@ -28,6 +28,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         channel_defs: Vec::new(),
         simd_types: HashMap::new(),
         simd_defs: Vec::new(),
+        tensor_types: HashMap::new(),
+        tensor_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
@@ -65,6 +67,8 @@ pub fn emit_c_header(prog: &Program) -> String {
         channel_defs: Vec::new(),
         simd_types: HashMap::new(),
         simd_defs: Vec::new(),
+        tensor_types: HashMap::new(),
+        tensor_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
@@ -147,6 +151,16 @@ struct SimdTypeInfo {
 }
 
 #[derive(Debug, Clone)]
+struct TensorTypeInfo {
+    c_name: String,
+    elem_c: String,
+    new_fn: String,
+    from_slice_fn: String,
+    matmul_fn: String,
+    relu_fn: String,
+}
+
+#[derive(Debug, Clone)]
 struct ResultTypeInfo {
     c_name: String,
     ok_c: String,  // "void" when ()
@@ -180,6 +194,8 @@ struct CEmitter {
     channel_defs: Vec<ChannelTypeInfo>,
     simd_types: HashMap<(String, usize), SimdTypeInfo>,
     simd_defs: Vec<SimdTypeInfo>,
+    tensor_types: HashMap<String, TensorTypeInfo>,
+    tensor_defs: Vec<TensorTypeInfo>,
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
     task_fns: Vec<String>,
@@ -466,6 +482,39 @@ impl CEmitter {
                 header,
                 "static inline {} {}({} v) {{ {} m = v[0]; for (size_t i = 1; i < {}; i++) if (v[i] > m) m = v[i]; return m; }}\n",
                 sv.elem_c, sv.reduce_max_fn, sv.c_name, sv.elem_c, sv.lanes
+            );
+        }
+
+        // Emit Tensor<T, ...> typedefs & @npu CPU-fallback helpers
+        for tv in &self.tensor_defs {
+            let sinfo = self.slice_types.get(&tv.elem_c);
+            let slice_c = sinfo.map(|s| s.c_name.as_str()).unwrap_or("void*");
+            let _ = writeln!(
+                header,
+                "typedef struct {{ {}* data; size_t rows; size_t cols; size_t len; }} {};",
+                tv.elem_c, tv.c_name
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}(size_t rows, size_t cols) {{ size_t n = rows * cols; return ({}){{ .data = ({}*)calloc(n > 0 ? n : 1, sizeof({})), .rows = rows, .cols = cols, .len = n }}; }}",
+                tv.c_name, tv.new_fn, tv.c_name, tv.elem_c, tv.elem_c
+            );
+            if sinfo.is_some() {
+                let _ = writeln!(
+                    header,
+                    "static inline {} {}(size_t rows, size_t cols, {} s) {{ {} t = {}(rows, cols); size_t cp = t.len < s.len ? t.len : s.len; if (cp > 0) memcpy(t.data, s.ptr, cp * sizeof({})); return t; }}",
+                    tv.c_name, tv.from_slice_fn, slice_c, tv.c_name, tv.new_fn, tv.elem_c
+                );
+            }
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} a, {} b) {{ if (a.cols != b.rows) {{ fprintf(stderr, \"zev: tensor matmul shape mismatch (%zu vs %zu)\\n\", a.cols, b.rows); abort(); }} {} c = {}(a.rows, b.cols); for (size_t i = 0; i < a.rows; i++) {{ for (size_t j = 0; j < b.cols; j++) {{ {} acc = ({})0; for (size_t k = 0; k < a.cols; k++) {{ acc += a.data[i * a.cols + k] * b.data[k * b.cols + j]; }} c.data[i * b.cols + j] = acc; }} }} return c; }}",
+                tv.c_name, tv.matmul_fn, tv.c_name, tv.c_name, tv.c_name, tv.new_fn, tv.elem_c, tv.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} a) {{ {} c = {}(a.rows, a.cols); for (size_t i = 0; i < a.len; i++) {{ {} v = a.data[i]; c.data[i] = v > ({})0 ? v : ({})0; }} return c; }}\n",
+                tv.c_name, tv.relu_fn, tv.c_name, tv.c_name, tv.new_fn, tv.elem_c, tv.elem_c, tv.elem_c
             );
         }
 

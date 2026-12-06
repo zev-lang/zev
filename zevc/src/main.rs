@@ -1637,4 +1637,57 @@ int main(void) {
             "expected E0402 missing_trait_method, got {diags:?}"
         );
     }
+
+    #[test]
+    fn builds_and_runs_npu_tensor_matmul_and_relu() {
+        let src = r#"
+        use std.io
+
+        @npu
+        fn linear_relu(a: Tensor<i32, 2, 2>, b: Tensor<i32, 2, 2>) -> Tensor<i32, 2, 2> {
+            let p = npu.matmul(a, b)
+            return npu.relu(p)
+        }
+
+        fn main() {
+            region r = Arena.new(4096) {
+                var sa = r.alloc<i32>(4)
+                sa[0] = 1
+                sa[1] = -2
+                sa[2] = 3
+                sa[3] = 4
+
+                var sb = r.alloc<i32>(4)
+                sb[0] = 2
+                sb[1] = 0
+                sb[2] = 3
+                sb[3] = -1
+
+                let a = Tensor<i32, 2, 2>.from_slice(sa)
+                let b = Tensor<i32, 2, 2>.from_slice(sb)
+                let out = linear_relu(a, b)
+
+                io.println(out.rows())
+                io.println(out.cols())
+                io.println(out[0])
+                io.println(out[1])
+                io.println(out[2])
+                io.println(out[3])
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("npu_test.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_npu_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("npu build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "2\n2\n0\n2\n18\n0"
+        );
+    }
 }
