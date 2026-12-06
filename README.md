@@ -49,3 +49,37 @@ fn process_request(raw: Slice<u8>) -> Response ! Error {
     }
 }
 ```
+
+---
+
+## Toolchain & Current Implementation (`zevc` / `zevd`)
+
+### Quick Start
+```bash
+# Build & install compiler + daemon
+cargo install --path zevc --path zevd
+
+# Scaffold a new project (with zev.toml)
+zevc init my_app
+cd my_app
+zevc run
+zevc test
+zevc build --release
+```
+
+### CLI Commands (`zevc`)
+- `zevc init [dir] [--lib]` — scaffold a binary or library project with `zev.toml`
+- `zevc build [file] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]` — compile native binary or `.so`/`.a`/`.h` C-ABI library
+- `zevc run [file]` — compile and execute
+- `zevc test [file_or_dir]` — discover and run `@test` functions
+- `zevc bench [file_or_dir]` — run `@bench` benchmarks in release mode (`-O3 -march=x86-64-v3`)
+- `zevc doc [file_or_dir] [-o <out>] [--stdout]` — generate Markdown docs from `///` comments
+- `zevc fmt [file] [--stdout] [--check]` — format `.zev` code while preserving comments
+- `zevc check [file] [--json]` — run semantic & memory-safety checks
+
+### Implemented Language & Stdlib Features
+- **Generics & Traits:** `<T>` monomorphization, call-site type argument inference, `trait`, `impl Trait for Type`, and `<T: Trait>` bounds (`E0401`–`E0404`)
+- **Memory & Concurrency:** `region` arenas, `view<R>`, `T ! E` + `?`, `task.scope`, `Channel<T>`, `Simd<N, T>`
+- **Heterogeneous Compute (CPU-fallback runtime):** `@gpu` + `DeviceSlice<T>` (`gpu.global_id`, `dev.upload`/`alloc`/`launch`/`download`) and `@npu` + `Tensor<T, ...>` (`npu.matmul`, `npu.relu`)
+- **Standard Library (`std/`):** `algo`, `bytes`, `env`, `map` (`IntMap<V>`), `math`, `mem`, `option` (`Option<T>`), `rand` (`Rng`), `str`, `time`, `vec` (`Vec<T>`)
+- **Editor Support:** VS Code extension in [editors/vscode-zev](editors/vscode-zev) powered by `zevd serve`
