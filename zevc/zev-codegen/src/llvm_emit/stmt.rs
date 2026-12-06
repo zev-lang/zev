@@ -184,7 +184,7 @@ impl LlvmEmitter {
                 if let Expr::Index { obj, index } = target {
                     let (sr, st) = self.emit_expr(obj)?;
                     let (elem_ty, sptr) = if st == "ptr" {
-                        (self.infer_ptr_elem(obj), sr)
+                        (self.infer_ptr_elem(obj), sr.clone())
                     } else {
                         let et = self
                             .infer_slice_elem_expr(obj)
@@ -195,6 +195,9 @@ impl LlvmEmitter {
                     };
                     let (ir, it) = self.emit_expr(index)?;
                     let i64_reg = self.coerce(&ir, &it, "i64");
+                    if st != "ptr" {
+                        self.emit_slice_bounds_check(&sr, &i64_reg);
+                    }
                     let gep = self.next_tmp();
                     let _ = writeln!(
                         self.out,

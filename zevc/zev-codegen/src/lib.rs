@@ -73,7 +73,7 @@ pub fn emit_c_header(prog: &Program) -> String {
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_llvm_ir(&typed.program)
+    llvm_emit::emit_llvm_ir_typed(typed)
 }
 
 pub fn compile_typed_with_options(
@@ -81,7 +81,14 @@ pub fn compile_typed_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
-    compile_with_options(&typed.program, output_bin, opts)
+    if opts.emit_llvm_only {
+        let ll = emit_llvm_ir_typed(typed)?;
+        fs::write(output_bin, ll)
+            .map_err(|e| format!("failed to write LLVM IR `{}`: {e}", output_bin.display()))?;
+        return Ok(());
+    }
+    let ll = emit_llvm_ir_typed(typed)?;
+    compile_llvm_ir_str(&ll, output_bin, opts)
 }
 
 pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
@@ -158,7 +165,6 @@ fn store_cached_bin(key: u64, output_bin: &Path) {
 pub struct BuildOptions {
     pub release: bool,
     pub debug: bool,
-    pub emit_c_only: bool,
     pub emit_llvm_only: bool,
     pub use_llvm: bool,
     pub link_libs: Vec<String>,
@@ -287,15 +293,12 @@ pub fn compile_benches_to_native(
 pub fn compile_to_native(
     program: &Program,
     output_bin: &Path,
-    emit_c_only: bool,
+    _emit_c_only: bool,
 ) -> Result<(), String> {
     compile_with_options(
         program,
         output_bin,
-        &BuildOptions {
-            emit_c_only,
-            ..Default::default()
-        },
+        &BuildOptions::default(),
     )
 }
 
@@ -333,7 +336,11 @@ pub fn compile_with_options(
     }
 
     let ll = emit_llvm_ir(program)?;
-    let key = build_cache_key("llvm", &ll, opts);
+    compile_llvm_ir_str(&ll, output_bin, opts)
+}
+
+fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Result<(), String> {
+    let key = build_cache_key("llvm", ll, opts);
     if try_restore_cached_bin(key, output_bin) {
         return Ok(());
     }
@@ -354,6 +361,13 @@ pub fn compile_with_options(
     if ll.contains("@zev_") {
         let rt_obj = zev_rt::ensure_rt_object(cc)?;
         cmd.arg("-x").arg("none").arg(rt_obj).arg("-pthread");
+    }
+    if ll.contains("@zev_vk_dispatch") {
+        let vk_obj = zev_rt::ensure_vk_rt_object(cc)?;
+        cmd.arg("-x").arg("none").arg(vk_obj);
+        if !opts.link_libs.iter().any(|l| l == "vulkan") {
+            cmd.arg("-lvulkan");
+        }
     }
     cmd.arg("-o").arg(output_bin);
     for lib in &opts.link_libs {

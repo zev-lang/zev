@@ -110,6 +110,7 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "  {inc} = add i64 {en_64}, 1");
                         en_64 = inc;
                     }
+                    self.emit_slice_range_check(&sr, &st_64, &en_64);
                     let new_ptr = self.next_tmp();
                     let _ = writeln!(
                         self.out,
@@ -179,6 +180,7 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
                     return Ok((val, elem_ty));
                 }
+                self.emit_slice_bounds_check(&sr, &i64_reg);
                 let elem_ty = self
                     .infer_slice_elem_expr(obj)
                     .unwrap_or_else(|| "i32".to_string());

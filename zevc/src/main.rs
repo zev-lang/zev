@@ -12,7 +12,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zevc <init|lex|parse|check|fmt|build|run|test|bench|doc> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]"
+        "Usage: zevc <init|lex|parse|check|fmt|build|run|test|bench|doc> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-llvm]"
     );
 }
 
@@ -44,7 +44,6 @@ fn main() {
     let json = args.iter().any(|a| a == "--json");
     let to_stdout = args.iter().any(|a| a == "--stdout");
     let check_only = args.iter().any(|a| a == "--check");
-    let emit_c_only = args.iter().any(|a| a == "--emit-c");
     let emit_llvm_only = args.iter().any(|a| a == "--emit-llvm");
     let use_llvm = args.iter().any(|a| a == "--llvm");
     let mut is_lib = args.iter().any(|a| a == "--lib");
@@ -128,7 +127,6 @@ fn main() {
         json,
         to_stdout,
         check_only,
-        emit_c_only,
         emit_llvm_only,
         use_llvm,
         is_lib,

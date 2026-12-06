@@ -8,15 +8,37 @@ use std::fmt::Write;
 
 use zev_syntax::ast::*;
 
+fn host_target_triple() -> &'static str {
+    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-pc-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "arm64-apple-darwin"
+    } else {
+        "x86_64-pc-linux-gnu"
+    }
+}
+
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false)
+    emit_llvm_ir_opts(prog, false, None)
+}
+
+pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
+    emit_llvm_ir_opts(&typed.program, false, Some(typed))
 }
 
 pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true)
+    emit_llvm_ir_opts(prog, true, None)
 }
 
-fn emit_llvm_ir_opts(prog: &Program, c_abi_exports: bool) -> Result<String, String> {
+fn emit_llvm_ir_opts(
+    prog: &Program,
+    c_abi_exports: bool,
+    typed: Option<&zev_sema::TypedProgram>,
+) -> Result<String, String> {
     let mono = crate::monomorph::monomorphize(prog);
     let mut e = LlvmEmitter {
         c_abi_exports,
@@ -32,6 +54,7 @@ fn emit_llvm_ir_opts(prog: &Program, c_abi_exports: bool) -> Result<String, Stri
         var_ptr_elems: HashMap::new(),
         fn_var_sigs: HashMap::new(),
         unsigned_vars: HashSet::new(),
+        unsigned_fns: HashSet::new(),
         mut_vars: HashSet::new(),
         mut_var_types: HashMap::new(),
         fn_sigs: HashMap::new(),
@@ -46,6 +69,7 @@ fn emit_llvm_ir_opts(prog: &Program, c_abi_exports: bool) -> Result<String, Stri
         impl_methods: HashMap::new(),
         task_scope_vars: HashSet::new(),
         gpu_fn_params: HashMap::new(),
+        vk_kernels: HashMap::new(),
         regions: HashMap::new(),
         current_impl_type: None,
         current_ret_type_expr: None,
@@ -54,7 +78,25 @@ fn emit_llvm_ir_opts(prog: &Program, c_abi_exports: bool) -> Result<String, Stri
         loop_stack: Vec::new(),
         defer_stack: Vec::new(),
         uses_rt: false,
+        uses_vk: false,
     };
+    if let Some(tp) = typed {
+        for (fname, sig) in &tp.fn_sigs {
+            let is_unsigned = matches!(
+                sig.ret,
+                zev_sema::types::Type::Int(
+                    zev_sema::types::IntKind::U8
+                        | zev_sema::types::IntKind::U16
+                        | zev_sema::types::IntKind::U32
+                        | zev_sema::types::IntKind::U64
+                        | zev_sema::types::IntKind::Usize
+                )
+            );
+            if is_unsigned {
+                e.unsigned_fns.insert(fname.clone());
+            }
+        }
+    }
     e.emit_program(&mono)?;
     let mut rt_decls = String::from("@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n");
     for (name, sig) in [
@@ -103,11 +145,15 @@ fn emit_llvm_ir_opts(prog: &Program, c_abi_exports: bool) -> Result<String, Stri
             "declare void @zev_gpu_parallel_for(i64, ptr, ptr)\n",
         ));
     }
+    if e.uses_vk {
+        rt_decls.push_str("declare zeroext i1 @zev_vk_dispatch(ptr, i64, i32, ptr, i32, ptr, i32)\n");
+    }
     rt_decls.push_str(
         "define internal { { ptr, i64 }, { ptr, i64 } } @__zev_bytes_split_once({ ptr, i64 } %s, ptr %delim) {\nentry:\n  %sptr = extractvalue { ptr, i64 } %s, 0\n  %slen = extractvalue { ptr, i64 } %s, 1\n  %dlen = call i64 @strlen(ptr %delim)\n  %i_ptr = alloca i64\n  store i64 0, ptr %i_ptr\n  br label %loop\nloop:\n  %i = load i64, ptr %i_ptr\n  %end = add i64 %i, %dlen\n  %ok = icmp ule i64 %end, %slen\n  br i1 %ok, label %body, label %not_found\nbody:\n  %p = getelementptr inbounds i8, ptr %sptr, i64 %i\n  %c = call i32 @memcmp(ptr %p, ptr %delim, i64 %dlen)\n  %eq = icmp eq i32 %c, 0\n  br i1 %eq, label %found, label %step\nstep:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_ptr\n  br label %loop\nfound:\n  %l0 = insertvalue { ptr, i64 } undef, ptr %sptr, 0\n  %l1 = insertvalue { ptr, i64 } %l0, i64 %i, 1\n  %rp = getelementptr inbounds i8, ptr %sptr, i64 %end\n  %rl = sub i64 %slen, %end\n  %r0 = insertvalue { ptr, i64 } undef, ptr %rp, 0\n  %r1 = insertvalue { ptr, i64 } %r0, i64 %rl, 1\n  %p0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %l1, 0\n  %p1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %p0, { ptr, i64 } %r1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %p1\nnot_found:\n  %ep = getelementptr inbounds i8, ptr %sptr, i64 %slen\n  %e0 = insertvalue { ptr, i64 } undef, ptr %ep, 0\n  %e1 = insertvalue { ptr, i64 } %e0, i64 0, 1\n  %np0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %s, 0\n  %np1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %np0, { ptr, i64 } %e1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %np1\n}\n\n",
     );
+    let triple = host_target_triple();
     Ok(format!(
-        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n{rt_decls}\n{}\n{}\n{}",
+        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"{triple}\"\n\n{rt_decls}\n{}\n{}\n{}",
         e.globals, e.out, e.extra_fns
     ))
 }
@@ -180,6 +226,7 @@ struct LlvmEmitter {
     var_ptr_elems: HashMap<String, String>,
     fn_var_sigs: HashMap<String, (Vec<String>, String)>,
     unsigned_vars: HashSet<String>,
+    unsigned_fns: HashSet<String>,
     mut_vars: HashSet<String>,
     mut_var_types: HashMap<String, String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
@@ -194,6 +241,7 @@ struct LlvmEmitter {
     impl_methods: HashMap<(String, String), LlvmImplInfo>,
     task_scope_vars: HashSet<String>,
     gpu_fn_params: HashMap<String, Vec<(String, String)>>,
+    vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
     regions: HashMap<String, (String, String)>, // region_name -> (buf_ptr_reg, off_alloca)
     current_impl_type: Option<String>,
     current_ret_type_expr: Option<TypeExpr>,
@@ -202,6 +250,7 @@ struct LlvmEmitter {
     loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
     defer_stack: Vec<Vec<Stmt>>,
     uses_rt: bool,
+    uses_vk: bool,
 }
 
 impl LlvmEmitter {
@@ -228,6 +277,36 @@ impl LlvmEmitter {
     fn emit_lbl(&mut self, lbl: &str) {
         self.current_lbl = lbl.to_string();
         let _ = writeln!(self.out, "{lbl}:");
+    }
+
+    pub(super) fn emit_slice_bounds_check(&mut self, slice_reg: &str, idx_i64: &str) {
+        let slen = self.next_tmp();
+        let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {slice_reg}, 1");
+        let ok = self.next_tmp();
+        let _ = writeln!(self.out, "  {ok} = icmp ult i64 {idx_i64}, {slen}");
+        let ok_lbl = self.next_lbl("sb_ok");
+        let oob_lbl = self.next_lbl("sb_oob");
+        let _ = writeln!(self.out, "  br i1 {ok}, label %{ok_lbl}, label %{oob_lbl}");
+        self.emit_lbl(&oob_lbl);
+        self.out.push_str("  call void @abort()\n  unreachable\n");
+        self.emit_lbl(&ok_lbl);
+    }
+
+    pub(super) fn emit_slice_range_check(&mut self, slice_reg: &str, start_i64: &str, end_i64: &str) {
+        let slen = self.next_tmp();
+        let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {slice_reg}, 1");
+        let c1 = self.next_tmp();
+        let _ = writeln!(self.out, "  {c1} = icmp ule i64 {start_i64}, {end_i64}");
+        let c2 = self.next_tmp();
+        let _ = writeln!(self.out, "  {c2} = icmp ule i64 {end_i64}, {slen}");
+        let ok = self.next_tmp();
+        let _ = writeln!(self.out, "  {ok} = and i1 {c1}, {c2}");
+        let ok_lbl = self.next_lbl("sr_ok");
+        let oob_lbl = self.next_lbl("sr_oob");
+        let _ = writeln!(self.out, "  br i1 {ok}, label %{ok_lbl}, label %{oob_lbl}");
+        self.emit_lbl(&oob_lbl);
+        self.out.push_str("  call void @abort()\n  unreachable\n");
+        self.emit_lbl(&ok_lbl);
     }
 
     fn add_global_str(&mut self, text: &str) -> (String, usize) {
@@ -361,6 +440,9 @@ impl LlvmEmitter {
                     .is_some_and(Self::is_unsigned_ty)
             }
             Expr::Cast { ty, .. } => Self::is_unsigned_ty(ty),
+            Expr::Call { callee, .. } => {
+                matches!(callee.as_ref(), Expr::Ident(fn_n) if self.unsigned_fns.contains(fn_n))
+            }
             Expr::Binary { left, right, .. } => {
                 self.expr_is_unsigned(left) || self.expr_is_unsigned(right)
             }
@@ -491,6 +573,20 @@ impl LlvmEmitter {
                     f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
                 );
                 self.fn_sigs.insert(f.name.clone(), ret);
+                if f.attrs.iter().any(|a| a.name == "gpu") {
+                    if let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
+                        let words: Vec<String> =
+                            vk.spirv_words.iter().map(|w| format!("i32 {}", *w as i32)).collect();
+                        let _ = writeln!(
+                            self.globals,
+                            "@__zev_spv_{} = internal constant [{} x i32] [ {} ]",
+                            f.name,
+                            vk.spirv_words.len(),
+                            words.join(", ")
+                        );
+                        self.vk_kernels.insert(f.name.clone(), vk);
+                    }
+                }
             } else if let Item::ExternBlock { fns, .. } = item {
                 for f in fns {
                     let ret = f
@@ -504,8 +600,9 @@ impl LlvmEmitter {
                         .iter()
                         .map(|p| p.ty.as_ref().map(|t| self.llvm_ty(t)).unwrap_or_else(|| "i64".to_string()))
                         .collect();
-                    self.declared_externs.insert(f.name.clone());
-                    let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
+                    if self.declared_externs.insert(f.name.clone()) {
+                        let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
+                    }
                 }
             } else if let Item::Impl(im) = item {
                 if let TypeExpr::Named { name: target_name, .. } = &im.target {

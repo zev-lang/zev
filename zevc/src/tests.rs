@@ -1909,3 +1909,22 @@ fn gpu_cpu_fallback_runs_multithreaded_for_large_dispatch() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0\n1024\n2046");
 }
+
+#[test]
+fn llvm_slice_bounds_check_aborts_on_oob() {
+    let src = r#"
+    fn main() {
+        region r = Arena.new(1024) {
+            var s = r.alloc<i32>(3)
+            s[0] = 1
+            let _ = s[5]
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_oob_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("oob build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(!out.status.success(), "expected OOB slice access to abort");
+}

@@ -8,11 +8,9 @@ description: Using zevc, zevd, LLVM IR emission, and the Zev VS Code extension.
 | Command | Description |
 | :--- | :--- |
 | `zevc init [dir] [--lib]` | Scaffold a new binary or library project with `zev.toml` |
-| `zevc build [file]` | Build native binary (`--release`, `--debug`, `-l <lib>`, `-o <out>`) |
+| `zevc build [file]` | Build native binary via direct LLVM IR (`--release`, `--debug`, `-l <lib>`, `-o <out>`) |
 | `zevc build --lib` | Build C-ABI shared (`.so`), static (`.a`), and header (`.h`) artifacts |
-| `zevc build --emit-c` | Emit generated C11 source (`.c`) |
-| `zevc build --emit-llvm` | Emit Stage 2 direct LLVM IR (`.ll`) |
-| `zevc build --llvm` | Compile directly via the Stage 2 LLVM IR backend |
+| `zevc build --emit-llvm` | Emit direct LLVM IR (`.ll`) |
 | `zevc run [file]` | Compile and run |
 | `zevc test [file_or_dir]` | Discover and run `@test` functions |
 | `zevc bench [file_or_dir]` | Run `@bench` benchmarks in release mode |
@@ -22,7 +20,7 @@ description: Using zevc, zevd, LLVM IR emission, and the Zev VS Code extension.
 
 ## `zevd` Language Daemon & VS Code Extension
 
-`zevd serve` speaks line-delimited JSON-RPC over stdio (`check`, `inspect`, `shutdown`) and powers the official VS Code extension in `editors/vscode-zev`.
+`zevd serve` speaks line-delimited JSON-RPC over stdio (`check`, `inspect`, `definition`, `symbols`, `complete`, `shutdown`) and powers the official VS Code extension in `editors/vscode-zev`.
 
 To install the VS Code extension locally:
 

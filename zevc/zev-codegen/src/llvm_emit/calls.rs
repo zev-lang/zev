@@ -351,10 +351,105 @@ impl LlvmEmitter {
                                     let _ = writeln!(tramp, "  call void @{kernel_name}({})", call_args.join(", "));
                                     tramp.push_str("  ret void\n}\n\n");
                                     self.extra_fns.push_str(&tramp);
-                                    let _ = writeln!(
-                                        self.out,
-                                        "  call void @zev_gpu_parallel_for(i64 {total_r}, ptr @{tramp_name}, ptr {ctx_ptr})"
-                                    );
+
+                                    if let Some(vk) = self.vk_kernels.get(&kernel_name).cloned() {
+                                        self.uses_vk = true;
+                                        let spv_len = vk.spirv_words.len();
+                                        let spv_bytes = spv_len * 4;
+                                        let raw_vals: Vec<(String, String)> = if args.len() == arg_start + 1 {
+                                            if let Expr::Tuple(items) = &args[arg_start].value {
+                                                items.iter().map(|it| self.emit_expr(it)).collect::<Result<Vec<_>, _>>()?
+                                            } else {
+                                                vec![self.emit_expr(&args[arg_start].value)?]
+                                            }
+                                        } else {
+                                            args[arg_start..].iter().map(|a| self.emit_expr(&a.value)).collect::<Result<Vec<_>, _>>()?
+                                        };
+                                        let nbufs = vk.buffer_params.len().max(1);
+                                        let buf_arr = self.next_tmp();
+                                        let _ = writeln!(self.out, "  {buf_arr} = alloca [{nbufs} x {{ ptr, i64, i8 }}]");
+                                        let mut push_tys = Vec::new();
+                                        let mut push_vals = Vec::new();
+                                        for (p_idx, kind) in vk.param_order.iter().enumerate() {
+                                            if let Some((vr, vt)) = raw_vals.get(p_idx) {
+                                                match kind {
+                                                    crate::gpu_vk::VkParamKind::Buffer(bidx) => {
+                                                        let wb = if vk.buffer_params[*bidx] { 1 } else { 0 };
+                                                        let bptr = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {bptr} = extractvalue {{ ptr, i64 }} {vr}, 0");
+                                                        let blen = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {blen} = extractvalue {{ ptr, i64 }} {vr}, 1");
+                                                        let elem_sz = args
+                                                            .get(arg_start + p_idx)
+                                                            .and_then(|a| self.infer_slice_elem_expr(&a.value))
+                                                            .map(|et| Self::llvm_sizeof(&et))
+                                                            .unwrap_or(4);
+                                                        let bytes = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {bytes} = mul i64 {blen}, {elem_sz}");
+                                                        let slot = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {slot} = getelementptr inbounds [{nbufs} x {{ ptr, i64, i8 }}], ptr {buf_arr}, i64 0, i64 {bidx}");
+                                                        let f0 = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {f0} = getelementptr inbounds {{ ptr, i64, i8 }}, ptr {slot}, i32 0, i32 0");
+                                                        let _ = writeln!(self.out, "  store ptr {bptr}, ptr {f0}");
+                                                        let f1 = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {f1} = getelementptr inbounds {{ ptr, i64, i8 }}, ptr {slot}, i32 0, i32 1");
+                                                        let _ = writeln!(self.out, "  store i64 {bytes}, ptr {f1}");
+                                                        let f2 = self.next_tmp();
+                                                        let _ = writeln!(self.out, "  {f2} = getelementptr inbounds {{ ptr, i64, i8 }}, ptr {slot}, i32 0, i32 2");
+                                                        let _ = writeln!(self.out, "  store i8 {wb}, ptr {f2}");
+                                                    }
+                                                    crate::gpu_vk::VkParamKind::Scalar(sidx) => {
+                                                        let (c_ty, _) = &vk.scalar_params[*sidx];
+                                                        let llvm_s_ty = match c_ty.as_str() {
+                                                            "uint8_t" => "i8",
+                                                            "_Float16" => "half",
+                                                            "float" => "float",
+                                                            _ => "i32",
+                                                        };
+                                                        let cv = self.coerce(vr, vt, llvm_s_ty);
+                                                        push_tys.push(llvm_s_ty);
+                                                        push_vals.push(cv);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let (pc_ptr, pc_bytes) = if push_tys.is_empty() {
+                                            ("null".to_string(), 0usize)
+                                        } else {
+                                            let pc_struct = format!("{{ {} }}", push_tys.join(", "));
+                                            let pv = self.next_tmp();
+                                            let _ = writeln!(self.out, "  {pv} = alloca {pc_struct}");
+                                            for (idx, (pt, pv_r)) in push_tys.iter().zip(push_vals.iter()).enumerate() {
+                                                let fp = self.next_tmp();
+                                                let _ = writeln!(self.out, "  {fp} = getelementptr inbounds {pc_struct}, ptr {pv}, i32 0, i32 {idx}");
+                                                let _ = writeln!(self.out, "  store {pt} {pv_r}, ptr {fp}");
+                                            }
+                                            let bsz: usize = push_tys.iter().map(|t| Self::llvm_sizeof(t) as usize).sum();
+                                            (pv, bsz)
+                                        };
+                                        let tot32 = self.coerce(&total_r, "i64", "i32");
+                                        let vk_ok = self.next_tmp();
+                                        let _ = writeln!(
+                                            self.out,
+                                            "  {vk_ok} = call zeroext i1 @zev_vk_dispatch(ptr @__zev_spv_{kernel_name}, i64 {spv_bytes}, i32 {tot32}, ptr {buf_arr}, i32 {}, ptr {pc_ptr}, i32 {pc_bytes})",
+                                            vk.buffer_params.len()
+                                        );
+                                        let fb_lbl = self.next_lbl("vk_cpu_fb");
+                                        let done_lbl = self.next_lbl("vk_done");
+                                        let _ = writeln!(self.out, "  br i1 {vk_ok}, label %{done_lbl}, label %{fb_lbl}");
+                                        self.emit_lbl(&fb_lbl);
+                                        let _ = writeln!(
+                                            self.out,
+                                            "  call void @zev_gpu_parallel_for(i64 {total_r}, ptr @{tramp_name}, ptr {ctx_ptr})"
+                                        );
+                                        let _ = writeln!(self.out, "  br label %{done_lbl}");
+                                        self.emit_lbl(&done_lbl);
+                                    } else {
+                                        let _ = writeln!(
+                                            self.out,
+                                            "  call void @zev_gpu_parallel_for(i64 {total_r}, ptr @{tramp_name}, ptr {ctx_ptr})"
+                                        );
+                                    }
                                     return Ok(("0".to_string(), "void".to_string()));
                                 }
                         if m == "TcpListener" && name == "bind" {

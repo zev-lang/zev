@@ -1,0 +1,104 @@
+module std.json
+
+extern "c" {
+    fn strlen(s: str) -> usize
+}
+
+pub fn get_int(json: Slice<u8>, key: str, fallback: i64) -> i64 {
+    unsafe {
+        let klen = strlen(key)
+        let jlen = json.len()
+        var i: usize = 0
+        while i + klen + 2 < jlen {
+            if json[i] == 34 {
+                var matched = true
+                var k: usize = 0
+                while k < klen {
+                    if json[i + 1 + k] != (key as *u8)[k] {
+                        matched = false
+                        break
+                    }
+                    k = k + 1
+                }
+                if matched and json[i + 1 + klen] == 34 {
+                    var pos = i + 2 + klen
+                    while pos < jlen and (json[pos] == 32 or json[pos] == 58) {
+                        pos = pos + 1
+                    }
+                    var sign: i64 = 1
+                    if pos < jlen and json[pos] == 45 {
+                        sign = -1
+                        pos = pos + 1
+                    }
+                    var val: i64 = 0
+                    var any_digit = false
+                    while pos < jlen and json[pos] >= 48 and json[pos] <= 57 {
+                        val = val * 10 + ((json[pos] - 48) as i64)
+                        any_digit = true
+                        pos = pos + 1
+                    }
+                    if any_digit {
+                        return val * sign
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return fallback
+}
+
+pub fn get_bool(json: Slice<u8>, key: str, fallback: bool) -> bool {
+    unsafe {
+        let klen = strlen(key)
+        let jlen = json.len()
+        var i: usize = 0
+        while i + klen + 2 < jlen {
+            if json[i] == 34 {
+                var matched = true
+                var k: usize = 0
+                while k < klen {
+                    if json[i + 1 + k] != (key as *u8)[k] {
+                        matched = false
+                        break
+                    }
+                    k = k + 1
+                }
+                if matched and json[i + 1 + klen] == 34 {
+                    var pos = i + 2 + klen
+                    while pos < jlen and (json[pos] == 32 or json[pos] == 58) {
+                        pos = pos + 1
+                    }
+                    if pos + 4 <= jlen and json[pos] == 116 {
+                        return true
+                    }
+                    if pos + 5 <= jlen and json[pos] == 102 {
+                        return false
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return fallback
+}
+
+@test
+fn test_json_helpers() {
+    region r = Arena.new(256) {
+        let raw = "{\"port\":8080,\"ok\":true,\"neg\":-42}"
+        var buf = r.alloc<u8>(34)
+        unsafe {
+            let p = raw as *u8
+            for i in 0..34 {
+                buf[i] = p[i]
+            }
+        }
+        let s = buf[0..34]
+        assert(get_int(s, "port", 0) == 8080)
+        assert(get_int(s, "neg", 0) == -42)
+        assert(get_int(s, "missing", 99) == 99)
+        assert(get_bool(s, "ok", false))
+        assert(not get_bool(s, "missing", false))
+    }
+}

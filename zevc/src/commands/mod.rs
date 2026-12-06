@@ -19,7 +19,6 @@ pub struct CliContext {
     pub json: bool,
     pub to_stdout: bool,
     pub check_only: bool,
-    pub emit_c_only: bool,
     pub emit_llvm_only: bool,
     pub use_llvm: bool,
     pub is_lib: bool,

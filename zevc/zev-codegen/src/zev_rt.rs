@@ -341,3 +341,40 @@ pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {
     let _ = fs::rename(&tmp_o, &obj_path);
     Ok(obj_path)
 }
+
+pub fn ensure_vk_rt_object(cc: &str) -> Result<PathBuf, String> {
+    let vk_body = crate::gpu_vk::emit_vulkan_runtime_c().replacen(
+        "static bool zev_vk_dispatch(",
+        "bool zev_vk_dispatch(",
+        1,
+    );
+    let vk_c = format!(
+        "#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n{vk_body}"
+    );
+    let hash = crate::fnv1a_hash(vk_c.as_bytes());
+    let dir = crate::cache_dir();
+    let obj_path = dir.join(format!("zev_vk_rt_{hash:016x}.o"));
+    if obj_path.exists() {
+        return Ok(obj_path);
+    }
+    let _ = fs::create_dir_all(&dir);
+    let tmp_c = std::env::temp_dir().join(format!("zev_vk_rt_{}_{hash:016x}.c", std::process::id()));
+    let tmp_o = dir.join(format!("zev_vk_rt_{hash:016x}.tmp.{}.o", std::process::id()));
+    fs::write(&tmp_c, &vk_c).map_err(|e| format!("failed to write zev_vk_rt.c: {e}"))?;
+    let status = Command::new(cc)
+        .arg("-std=c11")
+        .arg("-O2")
+        .arg("-c")
+        .arg(&tmp_c)
+        .arg("-o")
+        .arg(&tmp_o)
+        .status()
+        .map_err(|e| format!("failed to compile zev_vk_rt.c: {e}"))?;
+    let _ = fs::remove_file(&tmp_c);
+    if !status.success() {
+        let _ = fs::remove_file(&tmp_o);
+        return Err(format!("`{cc}` failed compiling zev_vk_rt.c: {status}"));
+    }
+    let _ = fs::rename(&tmp_o, &obj_path);
+    Ok(obj_path)
+}

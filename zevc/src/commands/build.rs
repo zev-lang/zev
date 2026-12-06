@@ -67,7 +67,6 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     let build_opts = BuildOptions {
         release: ctx.is_release,
         debug: ctx.is_debug,
-        emit_c_only: ctx.emit_c_only,
         emit_llvm_only: ctx.emit_llvm_only,
         use_llvm: ctx.use_llvm,
         link_libs: ctx.link_libs.clone(),
@@ -142,8 +141,6 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         let _ = fs::create_dir_all(&target_dir);
         target_dir.join(if ctx.emit_llvm_only {
             format!("{}.ll", m.name)
-        } else if ctx.emit_c_only {
-            format!("{}.c", m.name)
         } else {
             m.name.clone()
         })
@@ -154,8 +151,6 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             .unwrap_or("a.out");
         PathBuf::from(if ctx.emit_llvm_only {
             format!("{stem}.ll")
-        } else if ctx.emit_c_only {
-            format!("{stem}.c")
         } else {
             stem.to_string()
         })
