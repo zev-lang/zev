@@ -465,6 +465,18 @@ impl CEmitter {
                                 args: Vec::new(),
                             });
                         }
+                        if obj_name == "env" && name == "arg_count" {
+                            return Some(TypeExpr::Named {
+                                name: "usize".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
+                        if obj_name == "env" && name == "arg" {
+                            return Some(TypeExpr::Named {
+                                name: "str".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
                         if obj_name == "gpu" && name == "global_id" {
                             return Some(TypeExpr::Named {
                                 name: "usize".to_string(),

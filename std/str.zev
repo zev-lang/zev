@@ -2,7 +2,7 @@ extern "c" {
     fn strlen(s: str) -> usize
     fn strcmp(a: str, b: str) -> i32
     fn strncmp(a: str, b: str, n: usize) -> i32
-    fn strstr(haystack: str, needle: str) -> *u8
+    fn strstr(haystack: str, needle: str) -> str
 }
 
 pub fn len(s: str) -> usize {
@@ -34,7 +34,7 @@ pub fn starts_with(s: str, prefix: str) -> bool {
 pub fn contains(haystack: str, needle: str) -> bool {
     unsafe {
         let p = strstr(haystack, needle)
-        return p != 0
+        return (p as usize) != 0
     }
 }
 

@@ -253,6 +253,8 @@ impl CEmitter {
             "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n\n",
         );
         header.push_str(concat!(
+            "static int __zev_argc = 0;\n",
+            "static char** __zev_argv = NULL;\n",
             "typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n",
             "typedef struct { int fd; } ZevTcpListener;\n",
             "typedef struct { int fd; } ZevTcpStream;\n",
@@ -613,6 +615,8 @@ impl CEmitter {
                                 | "exit"
                                 | "fopen"
                                 | "fclose"
+                                | "access"
+                                | "remove"
                                 | "getenv"
                                 | "time"
                                 | "sleep"
@@ -756,7 +760,9 @@ impl CEmitter {
         };
         let is_gpu = f.attrs.iter().any(|a| a.name == "gpu");
         let _ = write!(self.out, "{ret} {fn_name}(");
-        if f.params.is_empty() && !is_gpu {
+        if fn_name == "main" && f.params.is_empty() && !is_gpu {
+            self.out.push_str("int __argc, char** __argv");
+        } else if f.params.is_empty() && !is_gpu {
             self.out.push_str("void");
         } else {
             if is_gpu {
@@ -819,6 +825,9 @@ impl CEmitter {
 
         self.emit_fn_sig(f, override_name);
         self.out.push_str(" {\n");
+        if self.current_fn_name == "main" && f.params.is_empty() {
+            self.out.push_str("    __zev_argc = __argc;\n    __zev_argv = __argv;\n");
+        }
         self.indent += 1;
         for c in f.contracts.iter().filter(|c| !c.is_ensures) {
             let cond = self.emit_expr_str(&c.expr)?;

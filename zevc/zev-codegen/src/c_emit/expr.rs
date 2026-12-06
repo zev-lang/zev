@@ -327,6 +327,15 @@ impl CEmitter {
                             let a_s = self.emit_expr_str(&args[0].value)?;
                             return Ok(format!("{}({a_s})", tinfo.relu_fn));
                         }
+                        if mod_name == "env" && name == "arg_count" {
+                            return Ok("((size_t)__zev_argc)".to_string());
+                        }
+                        if mod_name == "env" && name == "arg" && !args.is_empty() {
+                            let idx_s = self.emit_expr_str(&args[0].value)?;
+                            return Ok(format!(
+                                "(((size_t)({idx_s}) < (size_t)__zev_argc) ? (const char*)__zev_argv[(size_t)({idx_s})] : \"\")"
+                            ));
+                        }
                         if mod_name == "gpu" && name == "global_id" {
                             return Ok("__zev_gid".to_string());
                         }
@@ -896,6 +905,15 @@ impl CEmitter {
                             let tinfo = self.get_or_register_tensor(&elem_c);
                             let a_s = self.emit_expr_str(&args[0].value)?;
                             return Ok(format!("{}({a_s})", tinfo.relu_fn));
+                        }
+                        if mod_name == "env" && name == "arg_count" {
+                            return Ok("((size_t)__zev_argc)".to_string());
+                        }
+                        if mod_name == "env" && name == "arg" && !args.is_empty() {
+                            let idx_s = self.emit_expr_str(&args[0].value)?;
+                            return Ok(format!(
+                                "(((size_t)({idx_s}) < (size_t)__zev_argc) ? (const char*)__zev_argv[(size_t)({idx_s})] : \"\")"
+                            ));
                         }
                         if mod_name == "gpu" && name == "global_id" {
                             return Ok("__zev_gid".to_string());

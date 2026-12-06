@@ -1,0 +1,21 @@
+extern "c" {
+    fn access(path: str, mode: i32) -> i32
+    fn remove(path: str) -> i32
+}
+
+pub fn exists(path: str) -> bool {
+    unsafe {
+        return access(path, 0) == 0
+    }
+}
+
+pub fn remove_file(path: str) -> bool {
+    unsafe {
+        return remove(path) == 0
+    }
+}
+
+@test
+fn test_fs_helpers() {
+    assert(not exists("/tmp/zev_nonexistent_file_check_99999.txt"))
+}
