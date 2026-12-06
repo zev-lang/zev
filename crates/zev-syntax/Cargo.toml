@@ -1,0 +1,8 @@
+[package]
+name = "zev-syntax"
+version = "0.1.0"
+edition = "2024"
+description = "Lexer, AST, parser, and canonical formatter for Zev"
+
+[dependencies]
+zev-diag = { path = "../zev-diag" }

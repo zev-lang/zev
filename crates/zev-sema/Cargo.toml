@@ -1,0 +1,9 @@
+[package]
+name = "zev-sema"
+version = "0.1.0"
+edition = "2024"
+description = "Type, intent, region, and target checker for Zev"
+
+[dependencies]
+zev-diag = { path = "../zev-diag" }
+zev-syntax = { path = "../zev-syntax" }

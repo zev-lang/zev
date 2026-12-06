@@ -1,0 +1,450 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{self, Command};
+use std::time::Instant;
+
+use zev_codegen::compile_to_native;
+use zev_diag::{escape_json, format_diagnostics_json};
+use zev_sema::check_program;
+use zev_syntax::{Lexer, Parser, format_program};
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 3 {
+        eprintln!(
+            "Usage: zevc <lex|parse|check|fmt|build|run> <file.zev> [--json] [--write|-w] [--check] [-o <out>] [--emit-c]"
+        );
+        process::exit(2);
+    }
+
+    let cmd = args[1].as_str();
+    let file = args[2].as_str();
+    let json = args.iter().any(|a| a == "--json");
+    let write_in_place = args.iter().any(|a| a == "--write" || a == "-w");
+    let check_only = args.iter().any(|a| a == "--check");
+    let emit_c_only = args.iter().any(|a| a == "--emit-c");
+    let out_flag = args
+        .windows(2)
+        .find(|w| w[0] == "-o")
+        .map(|w| PathBuf::from(&w[1]));
+
+    let src = match fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("zevc: failed to read `{file}`: {e}");
+            process::exit(1);
+        }
+    };
+
+    let start = Instant::now();
+    let (tokens, mut diags) = Lexer::new(file, &src).tokenize();
+
+    if cmd == "lex" {
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        if json {
+            println!(
+                "{}",
+                format_diagnostics_json(file, &diags, elapsed_ms, tokens.len())
+            );
+        } else {
+            for tok in &tokens {
+                println!("{:?} @ {}:{}", tok.kind, tok.span.line, tok.span.col);
+            }
+        }
+        process::exit(if diags.is_empty() { 0 } else { 1 });
+    }
+
+    let (program, parse_diags) = Parser::new(file, &tokens).parse_program();
+    diags.extend(parse_diags);
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    match cmd {
+        "parse" => {
+            if json {
+                println!(
+                    "{}",
+                    format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
+                );
+            } else if diags.is_empty() {
+                println!(
+                    "ok: `{file}` parsed {} top-level item(s) in {:.2}ms",
+                    program.items.len(),
+                    elapsed_ms
+                );
+            } else {
+                for d in &diags {
+                    eprint!("{d}");
+                }
+            }
+            process::exit(if diags.is_empty() { 0 } else { 1 });
+        }
+        "check" => {
+            if diags.is_empty() {
+                diags.extend(check_program(file, &program));
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if json {
+                println!(
+                    "{}",
+                    format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
+                );
+            } else if diags.is_empty() {
+                println!(
+                    "ok: `{file}` checked {} top-level item(s) in {:.2}ms",
+                    program.items.len(),
+                    elapsed_ms
+                );
+            } else {
+                for d in &diags {
+                    eprint!("{d}");
+                }
+            }
+            process::exit(if diags.is_empty() { 0 } else { 1 });
+        }
+        "fmt" => {
+            if !diags.is_empty() {
+                if json {
+                    println!(
+                        "{}",
+                        format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
+                    );
+                } else {
+                    for d in &diags {
+                        eprint!("{d}");
+                    }
+                }
+                process::exit(1);
+            }
+
+            let formatted = format_program(&program);
+            if check_only {
+                let is_formatted = src == formatted;
+                if json {
+                    println!(
+                        "{{\"status\":\"{}\",\"file\":\"{}\",\"formatted\":{}}}",
+                        if is_formatted {
+                            "ok"
+                        } else {
+                            "needs_formatting"
+                        },
+                        escape_json(file),
+                        is_formatted
+                    );
+                } else if !is_formatted {
+                    eprintln!("fmt: `{file}` is not formatted");
+                }
+                process::exit(if is_formatted { 0 } else { 1 });
+            } else if write_in_place {
+                if let Err(e) = fs::write(file, &formatted) {
+                    eprintln!("zevc: failed to write `{file}`: {e}");
+                    process::exit(1);
+                }
+                if json {
+                    println!(
+                        "{{\"status\":\"ok\",\"file\":\"{}\",\"updated\":true}}",
+                        escape_json(file)
+                    );
+                } else {
+                    println!("formatted `{file}`");
+                }
+            } else {
+                print!("{formatted}");
+            }
+            process::exit(0);
+        }
+        "build" | "run" => {
+            if diags.is_empty() {
+                diags.extend(check_program(file, &program));
+            }
+            if !diags.is_empty() {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                if json {
+                    println!(
+                        "{}",
+                        format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
+                    );
+                } else {
+                    for d in &diags {
+                        eprint!("{d}");
+                    }
+                }
+                process::exit(1);
+            }
+
+            let default_out = if cmd == "run" {
+                std::env::temp_dir().join(format!("zev_run_{}", std::process::id()))
+            } else {
+                let stem = std::path::Path::new(file)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("a.out");
+                PathBuf::from(if emit_c_only {
+                    format!("{stem}.c")
+                } else {
+                    stem.to_string()
+                })
+            };
+            let out_path = out_flag.unwrap_or(default_out);
+
+            if let Err(err) = compile_to_native(&program, &out_path, emit_c_only) {
+                eprintln!("zevc: codegen failed: {err}");
+                process::exit(1);
+            }
+
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if cmd == "build" {
+                if json {
+                    println!(
+                        "{{\"status\":\"ok\",\"file\":\"{}\",\"output\":\"{}\",\"compile_time_ms\":{:.3}}}",
+                        escape_json(file),
+                        escape_json(&out_path.display().to_string()),
+                        elapsed_ms
+                    );
+                } else {
+                    println!("built `{}` in {:.2}ms", out_path.display(), elapsed_ms);
+                }
+                process::exit(0);
+            }
+
+            let status = Command::new(&out_path).status();
+            let _ = fs::remove_file(&out_path);
+            match status {
+                Ok(s) => process::exit(s.code().unwrap_or(1)),
+                Err(e) => {
+                    eprintln!("zevc: failed to execute binary: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        other => {
+            eprintln!("zevc: unknown command `{other}` (expected `lex`, `parse`, `check`, `fmt`, `build`, or `run`)");
+            process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zev_syntax::ast;
+
+    fn parse_ok(src: &str) -> ast::Program {
+        let (tokens, lex_diags) = Lexer::new("test.zev", src).tokenize();
+        assert!(lex_diags.is_empty(), "lex errors: {lex_diags:?}");
+        let (prog, parse_diags) = Parser::new("test.zev", &tokens).parse_program();
+        assert!(parse_diags.is_empty(), "parse errors: {parse_diags:?}");
+        prog
+    }
+
+    #[test]
+    fn parses_basic_function_and_intents() {
+        let prog = parse_ok(
+            r#"
+            module app
+            use std.io
+
+            fn damage(mut hp: u32, amount: u32) -> u32 {
+                return hp - amount
+            }
+
+            fn main() {
+                var hp: u32 = 100
+                let next = damage(mut hp, 25)
+                io.println(next)
+            }
+            "#,
+        );
+        assert_eq!(prog.items.len(), 2);
+    }
+
+    #[test]
+    fn parses_region_struct_and_error_union() {
+        let prog = parse_ok(
+            r#"
+            struct HttpRequest<region R> {
+                path: view<R> Slice<u8>
+            }
+
+            fn parse_req(buf: Slice<u8>) -> u64 ! HttpError
+                requires buf.len() > 0
+            {
+                region scratch = Arena.new(64 * 1024)? {
+                    let x = buf[0] as u64
+                    return x
+                }
+            }
+            "#,
+        );
+        assert_eq!(prog.items.len(), 2);
+    }
+
+    #[test]
+    fn formats_and_is_idempotent() {
+        let messy = r#"module app
+use std.io
+fn add(a:i32,b:i32)->i32{return a+b}
+fn main(){let x=add(1,2)
+io.println(x)}
+"#;
+        let prog1 = parse_ok(messy);
+        let fmt1 = format_program(&prog1);
+        let prog2 = parse_ok(&fmt1);
+        let fmt2 = format_program(&prog2);
+        assert_eq!(fmt1, fmt2);
+        assert!(fmt1.contains("fn add(a: i32, b: i32) -> i32 {"));
+    }
+
+    #[test]
+    fn fmt_roundtrip_examples() {
+        let vision_sample = r#"module vision.pipeline
+
+use std.gpu
+use std.npu
+
+@gpu
+fn normalize(rgba: DeviceSlice<u8>, mut out: DeviceSlice<f16>, n: usize) {
+    let i = gpu.global_id()
+    if i < n {
+        out[i] = (rgba[i] as f16) / 255.0_f16
+    }
+}
+
+@npu
+fn score(x: Tensor<f16, 1, 64>, w: Tensor<f16, 64, 16>) -> Tensor<f16, 1, 16> {
+    return npu.relu(npu.matmul(x, w))
+}
+"#;
+        let server_sample = r#"module app.server
+
+struct HttpRequest<region R> {
+    path: view<R> Slice<u8>
+}
+
+fn handle(raw: Slice<u8>) -> u64 ! HttpError {
+    region scratch = Arena.new(64 * 1024)? {
+        return raw.len() as u64
+    }
+}
+"#;
+        for src in [vision_sample, server_sample] {
+            let p1 = parse_ok(src);
+            let f1 = format_program(&p1);
+            let p2 = parse_ok(&f1);
+            let f2 = format_program(&p2);
+            assert_eq!(f1, f2);
+        }
+    }
+
+    fn check_diags(src: &str) -> Vec<zev_diag::Diagnostic> {
+        let prog = parse_ok(src);
+        check_program("test.zev", &prog)
+    }
+
+    #[test]
+    fn rejects_use_after_move_and_intent_mismatch() {
+        let diags = check_diags(
+            r#"
+            struct Packet {
+                id: u32
+            }
+            fn consume(move p: Packet) {}
+            fn main() {
+                let p = Packet { id: 1 }
+                consume(move p)
+                let x = p
+            }
+            "#,
+        );
+        assert!(diags.iter().any(|d| d.code == "E0205"), "{diags:?}");
+
+        let intent_diags = check_diags(
+            r#"
+            fn bump(mut x: u32) {}
+            fn main() {
+                var n: u32 = 1
+                bump(n)
+            }
+            "#,
+        );
+        assert!(intent_diags.iter().any(|d| d.code == "E0204"), "{intent_diags:?}");
+    }
+
+    #[test]
+    fn rejects_escaping_view_and_gpu_host_call() {
+        let view_diags = check_diags(
+            r#"
+            struct BadHeader {
+                path: view Slice<u8>
+            }
+            "#,
+        );
+        assert!(view_diags.iter().any(|d| d.code == "E0301"), "{view_diags:?}");
+
+        let gpu_diags = check_diags(
+            r#"
+            use std.io
+            @gpu
+            fn bad_kernel() {
+                io.println("hi")
+            }
+            "#,
+        );
+        assert!(gpu_diags.iter().any(|d| d.code == "E0302"), "{gpu_diags:?}");
+    }
+
+    #[test]
+    fn builds_and_runs_native_binary() {
+        let src = r#"module app.hello
+
+use std.io
+
+@align(64)
+struct Player {
+    hp: u32
+    score: u32
+}
+
+fn take_damage(mut p: Player, amount: u32) {
+    if p.hp > amount {
+        p.hp -= amount
+    } else {
+        p.hp = 0
+    }
+}
+
+fn main() {
+    defer io.println("cleanup complete (defer)")
+
+    var hero = Player {
+        hp: 100,
+        score: 0,
+    }
+
+    for round in 1..=3 {
+        take_damage(mut hero, 25)
+        hero.score += (round as u32) * 10
+    }
+
+    io.println(hero.hp)
+    io.println(hero.score)
+}
+"#;
+        let prog = parse_ok(src);
+        let diags = check_program("hello.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_test_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("native build failed");
+        let output = Command::new(&out_bin)
+            .output()
+            .expect("failed to run built binary");
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("25\n"), "unexpected stdout: {stdout}");
+        assert!(stdout.contains("60\n"), "unexpected stdout: {stdout}");
+        assert!(stdout.contains("cleanup complete (defer)"), "unexpected stdout: {stdout}");
+    }
+}

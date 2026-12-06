@@ -1,0 +1,388 @@
+use zev_diag::{Diagnostic, Span};
+use zev_syntax::ast::*;
+
+use crate::checker::Checker;
+use crate::types::{FloatKind, IntKind, Target, Type};
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_expr(&mut self, expr: &Expr, span: Span) -> Type {
+        match expr {
+            Expr::Int(raw) => {
+                if raw.ends_with("_u8") {
+                    Type::Int(IntKind::U8)
+                } else if raw.ends_with("_u16") {
+                    Type::Int(IntKind::U16)
+                } else if raw.ends_with("_u32") {
+                    Type::Int(IntKind::U32)
+                } else if raw.ends_with("_u64") {
+                    Type::Int(IntKind::U64)
+                } else if raw.ends_with("_usize") {
+                    Type::Int(IntKind::Usize)
+                } else if raw.ends_with("_i64") {
+                    Type::Int(IntKind::I64)
+                } else {
+                    Type::IntLit
+                }
+            }
+            Expr::Float(raw) => {
+                if raw.ends_with("_f16") {
+                    Type::Float(FloatKind::F16)
+                } else if raw.ends_with("_bf16") {
+                    Type::Float(FloatKind::Bf16)
+                } else if raw.ends_with("_f32") {
+                    Type::Float(FloatKind::F32)
+                } else if raw.ends_with("_f64") {
+                    Type::Float(FloatKind::F64)
+                } else {
+                    Type::FloatLit
+                }
+            }
+            Expr::String(_) => Type::Str,
+            Expr::Char(_) => Type::Char,
+            Expr::Bool(_) => Type::Bool,
+            Expr::SelfVal | Expr::SelfType => Type::Unknown,
+            Expr::Ident(name) => {
+                if name == "_" {
+                    return Type::Unknown;
+                }
+                if let Some(info) = self.env.lookup_var(name).cloned() {
+                    if info.moved {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0205",
+                                "use_after_move",
+                                self.file,
+                                span,
+                                format!("use of moved value `{name}`"),
+                            )
+                            .with_hint(format!(
+                                "`{name}` was previously transferred with `move`; borrow it instead if you still need it"
+                            )),
+                        );
+                    }
+                    info.ty
+                } else if self.env.functions.contains_key(name)
+                    || self.env.structs.contains_key(name)
+                    || self.env.enums.contains(name)
+                    || self.env.imported_modules.contains(name)
+                {
+                    Type::Unknown
+                } else {
+                    self.error(
+                        "E0201",
+                        "undefined_symbol",
+                        span,
+                        format!("undefined identifier `{name}`"),
+                    );
+                    Type::Unknown
+                }
+            }
+            Expr::Tuple(items) => {
+                if items.is_empty() {
+                    Type::Unit
+                } else {
+                    Type::Tuple(items.iter().map(|e| self.check_expr(e, span)).collect())
+                }
+            }
+            Expr::Array(items) => {
+                let elem = items
+                    .first()
+                    .map(|e| self.check_expr(e, span))
+                    .unwrap_or(Type::Unknown);
+                for it in items.iter().skip(1) {
+                    self.check_expr(it, span);
+                }
+                Type::Array(Box::new(elem))
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let s_info = self.env.structs.get(name).cloned();
+                for (fname, fval) in fields {
+                    let vty = self.check_expr(fval, span);
+                    if let Some(info) = &s_info {
+                        if let Some(fty) = info.fields.get(fname) {
+                            if !vty.is_compatible_with(fty) {
+                                self.error(
+                                    "E0202",
+                                    "type_mismatch",
+                                    span,
+                                    format!(
+                                        "field `{fname}` of `{name}` expects `{fty}`, found `{vty}`"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                if self.env.structs.contains_key(name) {
+                    Type::Struct {
+                        name: name.clone(),
+                        region_bound: None,
+                    }
+                } else {
+                    Type::Unknown
+                }
+            }
+            Expr::Closure { params, body, .. } => {
+                self.env.push_scope();
+                for p in params {
+                    let ty = p
+                        .ty
+                        .as_ref()
+                        .map(|t| self.resolve_type(t))
+                        .unwrap_or(Type::Unknown);
+                    self.env.define_var(
+                        p.name.clone(),
+                        crate::env::VarInfo {
+                            ty,
+                            is_mut: p.intent == Intent::Mut,
+                            moved: false,
+                            region_origin: None,
+                        },
+                    );
+                }
+                self.check_block(body);
+                self.env.pop_scope();
+                Type::Unknown
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.check_expr(scrutinee, span);
+                for arm in arms {
+                    self.env.push_scope();
+                    self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
+                    match &arm.body {
+                        MatchBody::Expr(e) => {
+                            self.check_expr(e, arm.span);
+                        }
+                        MatchBody::Block(b) => self.check_block(b),
+                    }
+                    self.env.pop_scope();
+                }
+                Type::Unknown
+            }
+            Expr::Unary { op, expr } => {
+                if op == "move" {
+                    if let Expr::Ident(name) = expr.as_ref() {
+                        return self.consume_move(name, span);
+                    }
+                }
+                let ty = self.check_expr(expr, span);
+                match op.as_str() {
+                    "not" => Type::Bool,
+                    "-" | "~" => ty,
+                    _ => ty,
+                }
+            }
+            Expr::Binary { left, op, right } => {
+                let lt = self.check_expr(left, span);
+                let rt = self.check_expr(right, span);
+                match op.as_str() {
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or" => Type::Bool,
+                    _ => {
+                        if lt != Type::Unknown
+                            && rt != Type::Unknown
+                            && lt.is_numeric()
+                            && rt.is_numeric()
+                        {
+                            lt
+                        } else {
+                            Type::Unknown
+                        }
+                    }
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                self.check_expr(start, span);
+                self.check_expr(end, span);
+                Type::Unknown
+            }
+            Expr::Cast { expr, ty } => {
+                self.check_expr(expr, span);
+                self.resolve_type(ty)
+            }
+            Expr::Try(inner) => {
+                let ty = self.check_expr(inner, span);
+                match ty {
+                    Type::ErrorUnion { ok, .. } => *ok,
+                    Type::Option(inner_t) => *inner_t,
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            "E0206",
+                            "error_propagation",
+                            span,
+                            format!("`?` requires an error union `T ! E` or `Option<T>`, found `{other}`"),
+                        );
+                        Type::Unknown
+                    }
+                }
+            }
+            Expr::Field { obj, name } => {
+                let obj_ty = self.check_expr(obj, span);
+                if let Type::Struct { name: sname, .. } = obj_ty {
+                    if let Some(info) = self.env.structs.get(&sname) {
+                        if let Some(fty) = info.fields.get(name) {
+                            return fty.clone();
+                        }
+                    }
+                }
+                Type::Unknown
+            }
+            Expr::Index { obj, index } => {
+                let obj_ty = self.check_expr(obj, span);
+                self.check_expr(index, span);
+                match obj_ty {
+                    Type::Slice(t)
+                    | Type::DeviceSlice(t)
+                    | Type::Array(t)
+                    | Type::View { inner: t, .. } => match *t {
+                        Type::Slice(elem) => *elem,
+                        other => other,
+                    },
+                    _ => Type::Unknown,
+                }
+            }
+            Expr::Call { callee, args, .. } => self.check_call(callee, args, span),
+            Expr::GenericRef { .. } => Type::Unknown,
+        }
+    }
+
+    fn check_call(&mut self, callee: &Expr, args: &[CallArg], span: Span) -> Type {
+        // Check target isolation for @gpu / @npu functions
+        if self.current_target != Target::Cpu {
+            if let Expr::Field { obj, .. } = callee {
+                if let Expr::Ident(mod_name) = obj.as_ref() {
+                    if matches!(mod_name.as_str(), "io" | "fs" | "net" | "Arena" | "task") {
+                        self.error(
+                            "E0302",
+                            "target_isolation",
+                            span,
+                            format!(
+                                "`{mod_name}` host API cannot be called inside `@{}` function",
+                                match self.current_target {
+                                    Target::Gpu => "gpu",
+                                    Target::Npu => "npu",
+                                    Target::Cpu => "cpu",
+                                }
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        let sig = if let Expr::Ident(fname) = callee {
+            self.env.functions.get(fname).cloned()
+        } else {
+            None
+        };
+
+        if let Some(fn_sig) = &sig {
+            if self.current_target != Target::Cpu && fn_sig.target == Target::Cpu {
+                self.error(
+                    "E0302",
+                    "target_isolation",
+                    span,
+                    "cannot call `@cpu` function from device kernel",
+                );
+            }
+        }
+
+        for (i, arg) in args.iter().enumerate() {
+            // Check mutability if passing `mut x`
+            if arg.intent == Intent::Mut {
+                if let Expr::Ident(name) = &arg.value {
+                    if let Some(info) = self.env.lookup_var(name) {
+                        if !info.is_mut {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E0203",
+                                    "mutability_error",
+                                    self.file,
+                                    span,
+                                    format!("cannot pass immutable `let` variable `{name}` as `mut`"),
+                                )
+                                .with_hint(format!("declare `{name}` with `var` instead of `let`")),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Check call-site intent against known function signature
+            if let Some(fn_sig) = &sig {
+                if let Some(param_sig) = fn_sig.params.get(i) {
+                    if arg.intent != param_sig.intent {
+                        self.error(
+                            "E0204",
+                            "intent_mismatch",
+                            span,
+                            format!(
+                                "call-site intent mismatch for argument {}: expected `{}`, found `{}`",
+                                i + 1,
+                                intent_str(param_sig.intent),
+                                intent_str(arg.intent),
+                            ),
+                        );
+                    }
+                }
+            }
+
+            let arg_ty = if arg.intent == Intent::Move {
+                if let Expr::Ident(name) = &arg.value {
+                    self.consume_move(name, span)
+                } else {
+                    self.check_expr(&arg.value, span)
+                }
+            } else {
+                self.check_expr(&arg.value, span)
+            };
+
+            if let Some(fn_sig) = &sig {
+                if let Some(param_sig) = fn_sig.params.get(i) {
+                    if !arg_ty.is_compatible_with(&param_sig.ty) {
+                        self.error(
+                            "E0202",
+                            "type_mismatch",
+                            span,
+                            format!(
+                                "argument {} type mismatch: expected `{}`, found `{arg_ty}`",
+                                i + 1,
+                                param_sig.ty
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        sig.map(|s| s.ret).unwrap_or(Type::Unknown)
+    }
+
+    fn consume_move(&mut self, name: &str, span: Span) -> Type {
+        if let Some(info) = self.env.lookup_var_mut(name) {
+            let ty = info.ty.clone();
+            let already_moved = info.moved;
+            if !already_moved && !ty.is_copy() {
+                info.moved = true;
+            }
+            if already_moved {
+                self.error(
+                    "E0205",
+                    "use_after_move",
+                    span,
+                    format!("cannot move `{name}`: value was already moved"),
+                );
+            }
+            return ty;
+        }
+        Type::Unknown
+    }
+}
+
+fn intent_str(intent: Intent) -> &'static str {
+    match intent {
+        Intent::Borrow => "borrow",
+        Intent::Mut => "mut",
+        Intent::Move => "move",
+    }
+}

@@ -1,0 +1,312 @@
+use zev_diag::Diagnostic;
+use zev_syntax::ast::*;
+
+use crate::checker::Checker;
+use crate::env::VarInfo;
+use crate::types::{Target, Type};
+
+impl<'a> Checker<'a> {
+    pub(super) fn check_block(&mut self, block: &Block) {
+        self.env.push_scope();
+        for stmt in &block.stmts {
+            self.check_stmt(stmt);
+        }
+        self.env.pop_scope();
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Binding {
+                is_var,
+                pattern,
+                ty,
+                value,
+                span,
+                ..
+            } => {
+                let val_ty = self.check_expr(value, *span);
+                let decl_ty = ty.as_ref().map(|t| self.resolve_type(t));
+
+                if let Some(expected) = &decl_ty {
+                    if !val_ty.is_compatible_with(expected) {
+                        self.error(
+                            "E0202",
+                            "type_mismatch",
+                            *span,
+                            format!("type mismatch: expected `{expected}`, found `{val_ty}`"),
+                        );
+                    }
+                }
+
+                let final_ty = decl_ty.unwrap_or(val_ty);
+                let region_origin = Self::infer_region_origin(value, &final_ty, &self.env);
+                self.bind_pattern(pattern, final_ty, *is_var, region_origin);
+            }
+            Stmt::Assign {
+                target,
+                value,
+                span,
+                ..
+            } => {
+                if let Expr::Ident(name) = target {
+                    if name != "_" {
+                        if let Some(info) = self.env.lookup_var(name).cloned() {
+                            if !info.is_mut {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E0203",
+                                        "mutability_error",
+                                        self.file,
+                                        *span,
+                                        format!("cannot assign to immutable `let` binding `{name}`"),
+                                    )
+                                    .with_hint(format!(
+                                        "declare `{name}` with `var` instead of `let`"
+                                    )),
+                                );
+                            }
+                            if info.moved {
+                                self.error(
+                                    "E0205",
+                                    "use_after_move",
+                                    *span,
+                                    format!("cannot assign through moved variable `{name}`"),
+                                );
+                            }
+                            let val_ty = self.check_expr(value, *span);
+                            if !val_ty.is_compatible_with(&info.ty) {
+                                self.error(
+                                    "E0202",
+                                    "type_mismatch",
+                                    *span,
+                                    format!(
+                                        "cannot assign `{val_ty}` to `{name}` of type `{}`",
+                                        info.ty
+                                    ),
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+                self.check_expr(target, *span);
+                self.check_expr(value, *span);
+            }
+            Stmt::Return(val, span) => {
+                let ret_ty = match val {
+                    Some(e) => {
+                        if let Expr::Ident(name) = e {
+                            if let Some(v) = self.env.lookup_var(name) {
+                                if let Some(origin) = &v.region_origin {
+                                    if self.env.is_region_active(origin) {
+                                        self.error(
+                                            "E0301",
+                                            "region_escape",
+                                            *span,
+                                            format!(
+                                                "`{name}` borrows from region `{origin}` and cannot escape via `return`"
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        self.check_expr(e, *span)
+                    }
+                    None => Type::Unit,
+                };
+
+                let expected = self.current_ret.clone();
+                let ok_ret = match &expected {
+                    Type::ErrorUnion { ok, err } => {
+                        ret_ty.is_compatible_with(ok)
+                            || ret_ty.is_compatible_with(err)
+                            || ret_ty.is_compatible_with(&expected)
+                    }
+                    other => ret_ty.is_compatible_with(other),
+                };
+                if !ok_ret {
+                    self.error(
+                        "E0202",
+                        "type_mismatch",
+                        *span,
+                        format!("return type mismatch: expected `{expected}`, found `{ret_ty}`"),
+                    );
+                }
+            }
+            Stmt::Defer(expr, span) => {
+                self.check_expr(expr, *span);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                span,
+            } => {
+                let cond_ty = self.check_expr(cond, *span);
+                if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                    self.error(
+                        "E0202",
+                        "type_mismatch",
+                        *span,
+                        format!("`if` condition must be `bool`, found `{cond_ty}`"),
+                    );
+                }
+                self.check_block(then_block);
+                if let Some(eb) = else_branch {
+                    self.check_stmt(eb);
+                }
+            }
+            Stmt::For {
+                var_name,
+                iter,
+                body,
+                span,
+            } => {
+                self.check_expr(iter, *span);
+                self.env.push_scope();
+                self.env.define_var(
+                    var_name.clone(),
+                    VarInfo {
+                        ty: Type::Unknown,
+                        is_mut: false,
+                        moved: false,
+                        region_origin: None,
+                    },
+                );
+                for s in &body.stmts {
+                    self.check_stmt(s);
+                }
+                self.env.pop_scope();
+            }
+            Stmt::While { cond, body, span } => {
+                let cond_ty = self.check_expr(cond, *span);
+                if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                    self.error(
+                        "E0202",
+                        "type_mismatch",
+                        *span,
+                        format!("`while` condition must be `bool`, found `{cond_ty}`"),
+                    );
+                }
+                self.check_block(body);
+            }
+            Stmt::Loop { body, .. } => self.check_block(body),
+            Stmt::Match {
+                scrutinee,
+                arms,
+                span,
+            } => {
+                self.check_expr(scrutinee, *span);
+                for arm in arms {
+                    self.env.push_scope();
+                    self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
+                    match &arm.body {
+                        MatchBody::Expr(e) => {
+                            self.check_expr(e, arm.span);
+                        }
+                        MatchBody::Block(b) => self.check_block(b),
+                    }
+                    self.env.pop_scope();
+                }
+            }
+            Stmt::Region {
+                name,
+                init,
+                body,
+                span,
+            } => {
+                if self.current_target != Target::Cpu {
+                    self.error(
+                        "E0302",
+                        "target_isolation",
+                        *span,
+                        "`region` arenas are only supported in `@cpu` functions",
+                    );
+                }
+                self.check_expr(init, *span);
+                self.env.push_scope();
+                self.env.active_regions.push(name.clone());
+                self.env.define_var(
+                    name.clone(),
+                    VarInfo {
+                        ty: Type::Unknown,
+                        is_mut: false,
+                        moved: false,
+                        region_origin: Some(name.clone()),
+                    },
+                );
+                for s in &body.stmts {
+                    self.check_stmt(s);
+                }
+                self.env.active_regions.pop();
+                self.env.pop_scope();
+            }
+            Stmt::Unsafe { body, .. } => self.check_block(body),
+            Stmt::Expr(expr, span) => {
+                self.check_expr(expr, *span);
+            }
+        }
+    }
+
+    fn infer_region_origin(expr: &Expr, ty: &Type, env: &crate::env::Env) -> Option<String> {
+        if let Some(r) = ty.view_region() {
+            return Some(r.to_string());
+        }
+        match expr {
+            Expr::Try(inner) => Self::infer_region_origin(inner, ty, env),
+            Expr::Call { callee, args, .. } => {
+                if let Expr::Field { obj, .. } = callee.as_ref() {
+                    if let Expr::Ident(name) = obj.as_ref() {
+                        if env.is_region_active(name) {
+                            return Some(name.clone());
+                        }
+                    }
+                }
+                for a in args {
+                    if let Expr::Ident(name) = &a.value {
+                        if env.is_region_active(name) {
+                            return Some(name.clone());
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn bind_pattern(
+        &mut self,
+        pat: &Pattern,
+        ty: Type,
+        is_mut: bool,
+        region_origin: Option<String>,
+    ) {
+        match pat {
+            Pattern::Wildcard => {}
+            Pattern::Ident(name) => {
+                self.env.define_var(
+                    name.clone(),
+                    VarInfo {
+                        ty,
+                        is_mut,
+                        moved: false,
+                        region_origin,
+                    },
+                );
+            }
+            Pattern::Tuple(pats) => {
+                for p in pats {
+                    self.bind_pattern(p, Type::Unknown, is_mut, region_origin.clone());
+                }
+            }
+            Pattern::Variant { args, .. } => {
+                for a in args {
+                    self.bind_pattern(a, Type::Unknown, is_mut, region_origin.clone());
+                }
+            }
+        }
+    }
+}
