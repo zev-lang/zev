@@ -676,8 +676,67 @@ impl LlvmEmitter {
                         return Err(format!("cannot match variant `{vname}` on `{scr_ty}` in LLVM IR"));
                     }
                 }
-                Pattern::Tuple(_) => {
-                    return Err("tuple patterns in match are not yet supported in LLVM IR".into());
+                Pattern::Tuple(elems) => {
+                    let field_tys = split_llvm_struct_fields(&scr_ty);
+                    if field_tys.len() < elems.len() {
+                        return Err(format!(
+                            "cannot match tuple pattern of {} elements against `{scr_ty}`",
+                            elems.len()
+                        ));
+                    }
+                    let mut conds: Vec<String> = Vec::new();
+                    for (idx, elem_pat) in elems.iter().enumerate() {
+                        if let Pattern::Variant { path, .. } = elem_pat {
+                            let vname = path.last().map(|s| s.as_str()).unwrap_or("");
+                            let ety = &field_tys[idx];
+                            let elem_val = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {elem_val} = extractvalue {scr_ty} {scr_reg}, {idx}"
+                            );
+                            if let Some(ename) = ety.strip_prefix("%enum.") {
+                                let vinfo = self
+                                    .enums
+                                    .get(ename)
+                                    .and_then(|vs| vs.iter().find(|v| v.name == vname))
+                                    .cloned()
+                                    .ok_or_else(|| {
+                                        format!("unknown variant `{vname}` on enum `{ename}`")
+                                    })?;
+                                let treg = self.next_tmp();
+                                let cmp = self.next_tmp();
+                                let _ = writeln!(self.out, "  {treg} = extractvalue {ety} {elem_val}, 0");
+                                let _ = writeln!(self.out, "  {cmp} = icmp eq i32 {treg}, {}", vinfo.tag);
+                                conds.push(cmp);
+                            } else if ety.starts_with("{ i1, [") && (vname == "ok" || vname == "err") {
+                                let tag_val = if vname == "ok" { 0 } else { 1 };
+                                let treg = self.next_tmp();
+                                let cmp = self.next_tmp();
+                                let _ = writeln!(self.out, "  {treg} = extractvalue {ety} {elem_val}, 0");
+                                let _ = writeln!(self.out, "  {cmp} = icmp eq i1 {treg}, {tag_val}");
+                                conds.push(cmp);
+                            } else {
+                                return Err(format!(
+                                    "cannot match variant `{vname}` on tuple element `{ety}` in LLVM IR"
+                                ));
+                            }
+                        }
+                    }
+                    if conds.is_empty() {
+                        is_catchall = true;
+                        let _ = writeln!(self.out, "  br label %{arm_lbl}");
+                    } else {
+                        let mut acc = conds[0].clone();
+                        for c in &conds[1..] {
+                            let next_acc = self.next_tmp();
+                            let _ = writeln!(self.out, "  {next_acc} = and i1 {acc}, {c}");
+                            acc = next_acc;
+                        }
+                        let _ = writeln!(
+                            self.out,
+                            "  br i1 {acc}, label %{arm_lbl}, label %{next_lbl}"
+                        );
+                    }
                 }
             }
 
@@ -718,6 +777,16 @@ impl LlvmEmitter {
                                 self.vars.insert(bname.clone(), (bptr, pty.clone()));
                             }
                         }
+                    }
+                }
+            }
+            if let Pattern::Tuple(elems) = &arm.pattern {
+                let field_tys = split_llvm_struct_fields(&scr_ty);
+                for (idx, elem_pat) in elems.iter().enumerate() {
+                    if let Some(ety) = field_tys.get(idx) {
+                        let ext = self.next_tmp();
+                        let _ = writeln!(self.out, "  {ext} = extractvalue {scr_ty} {scr_reg}, {idx}");
+                        self.bind_tuple_elem_pattern(elem_pat, &ext, ety);
                     }
                 }
             }
@@ -791,4 +860,52 @@ impl LlvmEmitter {
         }
     }
 
+    fn bind_tuple_elem_pattern(&mut self, pat: &Pattern, val_reg: &str, val_ty: &str) {
+        match pat {
+            Pattern::Ident(bname) => {
+                let bptr = self.next_tmp();
+                let _ = writeln!(self.out, "  {bptr} = alloca {val_ty}");
+                let _ = writeln!(self.out, "  store {val_ty} {val_reg}, ptr {bptr}");
+                self.vars.insert(bname.clone(), (bptr, val_ty.to_string()));
+            }
+            Pattern::Tuple(sub_elems) => {
+                let sub_tys = split_llvm_struct_fields(val_ty);
+                for (idx, sub_pat) in sub_elems.iter().enumerate() {
+                    if let Some(sty) = sub_tys.get(idx) {
+                        let ext = self.next_tmp();
+                        let _ = writeln!(self.out, "  {ext} = extractvalue {val_ty} {val_reg}, {idx}");
+                        self.bind_tuple_elem_pattern(sub_pat, &ext, sty);
+                    }
+                }
+            }
+            Pattern::Wildcard | Pattern::Variant { .. } => {}
+        }
+    }
+}
+
+fn split_llvm_struct_fields(ty: &str) -> Vec<String> {
+    let trimmed = ty.trim();
+    let inner = match trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        Some(s) => s.trim(),
+        None => return Vec::new(),
+    };
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut fields = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '{' | '[' | '(' | '<' => depth += 1,
+            '}' | ']' | ')' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                fields.push(inner[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(inner[start..].trim().to_string());
+    fields
 }

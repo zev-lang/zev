@@ -70,6 +70,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         emit_llvm_only: ctx.emit_llvm_only,
         use_llvm: ctx.use_llvm,
         link_libs: ctx.link_libs.clone(),
+        target: ctx.target.clone(),
     };
 
     if cmd == "build" && ctx.is_lib {

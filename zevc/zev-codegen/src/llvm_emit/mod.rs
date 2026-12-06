@@ -23,25 +23,57 @@ fn host_target_triple() -> &'static str {
 }
 
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None)
+    emit_llvm_ir_opts(prog, false, None, "main.zev", false, None)
+}
+
+pub fn emit_llvm_ir_with_debug(
+    prog: &Program,
+    source_file: &str,
+    debug_info: bool,
+) -> Result<String, String> {
+    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, None)
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_llvm_ir_opts(&typed.program, false, Some(typed))
+    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, None)
+}
+
+pub fn emit_llvm_ir_typed_opts(
+    typed: &zev_sema::TypedProgram,
+    source_file: &str,
+    debug_info: bool,
+    target_triple: Option<&str>,
+) -> Result<String, String> {
+    emit_llvm_ir_opts(&typed.program, false, Some(typed), source_file, debug_info, target_triple)
 }
 
 pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true, None)
+    emit_llvm_ir_opts(prog, true, None, "main.zev", false, None)
+}
+
+pub fn emit_llvm_ir_for_target(
+    prog: &Program,
+    source_file: &str,
+    debug_info: bool,
+    target_triple: Option<&str>,
+) -> Result<String, String> {
+    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, target_triple)
 }
 
 fn emit_llvm_ir_opts(
     prog: &Program,
     c_abi_exports: bool,
     typed: Option<&zev_sema::TypedProgram>,
+    source_file: &str,
+    debug_info: bool,
+    target_triple: Option<&str>,
 ) -> Result<String, String> {
     let mono = crate::monomorph::monomorphize(prog);
     let mut e = LlvmEmitter {
         c_abi_exports,
+        debug_info,
+        debug_meta: String::new(),
+        debug_next_id: 5,
         out: String::new(),
         globals: String::new(),
         extra_fns: String::new(),
@@ -151,9 +183,29 @@ fn emit_llvm_ir_opts(
     rt_decls.push_str(
         "define internal { { ptr, i64 }, { ptr, i64 } } @__zev_bytes_split_once({ ptr, i64 } %s, ptr %delim) {\nentry:\n  %sptr = extractvalue { ptr, i64 } %s, 0\n  %slen = extractvalue { ptr, i64 } %s, 1\n  %dlen = call i64 @strlen(ptr %delim)\n  %i_ptr = alloca i64\n  store i64 0, ptr %i_ptr\n  br label %loop\nloop:\n  %i = load i64, ptr %i_ptr\n  %end = add i64 %i, %dlen\n  %ok = icmp ule i64 %end, %slen\n  br i1 %ok, label %body, label %not_found\nbody:\n  %p = getelementptr inbounds i8, ptr %sptr, i64 %i\n  %c = call i32 @memcmp(ptr %p, ptr %delim, i64 %dlen)\n  %eq = icmp eq i32 %c, 0\n  br i1 %eq, label %found, label %step\nstep:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_ptr\n  br label %loop\nfound:\n  %l0 = insertvalue { ptr, i64 } undef, ptr %sptr, 0\n  %l1 = insertvalue { ptr, i64 } %l0, i64 %i, 1\n  %rp = getelementptr inbounds i8, ptr %sptr, i64 %end\n  %rl = sub i64 %slen, %end\n  %r0 = insertvalue { ptr, i64 } undef, ptr %rp, 0\n  %r1 = insertvalue { ptr, i64 } %r0, i64 %rl, 1\n  %p0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %l1, 0\n  %p1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %p0, { ptr, i64 } %r1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %p1\nnot_found:\n  %ep = getelementptr inbounds i8, ptr %sptr, i64 %slen\n  %e0 = insertvalue { ptr, i64 } undef, ptr %ep, 0\n  %e1 = insertvalue { ptr, i64 } %e0, i64 0, 1\n  %np0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %s, 0\n  %np1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %np0, { ptr, i64 } %e1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %np1\n}\n\n",
     );
-    let triple = host_target_triple();
+    let triple = target_triple.unwrap_or_else(|| host_target_triple());
+    let dbg_section = if e.debug_info {
+        let p = std::path::Path::new(source_file);
+        let fname = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main.zev")
+            .replace('"', "\\\"");
+        let dir = p
+            .parent()
+            .and_then(|d| d.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".")
+            .replace('"', "\\\"");
+        format!(
+            "\n!llvm.dbg.cu = !{{!0}}\n!llvm.module.flags = !{{!3, !4}}\n!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"zevc\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)\n!1 = !DIFile(filename: \"{fname}\", directory: \"{dir}\")\n!2 = !DISubroutineType(types: !{{}})\n!3 = !{{i32 7, !\"Dwarf Version\", i32 4}}\n!4 = !{{i32 2, !\"Debug Info Version\", i32 3}}\n{}",
+            e.debug_meta
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"{triple}\"\n\n{rt_decls}\n{}\n{}\n{}",
+        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"{triple}\"\n\n{rt_decls}\n{}\n{}\n{}{dbg_section}",
         e.globals, e.out, e.extra_fns
     ))
 }
@@ -197,6 +249,53 @@ fn ty_int_arg(args: &[TypeArg], idx: usize) -> Option<usize> {
     })
 }
 
+fn stmt_uses_npu_gid(s: &Stmt) -> bool {
+    match s {
+        Stmt::Binding { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value, _) => {
+            expr_uses_npu_gid(value)
+        }
+        Stmt::Return(Some(e), _) | Stmt::Defer(e, _) => expr_uses_npu_gid(e),
+        Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            expr_uses_npu_gid(cond)
+                || block_uses_npu_gid(then_block)
+                || else_branch.as_deref().is_some_and(stmt_uses_npu_gid)
+        }
+        Stmt::While { cond, body, .. } => expr_uses_npu_gid(cond) || block_uses_npu_gid(body),
+        Stmt::For { iter, body, .. } => expr_uses_npu_gid(iter) || block_uses_npu_gid(body),
+        Stmt::Loop { body, .. } | Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } => {
+            block_uses_npu_gid(body)
+        }
+        _ => false,
+    }
+}
+
+fn block_uses_npu_gid(b: &Block) -> bool {
+    b.stmts.iter().any(stmt_uses_npu_gid)
+}
+
+fn expr_uses_npu_gid(e: &Expr) -> bool {
+    match e {
+        Expr::Call { callee, args, .. } => {
+            if let Expr::Field { obj, name } = callee.as_ref() {
+                if let Expr::Ident(m) = obj.as_ref() {
+                    if m == "npu" && matches!(name.as_str(), "global_id" | "local_id" | "group_id") {
+                        return true;
+                    }
+                }
+            }
+            expr_uses_npu_gid(callee) || args.iter().any(|a| expr_uses_npu_gid(&a.value))
+        }
+        Expr::Binary { left, right, .. } => expr_uses_npu_gid(left) || expr_uses_npu_gid(right),
+        Expr::Unary { expr, .. } => expr_uses_npu_gid(expr),
+        _ => false,
+    }
+}
+
 #[derive(Clone)]
 struct LlvmImplInfo {
     ir_name: String,
@@ -214,6 +313,9 @@ struct LlvmVariantInfo {
 
 struct LlvmEmitter {
     c_abi_exports: bool,
+    debug_info: bool,
+    debug_meta: String,
+    debug_next_id: usize,
     out: String,
     globals: String,
     extra_fns: String,
@@ -351,6 +453,9 @@ impl LlvmEmitter {
                 callee, type_args, ..
             } => {
                 if let Expr::Field { obj, name } = callee.as_ref() {
+                    if name == "as_bytes" {
+                        return Some("i8".to_string());
+                    }
                     if let Expr::Ident(rname) = obj.as_ref() {
                         if name == "alloc" && self.regions.contains_key(rname) {
                             let elem_ty = type_args
@@ -692,8 +797,10 @@ impl LlvmEmitter {
         };
 
         let is_gpu = f.attrs.iter().any(|a| a.name == "gpu");
+        let is_npu_gid = f.attrs.iter().any(|a| a.name == "npu") && block_uses_npu_gid(body);
+        let is_device_kernel = is_gpu || is_npu_gid;
         let mut sig_params = Vec::new();
-        if is_gpu {
+        if is_device_kernel {
             sig_params.push("i64 %arg___zev_gid".to_string());
         }
         let mut gpu_ptys = Vec::new();
@@ -730,19 +837,38 @@ impl LlvmEmitter {
             };
             sig_params.push(format!("{sig_ty} %arg_{}", p.name));
         }
-        if is_gpu {
+        if is_device_kernel {
             self.gpu_fn_params.insert(ir_name.to_string(), gpu_ptys);
         }
+
+        let fn_body_start = self.out.len();
+        let (dbg_attr, dbg_loc) = if self.debug_info {
+            let sp_id = self.debug_next_id;
+            let loc_id = sp_id + 1;
+            self.debug_next_id += 2;
+            let line = f.span.line.max(1);
+            let _ = writeln!(
+                self.debug_meta,
+                "!{sp_id} = distinct !DISubprogram(name: \"{ir_name}\", scope: !1, file: !1, line: {line}, type: !2, scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)"
+            );
+            let _ = writeln!(
+                self.debug_meta,
+                "!{loc_id} = !DILocation(line: {line}, column: 1, scope: !{sp_id})"
+            );
+            (format!(" !dbg !{sp_id}"), Some(loc_id))
+        } else {
+            (String::new(), None)
+        };
 
         if is_main && f.params.is_empty() {
             let _ = writeln!(
                 self.out,
-                "define i32 @main(i32 %__argc, ptr %__argv) {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv"
+                "define i32 @main(i32 %__argc, ptr %__argv){dbg_attr} {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv"
             );
         } else {
             let _ = writeln!(
                 self.out,
-                "define {ret_ty} @{ir_name}({}) {{\nentry:",
+                "define {ret_ty} @{ir_name}({}){dbg_attr} {{\nentry:",
                 sig_params.join(", ")
             );
         }
@@ -831,6 +957,19 @@ impl LlvmEmitter {
             }
         }
         self.out.push_str("}\n\n");
+        if let Some(loc_id) = dbg_loc {
+            let fn_ir = self.out.split_off(fn_body_start);
+            for line in fn_ir.split_inclusive('\n') {
+                let trimmed = line.trim_end_matches('\n');
+                if (trimmed.starts_with("  call ") || trimmed.contains(" = call "))
+                    && !trimmed.contains("!dbg !")
+                {
+                    let _ = writeln!(self.out, "{trimmed}, !dbg !{loc_id}");
+                } else {
+                    self.out.push_str(line);
+                }
+            }
+        }
         Ok(())
     }
 

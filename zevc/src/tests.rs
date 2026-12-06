@@ -466,6 +466,39 @@ fn builds_and_runs_impl_methods_and_self() {
 }
 
 #[test]
+fn llvm_debug_info_emits_dwarf() {
+    let src = r#"
+    use std.io
+
+    fn add(a: i32, b: i32) -> i32 {
+        return a + b
+    }
+
+    fn main() {
+        io.println(add(20, 22))
+    }
+    "#;
+    let prog = parse_ok(src);
+    let ll = zev_codegen::emit_llvm_ir_with_debug(&prog, "debug_demo.zev", true)
+        .expect("emit_llvm_ir_with_debug failed");
+    assert!(ll.contains("!DICompileUnit("), "missing DICompileUnit");
+    assert!(ll.contains("!DISubprogram(name: \"add\""), "missing add DISubprogram");
+    assert!(ll.contains("!DISubprogram(name: \"main\""), "missing main DISubprogram");
+    assert!(ll.contains("!dbg !"), "missing !dbg attachment");
+
+    let bin = std::env::temp_dir().join(format!("zev_dbg_{}", std::process::id()));
+    let opts = zev_codegen::BuildOptions {
+        debug: true,
+        ..Default::default()
+    };
+    zev_codegen::compile_with_options(&prog, &bin, &opts).expect("debug build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+}
+
+#[test]
 fn builds_and_runs_task_scope_and_channel() {
     let src = r#"
     use std.io
@@ -1927,4 +1960,81 @@ fn llvm_slice_bounds_check_aborts_on_oob() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(!out.status.success(), "expected OOB slice access to abort");
+}
+
+#[test]
+fn llvm_tuple_match_patterns() {
+    let src = r#"
+    use std.io
+
+    enum Flag {
+        On
+        Off
+    }
+
+    fn main() {
+        let pair = (Flag.On, (10, 32))
+        let res = match pair {
+            (Flag.Off, (a, b)) => a - b,
+            (Flag.On, (a, b)) => a + b,
+        }
+        io.println(res)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_tuple_match_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("tuple match build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+}
+
+#[test]
+fn llvm_target_triple_and_npu_lowering() {
+    let src = r#"
+    use std.io
+
+    @npu
+    fn scale_bias(inp: DeviceSlice<i32>, mut out: DeviceSlice<i32>, n: usize) {
+        let i = npu.global_id()
+        if i < n {
+            out[i] = inp[i] * 3 + 1
+        }
+    }
+
+    fn main() {
+        let dev = npu.default_device()
+        region r = Arena.new(1024) {
+            var h_in = r.alloc<i32>(4)
+            h_in[0] = 1
+            h_in[1] = 2
+            h_in[2] = 3
+            h_in[3] = 4
+            let d_in = dev.upload(h_in)
+            var d_out = dev.alloc<i32>(4)
+            npu.launch(scale_bias, 4, d_in, mut d_out, 4)
+            let h_out = d_out.download(r)
+            io.println(h_out[3])
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let cross_ll = zev_codegen::emit_llvm_ir_for_target(
+        &prog,
+        "npu_test.zev",
+        false,
+        Some("aarch64-unknown-linux-gnu"),
+    )
+    .expect("emit_llvm_ir_for_target failed");
+    assert!(cross_ll.contains("target triple = \"aarch64-unknown-linux-gnu\""));
+    assert!(cross_ll.contains("define void @scale_bias(i64 %arg___zev_gid"));
+    assert!(cross_ll.contains("@zev_gpu_parallel_for"));
+
+    let bin = std::env::temp_dir().join(format!("zev_npu_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("npu build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "13");
 }

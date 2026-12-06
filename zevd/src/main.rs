@@ -1,4 +1,5 @@
 mod inspect;
+mod lsp;
 
 use std::collections::HashMap;
 use std::env;
@@ -11,7 +12,7 @@ use inspect::{check_json, complete_json, definition_json, inspect_at, symbols_js
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage:\n  zevd inspect <file.zev>:<line>:<col> [--json]\n  zevd serve");
+        eprintln!("Usage:\n  zevd inspect <file.zev>:<line>:<col> [--json]\n  zevd serve\n  zevd lsp");
         process::exit(2);
     }
 
@@ -56,8 +57,11 @@ fn main() {
         "serve" => {
             run_stdio_server();
         }
+        "lsp" => {
+            lsp::run_lsp_server();
+        }
         other => {
-            eprintln!("zevd: unknown subcommand `{other}` (expected `inspect` or `serve`)");
+            eprintln!("zevd: unknown subcommand `{other}` (expected `inspect`, `serve`, or `lsp`)");
             process::exit(2);
         }
     }

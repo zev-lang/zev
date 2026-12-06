@@ -12,7 +12,7 @@ use std::process::Command;
 
 use zev_syntax::ast::{Block, Item, Program, TypeExpr};
 
-pub use llvm_emit::emit_llvm_ir;
+pub use llvm_emit::{emit_llvm_ir, emit_llvm_ir_for_target, emit_llvm_ir_with_debug};
 
 pub fn emit_c_header(prog: &Program) -> String {
     fn c_hdr_ty(ty: &TypeExpr) -> String {
@@ -81,13 +81,17 @@ pub fn compile_typed_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
+    let ll = llvm_emit::emit_llvm_ir_typed_opts(
+        typed,
+        "main.zev",
+        opts.debug,
+        opts.target.as_deref(),
+    )?;
     if opts.emit_llvm_only {
-        let ll = emit_llvm_ir_typed(typed)?;
         fs::write(output_bin, ll)
             .map_err(|e| format!("failed to write LLVM IR `{}`: {e}", output_bin.display()))?;
         return Ok(());
     }
-    let ll = emit_llvm_ir_typed(typed)?;
     compile_llvm_ir_str(&ll, output_bin, opts)
 }
 
@@ -116,6 +120,9 @@ fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
     h ^= if opts.debug { 2 } else { 0 };
     for lib in &opts.link_libs {
         h ^= fnv1a_hash(lib.as_bytes());
+    }
+    if let Some(t) = &opts.target {
+        h ^= fnv1a_hash(t.as_bytes());
     }
     h
 }
@@ -168,6 +175,7 @@ pub struct BuildOptions {
     pub emit_llvm_only: bool,
     pub use_llvm: bool,
     pub link_libs: Vec<String>,
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -328,14 +336,13 @@ pub fn compile_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
+    let ll = emit_llvm_ir_for_target(program, "main.zev", opts.debug, opts.target.as_deref())?;
     if opts.emit_llvm_only {
-        let ll = emit_llvm_ir(program)?;
         fs::write(output_bin, ll)
             .map_err(|e| format!("failed to write LLVM IR `{}`: {e}", output_bin.display()))?;
         return Ok(());
     }
 
-    let ll = emit_llvm_ir(program)?;
     compile_llvm_ir_str(&ll, output_bin, opts)
 }
 
@@ -356,6 +363,9 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
         .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
     let cc = pick_cc();
     let mut cmd = Command::new(cc);
+    if let Some(target) = &opts.target {
+        cmd.arg("-target").arg(target);
+    }
     apply_opt_flags(&mut cmd, opts);
     cmd.arg("-x").arg("ir").arg(&tmp_ll);
     if ll.contains("@zev_") {

@@ -179,6 +179,18 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "  {len} = extractvalue {{ ptr, i64 }} {sr}, 1");
                         return Ok((len, "i64".to_string()));
                     }
+                    if name == "as_bytes" && args.is_empty() {
+                        let (sr, st) = self.emit_expr(obj)?;
+                        if st == "ptr" {
+                            let len = self.next_tmp();
+                            let s0 = self.next_tmp();
+                            let s1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {len} = call i64 @strlen(ptr {sr})");
+                            let _ = writeln!(self.out, "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {sr}, 0");
+                            let _ = writeln!(self.out, "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {len}, 1");
+                            return Ok((s1, "{ ptr, i64 }".to_string()));
+                        }
+                    }
                     if let Expr::Ident(m) = obj.as_ref() {
                         if m == "env" && name == "arg_count" {
                             let c32 = self.next_tmp();
@@ -246,7 +258,7 @@ impl LlvmEmitter {
                             );
                             return Ok(("0".to_string(), "void".to_string()));
                         }
-                        if m == "gpu" {
+                        if m == "gpu" || m == "npu" {
                             match name.as_str() {
                                 "global_id" => return Ok(("%arg___zev_gid".to_string(), "i64".to_string())),
                                 "local_id" => {
@@ -277,7 +289,7 @@ impl LlvmEmitter {
                                 _ => {}
                             }
                         }
-                        if (m == "gpu" || self.vars.get(m).is_some_and(|(_, t)| t == "i64") || m == "dev")
+                        if (m == "gpu" || m == "npu" || self.vars.get(m).is_some_and(|(_, t)| t == "i64") || m == "dev")
                             && name == "launch"
                             && args.len() >= 2
                         {
@@ -525,7 +537,7 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {res} = load {{ ptr, i64, i64, i64 }}, ptr {cp}");
                             return Ok((res, "{ ptr, i64, i64, i64 }".to_string()));
                         }
-                        if m == "gpu" && name == "alloc" {
+                        if (m == "gpu" || m == "npu") && name == "alloc" {
                             // handled below for GpuDevice
                         }
                         if (self.vars.get(m).is_some_and(|(_, t)| t == "i64") || m == "dev")

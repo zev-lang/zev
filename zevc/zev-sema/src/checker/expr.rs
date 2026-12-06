@@ -297,6 +297,14 @@ impl<'a> Checker<'a> {
                 return Type::Unit;
             }
             self.env.functions.get(fname).cloned()
+        } else if let Expr::Field { obj, name } = callee {
+            if name == "as_bytes" && args.is_empty() {
+                let obj_ty = self.check_expr(obj, span);
+                if matches!(obj_ty, Type::Str | Type::Unknown) {
+                    return Type::Slice(Box::new(Type::Int(IntKind::U8)));
+                }
+            }
+            None
         } else {
             None
         };

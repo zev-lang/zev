@@ -12,7 +12,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zevc <init|lex|parse|check|fmt|build|run|test|bench|doc> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-llvm]"
+        "Usage: zevc <init|lex|parse|check|fmt|build|run|test|bench|doc> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm]"
     );
 }
 
@@ -20,7 +20,7 @@ fn first_positional_arg(args: &[String]) -> Option<String> {
     let mut i = 2;
     while i < args.len() {
         let a = &args[i];
-        if a == "-l" || a == "-o" {
+        if a == "-l" || a == "-o" || a == "--target" {
             i += 2;
             continue;
         }
@@ -58,6 +58,14 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "-o")
         .map(|w| PathBuf::from(&w[1]));
+    let target = args
+        .windows(2)
+        .find(|w| w[0] == "--target")
+        .map(|w| w[1].clone())
+        .or_else(|| {
+            args.iter()
+                .find_map(|a| a.strip_prefix("--target=").map(|s| s.to_string()))
+        });
 
     let pos_arg = first_positional_arg(&args);
     if cmd == "init" {
@@ -133,6 +141,7 @@ fn main() {
         is_release,
         is_debug,
         link_libs,
+        target,
         out_flag,
         discovered_manifest,
         dep_roots,

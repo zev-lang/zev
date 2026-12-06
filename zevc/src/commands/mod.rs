@@ -25,6 +25,7 @@ pub struct CliContext {
     pub is_release: bool,
     pub is_debug: bool,
     pub link_libs: Vec<String>,
+    pub target: Option<String>,
     pub out_flag: Option<PathBuf>,
     pub discovered_manifest: Option<(PathBuf, ZevManifest)>,
     pub dep_roots: HashMap<String, PathBuf>,
