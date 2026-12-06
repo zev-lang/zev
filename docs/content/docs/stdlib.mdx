@@ -1,0 +1,36 @@
+---
+title: Standard Library
+description: Built-in modules and std/*.zev packages shipped with Zev.
+---
+
+Import standard library modules with `use std.<module>`.
+
+## Core `.zev` Modules (`std/`)
+
+| Module | Key Exports |
+| :--- | :--- |
+| `std.algo` | `sum_i32`, `is_sorted_i32`, `min_i32_slice`, `max_i32_slice`, `binary_search_i32`, `reverse_i32` |
+| `std.bytes` | `eq`, `starts_with`, `ends_with`, `count_byte`, `split_once` |
+| `std.env` | `exit_code`, `has` |
+| `std.map` | `IntMap<V>` (`new`, `insert`, `contains`, `get_or`, `remove`, `len`, `free_buf`) |
+| `std.math` | `abs_i32`, `min_i32`, `max_i32`, `clamp_i32`, `gcd_u64` |
+| `std.mem` | `kb`, `mb`, `align_up`, `is_aligned`, `zero_u8`, `copy_u8` |
+| `std.option` | `Option<T>` (`Some`, `None`, `some`, `none`, `is_some`, `is_none`, `unwrap_or`) |
+| `std.rand` | `Rng` (`new`, `next_u64`, `range_u32`) |
+| `std.str` | `len`, `is_empty`, `eq`, `starts_with`, `contains` |
+| `std.time` | `sleep_s`, `now_unix_s` |
+| `std.vec` | `Vec<T>` (`new`, `push`, `pop`, `get`, `set`, `len`, `is_empty`, `free_buf`) |
+
+## Built-in Runtime Modules
+
+- `std.io`: `io.print`, `io.println`
+- `std.fs`: `File.create`, `File.open`, `read`, `write`
+- `std.net`: `TcpListener.bind`, `accept`, `local_port`, `TcpStream.connect`
+- `std.task`: `task.scope`, `Channel<T>`
+- `std.gpu` / `std.npu`: `gpu.default_device`, `gpu.global_id`, `dev.alloc`, `dev.upload`, `dev.launch`, `npu.matmul`, `npu.relu`
+
+Run all standard library tests anytime with:
+
+```bash
+zevc test std
+```

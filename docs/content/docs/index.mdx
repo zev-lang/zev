@@ -1,0 +1,64 @@
+---
+title: Introduction & Quick Start
+description: Install zevc/zevd, scaffold a project, and run your first Zev program.
+---
+
+Zev is a 64-bit, little-endian, memory-safe systems language targeting CPU, SIMD, GPU (Vulkan Compute), and NPU workloads.
+
+## Install `zevc` and `zevd`
+
+From the `zev` repository root:
+
+```bash
+cargo install --path zevc --path zevd
+```
+
+This installs the compiler (`zevc`) and language daemon (`zevd`) into `~/.cargo/bin`.
+
+## Create Your First Project
+
+```bash
+zevc init hello_zev
+cd hello_zev
+zevc run
+zevc test
+zevc build --release
+```
+
+`zevc init` creates a `zev.toml` manifest and `src/main.zev`:
+
+```text
+use std.io
+
+fn greet(n: i32) -> i32 {
+    return n + 1
+}
+
+fn main() {
+    io.println(greet(41))
+}
+
+@test
+fn test_greet() {
+    assert(greet(41) == 42)
+}
+```
+
+## Project Manifest (`zev.toml`)
+
+```toml
+[package]
+name = "hello_zev"
+version = "0.1.0"
+entry = "src/main.zev"
+kind = "bin" # or "lib"
+
+[build]
+release = false
+libs = []
+
+[dependencies]
+# mylib = { path = "../mylib" }
+```
+
+When a `zev.toml` is present, `zevc build`, `zevc run`, `zevc test`, `zevc bench`, `zevc check`, `zevc fmt`, and `zevc doc` work with zero file arguments.

@@ -1,0 +1,52 @@
+---
+title: Syntax & Types
+description: Core syntax rules, bindings, call-site intents, and error unions in Zev.
+---
+
+Zev is designed to be readable without macros, semicolons, or lifetime annotations.
+
+## Core Rules
+
+- **File extension:** `.zev`
+- **No semicolons required:** newlines terminate complete statements
+- **Dot paths everywhere:** `std.io`, `Arena.new` (no `::`)
+- **Word logical operators:** `and`, `or`, `not` (never `&&`, `||`, `!`)
+
+## Bindings & Type Inference
+
+Local variables infer their types automatically when initialized, or accept explicit `: Type` annotations:
+
+```text
+let x = 42          // immutable i32
+var count: u64 = 0  // mutable u64
+const MAX = 1024    // compile-time constant
+```
+
+## Primitive Types
+
+- Signed integers: `i8`, `i16`, `i32`, `i64`, `i128`, `isize`
+- Unsigned integers: `u8`, `u16`, `u32`, `u64`, `u128`, `usize`
+- Floats: `f16`, `f32`, `f64`
+- Other: `bool`, `char`, `str`
+
+## Call-Site Intents
+
+Zev makes borrowing and ownership explicit at both the function signature and the call site:
+
+| Parameter | Call Site | Meaning |
+| :--- | :--- | :--- |
+| `x: T` | `foo(x)` | Read-only borrow (default) |
+| `mut x: T` | `foo(mut x)` | Exclusive mutable borrow |
+| `move x: T` | `foo(move x)` | Ownership transfer |
+
+## Error Unions (`T ! E`) & `defer`
+
+```text
+fn parse_port(s: str) -> u16 ! Error {
+    defer cleanup()
+    let v = try_parse(s)?
+    return v
+}
+```
+
+Use `?` to propagate errors or `match` with `ok(v)` / `err(e)`.

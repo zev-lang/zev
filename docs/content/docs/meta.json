@@ -1,0 +1,12 @@
+{
+  "title": "Documentation",
+  "pages": [
+    "index",
+    "syntax",
+    "memory",
+    "generics-traits",
+    "concurrency-hardware",
+    "stdlib",
+    "tooling"
+  ]
+}
