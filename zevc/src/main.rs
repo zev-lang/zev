@@ -2070,4 +2070,39 @@ fn main() {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55\nllvm_ok");
     }
+
+    #[test]
+    fn builds_and_runs_tuples_and_destructuring() {
+        let src = r#"
+        use std.io
+
+        fn swap_pair(a: i32, b: i32) -> (i32, i32) {
+            return (b, a)
+        }
+
+        fn main() {
+            let (x, y) = swap_pair(10, 20)
+            let t = (x + 1, true)
+            io.println(x)
+            io.println(y)
+            io.println(t.0)
+            if t.1 {
+                io.println(99)
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("tuple_test.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_tuple_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("tuple build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "20\n10\n21\n99"
+        );
+    }
 }

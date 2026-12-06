@@ -32,6 +32,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         tensor_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
+        tuple_types: HashMap::new(),
+        tuple_defs: Vec::new(),
         task_fns: Vec::new(),
         vk_kernels: HashMap::new(),
         closure_vars: HashMap::new(),
@@ -74,6 +76,8 @@ pub fn emit_c_header(prog: &Program) -> String {
         tensor_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
+        tuple_types: HashMap::new(),
+        tuple_defs: Vec::new(),
         task_fns: Vec::new(),
         vk_kernels: HashMap::new(),
         closure_vars: HashMap::new(),
@@ -173,6 +177,12 @@ struct ClosureInfo {
 }
 
 #[derive(Debug, Clone)]
+struct TupleTypeInfo {
+    c_name: String,
+    field_cs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 struct ResultTypeInfo {
     c_name: String,
     ok_c: String,  // "void" when ()
@@ -210,6 +220,8 @@ struct CEmitter {
     tensor_defs: Vec<TensorTypeInfo>,
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
+    tuple_types: HashMap<Vec<String>, TupleTypeInfo>,
+    tuple_defs: Vec<TupleTypeInfo>,
     task_fns: Vec<String>,
     vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
     closure_vars: HashMap<String, ClosureInfo>,
@@ -591,6 +603,7 @@ impl CEmitter {
 
         self.out.push_str(&header);
 
+        let saved_out = std::mem::take(&mut self.out);
         // Forward-declare functions and impl methods
         for item in &prog.items {
             match item {
@@ -642,8 +655,7 @@ impl CEmitter {
         }
         self.out.push('\n');
 
-        // Emit function and impl method bodies into a temporary buffer so task_fns can be placed above them
-        let saved_out = std::mem::take(&mut self.out);
+        // Emit function and impl method bodies into the same temporary buffer so tuple_defs and task_fns can be placed above them
         for item in &prog.items {
             match item {
                 Item::Fn(f) => self.emit_fn(f, None)?,
@@ -661,6 +673,23 @@ impl CEmitter {
             }
         }
         let fn_bodies = std::mem::replace(&mut self.out, saved_out);
+        for tup in &self.tuple_defs {
+            let fields: Vec<String> = tup
+                .field_cs
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{c} f{i};"))
+                .collect();
+            let _ = writeln!(
+                self.out,
+                "typedef struct {{ {} }} {};",
+                fields.join(" "),
+                tup.c_name
+            );
+        }
+        if !self.tuple_defs.is_empty() {
+            self.out.push('\n');
+        }
         for tfn in &self.task_fns {
             self.out.push_str(tfn);
             self.out.push('\n');

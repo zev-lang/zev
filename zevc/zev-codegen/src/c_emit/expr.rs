@@ -180,7 +180,11 @@ impl CEmitter {
                     }
                 }
                 let o = self.emit_expr_str(obj)?;
-                format!("{o}.{name}")
+                if name.chars().all(|c| c.is_ascii_digit()) {
+                    format!("{o}.f{name}")
+                } else {
+                    format!("{o}.{name}")
+                }
             }
             Expr::Index { obj, index } => {
                 if let Some(TypeExpr::Named { name: ref tn, args: ref targs }) = self.infer_type_expr(obj) {
@@ -1120,6 +1124,21 @@ impl CEmitter {
                     rendered_args.push(self.emit_expr_str(&a.value)?);
                 }
                 format!("{c}({})", rendered_args.join(", "))
+            }
+            Expr::Tuple(items) => {
+                let mut fcs = Vec::with_capacity(items.len());
+                let mut vals = Vec::with_capacity(items.len());
+                for it in items {
+                    fcs.push(self.infer_c_type(it));
+                    vals.push(self.emit_expr_str(it)?);
+                }
+                let tinfo = self.get_or_register_tuple(&fcs);
+                let inits: Vec<String> = vals
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| format!(".f{i} = {v}"))
+                    .collect();
+                format!("({}){{ {} }}", tinfo.c_name, inits.join(", "))
             }
             Expr::Closure { params, ret, body } => {
                 self.emit_closure_expr(params, ret.as_ref(), body)?

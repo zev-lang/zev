@@ -52,7 +52,17 @@ impl CEmitter {
                 ..
             } => {
                 if let Pattern::Tuple(pats) = pattern {
-                    if pats.len() == 2 {
+                    let is_split_once = matches!(
+                        value,
+                        Expr::Call { callee, .. }
+                            if matches!(
+                                callee.as_ref(),
+                                Expr::Field { obj, name }
+                                    if matches!(obj.as_ref(), Expr::Ident(m) if m == "bytes")
+                                        && name == "split_once"
+                            )
+                    );
+                    if pats.len() == 2 && is_split_once {
                         let val = self.emit_expr_str(value)?;
                         self.flush_pre_stmts();
                         let pair_tmp = self.next_tmp("pair");
@@ -93,6 +103,35 @@ impl CEmitter {
                         }
                         return Ok(());
                     }
+                }
+                if let Pattern::Tuple(pats) = pattern {
+                    let inferred_ty = ty.clone().or_else(|| self.infer_type_expr(value));
+                    let c_ty = inferred_ty
+                        .as_ref()
+                        .map(|t| self.c_type(t))
+                        .unwrap_or_else(|| self.infer_c_type(value));
+                    let val = self.emit_expr_str(value)?;
+                    self.flush_pre_stmts();
+                    let tmp = self.next_tmp("tup");
+                    self.write_indent();
+                    let _ = writeln!(self.out, "{c_ty} {tmp} = {val};");
+                    let elem_tys: Vec<TypeExpr> = match &inferred_ty {
+                        Some(TypeExpr::Tuple(ts)) => ts.clone(),
+                        _ => Vec::new(),
+                    };
+                    for (idx, p) in pats.iter().enumerate() {
+                        if let Pattern::Ident(vname) = p {
+                            let ety = elem_tys.get(idx).cloned().unwrap_or(TypeExpr::Named {
+                                name: "i64".to_string(),
+                                args: Vec::new(),
+                            });
+                            let ec = self.c_type(&ety);
+                            self.var_types.insert(vname.clone(), ety);
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{ec} {vname} = {tmp}.f{idx};");
+                        }
+                    }
+                    return Ok(());
                 }
                 let name = match pattern {
                     Pattern::Ident(n) => n.clone(),
@@ -491,7 +530,24 @@ impl CEmitter {
                         }
                     }
                 }
-                Pattern::Tuple(_) => return Err("tuple patterns in `match` not yet supported in codegen".into()),
+                Pattern::Tuple(pats) => {
+                    let elem_tys: Vec<TypeExpr> = match &scr_ty {
+                        Some(TypeExpr::Tuple(ts)) => ts.clone(),
+                        _ => Vec::new(),
+                    };
+                    for (idx, p) in pats.iter().enumerate() {
+                        if let Pattern::Ident(bname) = p {
+                            let ety = elem_tys.get(idx).cloned().unwrap_or(TypeExpr::Named {
+                                name: "i64".to_string(),
+                                args: Vec::new(),
+                            });
+                            let ec = self.c_type(&ety);
+                            self.var_types.insert(bname.clone(), ety);
+                            bindings.push(format!("{ec} {bname} = {scr_var}.f{idx};"));
+                        }
+                    }
+                    cond.push_str("1");
+                }
             }
 
             if cond.is_empty() {

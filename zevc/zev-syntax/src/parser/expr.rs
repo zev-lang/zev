@@ -254,7 +254,12 @@ impl<'a> Parser<'a> {
             if self.eat(TokenKind::Question) {
                 expr = Expr::Try(Box::new(expr));
             } else if self.eat(TokenKind::Dot) {
-                let name = self.expect_ident()?;
+                let name = if let TokenKind::IntLit(n) = self.peek().kind.clone() {
+                    self.advance();
+                    n
+                } else {
+                    self.expect_ident()?
+                };
                 expr = Expr::Field {
                     obj: Box::new(expr),
                     name,

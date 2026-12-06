@@ -2,6 +2,7 @@ use zev_syntax::ast::*;
 
 use crate::c_emit::{
     CEmitter, ChannelTypeInfo, ResultTypeInfo, SimdTypeInfo, SliceTypeInfo, TensorTypeInfo,
+    TupleTypeInfo,
 };
 
 impl CEmitter {
@@ -9,6 +10,20 @@ impl CEmitter {
         s.chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect()
+    }
+
+    pub(super) fn get_or_register_tuple(&mut self, field_cs: &[String]) -> TupleTypeInfo {
+        if let Some(existing) = self.tuple_types.get(field_cs) {
+            return existing.clone();
+        }
+        let c_name = format!("ZevTuple_{}", self.tuple_defs.len());
+        let info = TupleTypeInfo {
+            c_name: c_name.clone(),
+            field_cs: field_cs.to_vec(),
+        };
+        self.tuple_types.insert(field_cs.to_vec(), info.clone());
+        self.tuple_defs.push(info.clone());
+        info
     }
 
     pub(super) fn get_or_register_tensor(&mut self, elem_c: &str) -> TensorTypeInfo {
@@ -91,6 +106,14 @@ impl CEmitter {
             TypeExpr::ErrorUnion { ok, err } => {
                 self.register_slices_in_type(ok);
                 self.register_slices_in_type(err);
+            }
+            TypeExpr::Tuple(items) => {
+                let mut fcs = Vec::with_capacity(items.len());
+                for it in items {
+                    self.register_slices_in_type(it);
+                    fcs.push(self.c_type(it));
+                }
+                self.get_or_register_tuple(&fcs);
             }
             _ => {}
         }
@@ -300,6 +323,24 @@ impl CEmitter {
                     args: Vec::new(),
                 })
             }),
+            Expr::Tuple(items) => {
+                let mut tys = Vec::with_capacity(items.len());
+                for it in items {
+                    tys.push(self.infer_type_expr(it).unwrap_or(TypeExpr::Named {
+                        name: match it {
+                            Expr::Int(_) => "i32",
+                            Expr::Float(_) => "f64",
+                            Expr::Bool(_) => "bool",
+                            Expr::String(_) => "str",
+                            Expr::Char(_) => "char",
+                            _ => "i64",
+                        }
+                        .to_string(),
+                        args: Vec::new(),
+                    }));
+                }
+                Some(TypeExpr::Tuple(tys))
+            }
             Expr::Ident(n) => self.var_types.get(n).cloned(),
             Expr::StructLit { name, args, .. } => Some(TypeExpr::Named {
                 name: name.clone(),
@@ -689,6 +730,13 @@ impl CEmitter {
                 } else {
                     format!("const {c}*")
                 }
+            }
+            TypeExpr::Tuple(items) => {
+                let fcs: Vec<String> = items.iter().map(|t| self.c_type(t)).collect();
+                self.tuple_types
+                    .get(&fcs)
+                    .map(|t| t.c_name.clone())
+                    .unwrap_or_else(|| "int64_t".to_string())
             }
             _ => "int64_t".to_string(),
         }
