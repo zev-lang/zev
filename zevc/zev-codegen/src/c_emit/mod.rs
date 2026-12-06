@@ -666,12 +666,16 @@ impl CEmitter {
                 .map(|t| self.c_type(t))
                 .unwrap_or_else(|| "void".to_string())
         };
+        let is_gpu = f.attrs.iter().any(|a| a.name == "gpu");
         let _ = write!(self.out, "{ret} {fn_name}(");
-        if f.params.is_empty() {
+        if f.params.is_empty() && !is_gpu {
             self.out.push_str("void");
         } else {
+            if is_gpu {
+                self.out.push_str("size_t __zev_gid");
+            }
             for (i, p) in f.params.iter().enumerate() {
-                if i > 0 {
+                if i > 0 || is_gpu {
                     self.out.push_str(", ");
                 }
                 let mut c_ty = if p.name == "self" {

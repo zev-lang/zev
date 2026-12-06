@@ -1518,4 +1518,53 @@ int main(void) {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn builds_and_runs_gpu_kernel_cpu_fallback() {
+        let src = r#"
+        use std.io
+
+        @gpu
+        fn scale_add(inp: DeviceSlice<i32>, mut out: DeviceSlice<i32>, factor: i32, n: usize) {
+            let i = gpu.global_id()
+            if i < n {
+                out[i] = inp[i] * factor + 1
+            }
+        }
+
+        fn main() {
+            let dev = gpu.default_device()
+            region r = Arena.new(4096) {
+                var host_in = r.alloc<i32>(4)
+                host_in[0] = 2
+                host_in[1] = 4
+                host_in[2] = 6
+                host_in[3] = 8
+
+                let d_in = dev.upload(host_in)
+                var d_out = dev.alloc<i32>(4)
+                dev.launch(scale_add, 4, d_in, mut d_out, 3, 4)
+                let host_out = d_out.download(r)
+
+                io.println(host_out[0])
+                io.println(host_out[1])
+                io.println(host_out[2])
+                io.println(host_out[3])
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("gpu_test.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_gpu_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("gpu build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "7\n13\n19\n25"
+        );
+    }
 }

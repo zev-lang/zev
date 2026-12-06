@@ -44,7 +44,8 @@ impl CEmitter {
                     .unwrap_or_else(|| "int32_t".to_string());
                 self.get_or_register_channel(&elem_c);
             }
-            TypeExpr::Named { name, args } if name == "Slice" || name == "MutSlice" => {
+            TypeExpr::Named { name, args }
+                if name == "Slice" || name == "MutSlice" || name == "DeviceSlice" => {
                 let elem_c = args
                     .first()
                     .and_then(|a| match a {
@@ -212,7 +213,8 @@ impl CEmitter {
 
     pub(super) fn slice_elem_c_of_type(&self, ty: &TypeExpr) -> Option<String> {
         match ty {
-            TypeExpr::Named { name, args } if name == "Slice" || name == "MutSlice" => {
+            TypeExpr::Named { name, args }
+                if name == "Slice" || name == "MutSlice" || name == "DeviceSlice" => {
                 let elem_c = args
                     .first()
                     .and_then(|a| match a {
@@ -284,7 +286,9 @@ impl CEmitter {
                 None
             }
             Expr::Call {
-                callee, type_args, ..
+                callee,
+                type_args,
+                args,
             } => {
                 if let Expr::Ident(fname) = callee.as_ref() {
                     self.fn_ret_types.get(fname).cloned()
@@ -337,6 +341,40 @@ impl CEmitter {
                                 other => other,
                             });
                         }
+                        if ch_name == "GpuDevice" && name == "upload" {
+                            if let Some(a) = args.first() {
+                                if let Some(TypeExpr::Named { args: sargs, .. }) = self.infer_type_expr(&a.value) {
+                                    return Some(TypeExpr::Named {
+                                        name: "DeviceSlice".to_string(),
+                                        args: sargs,
+                                    });
+                                }
+                            }
+                        }
+                        if ch_name == "GpuDevice" && name == "alloc" {
+                            let inner = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(t.clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or(TypeExpr::Named {
+                                    name: "u8".to_string(),
+                                    args: Vec::new(),
+                                });
+                            return Some(TypeExpr::Named {
+                                name: "DeviceSlice".to_string(),
+                                args: vec![TypeArg::Type(inner)],
+                            });
+                        }
+                        if (ch_name == "Slice" || ch_name == "MutSlice" || ch_name == "DeviceSlice")
+                            && name == "download"
+                        {
+                            return Some(TypeExpr::Named {
+                                name: "Slice".to_string(),
+                                args: ch_args,
+                            });
+                        }
                     }
                     if let Expr::Ident(obj_name) = obj.as_ref() {
                         if obj_name == "TcpListener" && name == "bind" {
@@ -354,6 +392,18 @@ impl CEmitter {
                         if obj_name == "File" && (name == "create" || name == "open") {
                             return Some(TypeExpr::Named {
                                 name: "File".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
+                        if obj_name == "gpu" && name == "global_id" {
+                            return Some(TypeExpr::Named {
+                                name: "usize".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
+                        if obj_name == "gpu" && name == "default_device" {
+                            return Some(TypeExpr::Named {
+                                name: "GpuDevice".to_string(),
                                 args: Vec::new(),
                             });
                         }
@@ -441,7 +491,9 @@ impl CEmitter {
             Expr::Bool(_) => "bool".to_string(),
             Expr::StructLit { name, .. } => name.clone(),
             Expr::Call {
-                callee, type_args, ..
+                callee,
+                type_args,
+                args: _,
             } => {
                 if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::Ident(rname) = obj.as_ref() {
@@ -501,7 +553,8 @@ impl CEmitter {
                         .map(|c| format!("{}*", c.c_name))
                         .unwrap_or_else(|| "void*".to_string())
                 }
-                "Slice" | "MutSlice" => {
+                "GpuDevice" => "int64_t".to_string(),
+                "Slice" | "MutSlice" | "DeviceSlice" => {
                     let elem_c = args
                         .first()
                         .and_then(|a| match a {

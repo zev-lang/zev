@@ -222,6 +222,126 @@ impl CEmitter {
                         return Ok(format!("((size_t)({o}.len))"));
                     }
                     if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if mod_name == "gpu" && name == "global_id" {
+                            return Ok("__zev_gid".to_string());
+                        }
+                        if mod_name == "gpu" && name == "default_device" {
+                            return Ok("((int64_t)1)".to_string());
+                        }
+                        if (mod_name == "gpu" || matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice"))
+                            && name == "launch"
+                            && args.len() >= 2
+                        {
+                            let kernel_name = match &args[0].value {
+                                Expr::Ident(kn) => kn.clone(),
+                                other => self.emit_expr_str(other)?,
+                            };
+                            let (total_expr, arg_start) = if args.len() >= 4
+                                && (args[1].label.as_deref() == Some("grid")
+                                    || args[2].label.as_deref() == Some("block"))
+                            {
+                                let g = self.emit_expr_str(&args[1].value)?;
+                                let b = self.emit_expr_str(&args[2].value)?;
+                                (format!("((size_t)({g}) * (size_t)({b}))"), 3)
+                            } else {
+                                let c = self.emit_expr_str(&args[1].value)?;
+                                (format!("((size_t)({c}))"), 2)
+                            };
+                            let mut kargs = Vec::new();
+                            if args.len() == arg_start + 1 {
+                                if let Expr::Tuple(items) = &args[arg_start].value {
+                                    for item in items {
+                                        kargs.push(self.emit_expr_str(item)?);
+                                    }
+                                } else {
+                                    kargs.push(self.emit_call_arg_str(&args[arg_start])?);
+                                }
+                            } else {
+                                for a in &args[arg_start..] {
+                                    kargs.push(self.emit_call_arg_str(a)?);
+                                }
+                            }
+                            let gvar = self.next_tmp("gid");
+                            let call_args = if kargs.is_empty() {
+                                gvar.clone()
+                            } else {
+                                format!("{gvar}, {}", kargs.join(", "))
+                            };
+                            self.pre_stmts.push(format!(
+                                "for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }}"
+                            ));
+                            return Ok("0".to_string());
+                        }
+                        if matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice")
+                            && name == "alloc"
+                        {
+                            let elem_c = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            let count_s = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "1".to_string());
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            return Ok(format!(
+                                "({}){{ .ptr = ({elem_c}*)calloc((size_t)({count_s}), sizeof({elem_c})), .len = (size_t)({count_s}) }}",
+                                sinfo.c_name
+                            ));
+                        }
+                        if matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice")
+                            && name == "upload"
+                            && !args.is_empty()
+                        {
+                            let src_expr = &args[0].value;
+                            let elem_c = self
+                                .slice_elem_c_of_expr(src_expr)
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            let src_s = self.emit_expr_str(src_expr)?;
+                            let tmp_src = self.next_tmp("dsrc");
+                            let tmp_ptr = self.next_tmp("dptr");
+                            self.pre_stmts.push(format!("{} {tmp_src} = {src_s};", sinfo.c_name));
+                            self.pre_stmts.push(format!(
+                                "{elem_c}* {tmp_ptr} = ({elem_c}*)malloc(sizeof({elem_c}) * {tmp_src}.len); if ({tmp_ptr} && {tmp_src}.len > 0) memcpy({tmp_ptr}, {tmp_src}.ptr, sizeof({elem_c}) * {tmp_src}.len);"
+                            ));
+                            return Ok(format!(
+                                "({}){{ .ptr = {tmp_ptr}, .len = {tmp_src}.len }}",
+                                sinfo.c_name
+                            ));
+                        }
+                        if name == "download" && self.slice_elem_c_of_expr(obj).is_some() {
+                            let elem_c = self.slice_elem_c_of_expr(obj).unwrap();
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            let src_s = self.emit_expr_str(obj)?;
+                            let tmp_src = self.next_tmp("hsrc");
+                            let tmp_ptr = self.next_tmp("hptr");
+                            self.pre_stmts.push(format!("{} {tmp_src} = {src_s};", sinfo.c_name));
+                            if let Some(a) = args.first() {
+                                if let Expr::Ident(arena_name) = &a.value {
+                                    if self.active_regions.contains(arena_name) {
+                                        self.pre_stmts.push(format!(
+                                            "{elem_c}* {tmp_ptr} = ({elem_c}*)zev_arena_alloc(&{arena_name}, sizeof({elem_c}) * {tmp_src}.len, _Alignof({elem_c})); if ({tmp_ptr} && {tmp_src}.len > 0) memcpy({tmp_ptr}, {tmp_src}.ptr, sizeof({elem_c}) * {tmp_src}.len);"
+                                        ));
+                                        return Ok(format!(
+                                            "({}){{ .ptr = {tmp_ptr}, .len = {tmp_src}.len }}",
+                                            sinfo.c_name
+                                        ));
+                                    }
+                                }
+                            }
+                            self.pre_stmts.push(format!(
+                                "{elem_c}* {tmp_ptr} = ({elem_c}*)malloc(sizeof({elem_c}) * {tmp_src}.len); if ({tmp_ptr} && {tmp_src}.len > 0) memcpy({tmp_ptr}, {tmp_src}.ptr, sizeof({elem_c}) * {tmp_src}.len);"
+                            ));
+                            return Ok(format!(
+                                "({}){{ .ptr = {tmp_ptr}, .len = {tmp_src}.len }}",
+                                sinfo.c_name
+                            ));
+                        }
                         if mod_name == "io" && (name == "println" || name == "print") {
                             return self.emit_io_print(name == "println", args);
                         }
@@ -526,6 +646,126 @@ impl CEmitter {
                 }
                 let c = if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::Ident(mod_name) = obj.as_ref() {
+                        if mod_name == "gpu" && name == "global_id" {
+                            return Ok("__zev_gid".to_string());
+                        }
+                        if mod_name == "gpu" && name == "default_device" {
+                            return Ok("((int64_t)1)".to_string());
+                        }
+                        if (mod_name == "gpu" || matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice"))
+                            && name == "launch"
+                            && args.len() >= 2
+                        {
+                            let kernel_name = match &args[0].value {
+                                Expr::Ident(kn) => kn.clone(),
+                                other => self.emit_expr_str(other)?,
+                            };
+                            let (total_expr, arg_start) = if args.len() >= 4
+                                && (args[1].label.as_deref() == Some("grid")
+                                    || args[2].label.as_deref() == Some("block"))
+                            {
+                                let g = self.emit_expr_str(&args[1].value)?;
+                                let b = self.emit_expr_str(&args[2].value)?;
+                                (format!("((size_t)({g}) * (size_t)({b}))"), 3)
+                            } else {
+                                let c = self.emit_expr_str(&args[1].value)?;
+                                (format!("((size_t)({c}))"), 2)
+                            };
+                            let mut kargs = Vec::new();
+                            if args.len() == arg_start + 1 {
+                                if let Expr::Tuple(items) = &args[arg_start].value {
+                                    for item in items {
+                                        kargs.push(self.emit_expr_str(item)?);
+                                    }
+                                } else {
+                                    kargs.push(self.emit_call_arg_str(&args[arg_start])?);
+                                }
+                            } else {
+                                for a in &args[arg_start..] {
+                                    kargs.push(self.emit_call_arg_str(a)?);
+                                }
+                            }
+                            let gvar = self.next_tmp("gid");
+                            let call_args = if kargs.is_empty() {
+                                gvar.clone()
+                            } else {
+                                format!("{gvar}, {}", kargs.join(", "))
+                            };
+                            self.pre_stmts.push(format!(
+                                "for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }}"
+                            ));
+                            return Ok("0".to_string());
+                        }
+                        if matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice")
+                            && name == "alloc"
+                        {
+                            let elem_c = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            let count_s = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "1".to_string());
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            return Ok(format!(
+                                "({}){{ .ptr = ({elem_c}*)calloc((size_t)({count_s}), sizeof({elem_c})), .len = (size_t)({count_s}) }}",
+                                sinfo.c_name
+                            ));
+                        }
+                        if matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice")
+                            && name == "upload"
+                            && !args.is_empty()
+                        {
+                            let src_expr = &args[0].value;
+                            let elem_c = self
+                                .slice_elem_c_of_expr(src_expr)
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            let src_s = self.emit_expr_str(src_expr)?;
+                            let tmp_src = self.next_tmp("dsrc");
+                            let tmp_ptr = self.next_tmp("dptr");
+                            self.pre_stmts.push(format!("{} {tmp_src} = {src_s};", sinfo.c_name));
+                            self.pre_stmts.push(format!(
+                                "{elem_c}* {tmp_ptr} = ({elem_c}*)malloc(sizeof({elem_c}) * {tmp_src}.len); if ({tmp_ptr} && {tmp_src}.len > 0) memcpy({tmp_ptr}, {tmp_src}.ptr, sizeof({elem_c}) * {tmp_src}.len);"
+                            ));
+                            return Ok(format!(
+                                "({}){{ .ptr = {tmp_ptr}, .len = {tmp_src}.len }}",
+                                sinfo.c_name
+                            ));
+                        }
+                        if name == "download" && self.slice_elem_c_of_expr(obj).is_some() {
+                            let elem_c = self.slice_elem_c_of_expr(obj).unwrap();
+                            let sinfo = self.get_or_register_slice(&elem_c);
+                            let src_s = self.emit_expr_str(obj)?;
+                            let tmp_src = self.next_tmp("hsrc");
+                            let tmp_ptr = self.next_tmp("hptr");
+                            self.pre_stmts.push(format!("{} {tmp_src} = {src_s};", sinfo.c_name));
+                            if let Some(a) = args.first() {
+                                if let Expr::Ident(arena_name) = &a.value {
+                                    if self.active_regions.contains(arena_name) {
+                                        self.pre_stmts.push(format!(
+                                            "{elem_c}* {tmp_ptr} = ({elem_c}*)zev_arena_alloc(&{arena_name}, sizeof({elem_c}) * {tmp_src}.len, _Alignof({elem_c})); if ({tmp_ptr} && {tmp_src}.len > 0) memcpy({tmp_ptr}, {tmp_src}.ptr, sizeof({elem_c}) * {tmp_src}.len);"
+                                        ));
+                                        return Ok(format!(
+                                            "({}){{ .ptr = {tmp_ptr}, .len = {tmp_src}.len }}",
+                                            sinfo.c_name
+                                        ));
+                                    }
+                                }
+                            }
+                            self.pre_stmts.push(format!(
+                                "{elem_c}* {tmp_ptr} = ({elem_c}*)malloc(sizeof({elem_c}) * {tmp_src}.len); if ({tmp_ptr} && {tmp_src}.len > 0) memcpy({tmp_ptr}, {tmp_src}.ptr, sizeof({elem_c}) * {tmp_src}.len);"
+                            ));
+                            return Ok(format!(
+                                "({}){{ .ptr = {tmp_ptr}, .len = {tmp_src}.len }}",
+                                sinfo.c_name
+                            ));
+                        }
                         if self.imported_modules.contains(mod_name) && !self.var_types.contains_key(mod_name) {
                             name.clone()
                         } else {
@@ -555,6 +795,26 @@ impl CEmitter {
             }
             _ => return Err("unsupported expression in Stage 1 codegen".into()),
         })
+    }
+
+    fn emit_call_arg_str(&mut self, a: &CallArg) -> Result<String, String> {
+        if a.intent == Intent::Mut {
+            if matches!(&a.value, Expr::SelfVal) {
+                if self.mut_vars.contains("self") {
+                    return Ok("self".to_string());
+                } else {
+                    return Ok("&self".to_string());
+                }
+            }
+            if let Expr::Ident(n) = &a.value {
+                if self.mut_vars.contains(n) {
+                    return Ok(n.clone());
+                } else {
+                    return Ok(format!("&{n}"));
+                }
+            }
+        }
+        self.emit_expr_str(&a.value)
     }
 
     pub(super) fn emit_io_print(&mut self, newline: bool, args: &[CallArg]) -> Result<String, String> {
