@@ -1,4 +1,4 @@
-use zev_diag::Diagnostic;
+use zev_diag::codes;
 use zev_syntax::ast::*;
 
 use crate::checker::Checker;
@@ -30,8 +30,7 @@ impl<'a> Checker<'a> {
                 if let Some(expected) = &decl_ty {
                     if !val_ty.is_compatible_with(expected) {
                         self.error(
-                            "E0202",
-                            "type_mismatch",
+                            codes::TYPE_MISMATCH,
                             *span,
                             format!("type mismatch: expected `{expected}`, found `{val_ty}`"),
                         );
@@ -52,24 +51,21 @@ impl<'a> Checker<'a> {
                     if name != "_" {
                         if let Some(info) = self.env.lookup_var(name).cloned() {
                             if !info.is_mut {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E0203",
-                                        "mutability_error",
-                                        self.file,
+                                let diag = self
+                                    .diag(
+                                        codes::MUTATION_ERROR,
                                         *span,
                                         format!("cannot assign to immutable `let` binding `{name}`"),
                                     )
                                     .with_hint(format!(
                                         "declare `{name}` with `var` instead of `let`"
                                     ))
-                                    .with_patch("replace_keyword", format!("var {name}")),
-                                );
+                                    .with_patch("replace_keyword", format!("var {name}"));
+                                self.diagnostics.push(diag);
                             }
                             if info.moved {
                                 self.error(
-                                    "E0205",
-                                    "use_after_move",
+                                    codes::USE_AFTER_MOVE,
                                     *span,
                                     format!("cannot assign through moved variable `{name}`"),
                                 );
@@ -79,8 +75,7 @@ impl<'a> Checker<'a> {
                                 if let Some(r_depth) = self.env.region_depth(&val_region) {
                                     if info.scope_depth < r_depth {
                                         self.error(
-                                            "E0301",
-                                            "region_escape",
+                                            codes::MEMORY_ESCAPE,
                                             *span,
                                             format!(
                                                 "cannot assign value from region `{val_region}` into outer variable `{name}`"
@@ -91,8 +86,7 @@ impl<'a> Checker<'a> {
                             }
                             if !val_ty.is_compatible_with(&info.ty) {
                                 self.error(
-                                    "E0202",
-                                    "type_mismatch",
+                                    codes::TYPE_MISMATCH,
                                     *span,
                                     format!(
                                         "cannot assign `{val_ty}` to `{name}` of type `{}`",
@@ -115,8 +109,7 @@ impl<'a> Checker<'a> {
                                 if let Some(origin) = &v.region_origin {
                                     if self.env.is_region_active(origin) {
                                         self.error(
-                                            "E0301",
-                                            "region_escape",
+                                            codes::MEMORY_ESCAPE,
                                             *span,
                                             format!(
                                                 "`{name}` borrows from region `{origin}` and cannot escape via `return`"
@@ -142,8 +135,7 @@ impl<'a> Checker<'a> {
                 };
                 if !ok_ret {
                     self.error(
-                        "E0202",
-                        "type_mismatch",
+                        codes::TYPE_MISMATCH,
                         *span,
                         format!("return type mismatch: expected `{expected}`, found `{ret_ty}`"),
                     );
@@ -162,8 +154,7 @@ impl<'a> Checker<'a> {
                 let cond_ty = self.check_expr(cond, *span);
                 if cond_ty != Type::Bool && cond_ty != Type::Unknown {
                     self.error(
-                        "E0202",
-                        "type_mismatch",
+                        codes::TYPE_MISMATCH,
                         *span,
                         format!("`if` condition must be `bool`, found `{cond_ty}`"),
                     );
@@ -201,8 +192,7 @@ impl<'a> Checker<'a> {
                 let cond_ty = self.check_expr(cond, *span);
                 if cond_ty != Type::Bool && cond_ty != Type::Unknown {
                     self.error(
-                        "E0202",
-                        "type_mismatch",
+                        codes::TYPE_MISMATCH,
                         *span,
                         format!("`while` condition must be `bool`, found `{cond_ty}`"),
                     );
@@ -236,8 +226,7 @@ impl<'a> Checker<'a> {
             } => {
                 if self.current_target != Target::Cpu {
                     self.error(
-                        "E0302",
-                        "target_isolation",
+                        codes::TARGET_ISOLATION,
                         *span,
                         "`region` arenas are only supported in `@cpu` functions",
                     );

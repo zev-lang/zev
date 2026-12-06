@@ -3,7 +3,7 @@ mod stmt;
 
 use std::collections::{HashMap, HashSet};
 
-use zev_diag::{Diagnostic, Span};
+use zev_diag::{codes, DiagCode, Diagnostic, Span};
 use zev_syntax::ast::*;
 
 use crate::env::{Env, StructInfo, VarInfo};
@@ -103,36 +103,30 @@ impl<'a> Checker<'a> {
             return;
         };
         let Some(req_methods) = self.traits.get(trait_name).cloned() else {
-            self.diagnostics.push(Diagnostic::error(
-                "E0401",
-                "unknown_trait",
-                self.file,
+            self.error(
+                codes::UNKNOWN_TRAIT,
                 im.span,
                 format!("unknown trait `{trait_name}` in `impl`"),
-            ));
+            );
             return;
         };
         for req in &req_methods {
             let found = im.methods.iter().find(|m| m.name == req.name);
             match found {
                 None => {
-                    self.diagnostics.push(Diagnostic::error(
-                        "E0402",
-                        "missing_trait_method",
-                        self.file,
+                    self.error(
+                        codes::MISSING_TRAIT_METHOD,
                         im.span,
                         format!(
                             "`impl {trait_name}` is missing required method `{}`",
                             req.name
                         ),
-                    ));
+                    );
                 }
                 Some(m) => {
                     if m.params.len() != req.params.len() {
-                        self.diagnostics.push(Diagnostic::error(
-                            "E0403",
-                            "trait_signature_mismatch",
-                            self.file,
+                        self.error(
+                            codes::TRAIT_SIGNATURE_MISMATCH,
                             m.span,
                             format!(
                                 "method `{}` in `impl {trait_name}` has {} param(s), expected {}",
@@ -140,22 +134,20 @@ impl<'a> Checker<'a> {
                                 m.params.len(),
                                 req.params.len()
                             ),
-                        ));
+                        );
                         continue;
                     }
                     for (idx, (mp, rp)) in m.params.iter().zip(req.params.iter()).enumerate() {
                         if mp.intent != rp.intent {
-                            self.diagnostics.push(Diagnostic::error(
-                                "E0403",
-                                "trait_signature_mismatch",
-                                self.file,
+                            self.error(
+                                codes::TRAIT_SIGNATURE_MISMATCH,
                                 mp.span,
                                 format!(
                                     "method `{}` param {} intent mismatch in `impl {trait_name}`",
                                     m.name,
                                     idx + 1
                                 ),
-                            ));
+                            );
                         }
                         if mp.name != "self" && rp.name != "self" {
                             if let (Some(mt), Some(rt)) = (&mp.ty, &rp.ty) {
@@ -165,17 +157,15 @@ impl<'a> Checker<'a> {
                                     && rty != Type::Unknown
                                     && !mty.is_compatible_with(&rty)
                                 {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "E0403",
-                                        "trait_signature_mismatch",
-                                        self.file,
+                                    self.error(
+                                        codes::TRAIT_SIGNATURE_MISMATCH,
                                         mp.span,
                                         format!(
                                             "method `{}` param {} type mismatch: expected `{rty}`, found `{mty}`",
                                             m.name,
                                             idx + 1
                                         ),
-                                    ));
+                                    );
                                 }
                             }
                         }
@@ -191,16 +181,14 @@ impl<'a> Checker<'a> {
                         .map(|t| self.resolve_type(t))
                         .unwrap_or(Type::Unit);
                     if mret != Type::Unknown && rret != Type::Unknown && !mret.is_compatible_with(&rret) {
-                        self.diagnostics.push(Diagnostic::error(
-                            "E0403",
-                            "trait_signature_mismatch",
-                            self.file,
+                        self.error(
+                            codes::TRAIT_SIGNATURE_MISMATCH,
                             m.span,
                             format!(
                                 "method `{}` return type mismatch in `impl {trait_name}`: expected `{rret}`, found `{mret}`",
                                 m.name
                             ),
-                        ));
+                        );
                     }
                 }
             }
@@ -217,11 +205,9 @@ impl<'a> Checker<'a> {
         for f in &s.fields {
             let ty = self.resolve_type(&f.ty);
             if ty.is_view() && !has_region_param {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0301",
-                        "memory_escape",
-                        self.file,
+                let diag = self
+                    .diag(
+                        codes::MEMORY_ESCAPE,
                         f.span,
                         format!(
                             "non-escaping `view` cannot be stored in struct `{}` without a region parameter",
@@ -238,8 +224,8 @@ impl<'a> Checker<'a> {
                             "struct {}<region R> {{\n    {}: view<R> ...\n}}",
                             s.name, f.name
                         ),
-                    ),
-                );
+                    );
+                self.diagnostics.push(diag);
             }
             fields.insert(f.name.clone(), ty);
         }
@@ -362,8 +348,7 @@ impl<'a> Checker<'a> {
             }
             if ty != Type::Bool && ty != Type::Unknown {
                 self.error(
-                    "E0202",
-                    "type_mismatch",
+                    codes::TYPE_MISMATCH,
                     c.span,
                     format!("contract condition must be `bool`, found `{ty}`"),
                 );
@@ -479,19 +464,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn error(
-        &mut self,
-        code: &'static str,
-        category: &'static str,
-        span: Span,
-        message: impl Into<String>,
-    ) {
-        self.diagnostics.push(Diagnostic::error(
-            code,
-            category,
-            self.file,
-            span,
-            message,
-        ));
+    pub(super) fn diag(&self, dc: DiagCode, span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::from_code(dc, self.file, span, message)
+    }
+
+    pub(super) fn error(&mut self, dc: DiagCode, span: Span, message: impl Into<String>) {
+        self.diagnostics.push(self.diag(dc, span, message));
     }
 }

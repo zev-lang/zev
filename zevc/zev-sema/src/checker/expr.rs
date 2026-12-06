@@ -1,4 +1,4 @@
-use zev_diag::{Diagnostic, Span};
+use zev_diag::{codes, Span};
 use zev_syntax::ast::*;
 
 use crate::checker::Checker;
@@ -47,18 +47,16 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(info) = self.env.lookup_var(name).cloned() {
                     if info.moved {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0205",
-                                "use_after_move",
-                                self.file,
+                        let diag = self
+                            .diag(
+                                codes::USE_AFTER_MOVE,
                                 span,
                                 format!("use of moved value `{name}`"),
                             )
                             .with_hint(format!(
                                 "`{name}` was previously transferred with `move`; borrow it instead if you still need it"
-                            )),
-                        );
+                            ));
+                        self.diagnostics.push(diag);
                     }
                     info.ty
                 } else if self.env.functions.contains_key(name)
@@ -69,8 +67,7 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 } else {
                     self.error(
-                        "E0201",
-                        "undefined_symbol",
+                        codes::UNDEFINED_IDENT,
                         span,
                         format!("undefined identifier `{name}`"),
                     );
@@ -102,8 +99,7 @@ impl<'a> Checker<'a> {
                         if let Some(fty) = info.fields.get(fname) {
                             if !vty.is_compatible_with(fty) {
                                 self.error(
-                                    "E0202",
-                                    "type_mismatch",
+                                    codes::TYPE_MISMATCH,
                                     span,
                                     format!(
                                         "field `{fname}` of `{name}` expects `{fty}`, found `{vty}`"
@@ -215,8 +211,7 @@ impl<'a> Checker<'a> {
                     Type::Unknown => Type::Unknown,
                     other => {
                         self.error(
-                            "E0206",
-                            "error_propagation",
+                            codes::TRY_OPERATOR_TYPE,
                             span,
                             format!("`?` requires an error union `T ! E` or `Option<T>`, found `{other}`"),
                         );
@@ -271,8 +266,7 @@ impl<'a> Checker<'a> {
                 if let Expr::Ident(mod_name) = obj.as_ref() {
                     if matches!(mod_name.as_str(), "io" | "fs" | "net" | "Arena" | "task") {
                         self.error(
-                            "E0302",
-                            "target_isolation",
+                            codes::TARGET_ISOLATION,
                             span,
                             format!(
                                 "`{mod_name}` host API cannot be called inside `@{}` function",
@@ -294,8 +288,7 @@ impl<'a> Checker<'a> {
                     let ty = self.check_expr(&a.value, span);
                     if ty != Type::Bool && ty != Type::Unknown {
                         self.error(
-                            "E0202",
-                            "type_mismatch",
+                            codes::TYPE_MISMATCH,
                             span,
                             format!("`assert` expects `bool`, found `{ty}`"),
                         );
@@ -310,21 +303,18 @@ impl<'a> Checker<'a> {
 
         if let Some(fn_sig) = &sig {
             if fn_sig.is_extern && !self.in_unsafe {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E0303",
-                        "unsafe_required",
-                        self.file,
+                let diag = self
+                    .diag(
+                        codes::UNSAFE_REQUIRED,
                         span,
                         "calling an `extern \"c\"` function requires an `unsafe` block",
                     )
-                    .with_hint("wrap the FFI call in `unsafe { ... }`"),
-                );
+                    .with_hint("wrap the FFI call in `unsafe { ... }`");
+                self.diagnostics.push(diag);
             }
             if self.current_target != Target::Cpu && fn_sig.target == Target::Cpu {
                 self.error(
-                    "E0302",
-                    "target_isolation",
+                    codes::TARGET_ISOLATION,
                     span,
                     "cannot call `@cpu` function from device kernel",
                 );
@@ -338,17 +328,15 @@ impl<'a> Checker<'a> {
                 if let Expr::Ident(name) = &arg.value {
                     if let Some(info) = self.env.lookup_var(name) {
                         if !info.is_mut {
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E0203",
-                                    "mutability_error",
-                                    self.file,
+                            let diag = self
+                                .diag(
+                                    codes::MUTATION_ERROR,
                                     span,
                                     format!("cannot pass immutable `let` variable `{name}` as `mut`"),
                                 )
                                 .with_hint(format!("declare `{name}` with `var` instead of `let`"))
-                                .with_patch("replace_keyword", format!("var {name}")),
-                            );
+                                .with_patch("replace_keyword", format!("var {name}"));
+                            self.diagnostics.push(diag);
                         }
                     }
                 }
@@ -364,11 +352,9 @@ impl<'a> Checker<'a> {
                             (Expr::Ident(n), Intent::Borrow) => n.clone(),
                             _ => intent_str(param_sig.intent).to_string(),
                         };
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0204",
-                                "intent_mismatch",
-                                self.file,
+                        let diag = self
+                            .diag(
+                                codes::INTENT_MISMATCH,
                                 span,
                                 format!(
                                     "call-site intent mismatch for argument {}: expected `{}`, found `{}`",
@@ -377,8 +363,8 @@ impl<'a> Checker<'a> {
                                     intent_str(arg.intent),
                                 ),
                             )
-                            .with_patch("update_intent", patch_code),
-                        );
+                            .with_patch("update_intent", patch_code);
+                        self.diagnostics.push(diag);
                     }
                 }
             }
@@ -397,8 +383,7 @@ impl<'a> Checker<'a> {
                 if let Some(param_sig) = fn_sig.params.get(i) {
                     if !arg_ty.is_compatible_with(&param_sig.ty) {
                         self.error(
-                            "E0202",
-                            "type_mismatch",
+                            codes::TYPE_MISMATCH,
                             span,
                             format!(
                                 "argument {} type mismatch: expected `{}`, found `{arg_ty}`",
@@ -431,8 +416,7 @@ impl<'a> Checker<'a> {
                         for bound in bounds {
                             if !self.impl_traits.contains(&(cname.clone(), bound.clone())) {
                                 self.error(
-                                    "E0404",
-                                    "trait_bound_not_satisfied",
+                                    codes::TRAIT_BOUND_NOT_SATISFIED,
                                     span,
                                     format!(
                                         "type `{cname}` does not implement required trait `{bound}`"
@@ -457,8 +441,7 @@ impl<'a> Checker<'a> {
             }
             if already_moved {
                 self.error(
-                    "E0205",
-                    "use_after_move",
+                    codes::USE_AFTER_MOVE,
                     span,
                     format!("cannot move `{name}`: value was already moved"),
                 );

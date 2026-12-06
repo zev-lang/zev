@@ -2,7 +2,7 @@ mod expr;
 mod stmt;
 mod ty;
 
-use zev_diag::{Diagnostic, Span};
+use zev_diag::{codes, DiagCode, Diagnostic, Span};
 
 use crate::ast::*;
 use crate::token::{Keyword, Token, TokenKind};
@@ -147,7 +147,10 @@ impl<'a> Parser<'a> {
                     out
                 }
                 _ => {
-                    self.error_here("E0105", "expected ABI string literal after `extern`, e.g. `extern \"c\"`");
+                    self.error_here(
+                        codes::SYNTAX_ERROR,
+                        "expected ABI string literal after `extern`, e.g. `extern \"c\"`",
+                    );
                     return Err(());
                 }
             };
@@ -190,7 +193,7 @@ impl<'a> Parser<'a> {
             })
         } else {
             self.error_here(
-                "E0101",
+                codes::EXPECTED_TOP_LEVEL_DECL,
                 "expected top-level declaration (`fn`, `struct`, `enum`, `trait`, `impl`, `type`, `const`)",
             );
             Err(())
@@ -266,7 +269,7 @@ impl<'a> Parser<'a> {
         let body = if self.check(TokenKind::LBrace) {
             Some(self.parse_block()?)
         } else if require_body {
-            self.error_here("E0102", "expected function body `{ ... }`");
+            self.error_here(codes::EXPECTED_FN_BODY, "expected function body `{ ... }`");
             return Err(());
         } else {
             None
@@ -444,7 +447,7 @@ impl<'a> Parser<'a> {
             let name = match first {
                 TypeExpr::Named { name, .. } => name,
                 _ => {
-                    self.error_here("E0103", "expected trait name before `for`");
+                    self.error_here(codes::EXPECTED_TRAIT_NAME, "expected trait name before `for`");
                     return Err(());
                 }
             };
@@ -570,7 +573,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         self.error_here(
-            "E0105",
+            codes::SYNTAX_ERROR,
             format!("expected `Gt`, found `{:?}`", self.peek().kind),
         );
         Err(())
@@ -599,7 +602,7 @@ impl<'a> Parser<'a> {
             Ok(())
         } else {
             self.error_here(
-                "E0105",
+                codes::SYNTAX_ERROR,
                 format!("expected `{:?}`, found `{:?}`", kind, self.peek().kind),
             );
             Err(())
@@ -611,7 +614,7 @@ impl<'a> Parser<'a> {
             Ok(())
         } else {
             self.error_here(
-                "E0105",
+                codes::SYNTAX_ERROR,
                 format!("expected keyword `{:?}`, found `{:?}`", kw, self.peek().kind),
             );
             Err(())
@@ -626,20 +629,18 @@ impl<'a> Parser<'a> {
                 Ok(out)
             }
             other => {
-                self.error_here("E0106", format!("expected identifier, found `{other:?}`"));
+                self.error_here(
+                    codes::EXPECTED_IDENT,
+                    format!("expected identifier, found `{other:?}`"),
+                );
                 Err(())
             }
         }
     }
 
-    fn error_here(&mut self, code: &'static str, message: impl Into<String>) {
+    fn error_here(&mut self, dc: DiagCode, message: impl Into<String>) {
         let span = self.peek().span;
-        self.diagnostics.push(Diagnostic::error(
-            code,
-            "syntax_error",
-            self.file,
-            span,
-            message,
-        ));
+        self.diagnostics
+            .push(Diagnostic::from_code(dc, self.file, span, message));
     }
 }

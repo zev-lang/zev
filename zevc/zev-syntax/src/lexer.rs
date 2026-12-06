@@ -1,4 +1,4 @@
-use zev_diag::{Diagnostic, Span};
+use zev_diag::{codes, DiagCode, Diagnostic, Span};
 
 use crate::token::{Keyword, Token, TokenKind, lookup_keyword};
 
@@ -142,13 +142,11 @@ impl<'a> Lexer<'a> {
                 let line = self.line;
                 let col = self.col;
                 self.advance();
-                self.diagnostics.push(Diagnostic::error(
-                    "E0001",
-                    "lexer_error",
-                    self.file,
+                self.error(
+                    codes::UNEXPECTED_CHAR,
                     Span::new(line, col, start, self.pos),
                     format!("unexpected character '{ch}'"),
-                ));
+                );
             }
         }
 
@@ -224,14 +222,17 @@ impl<'a> Lexer<'a> {
             }
         }
         if depth > 0 {
-            self.diagnostics.push(Diagnostic::error(
-                "E0002",
-                "lexer_error",
-                self.file,
+            self.error(
+                codes::UNTERMINATED_BLOCK_COMMENT,
                 Span::new(start_line, start_col, start, self.pos),
                 "unterminated block comment",
-            ));
+            );
         }
+    }
+
+    fn error(&mut self, dc: DiagCode, span: Span, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::from_code(dc, self.file, span, message));
     }
 
     fn lex_ident_or_kw(&mut self) -> Token {
@@ -380,13 +381,11 @@ impl<'a> Lexer<'a> {
         }
 
         if !closed {
-            self.diagnostics.push(Diagnostic::error(
-                "E0003",
-                "lexer_error",
-                self.file,
+            self.error(
+                codes::UNTERMINATED_STRING,
                 Span::new(line, col, start, self.pos),
                 "unterminated string literal",
-            ));
+            );
         }
 
         Token {
@@ -413,13 +412,11 @@ impl<'a> Lexer<'a> {
             self.advance();
         }
         if !closed {
-            self.diagnostics.push(Diagnostic::error(
-                "E0003",
-                "lexer_error",
-                self.file,
+            self.error(
+                codes::UNTERMINATED_STRING,
                 Span::new(line, col, start, self.pos),
                 "unterminated raw string literal",
-            ));
+            );
         }
         Token {
             kind: TokenKind::StringLit(val),
@@ -456,13 +453,11 @@ impl<'a> Lexer<'a> {
         if self.peek() == Some('\'') {
             self.advance();
         } else {
-            self.diagnostics.push(Diagnostic::error(
-                "E0004",
-                "lexer_error",
-                self.file,
+            self.error(
+                codes::INVALID_CHAR_LITERAL,
                 Span::new(line, col, start, self.pos),
                 "unterminated character literal",
-            ));
+            );
         }
         Token {
             kind: TokenKind::CharLit(ch),

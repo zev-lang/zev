@@ -1,3 +1,5 @@
+use zev_diag::codes;
+
 use crate::ast::{Block, CallArg, Expr, Intent, Param, Stmt, TypeArg};
 use crate::parser::Parser;
 use crate::token::{Keyword, TokenKind};
@@ -465,7 +467,7 @@ impl<'a> Parser<'a> {
                 }
             }
             _ => {
-                self.error_here("E0104", format!("unexpected token {:?}", tok.kind));
+                self.error_here(codes::UNEXPECTED_TOKEN, format!("unexpected token {:?}", tok.kind));
                 Err(())
             }
         }

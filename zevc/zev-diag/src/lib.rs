@@ -1,4 +1,8 @@
+pub mod codes;
+
 use std::fmt;
+
+pub use codes::DiagCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
@@ -65,6 +69,19 @@ impl Diagnostic {
             hint: None,
             suggested_ast_patch: None,
         }
+    }
+
+    pub fn from_code(
+        dc: DiagCode,
+        file: impl Into<String>,
+        span: Span,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::error(dc.code, dc.category, file, span, message)
+    }
+
+    pub fn is(&self, dc: DiagCode) -> bool {
+        self.code == dc.code
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
