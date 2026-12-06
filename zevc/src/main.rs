@@ -905,4 +905,105 @@ fn add(a: i32, b: i32) -> i32 {
         let stderr = String::from_utf8_lossy(&bad_out.stderr);
         assert!(stderr.contains("contract `requires` failed"), "{stderr}");
     }
+
+    #[test]
+    fn builds_and_runs_std_fs_file_io() {
+        let tmp_file = std::env::temp_dir().join(format!("zev_fs_test_{}.txt", std::process::id()));
+        let path_str = tmp_file.display().to_string();
+        let src = format!(
+            r#"
+            use std.fs.File
+            use std.io
+
+            fn main() {{
+                let w = File.create("{path_str}")
+                w.write_str("Zev FS works!")
+                w.close()
+
+                region r = Arena.new(1024) {{
+                    let f = File.open("{path_str}")
+                    defer f.close()
+                    var buf = r.alloc<u8>(64)
+                    let n = f.read(mut buf)
+                    let view_slice = buf[0..n]
+                    if view_slice == "Zev FS works!" {{
+                        io.println("fs_ok")
+                    }}
+                }}
+            }}
+            "#
+        );
+        let prog = parse_ok(&src);
+        let diags = check_program("fs_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_fs_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("fs build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+        let _ = fs::remove_file(&tmp_file);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "fs_ok");
+    }
+
+    #[test]
+    fn builds_and_runs_live_http_server() {
+        let src = r#"
+        use std.bytes
+        use std.io
+        use std.net.{TcpListener, TcpStream}
+        use std.task
+
+        fn main() {
+            let listener = TcpListener.bind(0)
+            let port = listener.local_port()
+
+            task.scope(|s| {
+                s.spawn(|| {
+                    let client = TcpStream.connect("127.0.0.1", port)
+                    defer client.close()
+                    client.write_all("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    region resp_r = Arena.new(1024) {
+                        var rbuf = resp_r.alloc<u8>(256)
+                        let n = client.read(mut rbuf)
+                        let resp = rbuf[0..n]
+                        if resp == "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}" {
+                            io.println("http_ok")
+                        }
+                    }
+                })
+
+                let conn = listener.accept()
+                defer conn.close()
+                region req_r = Arena.new(4096) {
+                    var buf = req_r.alloc<u8>(512)
+                    let n = conn.read(mut buf)
+                    let raw = buf[0..n]
+                    let (first_line, _) = bytes.split_once(raw, "\r\n")
+                    let (method, rest) = bytes.split_once(first_line, " ")
+                    let (path, _) = bytes.split_once(rest, " ")
+                    if method == "GET" and path == "/health" {
+                        conn.write_all("HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}")
+                    } else {
+                        conn.write_all("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found")
+                    }
+                }
+            })
+
+            listener.close()
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("http_live.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_http_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("http build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "http_ok");
+    }
 }

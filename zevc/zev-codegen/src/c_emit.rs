@@ -268,10 +268,45 @@ impl CEmitter {
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
         let mut header = String::new();
         header.push_str(
-            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <pthread.h>\n\n",
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n\n",
         );
         header.push_str(concat!(
             "typedef struct { pthread_t threads[1024]; size_t count; } ZevTaskScope;\n",
+            "typedef struct { int fd; } ZevTcpListener;\n",
+            "typedef struct { int fd; } ZevTcpStream;\n",
+            "typedef struct { FILE* fp; } ZevFile;\n",
+            "static inline ZevTcpListener zev_tcp_bind(uint16_t port) {\n",
+            "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
+            "    int opt = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));\n",
+            "    struct sockaddr_in addr = {0};\n",
+            "    addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons(port);\n",
+            "    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 128) < 0) { perror(\"zev_tcp_bind\"); abort(); }\n",
+            "    return (ZevTcpListener){ .fd = fd };\n",
+            "}\n",
+            "static inline uint16_t zev_tcp_local_port(ZevTcpListener l) {\n",
+            "    struct sockaddr_in addr = {0}; socklen_t len = sizeof(addr);\n",
+            "    getsockname(l.fd, (struct sockaddr*)&addr, &len);\n",
+            "    return ntohs(addr.sin_port);\n",
+            "}\n",
+            "static inline ZevTcpStream zev_tcp_accept(ZevTcpListener l) {\n",
+            "    int cfd = accept(l.fd, NULL, NULL);\n",
+            "    return (ZevTcpStream){ .fd = cfd };\n",
+            "}\n",
+            "static inline ZevTcpStream zev_tcp_connect(const char* host, uint16_t port) {\n",
+            "    int fd = socket(AF_INET, SOCK_STREAM, 0);\n",
+            "    struct sockaddr_in addr = {0};\n",
+            "    addr.sin_family = AF_INET; addr.sin_port = htons(port); inet_pton(AF_INET, host, &addr.sin_addr);\n",
+            "    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) { perror(\"zev_tcp_connect\"); abort(); }\n",
+            "    return (ZevTcpStream){ .fd = fd };\n",
+            "}\n",
+            "static inline ZevFile zev_file_create(const char* path) {\n",
+            "    FILE* fp = fopen(path, \"wb\"); if (!fp) { perror(\"zev_file_create\"); abort(); }\n",
+            "    return (ZevFile){ .fp = fp };\n",
+            "}\n",
+            "static inline ZevFile zev_file_open(const char* path) {\n",
+            "    FILE* fp = fopen(path, \"rb\"); if (!fp) { perror(\"zev_file_open\"); abort(); }\n",
+            "    return (ZevFile){ .fp = fp };\n",
+            "}\n",
             "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
             "static inline ZevArena zev_arena_new(size_t cap) {\n",
             "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
@@ -389,6 +424,23 @@ impl CEmitter {
                 "static inline {} {}({} s, size_t start, size_t end) {{ if (start > end || end > s.len) {{ fprintf(stderr, \"zev: slice range %zu..%zu out of bounds (len=%zu)\\n\", start, end, s.len); abort(); }} return ({}){{ .ptr = s.ptr + start, .len = end - start }}; }}",
                 s.c_name, s.sub_fn, s.c_name, s.c_name
             );
+            if s.elem_c == "uint8_t" {
+                let _ = writeln!(
+                    header,
+                    "static inline bool zev_u8slice_eq_str({} s, const char* lit) {{ size_t n = strlen(lit); return s.len == n && memcmp(s.ptr, lit, n) == 0; }}",
+                    s.c_name
+                );
+                let _ = writeln!(
+                    header,
+                    "typedef struct {{ {} left; {} right; }} ZevSplitPair;",
+                    s.c_name, s.c_name
+                );
+                let _ = writeln!(
+                    header,
+                    "static inline ZevSplitPair zev_bytes_split_once({} s, const char* delim) {{ size_t dlen = strlen(delim); for (size_t i = 0; i + dlen <= s.len; i++) {{ if (memcmp(s.ptr + i, delim, dlen) == 0) {{ return (ZevSplitPair){{ .left = ({}){{ .ptr = s.ptr, .len = i }}, .right = ({}){{ .ptr = s.ptr + i + dlen, .len = s.len - i - dlen }} }}; }} }} return (ZevSplitPair){{ .left = s, .right = ({}){{ .ptr = s.ptr + s.len, .len = 0 }} }}; }}",
+                    s.c_name, s.c_name, s.c_name, s.c_name
+                );
+            }
         }
         if !self.slice_defs.is_empty() {
             header.push('\n');
@@ -784,15 +836,62 @@ impl CEmitter {
                 value,
                 ..
             } => {
+                if let Pattern::Tuple(pats) = pattern {
+                    if pats.len() == 2 {
+                        let val = self.emit_expr_str(value)?;
+                        self.flush_pre_stmts();
+                        let pair_tmp = self.next_tmp("pair");
+                        self.write_indent();
+                        let _ = writeln!(self.out, "ZevSplitPair {pair_tmp} = {val};");
+                        let slice_c = self
+                            .slice_types
+                            .get("uint8_t")
+                            .map(|s| s.c_name.clone())
+                            .unwrap_or_else(|| "ZevSlice_uint8_t_0".to_string());
+                        if let Pattern::Ident(n0) = &pats[0] {
+                            self.var_types.insert(
+                                n0.clone(),
+                                TypeExpr::Named {
+                                    name: "Slice".to_string(),
+                                    args: vec![TypeArg::Type(TypeExpr::Named {
+                                        name: "u8".to_string(),
+                                        args: Vec::new(),
+                                    })],
+                                },
+                            );
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{slice_c} {n0} = {pair_tmp}.left;");
+                        }
+                        if let Pattern::Ident(n1) = &pats[1] {
+                            self.var_types.insert(
+                                n1.clone(),
+                                TypeExpr::Named {
+                                    name: "Slice".to_string(),
+                                    args: vec![TypeArg::Type(TypeExpr::Named {
+                                        name: "u8".to_string(),
+                                        args: Vec::new(),
+                                    })],
+                                },
+                            );
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{slice_c} {n1} = {pair_tmp}.right;");
+                        }
+                        return Ok(());
+                    }
+                }
                 let name = match pattern {
                     Pattern::Ident(n) => n.clone(),
                     Pattern::Wildcard => self.next_tmp("discard"),
                     _ => return Err("Stage 1 codegen supports identifier bindings only".into()),
                 };
                 let inferred_ty = ty.clone().or_else(|| self.infer_type_expr(value));
-                if let Some(t) = &inferred_ty {
-                    self.var_types.insert(name.clone(), t.clone());
-                }
+                self.var_types.insert(
+                    name.clone(),
+                    inferred_ty.clone().unwrap_or(TypeExpr::Named {
+                        name: "i64".to_string(),
+                        args: Vec::new(),
+                    }),
+                );
                 let c_ty = inferred_ty
                     .as_ref()
                     .map(|t| self.c_type(t))
@@ -1369,6 +1468,17 @@ impl CEmitter {
             Expr::Binary { left, op, right } => {
                 let l = self.emit_expr_str(left)?;
                 let r = self.emit_expr_str(right)?;
+                if (op == "==" || op == "!=")
+                    && self.slice_elem_c_of_expr(left).as_deref() == Some("uint8_t")
+                    && matches!(right.as_ref(), Expr::String(_))
+                {
+                    let eq_call = format!("zev_u8slice_eq_str({l}, {r})");
+                    return Ok(if op == "!=" {
+                        format!("(!{eq_call})")
+                    } else {
+                        eq_call
+                    });
+                }
                 let c_op = match op.as_str() {
                     "and" => "&&",
                     "or" => "||",
@@ -1435,6 +1545,32 @@ impl CEmitter {
                     if let Expr::Ident(mod_name) = obj.as_ref() {
                         if mod_name == "io" && (name == "println" || name == "print") {
                             return self.emit_io_print(name == "println", args);
+                        }
+                        if mod_name == "bytes" && name == "split_once" && args.len() >= 2 {
+                            let s = self.emit_expr_str(&args[0].value)?;
+                            let d = self.emit_expr_str(&args[1].value)?;
+                            return Ok(format!("zev_bytes_split_once({s}, {d})"));
+                        }
+                        if mod_name == "TcpListener" && name == "bind" {
+                            let port = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "8080".to_string());
+                            return Ok(format!("zev_tcp_bind((uint16_t)({port}))"));
+                        }
+                        if mod_name == "TcpStream" && name == "connect" && args.len() >= 2 {
+                            let host = self.emit_expr_str(&args[0].value)?;
+                            let port = self.emit_expr_str(&args[1].value)?;
+                            return Ok(format!("zev_tcp_connect({host}, (uint16_t)({port}))"));
+                        }
+                        if mod_name == "File" && (name == "create" || name == "open") {
+                            let p = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "\"\"".to_string());
+                            return Ok(format!("zev_file_{name}({p})"));
                         }
                         if name == "new" {
                             if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
@@ -1553,6 +1689,61 @@ impl CEmitter {
                         }
                     }
                     if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "TcpListener" {
+                            let o = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "local_port" => return Ok(format!("zev_tcp_local_port({o})")),
+                                "accept" => return Ok(format!("zev_tcp_accept({o})")),
+                                "close" => return Ok(format!("close({o}.fd)")),
+                                _ => {}
+                            }
+                        }
+                        if ch_name == "TcpStream" {
+                            let o = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "read" => {
+                                    let buf = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "0".to_string());
+                                    return Ok(format!("read({o}.fd, {buf}.ptr, {buf}.len)"));
+                                }
+                                "write_all" => {
+                                    let data = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "\"\"".to_string());
+                                    return Ok(format!("write({o}.fd, {data}, strlen({data}))"));
+                                }
+                                "close" => return Ok(format!("close({o}.fd)")),
+                                _ => {}
+                            }
+                        }
+                        if ch_name == "File" {
+                            let o = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "write_str" => {
+                                    let s = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "\"\"".to_string());
+                                    return Ok(format!("fwrite({s}, 1, strlen({s}), {o}.fp)"));
+                                }
+                                "read" => {
+                                    let buf = args
+                                        .first()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .transpose()?
+                                        .unwrap_or_else(|| "0".to_string());
+                                    return Ok(format!("fread({buf}.ptr, 1, {buf}.len, {o}.fp)"));
+                                }
+                                "close" => return Ok(format!("fclose({o}.fp)")),
+                                _ => {}
+                            }
+                        }
                         if ch_name == "Simd" {
                             let (lanes, elem_c) = self.extract_simd_args(&ch_args);
                             let sv = self.get_or_register_simd(&elem_c, lanes);
@@ -1802,6 +1993,7 @@ impl CEmitter {
                     self.indent += 1;
                     self.write_indent();
                     let _ = writeln!(self.out, "ZevTaskScope {scope_var} = {{ .count = 0 }};");
+                    self.defer_stack.push(Vec::new());
                     self.var_types.insert(
                         scope_param,
                         TypeExpr::Named {
@@ -1812,6 +2004,8 @@ impl CEmitter {
                     for s in &body.stmts {
                         self.emit_stmt(s)?;
                     }
+                    self.emit_defers_for_current_scope()?;
+                    self.defer_stack.pop();
                     let join_idx = self.next_tmp("join");
                     self.write_indent();
                     let _ = writeln!(
@@ -2076,6 +2270,18 @@ impl CEmitter {
                         }
                     }
                     if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "TcpListener" && name == "accept" {
+                            return Some(TypeExpr::Named {
+                                name: "TcpStream".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
+                        if ch_name == "TcpListener" && name == "local_port" {
+                            return Some(TypeExpr::Named {
+                                name: "u16".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
                         if ch_name == "Simd" && (name == "reduce_add" || name == "reduce_max") {
                             return ch_args.get(1).and_then(|a| match a {
                                 TypeArg::Type(t) => Some(t.clone()),
@@ -2090,6 +2296,24 @@ impl CEmitter {
                         }
                     }
                     if let Expr::Ident(obj_name) = obj.as_ref() {
+                        if obj_name == "TcpListener" && name == "bind" {
+                            return Some(TypeExpr::Named {
+                                name: "TcpListener".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
+                        if obj_name == "TcpStream" && name == "connect" {
+                            return Some(TypeExpr::Named {
+                                name: "TcpStream".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
+                        if obj_name == "File" && (name == "create" || name == "open") {
+                            return Some(TypeExpr::Named {
+                                name: "File".to_string(),
+                                args: Vec::new(),
+                            });
+                        }
                         if name == "alloc" && self.active_regions.contains(obj_name) {
                             let inner = type_args
                                 .first()
@@ -2260,6 +2484,9 @@ impl CEmitter {
                 "bool" => "bool".to_string(),
                 "char" => "char".to_string(),
                 "str" => "const char*".to_string(),
+                "TcpListener" => "ZevTcpListener".to_string(),
+                "TcpStream" => "ZevTcpStream".to_string(),
+                "File" => "ZevFile".to_string(),
                 other => other.to_string(),
             },
             TypeExpr::RawPtr { is_mut, inner } => {
