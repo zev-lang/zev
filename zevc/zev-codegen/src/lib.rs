@@ -14,6 +14,54 @@ use zev_syntax::ast::{Block, Item, Program};
 pub use c_emit::{emit_c, emit_c_header};
 pub use llvm_emit::emit_llvm_ir;
 
+pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+pub(crate) fn cache_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("ZEV_CACHE_DIR") {
+        if !custom.is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    PathBuf::from(".zev/cache")
+}
+
+fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
+    let mut h = fnv1a_hash(backend.as_bytes());
+    h ^= fnv1a_hash(payload.as_bytes());
+    h ^= if opts.release { 1 } else { 0 };
+    h ^= if opts.debug { 2 } else { 0 };
+    for lib in &opts.link_libs {
+        h ^= fnv1a_hash(lib.as_bytes());
+    }
+    h
+}
+
+fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
+    let cached = cache_dir().join(format!("bin_{key:016x}"));
+    if cached.exists() {
+        if let Some(parent) = output_bin.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        return fs::copy(&cached, output_bin).is_ok();
+    }
+    false
+}
+
+fn store_cached_bin(key: u64, output_bin: &Path) {
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_ok() {
+        let cached = dir.join(format!("bin_{key:016x}"));
+        let _ = fs::copy(output_bin, cached);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
     pub release: bool,
@@ -180,6 +228,10 @@ pub fn compile_with_options(
 
     if opts.use_llvm {
         let ll = emit_llvm_ir(program)?;
+        let key = build_cache_key("llvm", &ll, opts);
+        if try_restore_cached_bin(key, output_bin) {
+            return Ok(());
+        }
         let tmp_ll = std::env::temp_dir().join(format!(
             "zev_stage2_{}_{}.ll",
             std::process::id(),
@@ -208,6 +260,7 @@ pub fn compile_with_options(
         if !status.success() {
             return Err(format!("`{cc}` exited with status {status}"));
         }
+        store_cached_bin(key, output_bin);
         return Ok(());
     }
 
@@ -215,6 +268,10 @@ pub fn compile_with_options(
     if opts.emit_c_only {
         fs::write(output_bin, &c_source)
             .map_err(|e| format!("failed to write C output `{}`: {e}", output_bin.display()))?;
+        return Ok(());
+    }
+    let key = build_cache_key("c11", &c_source, opts);
+    if try_restore_cached_bin(key, output_bin) {
         return Ok(());
     }
 
@@ -255,6 +312,7 @@ pub fn compile_with_options(
     if !status.success() {
         return Err(format!("`{cc}` exited with status {status}"));
     }
+    store_cached_bin(key, output_bin);
     Ok(())
 }
 

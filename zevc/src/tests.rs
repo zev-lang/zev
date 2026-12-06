@@ -1852,3 +1852,19 @@ fn c_emit_trims_unused_runtime_preamble() {
     assert!(!c_src.contains("ZevFile"));
     assert!(!c_src.contains("ZevArena"));
 }
+
+#[test]
+fn incremental_cache_writes_and_reuses_artifacts() {
+    let prog = parse_ok("use std.io\nfn main() {\n    io.println(77)\n}\n");
+    let bin1 = std::env::temp_dir().join(format!("zev_cache_a_{}", std::process::id()));
+    let bin2 = std::env::temp_dir().join(format!("zev_cache_b_{}", std::process::id()));
+    compile_to_native(&prog, &bin1, false).expect("first build failed");
+    assert!(std::path::Path::new(".zev/cache").exists());
+    compile_to_native(&prog, &bin2, false).expect("cached build failed");
+
+    let out = Command::new(&bin2).output().unwrap();
+    let _ = fs::remove_file(&bin1);
+    let _ = fs::remove_file(&bin2);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "77");
+}

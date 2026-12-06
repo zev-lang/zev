@@ -128,6 +128,19 @@ pub fn compile_gpu_kernel_to_spirv(f: &FnDecl) -> Option<VkKernelArtifact> {
 }
 
 fn compile_glsl_to_spirv(tag: &str, glsl: &str) -> Option<Vec<u32>> {
+    let hash = crate::fnv1a_hash(glsl.as_bytes());
+    let cache_path = crate::cache_dir().join(format!("{tag}_{hash:016x}.spv"));
+    if let Ok(cached_bytes) = fs::read(&cache_path) {
+        if !cached_bytes.is_empty() && cached_bytes.len() % 4 == 0 {
+            return Some(
+                cached_bytes
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
+            );
+        }
+    }
+
     if !glslang_available() {
         return None;
     }
@@ -156,6 +169,10 @@ fn compile_glsl_to_spirv(tag: &str, glsl: &str) -> Option<Vec<u32>> {
     if bytes.len() % 4 != 0 {
         return None;
     }
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&cache_path, &bytes);
     Some(
         bytes
             .chunks_exact(4)
