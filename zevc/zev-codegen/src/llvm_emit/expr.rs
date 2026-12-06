@@ -118,17 +118,8 @@ impl LlvmEmitter {
                     );
                     let new_len = self.next_tmp();
                     let _ = writeln!(self.out, "  {new_len} = sub i64 {en_64}, {st_64}");
-                    let s0 = self.next_tmp();
-                    let _ = writeln!(
-                        self.out,
-                        "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {new_ptr}, 0"
-                    );
-                    let s1 = self.next_tmp();
-                    let _ = writeln!(
-                        self.out,
-                        "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {new_len}, 1"
-                    );
-                    return Ok((s1, "{ ptr, i64 }".to_string()));
+                    let s1 = self.emit_pack_slice(&new_ptr, &new_len);
+                    return Ok((s1, super::constants::LLVM_SLICE.to_string()));
                 }
                 let (sr, st) = self.emit_expr(obj)?;
                 let (ir, it) = self.emit_expr(index)?;
@@ -441,12 +432,7 @@ impl LlvmEmitter {
                             );
                             let ov = self.next_tmp();
                             let _ = writeln!(self.out, "  {ov} = extractvalue {{ {common}, i1 }} {pair}, 1");
-                            let ok_lbl = self.next_lbl("ov_ok");
-                            let trap_lbl = self.next_lbl("ov_trap");
-                            let _ = writeln!(self.out, "  br i1 {ov}, label %{trap_lbl}, label %{ok_lbl}");
-                            self.emit_lbl(&trap_lbl);
-                            self.out.push_str("  call void @abort()\n  unreachable\n");
-                            self.emit_lbl(&ok_lbl);
+                            self.emit_trap_if(&ov, true, "ov");
                             let _ = writeln!(self.out, "  {res} = extractvalue {{ {common}, i1 }} {pair}, 0");
                             return Ok((res, common.to_string()));
                         }

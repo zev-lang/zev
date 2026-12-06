@@ -4,86 +4,7 @@ extern "c" {
     fn strlen(s: str) -> usize
 }
 
-pub fn get_int(json: Slice<u8>, key: str, fallback: i64) -> i64 {
-    unsafe {
-        let klen = strlen(key)
-        let jlen = json.len()
-        var i: usize = 0
-        while i + klen + 2 < jlen {
-            if json[i] == 34 {
-                var matched = true
-                var k: usize = 0
-                while k < klen {
-                    if json[i + 1 + k] != (key as *u8)[k] {
-                        matched = false
-                        break
-                    }
-                    k = k + 1
-                }
-                if matched and json[i + 1 + klen] == 34 {
-                    var pos = i + 2 + klen
-                    while pos < jlen and (json[pos] == 32 or json[pos] == 58) {
-                        pos = pos + 1
-                    }
-                    var sign: i64 = 1
-                    if pos < jlen and json[pos] == 45 {
-                        sign = -1
-                        pos = pos + 1
-                    }
-                    var val: i64 = 0
-                    var any_digit = false
-                    while pos < jlen and json[pos] >= 48 and json[pos] <= 57 {
-                        val = val * 10 + ((json[pos] - 48) as i64)
-                        any_digit = true
-                        pos = pos + 1
-                    }
-                    if any_digit {
-                        return val * sign
-                    }
-                }
-            }
-            i = i + 1
-        }
-    }
-    return fallback
-}
-
-pub fn get_bool(json: Slice<u8>, key: str, fallback: bool) -> bool {
-    unsafe {
-        let klen = strlen(key)
-        let jlen = json.len()
-        var i: usize = 0
-        while i + klen + 2 < jlen {
-            if json[i] == 34 {
-                var matched = true
-                var k: usize = 0
-                while k < klen {
-                    if json[i + 1 + k] != (key as *u8)[k] {
-                        matched = false
-                        break
-                    }
-                    k = k + 1
-                }
-                if matched and json[i + 1 + klen] == 34 {
-                    var pos = i + 2 + klen
-                    while pos < jlen and (json[pos] == 32 or json[pos] == 58) {
-                        pos = pos + 1
-                    }
-                    if pos + 4 <= jlen and json[pos] == 116 {
-                        return true
-                    }
-                    if pos + 5 <= jlen and json[pos] == 102 {
-                        return false
-                    }
-                }
-            }
-            i = i + 1
-        }
-    }
-    return fallback
-}
-
-pub fn has_key(json: Slice<u8>, key: str) -> bool {
+fn find_value_pos(json: Slice<u8>, key: str) -> isize {
     unsafe {
         let klen = strlen(key)
         let jlen = json.len()
@@ -105,50 +26,80 @@ pub fn has_key(json: Slice<u8>, key: str) -> bool {
                         pos = pos + 1
                     }
                     if pos < jlen and json[pos] == 58 {
-                        return true
+                        pos = pos + 1
+                        while pos < jlen and json[pos] == 32 {
+                            pos = pos + 1
+                        }
+                        return pos as isize
                     }
                 }
             }
             i = i + 1
         }
     }
-    return false
+    return -1
+}
+
+pub fn has_key(json: Slice<u8>, key: str) -> bool {
+    return find_value_pos(json, key) >= 0
+}
+
+pub fn get_int(json: Slice<u8>, key: str, fallback: i64) -> i64 {
+    let raw_pos = find_value_pos(json, key)
+    if raw_pos < 0 {
+        return fallback
+    }
+    var pos = raw_pos as usize
+    let jlen = json.len()
+    var sign: i64 = 1
+    if pos < jlen and json[pos] == 45 {
+        sign = -1
+        pos = pos + 1
+    }
+    var val: i64 = 0
+    var any_digit = false
+    while pos < jlen and json[pos] >= 48 and json[pos] <= 57 {
+        val = val * 10 + ((json[pos] - 48) as i64)
+        any_digit = true
+        pos = pos + 1
+    }
+    if any_digit {
+        return val * sign
+    }
+    return fallback
+}
+
+pub fn get_bool(json: Slice<u8>, key: str, fallback: bool) -> bool {
+    let raw_pos = find_value_pos(json, key)
+    if raw_pos < 0 {
+        return fallback
+    }
+    let pos = raw_pos as usize
+    let jlen = json.len()
+    if pos + 4 <= jlen and json[pos] == 116 {
+        return true
+    }
+    if pos + 5 <= jlen and json[pos] == 102 {
+        return false
+    }
+    return fallback
 }
 
 pub fn get_str(json: Slice<u8>, key: str, fallback: Slice<u8>) -> Slice<u8> {
-    unsafe {
-        let klen = strlen(key)
-        let jlen = json.len()
-        var i: usize = 0
-        while i + klen + 2 < jlen {
-            if json[i] == 34 {
-                var matched = true
-                var k: usize = 0
-                while k < klen {
-                    if json[i + 1 + k] != (key as *u8)[k] {
-                        matched = false
-                        break
-                    }
-                    k = k + 1
-                }
-                if matched and json[i + 1 + klen] == 34 {
-                    var pos = i + 2 + klen
-                    while pos < jlen and (json[pos] == 32 or json[pos] == 58) {
-                        pos = pos + 1
-                    }
-                    if pos < jlen and json[pos] == 34 {
-                        let start = pos + 1
-                        var end = start
-                        while end < jlen and json[end] != 34 {
-                            end = end + 1
-                        }
-                        if end < jlen {
-                            return json[start..end]
-                        }
-                    }
-                }
-            }
-            i = i + 1
+    let raw_pos = find_value_pos(json, key)
+    if raw_pos < 0 {
+        return fallback
+    }
+    let pos = raw_pos as usize
+    let jlen = json.len()
+    if pos < jlen and json[pos] == 34 {
+        let start = pos + 1
+        var end = start
+        while end < jlen and json[end] != 34 {
+            end = end + 1
+        }
+        if end < jlen {
+            return json[start..end]
         }
     }
     return fallback

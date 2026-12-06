@@ -4,6 +4,7 @@
   "description": "Language support, live diagnostics, hover inspection, formatting, and build/test commands for Zev (.zev)",
   "version": "0.1.0",
   "publisher": "zev-lang",
+  "icon": "assets/zev.png",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -22,6 +23,10 @@
         "extensions": [
           ".zev"
         ],
+        "icon": {
+          "light": "./assets/zev.png",
+          "dark": "./assets/zev.png"
+        },
         "configuration": "./language-configuration.json"
       }
     ],

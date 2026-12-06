@@ -1,6 +1,8 @@
 mod calls;
 mod closure;
+mod constants;
 mod expr;
+mod match_emit;
 mod stmt;
 
 use std::collections::{HashMap, HashSet};
@@ -419,34 +421,61 @@ impl LlvmEmitter {
         let _ = writeln!(self.out, "{lbl}:");
     }
 
-    pub(super) fn emit_slice_bounds_check(&mut self, slice_reg: &str, idx_i64: &str) {
-        let slen = self.next_tmp();
-        let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {slice_reg}, 1");
-        let ok = self.next_tmp();
-        let _ = writeln!(self.out, "  {ok} = icmp ult i64 {idx_i64}, {slen}");
-        let ok_lbl = self.next_lbl("sb_ok");
-        let oob_lbl = self.next_lbl("sb_oob");
-        let _ = writeln!(self.out, "  br i1 {ok}, label %{ok_lbl}, label %{oob_lbl}");
-        self.emit_lbl(&oob_lbl);
+    pub(super) fn emit_trap_if(&mut self, cond_reg: &str, trap_if_true: bool, prefix: &str) {
+        let ok_lbl = self.next_lbl(&format!("{prefix}_ok"));
+        let trap_lbl = self.next_lbl(&format!("{prefix}_trap"));
+        if trap_if_true {
+            let _ = writeln!(self.out, "  br i1 {cond_reg}, label %{trap_lbl}, label %{ok_lbl}");
+        } else {
+            let _ = writeln!(self.out, "  br i1 {cond_reg}, label %{ok_lbl}, label %{trap_lbl}");
+        }
+        self.emit_lbl(&trap_lbl);
         self.out.push_str("  call void @abort()\n  unreachable\n");
         self.emit_lbl(&ok_lbl);
     }
 
+    pub(super) fn emit_pack_slice(&mut self, ptr_reg: &str, len_reg: &str) -> String {
+        let s0 = self.next_tmp();
+        let s1 = self.next_tmp();
+        let _ = writeln!(
+            self.out,
+            "  {s0} = insertvalue {} undef, ptr {ptr_reg}, 0",
+            constants::LLVM_SLICE
+        );
+        let _ = writeln!(
+            self.out,
+            "  {s1} = insertvalue {} {s0}, i64 {len_reg}, 1",
+            constants::LLVM_SLICE
+        );
+        s1
+    }
+
+    pub(super) fn emit_slice_bounds_check(&mut self, slice_reg: &str, idx_i64: &str) {
+        let slen = self.next_tmp();
+        let _ = writeln!(
+            self.out,
+            "  {slen} = extractvalue {} {slice_reg}, 1",
+            constants::LLVM_SLICE
+        );
+        let ok = self.next_tmp();
+        let _ = writeln!(self.out, "  {ok} = icmp ult i64 {idx_i64}, {slen}");
+        self.emit_trap_if(&ok, false, "sb");
+    }
+
     pub(super) fn emit_slice_range_check(&mut self, slice_reg: &str, start_i64: &str, end_i64: &str) {
         let slen = self.next_tmp();
-        let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {slice_reg}, 1");
+        let _ = writeln!(
+            self.out,
+            "  {slen} = extractvalue {} {slice_reg}, 1",
+            constants::LLVM_SLICE
+        );
         let c1 = self.next_tmp();
         let _ = writeln!(self.out, "  {c1} = icmp ule i64 {start_i64}, {end_i64}");
         let c2 = self.next_tmp();
         let _ = writeln!(self.out, "  {c2} = icmp ule i64 {end_i64}, {slen}");
         let ok = self.next_tmp();
         let _ = writeln!(self.out, "  {ok} = and i1 {c1}, {c2}");
-        let ok_lbl = self.next_lbl("sr_ok");
-        let oob_lbl = self.next_lbl("sr_oob");
-        let _ = writeln!(self.out, "  br i1 {ok}, label %{ok_lbl}, label %{oob_lbl}");
-        self.emit_lbl(&oob_lbl);
-        self.out.push_str("  call void @abort()\n  unreachable\n");
-        self.emit_lbl(&ok_lbl);
+        self.emit_trap_if(&ok, false, "sr");
     }
 
     fn add_global_str(&mut self, text: &str) -> (String, usize) {

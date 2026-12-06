@@ -183,12 +183,9 @@ impl LlvmEmitter {
                         let (sr, st) = self.emit_expr(obj)?;
                         if st == "ptr" {
                             let len = self.next_tmp();
-                            let s0 = self.next_tmp();
-                            let s1 = self.next_tmp();
                             let _ = writeln!(self.out, "  {len} = call i64 @strlen(ptr {sr})");
-                            let _ = writeln!(self.out, "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {sr}, 0");
-                            let _ = writeln!(self.out, "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {len}, 1");
-                            return Ok((s1, "{ ptr, i64 }".to_string()));
+                            let s1 = self.emit_pack_slice(&sr, &len);
+                            return Ok((s1, super::constants::LLVM_SLICE.to_string()));
                         }
                     }
                     if let Expr::Ident(m) = obj.as_ref() {

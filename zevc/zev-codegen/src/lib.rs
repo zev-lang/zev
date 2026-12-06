@@ -361,17 +361,30 @@ fn has_lld() -> bool {
 }
 
 fn compile_ir_to_object(ll: &str, cc: &str, opts: &BuildOptions) -> Result<PathBuf, String> {
-    let key = build_cache_key("obj", ll, opts);
+    compile_ir_to_object_impl(ll, cc, opts, false)
+}
+
+fn compile_ir_to_object_impl(
+    ll: &str,
+    cc: &str,
+    opts: &BuildOptions,
+    pic: bool,
+) -> Result<PathBuf, String> {
+    let tag = if pic { "obj_pic" } else { "obj" };
+    let key = build_cache_key(tag, ll, opts);
     let dir = cache_dir();
     let _ = fs::create_dir_all(&dir);
-    let obj_path = dir.join(format!("obj_{key:016x}.o"));
+    let obj_path = dir.join(format!("{tag}_{key:016x}.o"));
     if obj_path.exists() {
         return Ok(obj_path);
     }
-    let tmp_obj = dir.join(format!("obj_{key:016x}.tmp.{}.o", next_cache_tmp_id()));
+    let tmp_obj = dir.join(format!("{tag}_{key:016x}.tmp.{}.o", next_cache_tmp_id()));
     let mut cmd = Command::new(cc);
     if let Some(target) = &opts.target {
         cmd.arg("-target").arg(target);
+    }
+    if pic {
+        cmd.arg("-fPIC");
     }
     apply_opt_flags(&mut cmd, opts);
     cmd.arg("-c").arg("-x").arg("ir").arg("-").arg("-o").arg(&tmp_obj);
@@ -459,29 +472,17 @@ pub fn compile_lib_with_options(
     let shared_path = out_dir.join(format!("lib{lib_name}.{shared_ext}"));
     let static_path = out_dir.join(format!("lib{lib_name}.a"));
 
-    let tmp_ll = std::env::temp_dir().join(format!(
-        "zev_lib_{}_{}.ll",
-        std::process::id(),
-        lib_name
-    ));
-    let tmp_o = std::env::temp_dir().join(format!(
-        "zev_lib_{}_{}.o",
-        std::process::id(),
-        lib_name
-    ));
-    fs::write(&tmp_ll, &ll_source)
-        .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
-
     let cc = pick_cc();
+    let obj_path = compile_ir_to_object_impl(&ll_source, cc, opts, true)?;
 
     // 1. Shared library (.so / .dylib)
     let mut shared_cmd = Command::new(cc);
-    shared_cmd.arg("-fPIC").arg("-shared").arg("-x").arg("ir");
-    apply_opt_flags(&mut shared_cmd, opts);
-    shared_cmd
-        .arg(&tmp_ll)
-        .arg("-o")
-        .arg(&shared_path);
+    if let Some(target) = &opts.target {
+        shared_cmd.arg("-target").arg(target);
+    } else if cc == "clang" && has_lld() {
+        shared_cmd.arg("-fuse-ld=lld");
+    }
+    shared_cmd.arg("-shared").arg(&obj_path).arg("-o").arg(&shared_path);
     for lib in &opts.link_libs {
         shared_cmd.arg(format!("-l{lib}"));
     }
@@ -489,34 +490,16 @@ pub fn compile_lib_with_options(
         .status()
         .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
     if !shared_status.success() {
-        let _ = fs::remove_file(&tmp_ll);
         return Err(format!("`{cc}` shared build exited with status {shared_status}"));
     }
 
     // 2. Static archive (.a)
-    let mut obj_cmd = Command::new(cc);
-    obj_cmd.arg("-fPIC").arg("-c").arg("-x").arg("ir");
-    apply_opt_flags(&mut obj_cmd, opts);
-    obj_cmd
-        .arg(&tmp_ll)
-        .arg("-o")
-        .arg(&tmp_o);
-    let obj_status = obj_cmd
-        .status()
-        .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
-    let _ = fs::remove_file(&tmp_ll);
-    if !obj_status.success() {
-        let _ = fs::remove_file(&tmp_o);
-        return Err(format!("`{cc}` object build exited with status {obj_status}"));
-    }
-
     let ar_status = Command::new("ar")
         .arg("rcs")
         .arg(&static_path)
-        .arg(&tmp_o)
+        .arg(&obj_path)
         .status()
         .map_err(|e| format!("failed to invoke `ar`: {e}"))?;
-    let _ = fs::remove_file(&tmp_o);
     if !ar_status.success() {
         return Err(format!("`ar` exited with status {ar_status}"));
     }
