@@ -8,11 +8,14 @@ pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
     let mut e = LlvmEmitter {
         out: String::new(),
         globals: String::new(),
+        extra_fns: String::new(),
         tmp_id: 0,
         str_id: 0,
+        closure_id: 0,
         vars: HashMap::new(),
         var_type_exprs: HashMap::new(),
         var_slice_elems: HashMap::new(),
+        fn_var_sigs: HashMap::new(),
         unsigned_vars: HashSet::new(),
         mut_vars: HashSet::new(),
         fn_sigs: HashMap::new(),
@@ -28,8 +31,8 @@ pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
     };
     e.emit_program(&mono)?;
     Ok(format!(
-        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n{}\n{}",
-        e.globals, e.out
+        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare ptr @malloc(i64)\ndeclare void @free(ptr)\n\n{}\n{}\n{}",
+        e.globals, e.out, e.extra_fns
     ))
 }
 
@@ -51,11 +54,14 @@ struct LlvmVariantInfo {
 struct LlvmEmitter {
     out: String,
     globals: String,
+    extra_fns: String,
     tmp_id: usize,
     str_id: usize,
+    closure_id: usize,
     vars: HashMap<String, (String, String)>, // zev_name -> (alloca_reg, llvm_ty)
     var_type_exprs: HashMap<String, TypeExpr>,
     var_slice_elems: HashMap<String, String>,
+    fn_var_sigs: HashMap<String, (Vec<String>, String)>,
     unsigned_vars: HashSet<String>,
     mut_vars: HashSet<String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
@@ -205,6 +211,7 @@ impl LlvmEmitter {
                 format!("{{ i1, [{words} x i64] }}")
             }
             TypeExpr::RawPtr { .. } | TypeExpr::View { .. } => "ptr".to_string(),
+            TypeExpr::Fn { .. } => "{ ptr, ptr }".to_string(),
             _ => "i64".to_string(),
         }
     }
@@ -340,6 +347,7 @@ impl LlvmEmitter {
         self.vars.clear();
         self.var_type_exprs.clear();
         self.var_slice_elems.clear();
+        self.fn_var_sigs.clear();
         self.unsigned_vars.clear();
         self.mut_vars.clear();
         self.tmp_id = 0;
@@ -422,6 +430,11 @@ impl LlvmEmitter {
                 if let Some(elem) = self.slice_elem_llvm(pty) {
                     self.var_slice_elems.insert(p.name.clone(), elem);
                 }
+                if let TypeExpr::Fn { params: fp, ret: fr } = pty {
+                    let ptys: Vec<String> = fp.iter().map(|t| self.llvm_ty(t)).collect();
+                    let rty = self.llvm_ty(fr);
+                    self.fn_var_sigs.insert(p.name.clone(), (ptys, rty));
+                }
             }
         }
 
@@ -471,8 +484,28 @@ impl LlvmEmitter {
                             None
                         }
                     }
+                    Expr::Closure { params, ret, .. } => Some(TypeExpr::Fn {
+                        params: params
+                            .iter()
+                            .map(|p| {
+                                p.ty.clone().unwrap_or(TypeExpr::Named {
+                                    name: "i64".to_string(),
+                                    args: Vec::new(),
+                                })
+                            })
+                            .collect(),
+                        ret: Box::new(ret.clone().unwrap_or(TypeExpr::Named {
+                            name: "i32".to_string(),
+                            args: Vec::new(),
+                        })),
+                    }),
                     _ => None,
                 }) {
+                    if let TypeExpr::Fn { params: fp, ret: fr } = &te {
+                        let ptys: Vec<String> = fp.iter().map(|t| self.llvm_ty(t)).collect();
+                        let rty = self.llvm_ty(fr);
+                        self.fn_var_sigs.insert(name.clone(), (ptys, rty));
+                    }
                     self.var_type_exprs.insert(name.clone(), te);
                 }
                 if let Some(elem) = ty
@@ -1428,6 +1461,32 @@ impl LlvmEmitter {
                     }
                 }
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if let Some((ptys, rty)) = self.fn_var_sigs.get(fname).cloned() {
+                        let (fn_pair, _) = self.emit_expr(callee)?;
+                        let fn_ptr = self.next_tmp();
+                        let _ = writeln!(self.out, "  {fn_ptr} = extractvalue {{ ptr, ptr }} {fn_pair}, 0");
+                        let env_ptr = self.next_tmp();
+                        let _ = writeln!(self.out, "  {env_ptr} = extractvalue {{ ptr, ptr }} {fn_pair}, 1");
+                        let mut cargs = vec![format!("ptr {env_ptr}")];
+                        for (idx, a) in args.iter().enumerate() {
+                            let (ar, at) = self.emit_expr(&a.value)?;
+                            let target = ptys.get(idx).cloned().unwrap_or(at.clone());
+                            let coerced = self.coerce(&ar, &at, &target);
+                            cargs.push(format!("{target} {coerced}"));
+                        }
+                        if rty == "void" {
+                            let _ = writeln!(self.out, "  call void {fn_ptr}({})", cargs.join(", "));
+                            return Ok(("0".to_string(), "void".to_string()));
+                        } else {
+                            let res = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {res} = call {rty} {fn_ptr}({})",
+                                cargs.join(", ")
+                            );
+                            return Ok((res, rty));
+                        }
+                    }
                     if (fname == "ok" || fname == "err") && args.len() == 1 {
                         if let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
                             let eu_ty = self.llvm_ty(&TypeExpr::ErrorUnion {
@@ -1487,6 +1546,7 @@ impl LlvmEmitter {
                 }
                 Err("unsupported call in Stage 2 LLVM IR emitter".into())
             }
+            Expr::Closure { params, ret, body } => self.emit_closure_expr(params, ret.as_ref(), body),
             Expr::Match { scrutinee, arms } => {
                 let (val_opt, _) = self.emit_match(scrutinee, arms, "void", true)?;
                 Ok(val_opt.unwrap_or_else(|| ("0".to_string(), "i64".to_string())))
@@ -1530,5 +1590,289 @@ impl LlvmEmitter {
             }
             _ => Err("unsupported expression in Stage 2 LLVM IR emitter".into()),
         }
+    }
+
+    fn collect_captures_block(
+        &self,
+        block: &Block,
+        bound: &mut HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        for s in &block.stmts {
+            self.collect_captures_stmt(s, bound, seen, out);
+        }
+    }
+
+    fn collect_captures_stmt(
+        &self,
+        stmt: &Stmt,
+        bound: &mut HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        match stmt {
+            Stmt::Binding { pattern, value, .. } => {
+                self.collect_captures_expr(value, bound, seen, out);
+                if let Pattern::Ident(n) = pattern {
+                    bound.insert(n.clone());
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.collect_captures_expr(target, bound, seen, out);
+                self.collect_captures_expr(value, bound, seen, out);
+            }
+            Stmt::Return(Some(e), _) | Stmt::Expr(e, _) => {
+                self.collect_captures_expr(e, bound, seen, out);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                self.collect_captures_expr(cond, bound, seen, out);
+                self.collect_captures_block(then_block, bound, seen, out);
+                if let Some(eb) = else_branch {
+                    self.collect_captures_stmt(eb, bound, seen, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.collect_captures_expr(cond, bound, seen, out);
+                self.collect_captures_block(body, bound, seen, out);
+            }
+            Stmt::Unsafe { body: b, .. } | Stmt::Region { body: b, .. } => {
+                self.collect_captures_block(b, bound, seen, out);
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.collect_captures_expr(scrutinee, bound, seen, out);
+                for arm in arms {
+                    match &arm.body {
+                        MatchBody::Expr(e) => self.collect_captures_expr(e, bound, seen, out),
+                        MatchBody::Block(b) => self.collect_captures_block(b, bound, seen, out),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_captures_expr(
+        &self,
+        expr: &Expr,
+        bound: &mut HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        match expr {
+            Expr::Ident(n) => {
+                if !bound.contains(n) && seen.insert(n.clone()) {
+                    if let Some((_, ty)) = self.vars.get(n) {
+                        out.push((n.clone(), ty.clone()));
+                    }
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                self.collect_captures_expr(left, bound, seen, out);
+                self.collect_captures_expr(right, bound, seen, out);
+            }
+            Expr::Unary { expr: inner, .. }
+            | Expr::Cast { expr: inner, .. }
+            | Expr::Try(inner)
+            | Expr::Field { obj: inner, .. } => {
+                self.collect_captures_expr(inner, bound, seen, out);
+            }
+            Expr::Index { obj, index } => {
+                self.collect_captures_expr(obj, bound, seen, out);
+                self.collect_captures_expr(index, bound, seen, out);
+            }
+            Expr::Call { callee, args, .. } => {
+                self.collect_captures_expr(callee, bound, seen, out);
+                for a in args {
+                    self.collect_captures_expr(&a.value, bound, seen, out);
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.collect_captures_expr(v, bound, seen, out);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.collect_captures_expr(scrutinee, bound, seen, out);
+                for arm in arms {
+                    match &arm.body {
+                        MatchBody::Expr(e) => self.collect_captures_expr(e, bound, seen, out),
+                        MatchBody::Block(b) => self.collect_captures_block(b, bound, seen, out),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_closure_expr(
+        &mut self,
+        params: &[Param],
+        ret: Option<&TypeExpr>,
+        body: &Block,
+    ) -> Result<(String, String), String> {
+        let mut bound: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+        let mut seen = HashSet::new();
+        let mut captures = Vec::new();
+        self.collect_captures_block(body, &mut bound, &mut seen, &mut captures);
+
+        let cid = self.closure_id;
+        self.closure_id += 1;
+        let fn_name = format!("__zev_closure_{cid}");
+        let env_struct = format!("%env.{cid}");
+
+        // Allocate and populate environment struct in the caller if there are captures
+        let env_ptr = if captures.is_empty() {
+            "null".to_string()
+        } else {
+            let cap_tys: Vec<String> = captures.iter().map(|(_, t)| t.clone()).collect();
+            let _ = writeln!(self.globals, "{env_struct} = type {{ {} }}", cap_tys.join(", "));
+            let alloc_sz = captures.len() * 16;
+            let ep = self.next_tmp();
+            let _ = writeln!(self.out, "  {ep} = call ptr @malloc(i64 {alloc_sz})");
+            for (idx, (cname, cty)) in captures.iter().enumerate() {
+                let (vptr, _) = self.vars.get(cname).cloned().unwrap();
+                let val = self.next_tmp();
+                let _ = writeln!(self.out, "  {val} = load {cty}, ptr {vptr}");
+                let gep = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {gep} = getelementptr inbounds {env_struct}, ptr {ep}, i32 0, i32 {idx}"
+                );
+                let _ = writeln!(self.out, "  store {cty} {val}, ptr {gep}");
+            }
+            ep
+        };
+
+        // Determine return type
+        let ret_ty = if let Some(rt) = ret {
+            self.llvm_ty(rt)
+        } else if let Some(TypeExpr::Fn { ret: fr, .. }) = &self.current_ret_type_expr {
+            self.llvm_ty(fr)
+        } else {
+            let has_ret_val = body
+                .stmts
+                .iter()
+                .any(|s| matches!(s, Stmt::Return(Some(_), _)))
+                || matches!(body.stmts.last(), Some(Stmt::Expr(_, _)));
+            if has_ret_val {
+                "i32".to_string()
+            } else {
+                "void".to_string()
+            }
+        };
+
+        // Save emitter state while generating the closure function body
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_vars = std::mem::take(&mut self.vars);
+        let saved_var_te = std::mem::take(&mut self.var_type_exprs);
+        let saved_slice_elems = std::mem::take(&mut self.var_slice_elems);
+        let saved_fn_sigs = std::mem::take(&mut self.fn_var_sigs);
+        let saved_unsigned = std::mem::take(&mut self.unsigned_vars);
+        let saved_mut = std::mem::take(&mut self.mut_vars);
+        let saved_tmp = self.tmp_id;
+        let saved_lbl = std::mem::replace(&mut self.current_lbl, "entry".to_string());
+        let saved_ret_te = self.current_ret_type_expr.take();
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        self.tmp_id = 0;
+        self.current_ret_type_expr = ret.cloned();
+
+        let mut sig_params = vec!["ptr %__zev_env".to_string()];
+        let mut param_tys = Vec::new();
+        for p in params {
+            let pty = p
+                .ty
+                .as_ref()
+                .map(|t| self.llvm_ty(t))
+                .unwrap_or_else(|| "i64".to_string());
+            param_tys.push(pty.clone());
+            sig_params.push(format!("{pty} %arg_{}", p.name));
+        }
+
+        let _ = writeln!(
+            self.out,
+            "define internal {ret_ty} @{fn_name}({}) {{\nentry:",
+            sig_params.join(", ")
+        );
+
+        for (idx, (cname, cty)) in captures.iter().enumerate() {
+            let gep = self.next_tmp();
+            let _ = writeln!(
+                self.out,
+                "  {gep} = getelementptr inbounds {env_struct}, ptr %__zev_env, i32 0, i32 {idx}"
+            );
+            let loaded = self.next_tmp();
+            let _ = writeln!(self.out, "  {loaded} = load {cty}, ptr {gep}");
+            let aptr = self.next_tmp();
+            let _ = writeln!(self.out, "  {aptr} = alloca {cty}");
+            let _ = writeln!(self.out, "  store {cty} {loaded}, ptr {aptr}");
+            self.vars.insert(cname.clone(), (aptr, cty.clone()));
+        }
+
+        for (p, pty) in params.iter().zip(param_tys.iter()) {
+            let aptr = self.next_tmp();
+            let _ = writeln!(self.out, "  {aptr} = alloca {pty}");
+            let _ = writeln!(self.out, "  store {pty} %arg_{}, ptr {aptr}", p.name);
+            self.vars.insert(p.name.clone(), (aptr, pty.clone()));
+        }
+
+        let mut terminated = false;
+        let len = body.stmts.len();
+        for (i, s) in body.stmts.iter().enumerate() {
+            if i + 1 == len && ret_ty != "void" {
+                if let Stmt::Expr(e, _) = s {
+                    let (vr, vt) = self.emit_expr(e)?;
+                    let c = self.coerce(&vr, &vt, &ret_ty);
+                    let _ = writeln!(self.out, "  ret {ret_ty} {c}");
+                    terminated = true;
+                    break;
+                }
+            }
+            if self.emit_stmt(s, &ret_ty)? {
+                terminated = true;
+                break;
+            }
+        }
+        if !terminated {
+            if ret_ty == "void" {
+                self.out.push_str("  ret void\n");
+            } else {
+                let _ = writeln!(self.out, "  ret {ret_ty} 0");
+            }
+        }
+        self.out.push_str("}\n\n");
+
+        let fn_code = std::mem::replace(&mut self.out, saved_out);
+        self.extra_fns.push_str(&fn_code);
+
+        self.vars = saved_vars;
+        self.var_type_exprs = saved_var_te;
+        self.var_slice_elems = saved_slice_elems;
+        self.fn_var_sigs = saved_fn_sigs;
+        self.unsigned_vars = saved_unsigned;
+        self.mut_vars = saved_mut;
+        self.tmp_id = saved_tmp;
+        self.current_lbl = saved_lbl;
+        self.current_ret_type_expr = saved_ret_te;
+        self.loop_stack = saved_loops;
+
+        let c0 = self.next_tmp();
+        let _ = writeln!(
+            self.out,
+            "  {c0} = insertvalue {{ ptr, ptr }} undef, ptr @{fn_name}, 0"
+        );
+        let c1 = self.next_tmp();
+        let _ = writeln!(
+            self.out,
+            "  {c1} = insertvalue {{ ptr, ptr }} {c0}, ptr {env_ptr}, 1"
+        );
+        Ok((c1, "{ ptr, ptr }".to_string()))
     }
 }

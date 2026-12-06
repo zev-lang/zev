@@ -1745,3 +1745,52 @@ fn llvm_ir_compiles_and_runs_enum_match_and_error_unions() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0\n25\n12\n20\n-1");
 }
+
+#[test]
+fn llvm_ir_compiles_and_runs_closures() {
+    let src = r#"
+    use std.io
+
+    fn apply(f: fn(i32) -> i32, x: i32) -> i32 {
+        return f(x)
+    }
+
+    fn make_mul(m: i32) -> fn(i32) -> i32 {
+        return |x: i32| -> i32 {
+            return x * m
+        }
+    }
+
+    fn main() {
+        let k = 10
+        let add_k = |x: i32| -> i32 {
+            return x + k
+        }
+        io.println(add_k(5))
+        io.println(apply(add_k, 32))
+
+        let times3 = make_mul(3)
+        io.println(times3(7))
+        io.println(apply(times3, 9))
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("llvm_closure.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+    let bin = std::env::temp_dir().join(format!("zev_llvm_closure_{}", std::process::id()));
+    compile_with_options(
+        &prog,
+        &bin,
+        &BuildOptions {
+            use_llvm: true,
+            release: true,
+            ..Default::default()
+        },
+    )
+    .expect("llvm closure build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15\n42\n21\n27");
+}
