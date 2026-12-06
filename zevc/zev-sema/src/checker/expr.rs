@@ -315,7 +315,8 @@ impl<'a> Checker<'a> {
                                     span,
                                     format!("cannot pass immutable `let` variable `{name}` as `mut`"),
                                 )
-                                .with_hint(format!("declare `{name}` with `var` instead of `let`")),
+                                .with_hint(format!("declare `{name}` with `var` instead of `let`"))
+                                .with_patch("replace_keyword", format!("var {name}")),
                             );
                         }
                     }
@@ -326,16 +327,26 @@ impl<'a> Checker<'a> {
             if let Some(fn_sig) = &sig {
                 if let Some(param_sig) = fn_sig.params.get(i) {
                     if arg.intent != param_sig.intent {
-                        self.error(
-                            "E0204",
-                            "intent_mismatch",
-                            span,
-                            format!(
-                                "call-site intent mismatch for argument {}: expected `{}`, found `{}`",
-                                i + 1,
-                                intent_str(param_sig.intent),
-                                intent_str(arg.intent),
-                            ),
+                        let patch_code = match (&arg.value, param_sig.intent) {
+                            (Expr::Ident(n), Intent::Mut) => format!("mut {n}"),
+                            (Expr::Ident(n), Intent::Move) => format!("move {n}"),
+                            (Expr::Ident(n), Intent::Borrow) => n.clone(),
+                            _ => intent_str(param_sig.intent).to_string(),
+                        };
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0204",
+                                "intent_mismatch",
+                                self.file,
+                                span,
+                                format!(
+                                    "call-site intent mismatch for argument {}: expected `{}`, found `{}`",
+                                    i + 1,
+                                    intent_str(param_sig.intent),
+                                    intent_str(arg.intent),
+                                ),
+                            )
+                            .with_patch("update_intent", patch_code),
                         );
                     }
                 }

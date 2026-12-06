@@ -104,7 +104,14 @@ impl<'a> Checker<'a> {
                     .with_hint(format!(
                         "bind the struct to a region: `struct {}<region R> {{ {}: view<R> ... }}`",
                         s.name, f.name
-                    )),
+                    ))
+                    .with_patch(
+                        "replace_struct",
+                        format!(
+                            "struct {}<region R> {{\n    {}: view<R> ...\n}}",
+                            s.name, f.name
+                        ),
+                    ),
                 );
             }
             fields.insert(f.name.clone(), ty);
@@ -184,7 +191,24 @@ impl<'a> Checker<'a> {
         }
 
         for c in &f.contracts {
+            if c.is_ensures {
+                self.env.push_scope();
+                let depth = self.env.scope_depth();
+                self.env.define_var(
+                    "result".to_string(),
+                    VarInfo {
+                        ty: self.current_ret.clone(),
+                        is_mut: false,
+                        moved: false,
+                        region_origin: None,
+                        scope_depth: depth,
+                    },
+                );
+            }
             let ty = self.check_expr(&c.expr, c.span);
+            if c.is_ensures {
+                self.env.pop_scope();
+            }
             if ty != Type::Bool && ty != Type::Unknown {
                 self.error(
                     "E0202",

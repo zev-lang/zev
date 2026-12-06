@@ -62,7 +62,8 @@ impl<'a> Checker<'a> {
                                     )
                                     .with_hint(format!(
                                         "declare `{name}` with `var` instead of `let`"
-                                    )),
+                                    ))
+                                    .with_patch("replace_keyword", format!("var {name}")),
                                 );
                             }
                             if info.moved {

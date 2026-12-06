@@ -838,4 +838,71 @@ fn add(a: i32, b: i32) -> i32 {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "43\n9");
     }
+
+    #[test]
+    fn emits_suggested_ast_patch_in_json() {
+        let diags = check_diags(
+            r#"
+            struct BadHeader {
+                path: view Slice<u8>
+            }
+            fn bump(mut x: u32) {}
+            fn main() {
+                let n: u32 = 1
+                bump(n)
+            }
+            "#,
+        );
+        let e0301 = diags.iter().find(|d| d.code == "E0301").unwrap();
+        assert!(e0301.to_json().contains("\"suggested_ast_patch\":{\"op\":\"replace_struct\""));
+        let e0204 = diags.iter().find(|d| d.code == "E0204").unwrap();
+        assert!(e0204.to_json().contains("\"suggested_ast_patch\":{\"op\":\"update_intent\",\"replacement_code\":\"mut n\"}"));
+    }
+
+    #[test]
+    fn builds_and_runs_contracts_requires_and_ensures() {
+        let ok_src = r#"
+        use std.io
+
+        fn withdraw(balance: u64, amount: u64) -> u64
+            requires amount <= balance
+            ensures result <= balance
+        {
+            return balance - amount
+        }
+
+        fn main() {
+            io.println(withdraw(100, 35))
+        }
+        "#;
+        let prog = parse_ok(ok_src);
+        let diags = check_program("contract_ok.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_contract_ok_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("contract build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "65");
+
+        let bad_src = r#"
+        fn withdraw(balance: u64, amount: u64) -> u64
+            requires amount <= balance
+        {
+            return balance - amount
+        }
+        fn main() {
+            let _ = withdraw(10, 50)
+        }
+        "#;
+        let bad_prog = parse_ok(bad_src);
+        let bad_bin = std::env::temp_dir().join(format!("zev_contract_bad_{}", std::process::id()));
+        compile_to_native(&bad_prog, &bad_bin, false).expect("contract bad build failed");
+        let bad_out = Command::new(&bad_bin).output().unwrap();
+        let _ = fs::remove_file(&bad_bin);
+        assert!(!bad_out.status.success());
+        let stderr = String::from_utf8_lossy(&bad_out.stderr);
+        assert!(stderr.contains("contract `requires` failed"), "{stderr}");
+    }
 }

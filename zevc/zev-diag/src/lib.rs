@@ -30,6 +30,12 @@ impl Severity {
 }
 
 #[derive(Debug, Clone)]
+pub struct AstPatch {
+    pub op: &'static str,
+    pub replacement_code: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub severity: Severity,
@@ -38,6 +44,7 @@ pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     pub hint: Option<String>,
+    pub suggested_ast_patch: Option<AstPatch>,
 }
 
 impl Diagnostic {
@@ -56,6 +63,7 @@ impl Diagnostic {
             span,
             message: message.into(),
             hint: None,
+            suggested_ast_patch: None,
         }
     }
 
@@ -64,9 +72,29 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_patch(
+        mut self,
+        op: &'static str,
+        replacement_code: impl Into<String>,
+    ) -> Self {
+        self.suggested_ast_patch = Some(AstPatch {
+            op,
+            replacement_code: replacement_code.into(),
+        });
+        self
+    }
+
     pub fn to_json(&self) -> String {
         let hint_json = match &self.hint {
             Some(h) => format!("\"{}\"", escape_json(h)),
+            None => "null".to_string(),
+        };
+        let patch_json = match &self.suggested_ast_patch {
+            Some(p) => format!(
+                "{{\"op\":\"{}\",\"replacement_code\":\"{}\"}}",
+                escape_json(p.op),
+                escape_json(&p.replacement_code)
+            ),
             None => "null".to_string(),
         };
         format!(
@@ -77,7 +105,8 @@ impl Diagnostic {
                 "\"category\":\"{}\",",
                 "\"span\":{{\"file\":\"{}\",\"line\":{},\"col\":{},\"start\":{},\"end\":{}}},",
                 "\"message\":\"{}\",",
-                "\"hint\":{}",
+                "\"hint\":{},",
+                "\"suggested_ast_patch\":{}",
                 "}}"
             ),
             escape_json(self.code),
@@ -89,7 +118,8 @@ impl Diagnostic {
             self.span.start,
             self.span.end,
             escape_json(&self.message),
-            hint_json
+            hint_json,
+            patch_json
         )
     }
 }

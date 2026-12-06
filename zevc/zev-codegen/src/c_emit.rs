@@ -30,6 +30,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         pre_stmts: Vec::new(),
         tmp_counter: 0,
         current_fn_ret: None,
+        current_fn_name: String::new(),
+        current_ensures: Vec::new(),
         current_impl_type: None,
     };
     e.emit_program(prog)?;
@@ -117,6 +119,8 @@ struct CEmitter {
     pre_stmts: Vec<String>,
     tmp_counter: usize,
     current_fn_ret: Option<TypeExpr>,
+    current_fn_name: String,
+    current_ensures: Vec<Expr>,
     current_impl_type: Option<String>,
 }
 
@@ -661,6 +665,13 @@ impl CEmitter {
         self.mut_vars.clear();
         self.var_types.clear();
         self.current_fn_ret = f.ret_type.clone();
+        self.current_fn_name = override_name.unwrap_or(&f.name).to_string();
+        self.current_ensures = f
+            .contracts
+            .iter()
+            .filter(|c| c.is_ensures)
+            .map(|c| c.expr.clone())
+            .collect();
         for p in &f.params {
             if p.intent == Intent::Mut {
                 self.mut_vars.insert(p.name.clone());
@@ -683,9 +694,22 @@ impl CEmitter {
         self.emit_fn_sig(f, override_name);
         self.out.push_str(" {\n");
         self.indent += 1;
+        for c in f.contracts.iter().filter(|c| !c.is_ensures) {
+            let cond = self.emit_expr_str(&c.expr)?;
+            self.flush_pre_stmts();
+            self.write_indent();
+            let _ = writeln!(
+                self.out,
+                "if (!({cond})) {{ fprintf(stderr, \"zev: contract `requires` failed in `{}`\\n\"); abort(); }}",
+                self.current_fn_name
+            );
+        }
         self.defer_stack.push(Vec::new());
         for stmt in &body.stmts {
             self.emit_stmt(stmt)?;
+        }
+        if f.ret_type.is_none() {
+            self.emit_ensures_checks()?;
         }
         self.emit_defers_for_current_scope()?;
         self.defer_stack.pop();
@@ -696,6 +720,22 @@ impl CEmitter {
         self.indent -= 1;
         self.out.push_str("}\n\n");
         self.current_fn_ret = None;
+        self.current_ensures.clear();
+        Ok(())
+    }
+
+    fn emit_ensures_checks(&mut self) -> Result<(), String> {
+        let ensures = self.current_ensures.clone();
+        for expr in ensures {
+            let cond = self.emit_expr_str(&expr)?;
+            self.flush_pre_stmts();
+            self.write_indent();
+            let _ = writeln!(
+                self.out,
+                "if (!({cond})) {{ fprintf(stderr, \"zev: contract `ensures` failed in `{}`\\n\"); abort(); }}",
+                self.current_fn_name
+            );
+        }
         Ok(())
     }
 
@@ -746,6 +786,7 @@ impl CEmitter {
             } => {
                 let name = match pattern {
                     Pattern::Ident(n) => n.clone(),
+                    Pattern::Wildcard => self.next_tmp("discard"),
                     _ => return Err("Stage 1 codegen supports identifier bindings only".into()),
                 };
                 let inferred_ty = ty.clone().or_else(|| self.infer_type_expr(value));
@@ -774,13 +815,40 @@ impl CEmitter {
             Stmt::Return(val, _) => {
                 let rendered_ret = self.emit_return_value(val.as_ref())?;
                 self.flush_pre_stmts();
-                self.emit_all_defers_on_return()?;
-                self.write_indent();
-                match rendered_ret {
-                    Some(v) => {
-                        let _ = writeln!(self.out, "return {v};");
+                if !self.current_ensures.is_empty() {
+                    match rendered_ret {
+                        Some(v) => {
+                            let ret_c = self
+                                .current_fn_ret
+                                .as_ref()
+                                .map(|t| self.c_type(t))
+                                .unwrap_or_else(|| "int64_t".to_string());
+                            let res_var = self.next_tmp("ret");
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{ret_c} {res_var} = {v};");
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{ret_c} result = {res_var};");
+                            self.emit_ensures_checks()?;
+                            self.emit_all_defers_on_return()?;
+                            self.write_indent();
+                            let _ = writeln!(self.out, "return {res_var};");
+                        }
+                        None => {
+                            self.emit_ensures_checks()?;
+                            self.emit_all_defers_on_return()?;
+                            self.write_indent();
+                            self.out.push_str("return;\n");
+                        }
                     }
-                    None => self.out.push_str("return;\n"),
+                } else {
+                    self.emit_all_defers_on_return()?;
+                    self.write_indent();
+                    match rendered_ret {
+                        Some(v) => {
+                            let _ = writeln!(self.out, "return {v};");
+                        }
+                        None => self.out.push_str("return;\n"),
+                    }
                 }
             }
             Stmt::Defer(expr, _) => {
