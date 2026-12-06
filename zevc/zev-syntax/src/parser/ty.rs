@@ -48,6 +48,26 @@ impl<'a> Parser<'a> {
         if self.eat(TokenKind::Bang) {
             return Ok(TypeExpr::Never);
         }
+        if self.eat_kw(Keyword::Fn) {
+            self.expect(TokenKind::LParen)?;
+            let mut params = Vec::new();
+            while !self.check(TokenKind::RParen) && !self.is_eof() {
+                params.push(self.parse_type()?);
+                if !self.eat(TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RParen)?;
+            let ret = if self.eat(TokenKind::Arrow) {
+                self.parse_type()?
+            } else {
+                TypeExpr::Unit
+            };
+            return Ok(TypeExpr::Fn {
+                params,
+                ret: Box::new(ret),
+            });
+        }
         if self.eat_kw(Keyword::SelfType) {
             return Ok(TypeExpr::SelfType);
         }

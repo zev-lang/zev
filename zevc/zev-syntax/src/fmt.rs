@@ -441,6 +441,20 @@ impl<'a> Formatter<'a> {
                 }
                 self.out.push(')');
             }
+            TypeExpr::Fn { params, ret } => {
+                self.out.push_str("fn(");
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.write_type(p);
+                }
+                self.out.push(')');
+                if !matches!(ret.as_ref(), TypeExpr::Unit) {
+                    self.out.push_str(" -> ");
+                    self.write_type(ret);
+                }
+            }
         }
     }
 

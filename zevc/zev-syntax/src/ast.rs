@@ -185,6 +185,10 @@ pub enum TypeExpr {
         err: Box<TypeExpr>,
     },
     Tuple(Vec<TypeExpr>),
+    Fn {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+    },
 }
 
 #[derive(Debug, Clone)]

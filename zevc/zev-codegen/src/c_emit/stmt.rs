@@ -148,11 +148,19 @@ impl CEmitter {
                 );
                 let val = self.emit_expr_str(value)?;
                 self.flush_pre_stmts();
-                let c_ty = if let Some(cinfo) = self.last_closure_info.take() {
-                    let cn = cinfo.c_name.clone();
-                    self.closure_vars.insert(name.clone(), cinfo);
-                    cn
+                let c_ty = if matches!(value, Expr::Closure { .. }) {
+                    if let Some(cinfo) = self.last_closure_info.take() {
+                        let cn = cinfo.c_name.clone();
+                        self.closure_vars.insert(name.clone(), cinfo);
+                        cn
+                    } else {
+                        inferred_ty
+                            .as_ref()
+                            .map(|t| self.c_type(t))
+                            .unwrap_or_else(|| self.infer_c_type(value))
+                    }
                 } else {
+                    self.last_closure_info = None;
                     inferred_ty
                         .as_ref()
                         .map(|t| self.c_type(t))

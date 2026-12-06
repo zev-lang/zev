@@ -138,5 +138,13 @@ fn fmt_ty(ty: &TypeExpr) -> String {
             let parts: Vec<String> = items.iter().map(fmt_ty).collect();
             format!("({})", parts.join(", "))
         }
+        TypeExpr::Fn { params, ret } => {
+            let parts: Vec<String> = params.iter().map(fmt_ty).collect();
+            if matches!(ret.as_ref(), TypeExpr::Unit) {
+                format!("fn({})", parts.join(", "))
+            } else {
+                format!("fn({}) -> {}", parts.join(", "), fmt_ty(ret))
+            }
+        }
     }
 }

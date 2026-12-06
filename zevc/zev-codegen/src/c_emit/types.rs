@@ -1,8 +1,8 @@
 use zev_syntax::ast::*;
 
 use crate::c_emit::{
-    CEmitter, ChannelTypeInfo, ResultTypeInfo, SimdTypeInfo, SliceTypeInfo, TensorTypeInfo,
-    TupleTypeInfo,
+    CEmitter, ChannelTypeInfo, FnTypeInfo, ResultTypeInfo, SimdTypeInfo, SliceTypeInfo,
+    TensorTypeInfo, TupleTypeInfo,
 };
 
 impl CEmitter {
@@ -10,6 +10,26 @@ impl CEmitter {
         s.chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect()
+    }
+
+    pub(super) fn get_or_register_fn_type(
+        &mut self,
+        param_cs: &[String],
+        ret_c: &str,
+    ) -> FnTypeInfo {
+        let key = (param_cs.to_vec(), ret_c.to_string());
+        if let Some(existing) = self.fn_types.get(&key) {
+            return existing.clone();
+        }
+        let c_name = format!("ZevFn_{}", self.fn_defs.len());
+        let info = FnTypeInfo {
+            c_name: c_name.clone(),
+            param_cs: param_cs.to_vec(),
+            ret_c: ret_c.to_string(),
+        };
+        self.fn_types.insert(key, info.clone());
+        self.fn_defs.push(info.clone());
+        info
     }
 
     pub(super) fn get_or_register_tuple(&mut self, field_cs: &[String]) -> TupleTypeInfo {
@@ -114,6 +134,16 @@ impl CEmitter {
                     fcs.push(self.c_type(it));
                 }
                 self.get_or_register_tuple(&fcs);
+            }
+            TypeExpr::Fn { params, ret } => {
+                let mut pcs = Vec::with_capacity(params.len());
+                for p in params {
+                    self.register_slices_in_type(p);
+                    pcs.push(self.c_type(p));
+                }
+                self.register_slices_in_type(ret);
+                let rc = self.c_type(ret);
+                self.get_or_register_fn_type(&pcs, &rc);
             }
             _ => {}
         }
@@ -737,6 +767,14 @@ impl CEmitter {
                     .get(&fcs)
                     .map(|t| t.c_name.clone())
                     .unwrap_or_else(|| "int64_t".to_string())
+            }
+            TypeExpr::Fn { params, ret } => {
+                let pcs: Vec<String> = params.iter().map(|t| self.c_type(t)).collect();
+                let rc = self.c_type(ret);
+                self.fn_types
+                    .get(&(pcs, rc))
+                    .map(|f| f.c_name.clone())
+                    .unwrap_or_else(|| "void*".to_string())
             }
             _ => "int64_t".to_string(),
         }

@@ -1161,7 +1161,6 @@ impl CEmitter {
 
         let cid = self.tmp_counter;
         self.tmp_counter += 1;
-        let c_name = format!("ZevClosure_{cid}");
         let env_name = format!("ZevClosureEnv_{cid}");
         let fn_name = format!("zev_closure_fn_{cid}");
 
@@ -1169,7 +1168,7 @@ impl CEmitter {
         let ret_c = ret_ty
             .as_ref()
             .map(|t| self.c_type(t))
-            .unwrap_or_else(|| "int64_t".to_string());
+            .unwrap_or_else(|| "void".to_string());
 
         let mut param_c_tys = Vec::new();
         let mut param_sigs = vec!["void* __zev_env".to_string()];
@@ -1185,11 +1184,8 @@ impl CEmitter {
             param_c_tys.push(c_ty.clone());
             param_sigs.push(format!("{c_ty} {}", p.name));
         }
-        let fn_ptr_params = if param_c_tys.is_empty() {
-            "void*".to_string()
-        } else {
-            format!("void*, {}", param_c_tys.join(", "))
-        };
+        let finfo = self.get_or_register_fn_type(&param_c_tys, &ret_c);
+        let c_name = finfo.c_name;
 
         let mut def_buf = String::new();
         if !captures.is_empty() {
@@ -1200,9 +1196,6 @@ impl CEmitter {
             }
             def_buf.push_str(&format!("}} {env_name};\n"));
         }
-        def_buf.push_str(&format!(
-            "typedef struct {{ void* env; {ret_c} (*fn)({fn_ptr_params}); }} {c_name};\n"
-        ));
 
         let saved_out = std::mem::take(&mut self.out);
         let saved_indent = self.indent;

@@ -34,6 +34,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         result_defs: Vec::new(),
         tuple_types: HashMap::new(),
         tuple_defs: Vec::new(),
+        fn_types: HashMap::new(),
+        fn_defs: Vec::new(),
         task_fns: Vec::new(),
         vk_kernels: HashMap::new(),
         closure_vars: HashMap::new(),
@@ -78,6 +80,8 @@ pub fn emit_c_header(prog: &Program) -> String {
         result_defs: Vec::new(),
         tuple_types: HashMap::new(),
         tuple_defs: Vec::new(),
+        fn_types: HashMap::new(),
+        fn_defs: Vec::new(),
         task_fns: Vec::new(),
         vk_kernels: HashMap::new(),
         closure_vars: HashMap::new(),
@@ -177,6 +181,13 @@ struct ClosureInfo {
 }
 
 #[derive(Debug, Clone)]
+struct FnTypeInfo {
+    c_name: String,
+    param_cs: Vec<String>,
+    ret_c: String,
+}
+
+#[derive(Debug, Clone)]
 struct TupleTypeInfo {
     c_name: String,
     field_cs: Vec<String>,
@@ -222,6 +233,8 @@ struct CEmitter {
     result_defs: Vec<ResultTypeInfo>,
     tuple_types: HashMap<Vec<String>, TupleTypeInfo>,
     tuple_defs: Vec<TupleTypeInfo>,
+    fn_types: HashMap<(Vec<String>, String), FnTypeInfo>,
+    fn_defs: Vec<FnTypeInfo>,
     task_fns: Vec<String>,
     vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
     closure_vars: HashMap<String, ClosureInfo>,
@@ -690,6 +703,21 @@ impl CEmitter {
         if !self.tuple_defs.is_empty() {
             self.out.push('\n');
         }
+        for fty in &self.fn_defs {
+            let sig = if fty.param_cs.is_empty() {
+                "void*".to_string()
+            } else {
+                format!("void*, {}", fty.param_cs.join(", "))
+            };
+            let _ = writeln!(
+                self.out,
+                "typedef struct {{ void* env; {} (*fn)({sig}); }} {};",
+                fty.ret_c, fty.c_name
+            );
+        }
+        if !self.fn_defs.is_empty() {
+            self.out.push('\n');
+        }
         for tfn in &self.task_fns {
             self.out.push_str(tfn);
             self.out.push('\n');
@@ -849,6 +877,18 @@ impl CEmitter {
                 }
             } else if let Some(ty) = &p.ty {
                 self.var_types.insert(p.name.clone(), ty.clone());
+                if let TypeExpr::Fn { params: fp, ret: fr } = ty {
+                    let pcs: Vec<String> = fp.iter().map(|t| self.c_type(t)).collect();
+                    let rc = self.c_type(fr);
+                    let finfo = self.get_or_register_fn_type(&pcs, &rc);
+                    self.closure_vars.insert(
+                        p.name.clone(),
+                        ClosureInfo {
+                            c_name: finfo.c_name,
+                            ret_ty: Some((**fr).clone()),
+                        },
+                    );
+                }
             }
         }
 

@@ -2185,4 +2185,36 @@ fn main() {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "39");
     }
+
+    #[test]
+    fn builds_and_runs_higher_order_fn_params() {
+        let src = r#"
+        use std.io
+
+        fn apply_twice(x: i32, f: fn(i32) -> i32) -> i32 {
+            return f(f(x))
+        }
+
+        fn main() {
+            let offset = 3
+            let add_off = |v: i32| -> i32 {
+                return v + offset
+            }
+            let r1 = apply_twice(10, add_off)
+            let r2 = apply_twice(5, |v: i32| -> i32 { return v * 2 })
+            io.println(r1)
+            io.println(r2)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("hof_test.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_hof_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("hof build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "16\n20");
+    }
 }

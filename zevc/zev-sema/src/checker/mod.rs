@@ -344,7 +344,7 @@ impl<'a> Checker<'a> {
                 ok: Box::new(self.resolve_type(ok)),
                 err: Box::new(self.resolve_type(err)),
             },
-            TypeExpr::RawPtr { .. } => Type::Unknown,
+            TypeExpr::RawPtr { .. } | TypeExpr::Fn { .. } => Type::Unknown,
             TypeExpr::Named { name, args } => match name.as_str() {
                 "bool" => Type::Bool,
                 "char" => Type::Char,

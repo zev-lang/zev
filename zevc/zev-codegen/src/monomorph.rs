@@ -398,6 +398,12 @@ impl Monomorphizer {
                     self.rewrite_type(t);
                 }
             }
+            TypeExpr::Fn { params, ret } => {
+                for p in params {
+                    self.rewrite_type(p);
+                }
+                self.rewrite_type(ret);
+            }
             TypeExpr::Unit | TypeExpr::Never | TypeExpr::SelfType => {}
         }
     }
@@ -801,6 +807,10 @@ fn mangle_type(ty: &TypeExpr) -> String {
             let parts: Vec<String> = items.iter().map(mangle_type).collect();
             format!("tup_{}", parts.join("_"))
         }
+        TypeExpr::Fn { params, ret } => {
+            let parts: Vec<String> = params.iter().map(mangle_type).collect();
+            format!("fn_{}_r_{}", parts.join("_"), mangle_type(ret))
+        }
     }
 }
 
@@ -848,6 +858,10 @@ fn subst_type(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> TypeExpr {
         TypeExpr::Tuple(items) => {
             TypeExpr::Tuple(items.iter().map(|t| subst_type(t, subst)).collect())
         }
+        TypeExpr::Fn { params, ret } => TypeExpr::Fn {
+            params: params.iter().map(|p| subst_type(p, subst)).collect(),
+            ret: Box::new(subst_type(ret, subst)),
+        },
         other => other.clone(),
     }
 }
