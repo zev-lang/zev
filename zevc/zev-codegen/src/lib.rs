@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 mod c_emit;
+mod gpu_vk;
 mod monomorph;
 
 use std::fs;
@@ -196,6 +197,9 @@ pub fn compile_with_options(
         .arg(output_bin);
     for lib in &opts.link_libs {
         cmd.arg(format!("-l{lib}"));
+    }
+    if c_source.contains("<vulkan/vulkan.h>") && !opts.link_libs.iter().any(|l| l == "vulkan") {
+        cmd.arg("-lvulkan");
     }
 
     let status = cmd

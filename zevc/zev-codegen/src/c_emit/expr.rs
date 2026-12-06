@@ -372,9 +372,68 @@ impl CEmitter {
                             } else {
                                 format!("{gvar}, {}", kargs.join(", "))
                             };
-                            self.pre_stmts.push(format!(
-                                "for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }}"
-                            ));
+                            if let Some(vk) = self.vk_kernels.get(&kernel_name).cloned() {
+                                let raw_vals: Vec<String> = if args.len() == arg_start + 1 {
+                                    if let Expr::Tuple(items) = &args[arg_start].value {
+                                        items
+                                            .iter()
+                                            .map(|it| self.emit_expr_str(it))
+                                            .collect::<Result<Vec<_>, _>>()?
+                                    } else {
+                                        vec![self.emit_expr_str(&args[arg_start].value)?]
+                                    }
+                                } else {
+                                    args[arg_start..]
+                                        .iter()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .collect::<Result<Vec<_>, _>>()?
+                                };
+                                let buf_arr = self.next_tmp("vkbufs");
+                                let mut buf_inits = Vec::new();
+                                let mut push_fields = Vec::new();
+                                let mut push_vals = Vec::new();
+                                for (p_idx, kind) in vk.param_order.iter().enumerate() {
+                                    if let Some(val_expr) = raw_vals.get(p_idx) {
+                                        match kind {
+                                            crate::gpu_vk::VkParamKind::Buffer(bidx) => {
+                                                let wb = vk.buffer_params[*bidx];
+                                                buf_inits.push(format!(
+                                                    "{{ .ptr = (void*)({val_expr}).ptr, .byte_len = ({val_expr}).len * sizeof(*({val_expr}).ptr), .writeback = {wb} }}"
+                                                ));
+                                            }
+                                            crate::gpu_vk::VkParamKind::Scalar(sidx) => {
+                                                let (c_ty, _) = &vk.scalar_params[*sidx];
+                                                let fname = format!("f{sidx}");
+                                                push_fields.push(format!("{c_ty} {fname};"));
+                                                push_vals.push(format!("({c_ty})({val_expr})"));
+                                            }
+                                        }
+                                    }
+                                }
+                                self.pre_stmts.push(format!(
+                                    "ZevVkBuf {buf_arr}[] = {{ {} }};",
+                                    buf_inits.join(", ")
+                                ));
+                                let (push_ptr, push_sz) = if push_fields.is_empty() {
+                                    ("NULL".to_string(), "0".to_string())
+                                } else {
+                                    let pvar = self.next_tmp("vkpc");
+                                    self.pre_stmts.push(format!(
+                                        "struct {{ {} }} {pvar} = {{ {} }};",
+                                        push_fields.join(" "),
+                                        push_vals.join(", ")
+                                    ));
+                                    (format!("&{pvar}"), format!("(uint32_t)sizeof({pvar})"))
+                                };
+                                self.pre_stmts.push(format!(
+                                    "if (!zev_vk_dispatch(zev_spv_{kernel_name}, sizeof(zev_spv_{kernel_name}), (uint32_t)({total_expr}), {buf_arr}, {}, {push_ptr}, {push_sz})) {{ for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }} }}",
+                                    buf_inits.len()
+                                ));
+                            } else {
+                                self.pre_stmts.push(format!(
+                                    "for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }}"
+                                ));
+                            }
                             return Ok("0".to_string());
                         }
                         if matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice")
@@ -883,9 +942,68 @@ impl CEmitter {
                             } else {
                                 format!("{gvar}, {}", kargs.join(", "))
                             };
-                            self.pre_stmts.push(format!(
-                                "for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }}"
-                            ));
+                            if let Some(vk) = self.vk_kernels.get(&kernel_name).cloned() {
+                                let raw_vals: Vec<String> = if args.len() == arg_start + 1 {
+                                    if let Expr::Tuple(items) = &args[arg_start].value {
+                                        items
+                                            .iter()
+                                            .map(|it| self.emit_expr_str(it))
+                                            .collect::<Result<Vec<_>, _>>()?
+                                    } else {
+                                        vec![self.emit_expr_str(&args[arg_start].value)?]
+                                    }
+                                } else {
+                                    args[arg_start..]
+                                        .iter()
+                                        .map(|a| self.emit_expr_str(&a.value))
+                                        .collect::<Result<Vec<_>, _>>()?
+                                };
+                                let buf_arr = self.next_tmp("vkbufs");
+                                let mut buf_inits = Vec::new();
+                                let mut push_fields = Vec::new();
+                                let mut push_vals = Vec::new();
+                                for (p_idx, kind) in vk.param_order.iter().enumerate() {
+                                    if let Some(val_expr) = raw_vals.get(p_idx) {
+                                        match kind {
+                                            crate::gpu_vk::VkParamKind::Buffer(bidx) => {
+                                                let wb = vk.buffer_params[*bidx];
+                                                buf_inits.push(format!(
+                                                    "{{ .ptr = (void*)({val_expr}).ptr, .byte_len = ({val_expr}).len * sizeof(*({val_expr}).ptr), .writeback = {wb} }}"
+                                                ));
+                                            }
+                                            crate::gpu_vk::VkParamKind::Scalar(sidx) => {
+                                                let (c_ty, _) = &vk.scalar_params[*sidx];
+                                                let fname = format!("f{sidx}");
+                                                push_fields.push(format!("{c_ty} {fname};"));
+                                                push_vals.push(format!("({c_ty})({val_expr})"));
+                                            }
+                                        }
+                                    }
+                                }
+                                self.pre_stmts.push(format!(
+                                    "ZevVkBuf {buf_arr}[] = {{ {} }};",
+                                    buf_inits.join(", ")
+                                ));
+                                let (push_ptr, push_sz) = if push_fields.is_empty() {
+                                    ("NULL".to_string(), "0".to_string())
+                                } else {
+                                    let pvar = self.next_tmp("vkpc");
+                                    self.pre_stmts.push(format!(
+                                        "struct {{ {} }} {pvar} = {{ {} }};",
+                                        push_fields.join(" "),
+                                        push_vals.join(", ")
+                                    ));
+                                    (format!("&{pvar}"), format!("(uint32_t)sizeof({pvar})"))
+                                };
+                                self.pre_stmts.push(format!(
+                                    "if (!zev_vk_dispatch(zev_spv_{kernel_name}, sizeof(zev_spv_{kernel_name}), (uint32_t)({total_expr}), {buf_arr}, {}, {push_ptr}, {push_sz})) {{ for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }} }}",
+                                    buf_inits.len()
+                                ));
+                            } else {
+                                self.pre_stmts.push(format!(
+                                    "for (size_t {gvar} = 0; {gvar} < {total_expr}; {gvar}++) {{ {kernel_name}({call_args}); }}"
+                                ));
+                            }
                             return Ok("0".to_string());
                         }
                         if matches!(self.infer_type_expr(obj), Some(TypeExpr::Named { name: ref tn, .. }) if tn == "GpuDevice")

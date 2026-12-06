@@ -33,6 +33,7 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
+        vk_kernels: HashMap::new(),
         closure_vars: HashMap::new(),
         last_closure_info: None,
         task_scope_var: None,
@@ -74,6 +75,7 @@ pub fn emit_c_header(prog: &Program) -> String {
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
+        vk_kernels: HashMap::new(),
         closure_vars: HashMap::new(),
         last_closure_info: None,
         task_scope_var: None,
@@ -209,6 +211,7 @@ struct CEmitter {
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
     task_fns: Vec<String>,
+    vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
     closure_vars: HashMap<String, ClosureInfo>,
     last_closure_info: Option<ClosureInfo>,
     task_scope_var: Option<String>,
@@ -329,6 +332,11 @@ impl CEmitter {
                     }
                     if let Some(body) = &f.body {
                         self.collect_slices_in_block(body);
+                    }
+                    if f.attrs.iter().any(|a| a.name == "gpu") {
+                        if let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
+                            self.vk_kernels.insert(f.name.clone(), vk);
+                        }
                     }
                 }
                 Item::Struct(s) => {
@@ -541,6 +549,20 @@ impl CEmitter {
             let _ = writeln!(header, "        {} err;", r.err_c);
             let _ = writeln!(header, "    }} data;");
             let _ = writeln!(header, "}} {};\n", r.c_name);
+        }
+
+        if !self.vk_kernels.is_empty() {
+            header.push_str(crate::gpu_vk::emit_vulkan_runtime_c());
+            header.push('\n');
+            for (kname, vk) in &self.vk_kernels {
+                let words: Vec<String> = vk.spirv_words.iter().map(|w| format!("0x{w:08x}u")).collect();
+                let _ = writeln!(
+                    header,
+                    "static const uint32_t zev_spv_{kname}[] = {{ {} }};",
+                    words.join(", ")
+                );
+            }
+            header.push('\n');
         }
 
         // Emit structs, type aliases, consts

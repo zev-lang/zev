@@ -1,0 +1,480 @@
+use std::collections::HashSet;
+use std::fmt::Write;
+use std::fs;
+use std::process::Command;
+
+use zev_syntax::ast::*;
+
+#[derive(Debug, Clone)]
+pub struct VkKernelArtifact {
+    pub fn_name: String,
+    pub spirv_words: Vec<u32>,
+    pub buffer_params: Vec<bool>, // true = mut (writeback), false = readonly
+    pub scalar_params: Vec<(String, String)>, // (glsl_c_type, name)
+    pub param_order: Vec<VkParamKind>,
+}
+
+#[derive(Debug, Clone)]
+pub enum VkParamKind {
+    Buffer(usize),
+    Scalar(usize),
+}
+
+pub fn glslang_available() -> bool {
+    Command::new("glslangValidator")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+pub fn compile_gpu_kernel_to_spirv(f: &FnDecl) -> Option<VkKernelArtifact> {
+    if !glslang_available() {
+        return None;
+    }
+
+    let mut glsl = String::new();
+    glsl.push_str("#version 450\n");
+    glsl.push_str("layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n\n");
+
+    let mut buffer_params = Vec::new();
+    let mut scalar_params = Vec::new();
+    let mut param_order = Vec::new();
+    let mut buffer_names = HashSet::new();
+    let mut scalar_names = HashSet::new();
+
+    for p in &f.params {
+        let Some(ty) = &p.ty else { return None };
+        if let Some(elem_glsl) = device_slice_elem_glsl(ty) {
+            let bidx = buffer_params.len();
+            let readonly = if p.intent == Intent::Mut { "" } else { "readonly " };
+            let _ = writeln!(
+                glsl,
+                "layout(std430, binding = {bidx}) {readonly}buffer Buf_{} {{ {elem_glsl} data[]; }} buf_{};",
+                p.name, p.name
+            );
+            buffer_params.push(p.intent == Intent::Mut);
+            buffer_names.insert(p.name.clone());
+            param_order.push(VkParamKind::Buffer(bidx));
+        } else if let Some((glsl_ty, c_ty)) = scalar_glsl_and_c(ty) {
+            let sidx = scalar_params.len();
+            scalar_params.push((c_ty, format!("{glsl_ty} {}", p.name)));
+            scalar_names.insert(p.name.clone());
+            param_order.push(VkParamKind::Scalar(sidx));
+        } else {
+            return None;
+        }
+    }
+
+    if !scalar_params.is_empty() {
+        glsl.push_str("layout(push_constant) uniform Push {\n");
+        for (_, decl) in &scalar_params {
+            let _ = writeln!(glsl, "    {decl};");
+        }
+        glsl.push_str("} pc;\n\n");
+    }
+
+    let body = f.body.as_ref()?;
+    glsl.push_str("void main() {\n");
+    emit_glsl_block(body, 1, &buffer_names, &scalar_names, &mut glsl)?;
+    glsl.push_str("}\n");
+
+    let pid = std::process::id();
+    let comp_path = std::env::temp_dir().join(format!("zev_vk_{pid}_{}.comp", f.name));
+    let spv_path = std::env::temp_dir().join(format!("zev_vk_{pid}_{}.spv", f.name));
+    fs::write(&comp_path, &glsl).ok()?;
+
+    let out = Command::new("glslangValidator")
+        .arg("-V")
+        .arg("-S")
+        .arg("comp")
+        .arg("-o")
+        .arg(&spv_path)
+        .arg(&comp_path)
+        .output()
+        .ok()?;
+    let _ = fs::remove_file(&comp_path);
+    if !out.status.success() {
+        let _ = fs::remove_file(&spv_path);
+        return None;
+    }
+
+    let bytes = fs::read(&spv_path).ok()?;
+    let _ = fs::remove_file(&spv_path);
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let spirv_words: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+
+    Some(VkKernelArtifact {
+        fn_name: f.name.clone(),
+        spirv_words,
+        buffer_params,
+        scalar_params,
+        param_order,
+    })
+}
+
+fn device_slice_elem_glsl(ty: &TypeExpr) -> Option<&'static str> {
+    if let TypeExpr::Named { name, args } = ty {
+        if name == "DeviceSlice" {
+            if let Some(TypeArg::Type(TypeExpr::Named { name: elem, .. })) = args.first() {
+                return match elem.as_str() {
+                    "i32" => Some("int"),
+                    "u32" | "usize" => Some("uint"),
+                    "f32" => Some("float"),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+fn scalar_glsl_and_c(ty: &TypeExpr) -> Option<(&'static str, String)> {
+    if let TypeExpr::Named { name, .. } = ty {
+        match name.as_str() {
+            "i32" => Some(("int", "int32_t".to_string())),
+            "u32" | "usize" => Some(("uint", "uint32_t".to_string())),
+            "f32" => Some(("float", "float".to_string())),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn emit_glsl_block(
+    block: &Block,
+    indent: usize,
+    bufs: &HashSet<String>,
+    scalars: &HashSet<String>,
+    out: &mut String,
+) -> Option<()> {
+    for s in &block.stmts {
+        emit_glsl_stmt(s, indent, bufs, scalars, out)?;
+    }
+    Some(())
+}
+
+fn emit_glsl_stmt(
+    stmt: &Stmt,
+    indent: usize,
+    bufs: &HashSet<String>,
+    scalars: &HashSet<String>,
+    out: &mut String,
+) -> Option<()> {
+    let pad = "    ".repeat(indent);
+    match stmt {
+        Stmt::Binding {
+            pattern, ty, value, ..
+        } => {
+            let Pattern::Ident(name) = pattern else { return None };
+            let gty = ty
+                .as_ref()
+                .and_then(|t| scalar_glsl_and_c(t).map(|(g, _)| g))
+                .unwrap_or("uint");
+            let val = emit_glsl_expr(value, bufs, scalars)?;
+            let _ = writeln!(out, "{pad}{gty} {name} = {val};");
+            Some(())
+        }
+        Stmt::Assign {
+            target, op, value, ..
+        } => {
+            let lhs = emit_glsl_expr(target, bufs, scalars)?;
+            let rhs = emit_glsl_expr(value, bufs, scalars)?;
+            let _ = writeln!(out, "{pad}{lhs} {op} {rhs};");
+            Some(())
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            let c = emit_glsl_expr(cond, bufs, scalars)?;
+            let _ = writeln!(out, "{pad}if ({c}) {{");
+            emit_glsl_block(then_block, indent + 1, bufs, scalars, out)?;
+            if let Some(eb) = else_branch {
+                let _ = writeln!(out, "{pad}}} else {{");
+                emit_glsl_stmt(eb, indent + 1, bufs, scalars, out)?;
+            }
+            let _ = writeln!(out, "{pad}}}");
+            Some(())
+        }
+        Stmt::While { cond, body, .. } => {
+            let c = emit_glsl_expr(cond, bufs, scalars)?;
+            let _ = writeln!(out, "{pad}while ({c}) {{");
+            emit_glsl_block(body, indent + 1, bufs, scalars, out)?;
+            let _ = writeln!(out, "{pad}}}");
+            Some(())
+        }
+        Stmt::Return(None, _) => {
+            let _ = writeln!(out, "{pad}return;");
+            Some(())
+        }
+        Stmt::Expr(e, _) => {
+            let es = emit_glsl_expr(e, bufs, scalars)?;
+            let _ = writeln!(out, "{pad}{es};");
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+fn emit_glsl_expr(
+    expr: &Expr,
+    bufs: &HashSet<String>,
+    scalars: &HashSet<String>,
+) -> Option<String> {
+    match expr {
+        Expr::Int(n) => Some(n.clone()),
+        Expr::Float(f) => Some(f.clone()),
+        Expr::Bool(b) => Some(b.to_string()),
+        Expr::Ident(n) => {
+            if bufs.contains(n) {
+                Some(format!("buf_{n}"))
+            } else if scalars.contains(n) {
+                Some(format!("pc.{n}"))
+            } else {
+                Some(n.clone())
+            }
+        }
+        Expr::Unary { op, expr } => {
+            let e = emit_glsl_expr(expr, bufs, scalars)?;
+            let gop = if op == "not" { "!" } else { op.as_str() };
+            Some(format!("({gop}{e})"))
+        }
+        Expr::Binary { left, op, right } => {
+            let l = emit_glsl_expr(left, bufs, scalars)?;
+            let r = emit_glsl_expr(right, bufs, scalars)?;
+            let gop = match op.as_str() {
+                "and" => "&&",
+                "or" => "||",
+                other => other,
+            };
+            Some(format!("({l} {gop} {r})"))
+        }
+        Expr::Index { obj, index } => {
+            let o = emit_glsl_expr(obj, bufs, scalars)?;
+            let i = emit_glsl_expr(index, bufs, scalars)?;
+            Some(format!("{o}.data[{i}]"))
+        }
+        Expr::Call { callee, .. } => {
+            if let Expr::Field { obj, name } = callee.as_ref() {
+                if let Expr::Ident(m) = obj.as_ref() {
+                    if m == "gpu" && name == "global_id" {
+                        return Some("uint(gl_GlobalInvocationID.x)".to_string());
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+pub fn emit_vulkan_runtime_c() -> &'static str {
+    r#"
+#include <vulkan/vulkan.h>
+
+typedef struct {
+    void* ptr;
+    size_t byte_len;
+    bool writeback;
+} ZevVkBuf;
+
+static uint32_t zev_vk_find_mem(VkPhysicalDevice phys, uint32_t type_bits, VkMemoryPropertyFlags props) {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
+        if ((type_bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & props) == props) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+static bool zev_vk_dispatch(
+    const uint32_t* spv,
+    size_t spv_bytes,
+    uint32_t total_threads,
+    ZevVkBuf* bufs,
+    uint32_t num_bufs,
+    const void* push_data,
+    uint32_t push_bytes
+) {
+    if (total_threads == 0 || num_bufs == 0) return true;
+    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "zev", .apiVersion = VK_API_VERSION_1_0 };
+    VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
+    VkInstance inst = VK_NULL_HANDLE;
+    if (vkCreateInstance(&ici, NULL, &inst) != VK_SUCCESS) return false;
+
+    uint32_t dev_count = 0;
+    vkEnumeratePhysicalDevices(inst, &dev_count, NULL);
+    if (dev_count == 0) { vkDestroyInstance(inst, NULL); return false; }
+    VkPhysicalDevice* devs = (VkPhysicalDevice*)malloc(sizeof(VkPhysicalDevice) * dev_count);
+    vkEnumeratePhysicalDevices(inst, &dev_count, devs);
+    VkPhysicalDevice phys = devs[0];
+    for (uint32_t i = 0; i < dev_count; i++) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(devs[i], &props);
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            phys = devs[i];
+            break;
+        }
+    }
+    free(devs);
+
+    uint32_t qf_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_count, NULL);
+    VkQueueFamilyProperties* qfs = (VkQueueFamilyProperties*)malloc(sizeof(VkQueueFamilyProperties) * qf_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_count, qfs);
+    uint32_t qfamily = UINT32_MAX;
+    for (uint32_t i = 0; i < qf_count; i++) {
+        if (qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { qfamily = i; break; }
+    }
+    free(qfs);
+    if (qfamily == UINT32_MAX) { vkDestroyInstance(inst, NULL); return false; }
+
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = qfamily, .queueCount = 1, .pQueuePriorities = &prio };
+    VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci };
+    VkDevice dev = VK_NULL_HANDLE;
+    if (vkCreateDevice(phys, &dci, NULL, &dev) != VK_SUCCESS) { vkDestroyInstance(inst, NULL); return false; }
+
+    VkQueue queue;
+    vkGetDeviceQueue(dev, qfamily, 0, &queue);
+
+    VkShaderModuleCreateInfo smci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = spv_bytes, .pCode = spv };
+    VkShaderModule sm = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(dev, &smci, NULL, &sm) != VK_SUCCESS) { vkDestroyDevice(dev, NULL); vkDestroyInstance(inst, NULL); return false; }
+
+    VkDescriptorSetLayoutBinding* bindings = (VkDescriptorSetLayoutBinding*)calloc(num_bufs, sizeof(VkDescriptorSetLayoutBinding));
+    for (uint32_t i = 0; i < num_bufs; i++) {
+        bindings[i].binding = i;
+        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = num_bufs, .pBindings = bindings };
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl);
+    free(bindings);
+
+    VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = push_bytes };
+    VkPipelineLayoutCreateInfo plci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &dsl,
+        .pushConstantRangeCount = push_bytes > 0 ? 1u : 0u,
+        .pPushConstantRanges = push_bytes > 0 ? &pcr : NULL
+    };
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    vkCreatePipelineLayout(dev, &plci, NULL, &pl);
+
+    VkComputePipelineCreateInfo cpci = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main" },
+        .layout = pl
+    };
+    VkPipeline pipe = VK_NULL_HANDLE;
+    vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe);
+
+    VkBuffer* vk_bufs = (VkBuffer*)calloc(num_bufs, sizeof(VkBuffer));
+    VkDeviceMemory* vk_mems = (VkDeviceMemory*)calloc(num_bufs, sizeof(VkDeviceMemory));
+    VkDescriptorBufferInfo* dbis = (VkDescriptorBufferInfo*)calloc(num_bufs, sizeof(VkDescriptorBufferInfo));
+
+    for (uint32_t i = 0; i < num_bufs; i++) {
+        VkDeviceSize sz = bufs[i].byte_len > 0 ? (VkDeviceSize)bufs[i].byte_len : 4;
+        VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sz, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
+        vkCreateBuffer(dev, &bci, NULL, &vk_bufs[i]);
+        VkMemoryRequirements mr;
+        vkGetBufferMemoryRequirements(dev, vk_bufs[i], &mr);
+        uint32_t mtype = zev_vk_find_mem(phys, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mtype };
+        vkAllocateMemory(dev, &mai, NULL, &vk_mems[i]);
+        vkBindBufferMemory(dev, vk_bufs[i], vk_mems[i], 0);
+        if (bufs[i].ptr && bufs[i].byte_len > 0) {
+            void* mapped = NULL;
+            vkMapMemory(dev, vk_mems[i], 0, sz, 0, &mapped);
+            memcpy(mapped, bufs[i].ptr, bufs[i].byte_len);
+            vkUnmapMemory(dev, vk_mems[i]);
+        }
+        dbis[i].buffer = vk_bufs[i];
+        dbis[i].offset = 0;
+        dbis[i].range = sz;
+    }
+
+    VkDescriptorPoolSize dps = { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = num_bufs };
+    VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &dps };
+    VkDescriptorPool dp = VK_NULL_HANDLE;
+    vkCreateDescriptorPool(dev, &dpci, NULL, &dp);
+
+    VkDescriptorSetAllocateInfo dsai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = 1, .pSetLayouts = &dsl };
+    VkDescriptorSet ds = VK_NULL_HANDLE;
+    vkAllocateDescriptorSets(dev, &dsai, &ds);
+
+    VkWriteDescriptorSet* writes = (VkWriteDescriptorSet*)calloc(num_bufs, sizeof(VkWriteDescriptorSet));
+    for (uint32_t i = 0; i < num_bufs; i++) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = ds;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &dbis[i];
+    }
+    vkUpdateDescriptorSets(dev, num_bufs, writes, 0, NULL);
+    free(writes);
+
+    VkCommandPoolCreateInfo cmdpci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = qfamily };
+    VkCommandPool cmdp = VK_NULL_HANDLE;
+    vkCreateCommandPool(dev, &cmdpci, NULL, &cmdp);
+
+    VkCommandBufferAllocateInfo cbai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cmdp, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    vkAllocateCommandBuffers(dev, &cbai, &cb);
+
+    VkCommandBufferBeginInfo cbbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    vkBeginCommandBuffer(cb, &cbbi);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+    if (push_bytes > 0 && push_data) {
+        vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push_data);
+    }
+    uint32_t groups = (total_threads + 63u) / 64u;
+    vkCmdDispatch(cb, groups, 1, 1);
+    vkEndCommandBuffer(cb);
+
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
+    vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+    vkQueueWaitIdle(queue);
+
+    for (uint32_t i = 0; i < num_bufs; i++) {
+        if (bufs[i].writeback && bufs[i].ptr && bufs[i].byte_len > 0) {
+            void* mapped = NULL;
+            vkMapMemory(dev, vk_mems[i], 0, (VkDeviceSize)bufs[i].byte_len, 0, &mapped);
+            memcpy(bufs[i].ptr, mapped, bufs[i].byte_len);
+            vkUnmapMemory(dev, vk_mems[i]);
+        }
+        vkDestroyBuffer(dev, vk_bufs[i], NULL);
+        vkFreeMemory(dev, vk_mems[i], NULL);
+    }
+    free(vk_bufs);
+    free(vk_mems);
+    free(dbis);
+
+    vkDestroyCommandPool(dev, cmdp, NULL);
+    vkDestroyDescriptorPool(dev, dp, NULL);
+    vkDestroyPipeline(dev, pipe, NULL);
+    vkDestroyPipelineLayout(dev, pl, NULL);
+    vkDestroyDescriptorSetLayout(dev, dsl, NULL);
+    vkDestroyShaderModule(dev, sm, NULL);
+    vkDestroyDevice(dev, NULL);
+    vkDestroyInstance(inst, NULL);
+    return true;
+}
+"#
+}
