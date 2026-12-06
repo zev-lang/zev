@@ -42,6 +42,8 @@ pub fn compile_to_native(
     let status = Command::new(cc)
         .arg("-std=c11")
         .arg("-O2")
+        .arg("-Wno-parentheses-equality")
+        .arg("-Wno-unused-value")
         .arg(&tmp_c)
         .arg("-o")
         .arg(output_bin)

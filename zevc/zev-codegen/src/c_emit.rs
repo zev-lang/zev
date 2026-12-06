@@ -13,6 +13,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         fn_ret_types: HashMap::new(),
         var_types: HashMap::new(),
         imported_modules: HashSet::new(),
+        structs: HashSet::new(),
+        impl_methods: HashMap::new(),
         enums: HashMap::new(),
         slice_types: HashMap::new(),
         slice_defs: Vec::new(),
@@ -22,6 +24,7 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         pre_stmts: Vec::new(),
         tmp_counter: 0,
         current_fn_ret: None,
+        current_impl_type: None,
     };
     e.emit_program(prog)?;
     Ok(e.out)
@@ -54,6 +57,14 @@ struct ResultTypeInfo {
     err_c: String,
 }
 
+#[derive(Debug, Clone)]
+struct ImplMethodInfo {
+    c_name: String,
+    has_self: bool,
+    mut_self: bool,
+    ret_type: Option<TypeExpr>,
+}
+
 struct CEmitter {
     out: String,
     indent: usize,
@@ -63,6 +74,8 @@ struct CEmitter {
     fn_ret_types: HashMap<String, TypeExpr>,
     var_types: HashMap<String, TypeExpr>,
     imported_modules: HashSet<String>,
+    structs: HashSet<String>,
+    impl_methods: HashMap<(String, String), ImplMethodInfo>,
     enums: HashMap<String, EnumInfo>,
     slice_types: HashMap<String, SliceTypeInfo>,
     slice_defs: Vec<SliceTypeInfo>,
@@ -72,6 +85,7 @@ struct CEmitter {
     pre_stmts: Vec<String>,
     tmp_counter: usize,
     current_fn_ret: Option<TypeExpr>,
+    current_impl_type: Option<String>,
 }
 
 impl CEmitter {
@@ -212,8 +226,41 @@ impl CEmitter {
                     }
                 }
                 Item::Struct(s) => {
+                    self.structs.insert(s.name.clone());
                     for field in &s.fields {
                         self.register_slices_in_type(&field.ty);
+                    }
+                }
+                Item::Impl(im) => {
+                    if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                        for m in &im.methods {
+                            let c_name = format!("{target_name}_{}", m.name);
+                            let has_self = m.params.first().is_some_and(|p| p.name == "self");
+                            let mut_self = m.params.first().is_some_and(|p| p.name == "self" && p.intent == Intent::Mut);
+                            for p in &m.params {
+                                if let Some(ty) = &p.ty {
+                                    self.register_slices_in_type(ty);
+                                }
+                            }
+                            if let Some(ret) = &m.ret_type {
+                                self.register_slices_in_type(ret);
+                                if let TypeExpr::ErrorUnion { ok, err } = ret {
+                                    self.get_or_register_result(ok, err);
+                                }
+                            }
+                            if let Some(body) = &m.body {
+                                self.collect_slices_in_block(body);
+                            }
+                            self.impl_methods.insert(
+                                (target_name.clone(), m.name.clone()),
+                                ImplMethodInfo {
+                                    c_name,
+                                    has_self,
+                                    mut_self,
+                                    ret_type: m.ret_type.clone(),
+                                },
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -292,19 +339,44 @@ impl CEmitter {
 
         self.out.push_str(&header);
 
-        // Forward-declare functions
+        // Forward-declare functions and impl methods
         for item in &prog.items {
-            if let Item::Fn(f) = item {
-                self.emit_fn_sig(f);
-                self.out.push_str(";\n");
+            match item {
+                Item::Fn(f) => {
+                    self.emit_fn_sig(f, None);
+                    self.out.push_str(";\n");
+                }
+                Item::Impl(im) => {
+                    if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                        self.current_impl_type = Some(target_name.clone());
+                        for m in &im.methods {
+                            let mangled = format!("{target_name}_{}", m.name);
+                            self.emit_fn_sig(m, Some(&mangled));
+                            self.out.push_str(";\n");
+                        }
+                        self.current_impl_type = None;
+                    }
+                }
+                _ => {}
             }
         }
         self.out.push('\n');
 
-        // Emit function bodies
+        // Emit function and impl method bodies
         for item in &prog.items {
-            if let Item::Fn(f) = item {
-                self.emit_fn(f)?;
+            match item {
+                Item::Fn(f) => self.emit_fn(f, None)?,
+                Item::Impl(im) => {
+                    if let TypeExpr::Named { name: target_name, .. } = &im.target {
+                        self.current_impl_type = Some(target_name.clone());
+                        for m in &im.methods {
+                            let mangled = format!("{target_name}_{}", m.name);
+                            self.emit_fn(m, Some(&mangled))?;
+                        }
+                        self.current_impl_type = None;
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -389,8 +461,9 @@ impl CEmitter {
         buf
     }
 
-    fn emit_fn_sig(&mut self, f: &FnDecl) {
-        let ret = if f.name == "main" && f.ret_type.is_none() {
+    fn emit_fn_sig(&mut self, f: &FnDecl, override_name: Option<&str>) {
+        let fn_name = override_name.unwrap_or(&f.name);
+        let ret = if fn_name == "main" && f.ret_type.is_none() {
             "int".to_string()
         } else {
             f.ret_type
@@ -398,7 +471,7 @@ impl CEmitter {
                 .map(|t| self.c_type(t))
                 .unwrap_or_else(|| "void".to_string())
         };
-        let _ = write!(self.out, "{ret} {}(", f.name);
+        let _ = write!(self.out, "{ret} {fn_name}(");
         if f.params.is_empty() {
             self.out.push_str("void");
         } else {
@@ -406,11 +479,15 @@ impl CEmitter {
                 if i > 0 {
                     self.out.push_str(", ");
                 }
-                let mut c_ty = p
-                    .ty
-                    .as_ref()
-                    .map(|t| self.c_type(t))
-                    .unwrap_or_else(|| "int64_t".to_string());
+                let mut c_ty = if p.name == "self" {
+                    self.current_impl_type
+                        .clone()
+                        .unwrap_or_else(|| "int64_t".to_string())
+                } else {
+                    p.ty.as_ref()
+                        .map(|t| self.c_type(t))
+                        .unwrap_or_else(|| "int64_t".to_string())
+                };
                 if p.intent == Intent::Mut {
                     c_ty.push('*');
                 }
@@ -420,7 +497,7 @@ impl CEmitter {
         self.out.push(')');
     }
 
-    fn emit_fn(&mut self, f: &FnDecl) -> Result<(), String> {
+    fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
         let Some(body) = &f.body else { return Ok(()) };
         self.mut_vars.clear();
         self.var_types.clear();
@@ -429,12 +506,22 @@ impl CEmitter {
             if p.intent == Intent::Mut {
                 self.mut_vars.insert(p.name.clone());
             }
-            if let Some(ty) = &p.ty {
+            if p.name == "self" {
+                if let Some(tname) = &self.current_impl_type {
+                    self.var_types.insert(
+                        "self".to_string(),
+                        TypeExpr::Named {
+                            name: tname.clone(),
+                            args: Vec::new(),
+                        },
+                    );
+                }
+            } else if let Some(ty) = &p.ty {
                 self.var_types.insert(p.name.clone(), ty.clone());
             }
         }
 
-        self.emit_fn_sig(f);
+        self.emit_fn_sig(f, override_name);
         self.out.push_str(" {\n");
         self.indent += 1;
         self.defer_stack.push(Vec::new());
@@ -948,6 +1035,13 @@ impl CEmitter {
             }
             Expr::Char(c) => format!("'{}'", c.escape_default()),
             Expr::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+            Expr::SelfVal => {
+                if self.mut_vars.contains("self") {
+                    "(*self)".to_string()
+                } else {
+                    "self".to_string()
+                }
+            }
             Expr::Ident(name) => {
                 if self.mut_vars.contains(name) {
                     format!("(*{name})")
@@ -1124,6 +1218,26 @@ impl CEmitter {
                                 sinfo.c_name
                             ));
                         }
+                        // Associated function call: Struct.method(args...)
+                        if self.structs.contains(mod_name) {
+                            if let Some(minfo) = self.impl_methods.get(&(mod_name.clone(), name.clone())).cloned() {
+                                let mut rendered_args = Vec::new();
+                                for a in args {
+                                    if a.intent == Intent::Mut {
+                                        if let Expr::Ident(n) = &a.value {
+                                            if self.mut_vars.contains(n) {
+                                                rendered_args.push(n.clone());
+                                            } else {
+                                                rendered_args.push(format!("&{n}"));
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    rendered_args.push(self.emit_expr_str(&a.value)?);
+                                }
+                                return Ok(format!("{}({})", minfo.c_name, rendered_args.join(", ")));
+                            }
+                        }
                         // Tagged enum variant construction: Enum.Variant(args...)
                         if let Some(einfo) = self.enums.get(mod_name).cloned() {
                             if let Some(vinfo) = einfo.variants.get(name) {
@@ -1139,6 +1253,45 @@ impl CEmitter {
                                     vinfo.tag,
                                     inits.join(", ")
                                 ));
+                            }
+                        }
+                    }
+                }
+                // Instance method call: obj.method(args...)
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Some(TypeExpr::Named { name: struct_name, .. }) = self.infer_type_expr(obj) {
+                        if let Some(minfo) = self.impl_methods.get(&(struct_name, name.clone())).cloned() {
+                            if minfo.has_self {
+                                let mut rendered_args = Vec::new();
+                                let self_arg = if minfo.mut_self {
+                                    if let Expr::Ident(n) = obj.as_ref() {
+                                        if self.mut_vars.contains(n) {
+                                            n.clone()
+                                        } else {
+                                            format!("&{n}")
+                                        }
+                                    } else {
+                                        let o = self.emit_expr_str(obj)?;
+                                        format!("&({o})")
+                                    }
+                                } else {
+                                    self.emit_expr_str(obj)?
+                                };
+                                rendered_args.push(self_arg);
+                                for a in args {
+                                    if a.intent == Intent::Mut {
+                                        if let Expr::Ident(n) = &a.value {
+                                            if self.mut_vars.contains(n) {
+                                                rendered_args.push(n.clone());
+                                            } else {
+                                                rendered_args.push(format!("&{n}"));
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    rendered_args.push(self.emit_expr_str(&a.value)?);
+                                }
+                                return Ok(format!("{}({})", minfo.c_name, rendered_args.join(", ")));
                             }
                         }
                     }
@@ -1331,6 +1484,17 @@ impl CEmitter {
                                 args: vec![TypeArg::Type(inner)],
                             });
                         }
+                        if self.structs.contains(obj_name) {
+                            if let Some(minfo) = self.impl_methods.get(&(obj_name.clone(), name.clone())) {
+                                return minfo.ret_type.clone().map(|t| match t {
+                                    TypeExpr::SelfType => TypeExpr::Named {
+                                        name: obj_name.clone(),
+                                        args: Vec::new(),
+                                    },
+                                    other => other,
+                                });
+                            }
+                        }
                         if self.enums.contains_key(obj_name) {
                             return Some(TypeExpr::Named {
                                 name: obj_name.clone(),
@@ -1403,6 +1567,10 @@ impl CEmitter {
     fn c_type(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Unit => "void".to_string(),
+            TypeExpr::SelfType => self
+                .current_impl_type
+                .clone()
+                .unwrap_or_else(|| "int64_t".to_string()),
             TypeExpr::View { inner, .. } => self.c_type(inner),
             TypeExpr::ErrorUnion { ok, err } => {
                 let key = (self.c_type(ok), self.c_type(err));

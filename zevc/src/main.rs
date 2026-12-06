@@ -650,4 +650,46 @@ fn main() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "81");
     }
+
+    #[test]
+    fn builds_and_runs_impl_methods_and_self() {
+        let src = r#"
+        use std.io
+
+        struct Counter {
+            value: u32
+        }
+
+        impl Counter {
+            pub fn new(start: u32) -> Self {
+                return Counter { value: start }
+            }
+
+            pub fn add(mut self, delta: u32) {
+                self.value += delta
+            }
+
+            pub fn get(self) -> u32 {
+                return self.value
+            }
+        }
+
+        fn main() {
+            var c = Counter.new(10)
+            c.add(32)
+            io.println(c.get())
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("impl_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_impl_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("impl build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+    }
 }
