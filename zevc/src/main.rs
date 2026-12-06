@@ -511,4 +511,64 @@ fn main() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(stdout.trim(), "100");
     }
+
+    #[test]
+    fn builds_and_runs_error_union_try_and_match() {
+        let src = r#"
+        use std.io
+
+        enum MathError {
+            DivByZero
+            NegativeInput
+        }
+
+        fn safe_div(a: i32, b: i32) -> i32 ! MathError {
+            if b == 0 {
+                return MathError.DivByZero
+            }
+            return a / b
+        }
+
+        fn compute(x: i32, y: i32) -> i32 ! MathError {
+            if x < 0 {
+                return MathError.NegativeInput
+            }
+            let q = safe_div(x, y)?
+            return q + 10
+        }
+
+        enum Packet {
+            Ping
+            Move(x: i32, y: i32)
+        }
+
+        fn main() {
+            match compute(100, 4) {
+                ok(v) => io.println(v)
+                err(_) => io.println(-1)
+            }
+            match compute(100, 0) {
+                ok(v) => io.println(v)
+                err(_) => io.println(-99)
+            }
+            let p = Packet.Move(7, 8)
+            match p {
+                Packet.Ping => io.println(0)
+                Packet.Move(x, y) => io.println(x + y)
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("err_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_err_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("error-union build failed");
+        let output = Command::new(&out_bin).output().expect("failed to run error-union binary");
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), "35\n-99\n15");
+    }
 }

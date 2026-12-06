@@ -10,10 +10,37 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         mut_vars: HashSet::new(),
         active_regions: HashSet::new(),
         fn_mut_params: HashMap::new(),
+        fn_ret_types: HashMap::new(),
+        var_types: HashMap::new(),
+        enums: HashMap::new(),
+        result_types: HashMap::new(),
+        result_defs: Vec::new(),
         defer_stack: Vec::new(),
+        pre_stmts: Vec::new(),
+        tmp_counter: 0,
+        current_fn_ret: None,
     };
     e.emit_program(prog)?;
     Ok(e.out)
+}
+
+#[derive(Debug, Clone)]
+struct EnumVariantInfo {
+    tag: usize,
+    payload: Vec<(Option<String>, String)>, // (field_name, c_type)
+}
+
+#[derive(Debug, Clone)]
+struct EnumInfo {
+    has_payload: bool,
+    variants: HashMap<String, EnumVariantInfo>,
+}
+
+#[derive(Debug, Clone)]
+struct ResultTypeInfo {
+    c_name: String,
+    ok_c: String,  // "void" when ()
+    err_c: String,
 }
 
 struct CEmitter {
@@ -22,21 +49,63 @@ struct CEmitter {
     mut_vars: HashSet<String>,
     active_regions: HashSet<String>,
     fn_mut_params: HashMap<String, Vec<bool>>,
+    fn_ret_types: HashMap<String, TypeExpr>,
+    var_types: HashMap<String, TypeExpr>,
+    enums: HashMap<String, EnumInfo>,
+    result_types: HashMap<(String, String), ResultTypeInfo>,
+    result_defs: Vec<ResultTypeInfo>,
     defer_stack: Vec<Vec<String>>,
+    pre_stmts: Vec<String>,
+    tmp_counter: usize,
+    current_fn_ret: Option<TypeExpr>,
 }
 
 impl CEmitter {
+    fn next_tmp(&mut self, prefix: &str) -> String {
+        let id = self.tmp_counter;
+        self.tmp_counter += 1;
+        format!("__zev_{prefix}_{id}")
+    }
+
     fn write_indent(&mut self) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
         }
     }
 
+    fn flush_pre_stmts(&mut self) {
+        let stmts: Vec<String> = self.pre_stmts.drain(..).collect();
+        for s in stmts {
+            self.write_indent();
+            self.out.push_str(&s);
+            self.out.push('\n');
+        }
+    }
+
+    fn get_or_register_result(&mut self, ok_ty: &TypeExpr, err_ty: &TypeExpr) -> ResultTypeInfo {
+        let ok_c = self.c_type(ok_ty);
+        let err_c = self.c_type(err_ty);
+        let key = (ok_c.clone(), err_c.clone());
+        if let Some(existing) = self.result_types.get(&key) {
+            return existing.clone();
+        }
+        let c_name = format!("ZevResult_{}", self.result_defs.len());
+        let info = ResultTypeInfo {
+            c_name,
+            ok_c,
+            err_c,
+        };
+        self.result_types.insert(key, info.clone());
+        self.result_defs.push(info.clone());
+        info
+    }
+
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
-        self.out.push_str(
+        let mut header = String::new();
+        header.push_str(
             "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n",
         );
-        self.out.push_str(concat!(
+        header.push_str(concat!(
             "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
             "static inline ZevArena zev_arena_new(size_t cap) {\n",
             "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
@@ -52,34 +121,59 @@ impl CEmitter {
             "}\n\n"
         ));
 
-        // Collect function mut-param signatures
+        // Collect function signatures and enum metadata
         for item in &prog.items {
             if let Item::Fn(f) = item {
                 self.fn_mut_params.insert(
                     f.name.clone(),
                     f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
                 );
+                if let Some(ret) = &f.ret_type {
+                    self.fn_ret_types.insert(f.name.clone(), ret.clone());
+                    if let TypeExpr::ErrorUnion { ok, err } = ret {
+                        self.get_or_register_result(ok, err);
+                    }
+                }
             }
         }
 
         // Forward-declare structs
         for item in &prog.items {
             if let Item::Struct(s) = item {
-                let _ = writeln!(self.out, "typedef struct {} {};", s.name, s.name);
+                let _ = writeln!(header, "typedef struct {} {};", s.name, s.name);
             }
         }
         if prog.items.iter().any(|i| matches!(i, Item::Struct(_))) {
-            self.out.push('\n');
+            header.push('\n');
         }
 
-        // Emit structs, enums, type aliases, consts
+        // Emit enums first (needed by Result typedefs)
+        for item in &prog.items {
+            if let Item::Enum(en) = item {
+                header.push_str(&self.emit_enum_str(en));
+            }
+        }
+
+        // Emit Result typedefs
+        for r in &self.result_defs {
+            let _ = writeln!(header, "typedef struct {{");
+            let _ = writeln!(header, "    bool is_ok;");
+            let _ = writeln!(header, "    union {{");
+            if r.ok_c != "void" {
+                let _ = writeln!(header, "        {} ok;", r.ok_c);
+            }
+            let _ = writeln!(header, "        {} err;", r.err_c);
+            let _ = writeln!(header, "    }} data;");
+            let _ = writeln!(header, "}} {};\n", r.c_name);
+        }
+
+        // Emit structs, type aliases, consts
         for item in &prog.items {
             match item {
-                Item::Struct(s) => self.emit_struct(s)?,
-                Item::Enum(en) => self.emit_enum(en)?,
+                Item::Struct(s) => header.push_str(&self.emit_struct_str(s)),
                 Item::TypeAlias { name, ty, .. } => {
                     let c_ty = self.c_type(ty);
-                    let _ = writeln!(self.out, "typedef {c_ty} {name};");
+                    let _ = writeln!(header, "typedef {c_ty} {name};");
                 }
                 Item::Const {
                     name, ty, value, ..
@@ -89,11 +183,13 @@ impl CEmitter {
                         .map(|t| self.c_type(t))
                         .unwrap_or_else(|| "int64_t".to_string());
                     let val = self.emit_expr_str(value)?;
-                    let _ = writeln!(self.out, "static const {c_ty} {name} = {val};");
+                    let _ = writeln!(header, "static const {c_ty} {name} = {val};");
                 }
                 _ => {}
             }
         }
+
+        self.out.push_str(&header);
 
         // Forward-declare functions
         for item in &prog.items {
@@ -114,7 +210,8 @@ impl CEmitter {
         Ok(())
     }
 
-    fn emit_struct(&mut self, s: &StructDecl) -> Result<(), String> {
+    fn emit_struct_str(&self, s: &StructDecl) -> String {
+        let mut buf = String::new();
         let mut align_attr = String::new();
         for a in &s.attrs {
             if a.name == "align" {
@@ -123,23 +220,72 @@ impl CEmitter {
                 }
             }
         }
-        let _ = writeln!(self.out, "struct {} {{", s.name);
+        let _ = writeln!(buf, "struct {} {{", s.name);
         for (idx, field) in s.fields.iter().enumerate() {
             let c_ty = self.c_type(&field.ty);
             let prefix = if idx == 0 { align_attr.as_str() } else { "" };
-            let _ = writeln!(self.out, "    {prefix}{c_ty} {};", field.name);
+            let _ = writeln!(buf, "    {prefix}{c_ty} {};", field.name);
         }
-        self.out.push_str("};\n\n");
-        Ok(())
+        buf.push_str("};\n\n");
+        buf
     }
 
-    fn emit_enum(&mut self, e: &EnumDecl) -> Result<(), String> {
-        let _ = writeln!(self.out, "typedef enum {{");
-        for (idx, v) in e.variants.iter().enumerate() {
-            let _ = writeln!(self.out, "    {}_{} = {},", e.name, v.name, idx);
+    fn emit_enum_str(&mut self, e: &EnumDecl) -> String {
+        let mut buf = String::new();
+        let has_payload = e.variants.iter().any(|v| !v.payload.is_empty());
+        let mut variants_map = HashMap::new();
+
+        if !has_payload {
+            let _ = writeln!(buf, "typedef enum {{");
+            for (idx, v) in e.variants.iter().enumerate() {
+                let _ = writeln!(buf, "    {}_{} = {},", e.name, v.name, idx);
+                variants_map.insert(
+                    v.name.clone(),
+                    EnumVariantInfo {
+                        tag: idx,
+                        payload: Vec::new(),
+                    },
+                );
+            }
+            let _ = writeln!(buf, "}} {};\n", e.name);
+        } else {
+            let _ = writeln!(buf, "typedef struct {{");
+            let _ = writeln!(buf, "    int32_t tag;");
+            let _ = writeln!(buf, "    union {{");
+            for (idx, v) in e.variants.iter().enumerate() {
+                let mut fields_info = Vec::new();
+                if !v.payload.is_empty() {
+                    let _ = writeln!(buf, "        struct {{");
+                    for (p_idx, (p_name, p_ty)) in v.payload.iter().enumerate() {
+                        let fname = p_name
+                            .clone()
+                            .unwrap_or_else(|| format!("f{p_idx}"));
+                        let c_ty = self.c_type(p_ty);
+                        let _ = writeln!(buf, "            {c_ty} {fname};");
+                        fields_info.push((Some(fname), c_ty));
+                    }
+                    let _ = writeln!(buf, "        }} {};", v.name);
+                }
+                variants_map.insert(
+                    v.name.clone(),
+                    EnumVariantInfo {
+                        tag: idx,
+                        payload: fields_info,
+                    },
+                );
+            }
+            let _ = writeln!(buf, "    }} data;");
+            let _ = writeln!(buf, "}} {};\n", e.name);
         }
-        let _ = writeln!(self.out, "}} {};\n", e.name);
-        Ok(())
+
+        self.enums.insert(
+            e.name.clone(),
+            EnumInfo {
+                has_payload,
+                variants: variants_map,
+            },
+        );
+        buf
     }
 
     fn emit_fn_sig(&mut self, f: &FnDecl) {
@@ -176,9 +322,14 @@ impl CEmitter {
     fn emit_fn(&mut self, f: &FnDecl) -> Result<(), String> {
         let Some(body) = &f.body else { return Ok(()) };
         self.mut_vars.clear();
+        self.var_types.clear();
+        self.current_fn_ret = f.ret_type.clone();
         for p in &f.params {
             if p.intent == Intent::Mut {
                 self.mut_vars.insert(p.name.clone());
+            }
+            if let Some(ty) = &p.ty {
+                self.var_types.insert(p.name.clone(), ty.clone());
             }
         }
 
@@ -197,6 +348,7 @@ impl CEmitter {
         }
         self.indent -= 1;
         self.out.push_str("}\n\n");
+        self.current_fn_ret = None;
         Ok(())
     }
 
@@ -249,11 +401,16 @@ impl CEmitter {
                     Pattern::Ident(n) => n.clone(),
                     _ => return Err("Stage 1 codegen supports identifier bindings only".into()),
                 };
-                let c_ty = ty
+                let inferred_ty = ty.clone().or_else(|| self.infer_type_expr(value));
+                if let Some(t) = &inferred_ty {
+                    self.var_types.insert(name.clone(), t.clone());
+                }
+                let c_ty = inferred_ty
                     .as_ref()
                     .map(|t| self.c_type(t))
                     .unwrap_or_else(|| self.infer_c_type(value));
                 let val = self.emit_expr_str(value)?;
+                self.flush_pre_stmts();
                 self.write_indent();
                 let qual = if *is_const { "const " } else { "" };
                 let _ = writeln!(self.out, "{qual}{c_ty} {name} = {val};");
@@ -263,17 +420,16 @@ impl CEmitter {
             } => {
                 let lhs = self.emit_expr_str(target)?;
                 let rhs = self.emit_expr_str(value)?;
+                self.flush_pre_stmts();
                 self.write_indent();
                 let _ = writeln!(self.out, "{lhs} {op} {rhs};");
             }
             Stmt::Return(val, _) => {
-                let val_str = match val {
-                    Some(e) => Some(self.emit_expr_str(e)?),
-                    None => None,
-                };
+                let rendered_ret = self.emit_return_value(val.as_ref())?;
+                self.flush_pre_stmts();
                 self.emit_all_defers_on_return()?;
                 self.write_indent();
-                match val_str {
+                match rendered_ret {
                     Some(v) => {
                         let _ = writeln!(self.out, "return {v};");
                     }
@@ -282,6 +438,7 @@ impl CEmitter {
             }
             Stmt::Defer(expr, _) => {
                 let s = self.emit_expr_str(expr)?;
+                self.flush_pre_stmts();
                 if let Some(top) = self.defer_stack.last_mut() {
                     top.push(s);
                 }
@@ -302,8 +459,10 @@ impl CEmitter {
                 else_branch,
                 ..
             } => {
+                let c = self.emit_expr_str(cond)?;
+                self.flush_pre_stmts();
                 self.write_indent();
-                self.emit_if(cond, then_block, else_branch.as_deref())?;
+                self.emit_if_with_cond(&c, then_block, else_branch.as_deref())?;
                 self.out.push('\n');
             }
             Stmt::For {
@@ -320,6 +479,7 @@ impl CEmitter {
                 {
                     let s = self.emit_expr_str(start)?;
                     let e = self.emit_expr_str(end)?;
+                    self.flush_pre_stmts();
                     let cmp = if *inclusive { "<=" } else { "<" };
                     self.write_indent();
                     let _ = write!(
@@ -334,6 +494,7 @@ impl CEmitter {
             }
             Stmt::While { cond, body, .. } => {
                 let c = self.emit_expr_str(cond)?;
+                self.flush_pre_stmts();
                 self.write_indent();
                 let _ = write!(self.out, "while ({c}) ");
                 self.emit_block(body)?;
@@ -345,21 +506,17 @@ impl CEmitter {
                 self.emit_block(body)?;
                 self.out.push('\n');
             }
-            Stmt::Unsafe { body, .. } => {
-                self.write_indent();
-                self.emit_block(body)?;
-                self.out.push('\n');
-            }
-            Stmt::Expr(expr, _) => {
-                let s = self.emit_expr_str(expr)?;
-                self.write_indent();
-                let _ = writeln!(self.out, "{s};");
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.emit_match_stmt(scrutinee, arms, None)?;
             }
             Stmt::Region {
                 name, init, body, ..
             } => {
                 let cap_expr = Self::extract_arena_cap(init);
                 let cap_str = self.emit_expr_str(cap_expr)?;
+                self.flush_pre_stmts();
                 self.write_indent();
                 self.out.push_str("{\n");
                 self.indent += 1;
@@ -377,21 +534,241 @@ impl CEmitter {
                 self.write_indent();
                 self.out.push_str("}\n");
             }
-            Stmt::Match { .. } => {
-                return Err("`match` codegen is planned for the next Stage 2 step".into());
+            Stmt::Unsafe { body, .. } => {
+                self.write_indent();
+                self.emit_block(body)?;
+                self.out.push('\n');
+            }
+            Stmt::Expr(expr, _) => {
+                let s = self.emit_expr_str(expr)?;
+                self.flush_pre_stmts();
+                self.write_indent();
+                let _ = writeln!(self.out, "{s};");
             }
         }
         Ok(())
     }
 
-    fn emit_if(
+    fn emit_return_value(&mut self, val: Option<&Expr>) -> Result<Option<String>, String> {
+        let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_fn_ret.clone() else {
+            return match val {
+                Some(e) => Ok(Some(self.emit_expr_str(e)?)),
+                None => Ok(None),
+            };
+        };
+
+        let res_c = self.c_type(&TypeExpr::ErrorUnion {
+            ok: ok.clone(),
+            err: err.clone(),
+        });
+
+        let Some(expr) = val else {
+            return Ok(Some(format!("({res_c}){{ .is_ok = true }}")));
+        };
+
+        // Explicit `ok(v)` or `err(e)`
+        if let Expr::Call { callee, args, .. } = expr {
+            if let Expr::Ident(name) = callee.as_ref() {
+                if name == "ok" {
+                    if let Some(a) = args.first() {
+                        let v = self.emit_expr_str(&a.value)?;
+                        return Ok(Some(format!(
+                            "({res_c}){{ .is_ok = true, .data.ok = {v} }}"
+                        )));
+                    }
+                    return Ok(Some(format!("({res_c}){{ .is_ok = true }}")));
+                }
+                if name == "err" {
+                    if let Some(a) = args.first() {
+                        let v = self.emit_expr_str(&a.value)?;
+                        return Ok(Some(format!(
+                            "({res_c}){{ .is_ok = false, .data.err = {v} }}"
+                        )));
+                    }
+                }
+            }
+        }
+
+        // Heuristic: if expr produces the error type `err`, wrap as error; otherwise wrap as ok
+        if self.expr_is_of_type(expr, &err) {
+            let v = self.emit_expr_str(expr)?;
+            Ok(Some(format!(
+                "({res_c}){{ .is_ok = false, .data.err = {v} }}"
+            )))
+        } else if matches!(*ok, TypeExpr::Unit) {
+            let _ = self.emit_expr_str(expr)?;
+            Ok(Some(format!("({res_c}){{ .is_ok = true }}")))
+        } else {
+            let v = self.emit_expr_str(expr)?;
+            Ok(Some(format!(
+                "({res_c}){{ .is_ok = true, .data.ok = {v} }}"
+            )))
+        }
+    }
+
+    fn expr_is_of_type(&self, expr: &Expr, target: &TypeExpr) -> bool {
+        if let TypeExpr::Named { name: target_name, .. } = target {
+            match expr {
+                Expr::Field { obj, .. } => {
+                    if let Expr::Ident(enum_name) = obj.as_ref() {
+                        return enum_name == target_name;
+                    }
+                }
+                Expr::Call { callee, .. } => {
+                    if let Expr::Field { obj, .. } = callee.as_ref() {
+                        if let Expr::Ident(enum_name) = obj.as_ref() {
+                            return enum_name == target_name;
+                        }
+                    }
+                }
+                Expr::Ident(vname) => {
+                    if let Some(TypeExpr::Named { name, .. }) = self.var_types.get(vname) {
+                        return name == target_name;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn emit_match_stmt(
         &mut self,
-        cond: &Expr,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        assign_to: Option<&str>,
+    ) -> Result<(), String> {
+        let scr_ty = self.infer_type_expr(scrutinee);
+        let scr_c_ty = scr_ty
+            .as_ref()
+            .map(|t| self.c_type(t))
+            .unwrap_or_else(|| self.infer_c_type(scrutinee));
+        let scr_str = self.emit_expr_str(scrutinee)?;
+        self.flush_pre_stmts();
+
+        let scr_var = self.next_tmp("match");
+        self.write_indent();
+        let _ = writeln!(self.out, "{scr_c_ty} {scr_var} = {scr_str};");
+
+        let mut first = true;
+        for arm in arms {
+            let mut cond = String::new();
+            let mut bindings: Vec<String> = Vec::new();
+
+            match &arm.pattern {
+                Pattern::Wildcard => {
+                    cond.push_str("1");
+                }
+                Pattern::Ident(name) => {
+                    if let Some(TypeExpr::ErrorUnion { ok, .. }) = &scr_ty {
+                        if !matches!(**ok, TypeExpr::Unit) {
+                            let ok_c = self.c_type(ok);
+                            bindings.push(format!("{ok_c} {name} = {scr_var}.data.ok;"));
+                        }
+                    } else {
+                        bindings.push(format!("{scr_c_ty} {name} = {scr_var};"));
+                    }
+                    cond.push_str("1");
+                }
+                Pattern::Variant { path, args } => {
+                    if path.len() == 1 && path[0] == "ok" {
+                        cond.push_str(&format!("{scr_var}.is_ok"));
+                        if let Some(Pattern::Ident(vname)) = args.first() {
+                            if let Some(TypeExpr::ErrorUnion { ok, .. }) = &scr_ty {
+                                let ok_c = self.c_type(ok);
+                                bindings.push(format!("{ok_c} {vname} = {scr_var}.data.ok;"));
+                                self.var_types.insert(vname.clone(), (**ok).clone());
+                            } else {
+                                bindings.push(format!("int64_t {vname} = (int64_t){scr_var}.data.ok;"));
+                            }
+                        }
+                    } else if path.len() == 1 && path[0] == "err" {
+                        cond.push_str(&format!("!{scr_var}.is_ok"));
+                        if let Some(Pattern::Ident(ename)) = args.first() {
+                            if let Some(TypeExpr::ErrorUnion { err, .. }) = &scr_ty {
+                                let err_c = self.c_type(err);
+                                bindings.push(format!("{err_c} {ename} = {scr_var}.data.err;"));
+                                self.var_types.insert(ename.clone(), (**err).clone());
+                            }
+                        }
+                    } else if path.len() == 2 {
+                        let ename = &path[0];
+                        let vname = &path[1];
+                        if let Some(einfo) = self.enums.get(ename).cloned() {
+                            if let Some(vinfo) = einfo.variants.get(vname) {
+                                if !einfo.has_payload {
+                                    cond.push_str(&format!("{scr_var} == {ename}_{vname}"));
+                                } else {
+                                    cond.push_str(&format!("{scr_var}.tag == {}", vinfo.tag));
+                                    for (idx, pat) in args.iter().enumerate() {
+                                        if let Pattern::Ident(bname) = pat {
+                                            if let Some((Some(fname), f_c_ty)) = vinfo.payload.get(idx) {
+                                                bindings.push(format!(
+                                                    "{f_c_ty} {bname} = {scr_var}.data.{vname}.{fname};"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Pattern::Tuple(_) => return Err("tuple patterns in `match` not yet supported in codegen".into()),
+            }
+
+            if cond.is_empty() {
+                cond.push('0');
+            }
+
+            self.write_indent();
+            if first {
+                let _ = writeln!(self.out, "if ({cond}) {{");
+                first = false;
+            } else if cond == "1" {
+                let _ = writeln!(self.out, "else {{");
+            } else {
+                let _ = writeln!(self.out, "else if ({cond}) {{");
+            }
+
+            self.indent += 1;
+            for b in bindings {
+                self.write_indent();
+                self.out.push_str(&b);
+                self.out.push('\n');
+            }
+            match &arm.body {
+                MatchBody::Block(blk) => {
+                    for s in &blk.stmts {
+                        self.emit_stmt(s)?;
+                    }
+                }
+                MatchBody::Expr(e) => {
+                    let es = self.emit_expr_str(e)?;
+                    self.flush_pre_stmts();
+                    self.write_indent();
+                    if let Some(dst) = assign_to {
+                        let _ = writeln!(self.out, "{dst} = {es};");
+                    } else {
+                        let _ = writeln!(self.out, "{es};");
+                    }
+                }
+            }
+            self.indent -= 1;
+            self.write_indent();
+            self.out.push_str("}\n");
+        }
+
+        Ok(())
+    }
+
+    fn emit_if_with_cond(
+        &mut self,
+        cond_str: &str,
         then_block: &Block,
         else_branch: Option<&Stmt>,
     ) -> Result<(), String> {
-        let c = self.emit_expr_str(cond)?;
-        let _ = write!(self.out, "if ({c}) ");
+        let _ = write!(self.out, "if ({cond_str}) ");
         self.emit_block(then_block)?;
         if let Some(Stmt::If {
             cond: e_cond,
@@ -404,14 +781,15 @@ impl CEmitter {
                 self.out.push_str(" else ");
                 self.emit_block(e_then)?;
             } else {
+                let ec = self.emit_expr_str(e_cond)?;
                 self.out.push_str(" else ");
-                self.emit_if(e_cond, e_then, e_else.as_deref())?;
+                self.emit_if_with_cond(&ec, e_then, e_else.as_deref())?;
             }
         }
         Ok(())
     }
 
-    fn emit_expr_str(&self, expr: &Expr) -> Result<String, String> {
+    fn emit_expr_str(&mut self, expr: &Expr) -> Result<String, String> {
         Ok(match expr {
             Expr::Int(n) => n
                 .split('_')
@@ -452,6 +830,67 @@ impl CEmitter {
                 } else {
                     name.clone()
                 }
+            }
+            Expr::Try(inner) => {
+                let inner_ty = self.infer_type_expr(inner);
+                let inner_c_ty = inner_ty
+                    .as_ref()
+                    .map(|t| self.c_type(t))
+                    .unwrap_or_else(|| "int64_t".to_string());
+                let inner_str = self.emit_expr_str(inner)?;
+                let tmp = self.next_tmp("try");
+                self.pre_stmts.push(format!("{inner_c_ty} {tmp} = {inner_str};"));
+
+                let ret_c = self
+                    .current_fn_ret
+                    .as_ref()
+                    .map(|t| self.c_type(t))
+                    .unwrap_or_else(|| inner_c_ty.clone());
+                let mut err_block = format!("if (!{tmp}.is_ok) {{ ");
+                for scope in self.defer_stack.iter().rev() {
+                    for d in scope.iter().rev() {
+                        err_block.push_str(d);
+                        err_block.push_str("; ");
+                    }
+                }
+                err_block.push_str(&format!(
+                    "return ({ret_c}){{ .is_ok = false, .data.err = {tmp}.data.err }}; }}"
+                ));
+                self.pre_stmts.push(err_block);
+
+                if let Some(TypeExpr::ErrorUnion { ok, .. }) = inner_ty {
+                    if matches!(*ok, TypeExpr::Unit) {
+                        "0".to_string()
+                    } else {
+                        format!("{tmp}.data.ok")
+                    }
+                } else {
+                    format!("{tmp}.data.ok")
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                let out_ty = arms
+                    .iter()
+                    .find_map(|a| match &a.body {
+                        MatchBody::Expr(e) => self.infer_type_expr(e),
+                        MatchBody::Block(_) => None,
+                    })
+                    .map(|t| self.c_type(&t))
+                    .unwrap_or_else(|| "int64_t".to_string());
+                let out_var = self.next_tmp("mval");
+                self.pre_stmts.push(format!("{out_ty} {out_var};"));
+
+                // Emit match into a temporary string buffer, then append to pre_stmts
+                let saved_out = std::mem::take(&mut self.out);
+                let saved_indent = self.indent;
+                self.indent = 0;
+                self.emit_match_stmt(scrutinee, arms, Some(&out_var))?;
+                let match_code = std::mem::replace(&mut self.out, saved_out);
+                self.indent = saved_indent;
+                for line in match_code.lines() {
+                    self.pre_stmts.push(line.to_string());
+                }
+                out_var
             }
             Expr::Unary { op, expr } => {
                 let inner = self.emit_expr_str(expr)?;
@@ -497,6 +936,13 @@ impl CEmitter {
             }
             Expr::Field { obj, name } => {
                 if let Expr::Ident(base) = obj.as_ref() {
+                    if let Some(einfo) = self.enums.get(base) {
+                        if !einfo.has_payload {
+                            return Ok(format!("{base}_{name}"));
+                        } else if let Some(vinfo) = einfo.variants.get(name) {
+                            return Ok(format!("({base}){{ .tag = {} }}", vinfo.tag));
+                        }
+                    }
                     if self.mut_vars.contains(base) {
                         return Ok(format!("{base}->{name}"));
                     }
@@ -536,6 +982,23 @@ impl CEmitter {
                                 "(({elem_c}*)zev_arena_alloc(&{mod_name}, sizeof({elem_c}) * (size_t)({count_s}), _Alignof({elem_c})))"
                             ));
                         }
+                        // Tagged enum variant construction: Enum.Variant(args...)
+                        if let Some(einfo) = self.enums.get(mod_name).cloned() {
+                            if let Some(vinfo) = einfo.variants.get(name) {
+                                let mut inits = Vec::new();
+                                for (idx, a) in args.iter().enumerate() {
+                                    let val = self.emit_expr_str(&a.value)?;
+                                    if let Some((Some(fname), _)) = vinfo.payload.get(idx) {
+                                        inits.push(format!(".{fname} = {val}"));
+                                    }
+                                }
+                                return Ok(format!(
+                                    "({mod_name}){{ .tag = {}, .data.{name} = {{ {} }} }}",
+                                    vinfo.tag,
+                                    inits.join(", ")
+                                ));
+                            }
+                        }
                     }
                 }
                 let c = self.emit_expr_str(callee)?;
@@ -559,7 +1022,7 @@ impl CEmitter {
         })
     }
 
-    fn emit_io_print(&self, newline: bool, args: &[CallArg]) -> Result<String, String> {
+    fn emit_io_print(&mut self, newline: bool, args: &[CallArg]) -> Result<String, String> {
         if args.is_empty() {
             return Ok(if newline {
                 "printf(\"\\n\")".to_string()
@@ -597,7 +1060,52 @@ impl CEmitter {
         inner
     }
 
+    fn infer_type_expr(&self, expr: &Expr) -> Option<TypeExpr> {
+        match expr {
+            Expr::Ident(n) => self.var_types.get(n).cloned(),
+            Expr::Field { obj, .. } => {
+                if let Expr::Ident(enum_name) = obj.as_ref() {
+                    if self.enums.contains_key(enum_name) {
+                        return Some(TypeExpr::Named {
+                            name: enum_name.clone(),
+                            args: Vec::new(),
+                        });
+                    }
+                }
+                None
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident(fname) = callee.as_ref() {
+                    self.fn_ret_types.get(fname).cloned()
+                } else if let Expr::Field { obj, .. } = callee.as_ref() {
+                    if let Expr::Ident(enum_name) = obj.as_ref() {
+                        if self.enums.contains_key(enum_name) {
+                            return Some(TypeExpr::Named {
+                                name: enum_name.clone(),
+                                args: Vec::new(),
+                            });
+                        }
+                    }
+                    None
+                } else {
+                    None
+                }
+            }
+            Expr::Try(inner) => {
+                if let Some(TypeExpr::ErrorUnion { ok, .. }) = self.infer_type_expr(inner) {
+                    Some(*ok)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn infer_c_type(&self, expr: &Expr) -> String {
+        if let Some(t) = self.infer_type_expr(expr) {
+            return self.c_type(&t);
+        }
         match expr {
             Expr::Int(_) => "int32_t".to_string(),
             Expr::Float(_) => "double".to_string(),
@@ -631,6 +1139,13 @@ impl CEmitter {
     fn c_type(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Unit => "void".to_string(),
+            TypeExpr::ErrorUnion { ok, err } => {
+                let key = (self.c_type(ok), self.c_type(err));
+                self.result_types
+                    .get(&key)
+                    .map(|r| r.c_name.clone())
+                    .unwrap_or_else(|| "int64_t".to_string())
+            }
             TypeExpr::Named { name, .. } => match name.as_str() {
                 "i8" => "int8_t".to_string(),
                 "i16" => "int16_t".to_string(),
