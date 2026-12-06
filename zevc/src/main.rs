@@ -1567,4 +1567,74 @@ int main(void) {
             "7\n13\n19\n25"
         );
     }
+
+    #[test]
+    fn builds_and_runs_trait_impl() {
+        let src = r#"
+        use std.io
+
+        trait Area {
+            fn area(self) -> i32
+            fn perimeter(self) -> i32
+        }
+
+        struct Rect {
+            w: i32
+            h: i32
+        }
+
+        impl Area for Rect {
+            pub fn area(self) -> i32 {
+                return self.w * self.h
+            }
+
+            pub fn perimeter(self) -> i32 {
+                return 2 * (self.w + self.h)
+            }
+        }
+
+        fn main() {
+            let r = Rect { w: 4, h: 7 }
+            io.println(r.area())
+            io.println(r.perimeter())
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("trait_ok.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_trait_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("trait build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "28\n22");
+    }
+
+    #[test]
+    fn rejects_incomplete_trait_impl() {
+        let src = r#"
+        trait Area {
+            fn area(self) -> i32
+            fn perimeter(self) -> i32
+        }
+
+        struct Rect {
+            w: i32
+            h: i32
+        }
+
+        impl Area for Rect {
+            pub fn area(self) -> i32 {
+                return self.w * self.h
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("trait_err.zev", &prog);
+        assert!(
+            diags.iter().any(|d| d.code == "E0402"),
+            "expected E0402 missing_trait_method, got {diags:?}"
+        );
+    }
 }

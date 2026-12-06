@@ -269,6 +269,10 @@ impl CEmitter {
                 })
             }),
             Expr::Ident(n) => self.var_types.get(n).cloned(),
+            Expr::StructLit { name, args, .. } => Some(TypeExpr::Named {
+                name: name.clone(),
+                args: args.clone(),
+            }),
             Expr::Field { obj, name } => {
                 if let Expr::Ident(enum_name) = obj.as_ref() {
                     if self.enums.contains_key(enum_name) {

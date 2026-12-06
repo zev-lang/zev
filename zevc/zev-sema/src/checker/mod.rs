@@ -17,6 +17,7 @@ pub struct Checker<'a> {
     current_ret: Type,
     in_unsafe: bool,
     in_region_escape_check: Option<String>,
+    traits: HashMap<String, Vec<FnDecl>>,
 }
 
 impl<'a> Checker<'a> {
@@ -29,6 +30,7 @@ impl<'a> Checker<'a> {
             current_ret: Type::Unit,
             in_unsafe: false,
             in_region_escape_check: None,
+            traits: HashMap::new(),
         }
     }
 
@@ -48,6 +50,9 @@ impl<'a> Checker<'a> {
         for item in &prog.items {
             match item {
                 Item::Struct(s) => self.collect_struct(s),
+                Item::Trait(t) => {
+                    self.traits.insert(t.name.clone(), t.methods.clone());
+                }
                 Item::Enum(e) => {
                     self.env.enums.insert(e.name.clone());
                 }
@@ -71,9 +76,58 @@ impl<'a> Checker<'a> {
             match item {
                 Item::Fn(f) => self.check_fn(f),
                 Item::Impl(im) => {
+                    self.check_impl_trait(im);
                     for m in &im.methods {
                         self.check_fn(m);
                     }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_impl_trait(&mut self, im: &ImplDecl) {
+        let Some(trait_name) = &im.trait_name else {
+            return;
+        };
+        let Some(req_methods) = self.traits.get(trait_name).cloned() else {
+            self.diagnostics.push(Diagnostic::error(
+                "E0401",
+                "unknown_trait",
+                self.file,
+                im.span,
+                format!("unknown trait `{trait_name}` in `impl`"),
+            ));
+            return;
+        };
+        for req in &req_methods {
+            let found = im.methods.iter().find(|m| m.name == req.name);
+            match found {
+                None => {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0402",
+                        "missing_trait_method",
+                        self.file,
+                        im.span,
+                        format!(
+                            "`impl {trait_name}` is missing required method `{}`",
+                            req.name
+                        ),
+                    ));
+                }
+                Some(m) if m.params.len() != req.params.len() => {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0403",
+                        "trait_signature_mismatch",
+                        self.file,
+                        m.span,
+                        format!(
+                            "method `{}` in `impl {trait_name}` has {} param(s), expected {}",
+                            m.name,
+                            m.params.len(),
+                            req.params.len()
+                        ),
+                    ));
                 }
                 _ => {}
             }
