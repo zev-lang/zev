@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process;
 
-use inspect::{check_json, inspect_at};
+use inspect::{check_json, complete_json, definition_json, inspect_at, symbols_json};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -137,6 +137,22 @@ fn handle_rpc_line(line: &str, cache: &mut HashMap<String, String>) -> Option<(S
             let res = inspect_at(&file, &src, l, c).to_json();
             Some((format!("{{\"id\":{id},\"result\":{res}}}"), false))
         }
+        "definition" => {
+            let l = extract_json_int(line, "line").unwrap_or(1) as usize;
+            let c = extract_json_int(line, "col").unwrap_or(1) as usize;
+            let res = definition_json(&file, &src, l, c);
+            Some((format!("{{\"id\":{id},\"result\":{res}}}"), false))
+        }
+        "symbols" => {
+            let res = symbols_json(&file, &src);
+            Some((format!("{{\"id\":{id},\"result\":{res}}}"), false))
+        }
+        "complete" => {
+            let l = extract_json_int(line, "line").unwrap_or(1) as usize;
+            let c = extract_json_int(line, "col").unwrap_or(1) as usize;
+            let res = complete_json(&file, &src, l, c);
+            Some((format!("{{\"id\":{id},\"result\":{res}}}"), false))
+        }
         _ => Some((
             format!("{{\"id\":{id},\"error\":{{\"message\":\"unknown method\"}}}}"),
             false,
@@ -249,5 +265,26 @@ fn host() {
         let (_, diags, _) = inspect::check_source(&main_path.display().to_string(), main_src);
         let _ = fs::remove_dir_all(&dir);
         assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
+    }
+
+    #[test]
+    fn rpc_definition_symbols_and_complete_work() {
+        let mut cache = HashMap::new();
+        let src = "struct Pt { x: i32 }\nfn helper() -> i32 { return 1 }\nfn main() {\n    let p = Pt { x: 2 }\n    let y = helper()\n}\n";
+        let escaped = src.replace('\n', "\\n").replace('"', "\\\"");
+        let check_req = format!(r#"{{"id":1,"method":"check","file":"lsp.zev","source":"{escaped}"}}"#);
+        let _ = handle_rpc_line(&check_req, &mut cache).unwrap();
+
+        let def_req = r#"{"id":2,"method":"definition","file":"lsp.zev","line":5,"col":14}"#;
+        let (def_resp, _) = handle_rpc_line(def_req, &mut cache).unwrap();
+        assert!(def_resp.contains("\"line\":2"), "def_resp: {def_resp}");
+
+        let sym_req = r#"{"id":3,"method":"symbols","file":"lsp.zev"}"#;
+        let (sym_resp, _) = handle_rpc_line(sym_req, &mut cache).unwrap();
+        assert!(sym_resp.contains("\"Pt\"") && sym_resp.contains("\"helper\"") && sym_resp.contains("\"main\""));
+
+        let cmp_req = r#"{"id":4,"method":"complete","file":"lsp.zev","line":5,"col":12}"#;
+        let (cmp_resp, _) = handle_rpc_line(cmp_req, &mut cache).unwrap();
+        assert!(cmp_resp.contains("\"helper\"") && cmp_resp.contains("\"Pt\""));
     }
 }

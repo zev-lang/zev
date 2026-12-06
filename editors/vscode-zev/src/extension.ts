@@ -240,6 +240,142 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.languages.registerDefinitionProvider("zev", {
+      async provideDefinition(doc, pos) {
+        const res = await daemon.request<{
+          location?: { file: string; line: number; col: number } | null;
+        }>({
+          method: "definition",
+          file: doc.uri.fsPath,
+          source: doc.getText(),
+          line: pos.line + 1,
+          col: pos.character + 1,
+        });
+        const loc = res?.location;
+        if (!loc) {
+          return null;
+        }
+        const targetPos = new vscode.Position(
+          Math.max(0, loc.line - 1),
+          Math.max(0, loc.col - 1)
+        );
+        return new vscode.Location(vscode.Uri.file(loc.file), targetPos);
+      },
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.languages.registerDocumentSymbolProvider("zev", {
+      async provideDocumentSymbols(doc) {
+        interface RawSym {
+          name: string;
+          kind: string;
+          detail: string;
+          line: number;
+          col: number;
+          end_line: number;
+          children: RawSym[];
+        }
+        const res = await daemon.request<{ symbols?: RawSym[] }>({
+          method: "symbols",
+          file: doc.uri.fsPath,
+          source: doc.getText(),
+        });
+        const mapKind = (k: string): vscode.SymbolKind => {
+          switch (k) {
+            case "function":
+              return vscode.SymbolKind.Function;
+            case "struct":
+              return vscode.SymbolKind.Struct;
+            case "enum":
+              return vscode.SymbolKind.Enum;
+            case "interface":
+              return vscode.SymbolKind.Interface;
+            case "constant":
+              return vscode.SymbolKind.Constant;
+            case "method":
+              return vscode.SymbolKind.Method;
+            case "field":
+              return vscode.SymbolKind.Field;
+            case "enum_member":
+              return vscode.SymbolKind.EnumMember;
+            case "class":
+              return vscode.SymbolKind.Class;
+            default:
+              return vscode.SymbolKind.Variable;
+          }
+        };
+        const toVsSym = (s: RawSym): vscode.DocumentSymbol => {
+          const sl = Math.max(0, s.line - 1);
+          const sc = Math.max(0, s.col - 1);
+          const el = Math.max(sl, s.end_line - 1);
+          const range = new vscode.Range(sl, sc, el, sc + s.name.length);
+          const selRange = new vscode.Range(sl, sc, sl, sc + s.name.length);
+          const ds = new vscode.DocumentSymbol(
+            s.name,
+            s.detail,
+            mapKind(s.kind),
+            range,
+            selRange
+          );
+          ds.children = (s.children ?? []).map(toVsSym);
+          return ds;
+        };
+        return (res?.symbols ?? []).map(toVsSym);
+      },
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.languages.registerCompletionItemProvider(
+      "zev",
+      {
+        async provideCompletionItems(doc, pos) {
+          const res = await daemon.request<{
+            items?: { label: string; kind: string; detail: string }[];
+          }>({
+            method: "complete",
+            file: doc.uri.fsPath,
+            source: doc.getText(),
+            line: pos.line + 1,
+            col: pos.character + 1,
+          });
+          const mapKind = (k: string): vscode.CompletionItemKind => {
+            switch (k) {
+              case "function":
+                return vscode.CompletionItemKind.Function;
+              case "struct":
+                return vscode.CompletionItemKind.Struct;
+              case "enum":
+                return vscode.CompletionItemKind.Enum;
+              case "interface":
+                return vscode.CompletionItemKind.Interface;
+              case "constant":
+                return vscode.CompletionItemKind.Constant;
+              case "method":
+                return vscode.CompletionItemKind.Method;
+              case "field":
+                return vscode.CompletionItemKind.Field;
+              case "enum_member":
+                return vscode.CompletionItemKind.EnumMember;
+              case "keyword":
+                return vscode.CompletionItemKind.Keyword;
+              default:
+                return vscode.CompletionItemKind.Variable;
+            }
+          };
+          return (res?.items ?? []).map((it) => {
+            const ci = new vscode.CompletionItem(it.label, mapKind(it.kind));
+            ci.detail = it.detail;
+            return ci;
+          });
+        },
+      },
+      "."
+    )
+  );
+
+  context.subscriptions.push(
     vscode.languages.registerDocumentFormattingEditProvider("zev", {
       async provideDocumentFormattingEdits(doc) {
         const zevc =
