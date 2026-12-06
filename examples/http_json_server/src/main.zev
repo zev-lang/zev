@@ -1,0 +1,62 @@
+use std.cli
+use std.io
+use std.json
+use std.net
+use std.sync.Channel
+use std.task
+
+fn route_request(raw: Slice<u8>) -> i64 {
+    let req = net.parse_http_request(raw)
+    if req.path == "/health" {
+        return 200
+    }
+    if req.path == "/score" and json.has_key(req.body, "value") {
+        let v = json.get_int(req.body, "value", 0)
+        return v * 2
+    }
+    return 404
+}
+
+fn serve_once(port: i32) {
+    let listener = TcpListener.bind(port)
+    io.println("listening on 127.0.0.1")
+    let conn = listener.accept()
+    net.send_http_200(conn, "{\"status\":\"ok\"}")
+    conn.close()
+    listener.close()
+}
+
+fn main() {
+    if cli.has_flag("--serve") {
+        serve_once(8080)
+        return
+    }
+
+    let ch = Channel<i64>.new(4)
+    task.scope(|s| {
+        s.spawn(|| {
+            let r1 = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n".as_bytes()
+            ch.send(route_request(r1))
+        })
+        s.spawn(|| {
+            let r2 = "POST /score HTTP/1.1\r\nHost: localhost\r\n\r\n{\"value\":21}".as_bytes()
+            ch.send(route_request(r2))
+        })
+    })
+
+    let sum = ch.recv() + ch.recv()
+    ch.close()
+    io.println(sum)
+}
+
+@test
+fn test_http_json_routing() {
+    let health = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n".as_bytes()
+    assert(route_request(health) == 200)
+
+    let score = "POST /score HTTP/1.1\r\nHost: localhost\r\n\r\n{\"value\":15}".as_bytes()
+    assert(route_request(score) == 30)
+
+    let missing = "GET /unknown HTTP/1.1\r\nHost: localhost\r\n\r\n".as_bytes()
+    assert(route_request(missing) == 404)
+}

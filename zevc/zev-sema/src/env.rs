@@ -84,4 +84,31 @@ impl Env {
             .find(|(r, _)| r == name)
             .map(|(_, d)| *d)
     }
+
+    pub fn snapshot_moved(&self) -> Vec<HashMap<String, bool>> {
+        self.scopes
+            .iter()
+            .map(|s| s.iter().map(|(k, v)| (k.clone(), v.moved)).collect())
+            .collect()
+    }
+
+    pub fn restore_moved(&mut self, snap: &[HashMap<String, bool>]) {
+        for (scope, saved) in self.scopes.iter_mut().zip(snap.iter()) {
+            for (k, v) in scope.iter_mut() {
+                if let Some(&m) = saved.get(k) {
+                    v.moved = m;
+                }
+            }
+        }
+    }
+
+    pub fn merge_moved_from(&mut self, other: &[HashMap<String, bool>]) {
+        for (scope, saved) in self.scopes.iter_mut().zip(other.iter()) {
+            for (k, v) in scope.iter_mut() {
+                if saved.get(k).copied().unwrap_or(false) {
+                    v.moved = true;
+                }
+            }
+        }
+    }
 }

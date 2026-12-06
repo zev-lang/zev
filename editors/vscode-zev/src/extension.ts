@@ -49,9 +49,39 @@ class ZevDaemonClient {
   }
 
   private getDaemonPath(): string {
-    return (
-      vscode.workspace.getConfiguration("zev").get<string>("zevdPath") || "zevd"
-    );
+    const cfg = vscode.workspace.getConfiguration("zev").get<string>("zevdPath") || "zevd";
+    if (cfg === "zevd") {
+      const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (wsRoot) {
+        for (const sub of ["target/release/zevd", "target/debug/zevd", "zev/target/release/zevd", "zev/target/debug/zevd"]) {
+          const cand = path.join(wsRoot, sub);
+          if (fs.existsSync(cand)) {
+            return cand;
+          }
+        }
+      }
+    }
+    return cfg;
+  }
+
+  private getDaemonEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    const stdDir = vscode.workspace.getConfiguration("zev").get<string>("stdDir");
+    if (stdDir) {
+      env.ZEV_STD_DIR = stdDir;
+    } else if (!env.ZEV_STD_DIR) {
+      const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (wsRoot) {
+        for (const sub of ["std", "zev/std"]) {
+          const cand = path.join(wsRoot, sub);
+          if (fs.existsSync(cand)) {
+            env.ZEV_STD_DIR = cand;
+            break;
+          }
+        }
+      }
+    }
+    return env;
   }
 
   private ensureStarted(): void {
@@ -60,7 +90,10 @@ class ZevDaemonClient {
     }
     const bin = this.getDaemonPath();
     try {
-      this.proc = cp.spawn(bin, ["serve"], { stdio: ["pipe", "pipe", "pipe"] });
+      this.proc = cp.spawn(bin, ["serve"], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: this.getDaemonEnv(),
+      });
     } catch (err) {
       this.output.appendLine(`Failed to start ${bin}: ${String(err)}`);
       this.proc = null;

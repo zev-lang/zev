@@ -1,0 +1,9 @@
+[package]
+name = "http_json_server"
+version = "0.1.0"
+entry = "src/main.zev"
+kind = "bin"
+
+[build]
+release = false
+libs = []

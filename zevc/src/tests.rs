@@ -2095,3 +2095,38 @@ fn llvm_debug_overflow_aborts() {
     let _ = fs::remove_file(&bin);
     assert!(!out.status.success(), "expected i32 overflow in --debug to abort");
 }
+
+#[test]
+fn sema_allows_disjoint_branch_moves() {
+    let ok_src = r#"
+    struct Boxed { v: i32 }
+    fn take(move b: Boxed) -> i32 { return b.v }
+    fn main() {
+        let b = Boxed { v: 7 }
+        if true {
+            let _ = take(move b)
+        } else {
+            let _ = take(move b)
+        }
+    }
+    "#;
+    let ok_diags = check_program("branch_ok.zev", &parse_ok(ok_src));
+    assert!(ok_diags.is_empty(), "expected no errors on disjoint branch moves, got {ok_diags:?}");
+
+    let err_src = r#"
+    struct Boxed { v: i32 }
+    fn take(move b: Boxed) -> i32 { return b.v }
+    fn main() {
+        let b = Boxed { v: 7 }
+        if true {
+            let _ = take(move b)
+        }
+        let _ = take(move b)
+    }
+    "#;
+    let err_diags = check_program("branch_err.zev", &parse_ok(err_src));
+    assert!(
+        err_diags.iter().any(|d| d.code == "E0205"),
+        "expected USE_AFTER_MOVE after conditional move, got {err_diags:?}"
+    );
+}

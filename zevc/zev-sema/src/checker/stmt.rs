@@ -159,9 +159,13 @@ impl<'a> Checker<'a> {
                         format!("`if` condition must be `bool`, found `{cond_ty}`"),
                     );
                 }
+                let pre = self.env.snapshot_moved();
                 self.check_block(then_block);
                 if let Some(eb) = else_branch {
+                    let after_then = self.env.snapshot_moved();
+                    self.env.restore_moved(&pre);
                     self.check_stmt(eb);
+                    self.env.merge_moved_from(&after_then);
                 }
             }
             Stmt::For {
@@ -220,7 +224,10 @@ impl<'a> Checker<'a> {
                 span,
             } => {
                 self.check_expr(scrutinee, *span);
+                let pre = self.env.snapshot_moved();
+                let mut merged = pre.clone();
                 for arm in arms {
+                    self.env.restore_moved(&pre);
                     self.env.push_scope();
                     self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
                     match &arm.body {
@@ -230,7 +237,16 @@ impl<'a> Checker<'a> {
                         MatchBody::Block(b) => self.check_block(b),
                     }
                     self.env.pop_scope();
+                    let arm_moved = self.env.snapshot_moved();
+                    for (m_scope, a_scope) in merged.iter_mut().zip(arm_moved.iter()) {
+                        for (k, &v) in a_scope {
+                            if v {
+                                m_scope.insert(k.clone(), true);
+                            }
+                        }
+                    }
                 }
+                self.env.restore_moved(&merged);
             }
             Stmt::Region {
                 name,

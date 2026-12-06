@@ -360,35 +360,21 @@ fn has_lld() -> bool {
     })
 }
 
-fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Result<(), String> {
-    let key = build_cache_key("llvm", ll, opts);
-    if try_restore_cached_bin(key, output_bin) {
-        return Ok(());
+fn compile_ir_to_object(ll: &str, cc: &str, opts: &BuildOptions) -> Result<PathBuf, String> {
+    let key = build_cache_key("obj", ll, opts);
+    let dir = cache_dir();
+    let _ = fs::create_dir_all(&dir);
+    let obj_path = dir.join(format!("obj_{key:016x}.o"));
+    if obj_path.exists() {
+        return Ok(obj_path);
     }
-    let cc = pick_cc();
+    let tmp_obj = dir.join(format!("obj_{key:016x}.tmp.{}.o", next_cache_tmp_id()));
     let mut cmd = Command::new(cc);
     if let Some(target) = &opts.target {
         cmd.arg("-target").arg(target);
-    } else if cc == "clang" && has_lld() {
-        cmd.arg("-fuse-ld=lld");
     }
     apply_opt_flags(&mut cmd, opts);
-    cmd.arg("-x").arg("ir").arg("-");
-    if ll.contains("@zev_") {
-        let rt_obj = zev_rt::ensure_rt_object(cc)?;
-        cmd.arg("-x").arg("none").arg(rt_obj).arg("-pthread");
-    }
-    if ll.contains("@zev_vk_dispatch") {
-        let vk_obj = zev_rt::ensure_vk_rt_object(cc)?;
-        cmd.arg("-x").arg("none").arg(vk_obj);
-        if !opts.link_libs.iter().any(|l| l == "vulkan") {
-            cmd.arg("-lvulkan");
-        }
-    }
-    cmd.arg("-o").arg(output_bin);
-    for lib in &opts.link_libs {
-        cmd.arg(format!("-l{lib}"));
-    }
+    cmd.arg("-c").arg("-x").arg("ir").arg("-").arg("-o").arg(&tmp_obj);
     cmd.stdin(Stdio::piped());
     let mut child = cmd
         .spawn()
@@ -401,6 +387,46 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
     let status = child
         .wait()
         .map_err(|e| format!("failed to wait on `{cc}`: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_file(&tmp_obj);
+        return Err(format!("`{cc}` exited with status {status}"));
+    }
+    let _ = fs::rename(&tmp_obj, &obj_path);
+    Ok(obj_path)
+}
+
+fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Result<(), String> {
+    let key = build_cache_key("llvm", ll, opts);
+    if try_restore_cached_bin(key, output_bin) {
+        return Ok(());
+    }
+    let cc = pick_cc();
+    let obj_path = compile_ir_to_object(ll, cc, opts)?;
+    let mut cmd = Command::new(cc);
+    if let Some(target) = &opts.target {
+        cmd.arg("-target").arg(target);
+    } else if cc == "clang" && has_lld() {
+        cmd.arg("-fuse-ld=lld");
+    }
+    cmd.arg(&obj_path);
+    if ll.contains("@zev_") {
+        let rt_obj = zev_rt::ensure_rt_object(cc)?;
+        cmd.arg(rt_obj).arg("-pthread");
+    }
+    if ll.contains("@zev_vk_dispatch") {
+        let vk_obj = zev_rt::ensure_vk_rt_object(cc)?;
+        cmd.arg(vk_obj);
+        if !opts.link_libs.iter().any(|l| l == "vulkan") {
+            cmd.arg("-lvulkan");
+        }
+    }
+    cmd.arg("-o").arg(output_bin);
+    for lib in &opts.link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
     if !status.success() {
         return Err(format!("`{cc}` exited with status {status}"));
     }

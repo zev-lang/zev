@@ -158,8 +158,13 @@ fn load_recursive_with_src(
     if is_entry {
         all_items.extend(prog.items);
     } else {
-        // Imported module: bring its items into scope (functions, structs, enums, etc.)
-        all_items.extend(prog.items);
+        // Imported module: bring its items into scope, excluding its unit tests/benchmarks
+        all_items.extend(prog.items.into_iter().filter(|item| {
+            !matches!(
+                item,
+                Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test" || a.name == "bench")
+            )
+        }));
     }
 
     Ok(())

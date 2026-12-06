@@ -128,6 +128,11 @@ fn emit_llvm_ir_opts(
             if is_unsigned {
                 e.unsigned_fns.insert(fname.clone());
             }
+            if let Some(ret_llvm) = sema_ty_to_llvm(&sig.ret) {
+                e.fn_sigs.entry(fname.clone()).or_insert(ret_llvm);
+                let muts: Vec<bool> = sig.params.iter().map(|p| p.intent == Intent::Mut).collect();
+                e.fn_mut_params.entry(fname.clone()).or_insert(muts);
+            }
         }
     }
     e.emit_program(&mono)?;
@@ -254,6 +259,31 @@ fn ty_int_arg(args: &[TypeArg], idx: usize) -> Option<usize> {
         TypeArg::Int(n) => n.parse::<usize>().ok(),
         _ => None,
     })
+}
+
+fn sema_ty_to_llvm(ty: &zev_sema::types::Type) -> Option<String> {
+    use zev_sema::types::{FloatKind, IntKind, Type};
+    match ty {
+        Type::Unit | Type::Never => Some("void".to_string()),
+        Type::Bool => Some("i1".to_string()),
+        Type::Int(IntKind::I8 | IntKind::U8) => Some("i8".to_string()),
+        Type::Int(IntKind::I16 | IntKind::U16) => Some("i16".to_string()),
+        Type::Int(IntKind::I32 | IntKind::U32) | Type::Char => Some("i32".to_string()),
+        Type::Int(IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize) => {
+            Some("i64".to_string())
+        }
+        Type::Float(FloatKind::F32) => Some("float".to_string()),
+        Type::Float(FloatKind::F64) => Some("double".to_string()),
+        Type::Str | Type::String | Type::View { .. } => Some("ptr".to_string()),
+        Type::Slice(_) | Type::DeviceSlice(_) | Type::Array(_) => {
+            Some("{ ptr, i64 }".to_string())
+        }
+        Type::Tuple(ts) => {
+            let parts: Option<Vec<String>> = ts.iter().map(sema_ty_to_llvm).collect();
+            parts.map(|ps| format!("{{ {} }}", ps.join(", ")))
+        }
+        _ => None,
+    }
 }
 
 fn stmt_uses_npu_gid(s: &Stmt) -> bool {
