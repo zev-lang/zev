@@ -1,3 +1,5 @@
+mod manifest;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,25 +13,45 @@ use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
 use zev_syntax::{format_program, load_program_with_imports, Lexer, Parser};
 
+fn print_usage() {
+    eprintln!(
+        "Usage: zevc <init|lex|parse|check|fmt|build|run|test> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]"
+    );
+}
+
+fn first_positional_arg(args: &[String]) -> Option<String> {
+    let mut i = 2;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-l" || a == "-o" {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some(a.clone());
+    }
+    None
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!(
-            "Usage: zevc <lex|parse|check|fmt|build|run|test> <file_or_dir> [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]"
-        );
+    if args.len() < 2 {
+        print_usage();
         process::exit(2);
     }
 
     let cmd = args[1].as_str();
-    let file = args[2].as_str();
     let json = args.iter().any(|a| a == "--json");
     let to_stdout = args.iter().any(|a| a == "--stdout");
     let check_only = args.iter().any(|a| a == "--check");
     let emit_c_only = args.iter().any(|a| a == "--emit-c");
-    let is_lib = args.iter().any(|a| a == "--lib");
-    let is_release = args.iter().any(|a| a == "--release");
+    let mut is_lib = args.iter().any(|a| a == "--lib");
+    let mut is_release = args.iter().any(|a| a == "--release");
     let is_debug = args.iter().any(|a| a == "--debug");
-    let link_libs: Vec<String> = args
+    let mut link_libs: Vec<String> = args
         .windows(2)
         .filter(|w| w[0] == "-l")
         .map(|w| w[1].clone())
@@ -39,11 +61,91 @@ fn main() {
         .find(|w| w[0] == "-o")
         .map(|w| PathBuf::from(&w[1]));
 
+    let pos_arg = first_positional_arg(&args);
+    if cmd == "init" {
+        let target_dir = pos_arg
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let pkg_name = target_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                env::current_dir()
+                    .ok()
+                    .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| "zev_app".to_string())
+            });
+        if let Err(e) = manifest::init_project(&target_dir, &pkg_name, is_lib) {
+            eprintln!("zevc init: {e}");
+            process::exit(1);
+        }
+        println!(
+            "initialized Zev {} project `{}` in `{}`",
+            if is_lib { "library" } else { "binary" },
+            pkg_name,
+            target_dir.display()
+        );
+        process::exit(0);
+    }
+
+    let discovered_manifest = if pos_arg.is_none() {
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        match manifest::discover_manifest(&cwd) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("zevc: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
+    let file_owned = if let Some(p) = pos_arg {
+        p
+    } else if matches!(cmd, "check" | "fmt" | "build" | "run" | "test") {
+        if let Some((ref root, ref m)) = discovered_manifest {
+            if cmd == "test" {
+                root.display().to_string()
+            } else {
+                root.join(&m.entry).display().to_string()
+            }
+        } else {
+            eprintln!("zevc: no input file given and no `zev.toml` found in current or parent directories");
+            print_usage();
+            process::exit(2);
+        }
+    } else {
+        print_usage();
+        process::exit(2);
+    };
+    let file = file_owned.as_str();
+
+    if let Some((_, ref m)) = discovered_manifest {
+        if m.kind == "lib" && !is_lib {
+            is_lib = true;
+        }
+        if m.release && !is_debug && !is_release {
+            is_release = true;
+        }
+        for lib in &m.libs {
+            if !link_libs.contains(lib) {
+                link_libs.push(lib.clone());
+            }
+        }
+    }
+
     let start = Instant::now();
     if cmd == "test" {
         let target_path = Path::new(file);
         let mut test_files = Vec::new();
-        if target_path.is_dir() {
+        if discovered_manifest.is_some() && target_path.is_dir() {
+            manifest::collect_zev_files_recursive(&target_path.join("src"), &mut test_files);
+            manifest::collect_zev_files_recursive(&target_path.join("tests"), &mut test_files);
+        } else if target_path.is_dir() {
             if let Ok(entries) = fs::read_dir(target_path) {
                 for ent in entries.flatten() {
                     let p = ent.path();
@@ -216,14 +318,20 @@ fn main() {
                         .trim_start_matches("lib")
                         .to_string(),
                 ),
-                None => (
-                    Path::new(file)
-                        .parent()
-                        .filter(|d| !d.as_os_str().is_empty())
-                        .unwrap_or_else(|| Path::new("."))
-                        .to_path_buf(),
-                    stem.to_string(),
-                ),
+                None => {
+                    if let Some((ref root, ref m)) = discovered_manifest {
+                        (root.join("target"), m.name.clone())
+                    } else {
+                        (
+                            Path::new(file)
+                                .parent()
+                                .filter(|d| !d.as_os_str().is_empty())
+                                .unwrap_or_else(|| Path::new("."))
+                                .to_path_buf(),
+                            stem.to_string(),
+                        )
+                    }
+                }
             };
             match compile_lib_with_options(&program, &out_dir, &lib_name, &build_opts) {
                 Ok(art) => {
@@ -257,6 +365,14 @@ fn main() {
 
         let default_out = if cmd == "run" {
             std::env::temp_dir().join(format!("zev_run_{}", std::process::id()))
+        } else if let Some((ref root, ref m)) = discovered_manifest {
+            let target_dir = root.join("target");
+            let _ = fs::create_dir_all(&target_dir);
+            target_dir.join(if emit_c_only {
+                format!("{}.c", m.name)
+            } else {
+                m.name.clone()
+            })
         } else {
             let stem = Path::new(file)
                 .file_stem()
@@ -1364,5 +1480,42 @@ int main(void) {
             String::from_utf8_lossy(&out.stdout).trim(),
             "42\n100\n19\n1"
         );
+    }
+
+    #[test]
+    fn parses_manifest_and_initializes_project() {
+        let dir = std::env::temp_dir().join(format!("zev_init_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        manifest::init_project(&dir, "demo_app", false).expect("init failed");
+
+        let found = manifest::discover_manifest(&dir.join("src"))
+            .expect("discover failed")
+            .expect("manifest should exist");
+        assert_eq!(found.0, dir);
+        assert_eq!(found.1.name, "demo_app");
+        assert_eq!(found.1.entry, "src/main.zev");
+        assert_eq!(found.1.kind, "bin");
+
+        let parsed = manifest::parse_manifest(
+            r#"
+            # comment
+            [package]
+            name = "my_lib"
+            version = "0.2.0"
+            entry = "src/lib.zev"
+            kind = "lib"
+
+            [build]
+            release = true
+            libs = ["m", "pthread"]
+            "#,
+        )
+        .expect("parse_manifest failed");
+        assert_eq!(parsed.name, "my_lib");
+        assert_eq!(parsed.kind, "lib");
+        assert!(parsed.release);
+        assert_eq!(parsed.libs, vec!["m", "pthread"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

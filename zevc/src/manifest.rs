@@ -1,0 +1,229 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZevManifest {
+    pub name: String,
+    pub version: String,
+    pub entry: String,
+    pub kind: String, // "bin" | "lib"
+    pub release: bool,
+    pub libs: Vec<String>,
+}
+
+impl Default for ZevManifest {
+    fn default() -> Self {
+        Self {
+            name: "app".to_string(),
+            version: "0.1.0".to_string(),
+            entry: "src/main.zev".to_string(),
+            kind: "bin".to_string(),
+            release: false,
+            libs: Vec::new(),
+        }
+    }
+}
+
+pub fn parse_manifest(src: &str) -> Result<ZevManifest, String> {
+    let mut m = ZevManifest::default();
+    let mut section = String::new();
+
+    for (idx, raw_line) in src.lines().enumerate() {
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("zev.toml line {}: expected `key = value`", idx + 1));
+        };
+        let key = k.trim();
+        let val = v.trim();
+
+        match (section.as_str(), key) {
+            ("package", "name") => m.name = parse_str(val, idx + 1)?,
+            ("package", "version") => m.version = parse_str(val, idx + 1)?,
+            ("package", "entry") => m.entry = parse_str(val, idx + 1)?,
+            ("package", "kind") => {
+                let kind = parse_str(val, idx + 1)?;
+                if kind != "bin" && kind != "lib" {
+                    return Err(format!(
+                        "zev.toml line {}: `kind` must be \"bin\" or \"lib\"",
+                        idx + 1
+                    ));
+                }
+                m.kind = kind;
+            }
+            ("build", "release") => {
+                m.release = match val {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(format!(
+                            "zev.toml line {}: expected `true` or `false`",
+                            idx + 1
+                        ))
+                    }
+                };
+            }
+            ("build", "libs") => m.libs = parse_str_array(val, idx + 1)?,
+            _ => {}
+        }
+    }
+
+    Ok(m)
+}
+
+pub fn discover_manifest(start_dir: &Path) -> Result<Option<(PathBuf, ZevManifest)>, String> {
+    let mut cur = Some(start_dir);
+    while let Some(dir) = cur {
+        let candidate = dir.join("zev.toml");
+        if candidate.is_file() {
+            let text = fs::read_to_string(&candidate)
+                .map_err(|e| format!("failed to read `{}`: {e}", candidate.display()))?;
+            let manifest = parse_manifest(&text)?;
+            return Ok(Some((dir.to_path_buf(), manifest)));
+        }
+        cur = dir.parent();
+    }
+    Ok(None)
+}
+
+pub fn collect_zev_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            collect_zev_files_recursive(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("zev") {
+            out.push(p);
+        }
+    }
+}
+
+pub fn init_project(dir: &Path, pkg_name: &str, is_lib: bool) -> Result<(), String> {
+    let manifest_path = dir.join("zev.toml");
+    if manifest_path.exists() {
+        return Err(format!(
+            "`{}` already exists in this directory",
+            manifest_path.display()
+        ));
+    }
+
+    let src_dir = dir.join("src");
+    fs::create_dir_all(&src_dir)
+        .map_err(|e| format!("failed to create `{}`: {e}", src_dir.display()))?;
+
+    let (kind, entry_rel, starter) = if is_lib {
+        (
+            "lib",
+            "src/lib.zev",
+            r#"@repr("c")
+pub struct Pair {
+    pub a: i32
+    pub b: i32
+}
+
+pub fn add_pair(p: Pair) -> i32 {
+    return p.a + p.b
+}
+
+@test
+fn test_add_pair() {
+    let p = Pair { a: 2, b: 3 }
+    assert(add_pair(p) == 5)
+}
+"#,
+        )
+    } else {
+        (
+            "bin",
+            "src/main.zev",
+            r#"use std.io
+
+fn greet(n: i32) -> i32 {
+    return n + 1
+}
+
+fn main() {
+    io.println(greet(41))
+}
+
+@test
+fn test_greet() {
+    assert(greet(41) == 42)
+}
+"#,
+        )
+    };
+
+    let toml = format!(
+        "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nentry = \"{entry_rel}\"\nkind = \"{kind}\"\n\n[build]\nrelease = false\nlibs = []\n"
+    );
+    fs::write(&manifest_path, toml)
+        .map_err(|e| format!("failed to write `{}`: {e}", manifest_path.display()))?;
+
+    let entry_path = dir.join(entry_rel);
+    if !entry_path.exists() {
+        fs::write(&entry_path, starter)
+            .map_err(|e| format!("failed to write `{}`: {e}", entry_path.display()))?;
+    }
+
+    Ok(())
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == '#' && !in_quotes {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+fn parse_str(raw: &str, line_no: usize) -> Result<String, String> {
+    let s = raw.trim();
+    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+        Ok(s[1..s.len() - 1].to_string())
+    } else {
+        Err(format!(
+            "zev.toml line {line_no}: expected quoted string, got `{s}`"
+        ))
+    }
+}
+
+fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, String> {
+    let s = raw.trim();
+    if !(s.starts_with('[') && s.ends_with(']')) {
+        return Err(format!(
+            "zev.toml line {line_no}: expected array `[...]`, got `{s}`"
+        ));
+    }
+    let inner = s[1..s.len() - 1].trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for part in inner.split(',') {
+        items.push(parse_str(part, line_no)?);
+    }
+    Ok(items)
+}
