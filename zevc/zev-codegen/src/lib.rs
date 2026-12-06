@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 mod c_emit;
+mod monomorph;
 
 use std::fs;
 use std::path::{Path, PathBuf};

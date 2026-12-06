@@ -1301,4 +1301,68 @@ int main(void) {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "39");
     }
+
+    #[test]
+    fn builds_and_runs_generics_monomorphization() {
+        let src = r#"
+        use std.io
+
+        struct Box<T> {
+            val: T
+        }
+
+        impl Box<T> {
+            pub fn new(v: T) -> Self {
+                return Box<T> { val: v }
+            }
+
+            pub fn get(self) -> T {
+                return self.val
+            }
+        }
+
+        struct Pair<A, B> {
+            first: A
+            second: B
+        }
+
+        fn pick_max<T>(a: T, b: T) -> T {
+            if a > b {
+                return a
+            }
+            return b
+        }
+
+        fn wrap_max<T>(a: T, b: T) -> Box<T> {
+            let m = pick_max<T>(a, b)
+            return Box<T>.new(m)
+        }
+
+        fn main() {
+            let m1 = pick_max<i32>(12, 42)
+            let m2 = pick_max<u64>(100, 77)
+            let b = wrap_max<i32>(5, 19)
+            let p = Pair<i32, bool> { first: b.get(), second: true }
+            io.println(m1)
+            io.println(m2)
+            io.println(p.first)
+            if p.second {
+                io.println(1)
+            }
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("generics.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_generics_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("generics build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "42\n100\n19\n1"
+        );
+    }
 }

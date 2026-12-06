@@ -8,6 +8,7 @@ use std::fmt::Write;
 use zev_syntax::ast::*;
 
 pub fn emit_c(prog: &Program) -> Result<String, String> {
+    let mono = crate::monomorph::monomorphize(prog);
     let mut e = CEmitter {
         out: String::new(),
         indent: 0,
@@ -39,11 +40,12 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         current_ensures: Vec::new(),
         current_impl_type: None,
     };
-    e.emit_program(prog)?;
+    e.emit_program(&mono)?;
     Ok(e.out)
 }
 
 pub fn emit_c_header(prog: &Program) -> String {
+    let mono = crate::monomorph::monomorphize(prog);
     let mut e = CEmitter {
         out: String::new(),
         indent: 0,
@@ -81,7 +83,7 @@ pub fn emit_c_header(prog: &Program) -> String {
     hdr.push_str("#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n");
     hdr.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
-    for item in &prog.items {
+    for item in &mono.items {
         if let Item::Struct(s) = item {
             if s.is_pub || s.attrs.iter().any(|a| a.name == "repr") {
                 hdr.push_str(&format!("typedef struct {} {};\n", s.name, s.name));
@@ -90,7 +92,7 @@ pub fn emit_c_header(prog: &Program) -> String {
         }
     }
 
-    for item in &prog.items {
+    for item in &mono.items {
         if let Item::Fn(f) = item {
             let is_test = f.attrs.iter().any(|a| a.name == "test");
             if f.is_pub && f.name != "main" && !is_test {
