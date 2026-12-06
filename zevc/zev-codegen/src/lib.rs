@@ -20,6 +20,7 @@ pub struct BuildOptions {
     pub debug: bool,
     pub emit_c_only: bool,
     pub emit_llvm_only: bool,
+    pub use_llvm: bool,
     pub link_libs: Vec<String>,
 }
 
@@ -174,6 +175,39 @@ pub fn compile_with_options(
         let ll = emit_llvm_ir(program)?;
         fs::write(output_bin, ll)
             .map_err(|e| format!("failed to write LLVM IR `{}`: {e}", output_bin.display()))?;
+        return Ok(());
+    }
+
+    if opts.use_llvm {
+        let ll = emit_llvm_ir(program)?;
+        let tmp_ll = std::env::temp_dir().join(format!(
+            "zev_stage2_{}_{}.ll",
+            std::process::id(),
+            output_bin
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("out")
+        ));
+        fs::write(&tmp_ll, &ll)
+            .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
+        let cc = pick_cc();
+        let mut cmd = Command::new(cc);
+        apply_opt_flags(&mut cmd, opts);
+        cmd.arg("-x")
+            .arg("ir")
+            .arg(&tmp_ll)
+            .arg("-o")
+            .arg(output_bin);
+        for lib in &opts.link_libs {
+            cmd.arg(format!("-l{lib}"));
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
+        let _ = fs::remove_file(&tmp_ll);
+        if !status.success() {
+            return Err(format!("`{cc}` exited with status {status}"));
+        }
         return Ok(());
     }
 

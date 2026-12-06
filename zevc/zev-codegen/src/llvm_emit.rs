@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use zev_syntax::ast::*;
@@ -11,6 +11,7 @@ pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
         tmp_id: 0,
         str_id: 0,
         vars: HashMap::new(),
+        unsigned_vars: HashSet::new(),
         fn_sigs: HashMap::new(),
         loop_stack: Vec::new(),
     };
@@ -27,6 +28,7 @@ struct LlvmEmitter {
     tmp_id: usize,
     str_id: usize,
     vars: HashMap<String, (String, String)>, // zev_name -> (alloca_reg, llvm_ty)
+    unsigned_vars: HashSet<String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
     loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
 }
@@ -63,6 +65,25 @@ impl LlvmEmitter {
             "{name} = private unnamed_addr constant [{byte_len} x i8] c\"{esc}\\00\", align 1"
         );
         (name, byte_len)
+    }
+
+    fn is_unsigned_ty(ty: &TypeExpr) -> bool {
+        matches!(
+            ty,
+            TypeExpr::Named { name, .. }
+                if matches!(name.as_str(), "u8" | "u16" | "u32" | "u64" | "usize")
+        )
+    }
+
+    fn expr_is_unsigned(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Ident(n) => self.unsigned_vars.contains(n),
+            Expr::Cast { ty, .. } => Self::is_unsigned_ty(ty),
+            Expr::Binary { left, right, .. } => {
+                self.expr_is_unsigned(left) || self.expr_is_unsigned(right)
+            }
+            _ => false,
+        }
     }
 
     fn llvm_ty(ty: &TypeExpr) -> String {
@@ -125,6 +146,7 @@ impl LlvmEmitter {
     fn emit_fn(&mut self, f: &FnDecl) -> Result<(), String> {
         let Some(body) = &f.body else { return Ok(()) };
         self.vars.clear();
+        self.unsigned_vars.clear();
         self.tmp_id = 0;
 
         let is_main = f.name == "main" && f.ret_type.is_none();
@@ -164,6 +186,9 @@ impl LlvmEmitter {
             let _ = writeln!(self.out, "  {ptr} = alloca {ty}");
             let _ = writeln!(self.out, "  store {ty} %arg_{}, ptr {ptr}", p.name);
             self.vars.insert(p.name.clone(), (ptr, ty));
+            if p.ty.as_ref().is_some_and(Self::is_unsigned_ty) {
+                self.unsigned_vars.insert(p.name.clone());
+            }
         }
 
         let terminated = self.emit_block(body, &ret_ty)?;
@@ -204,6 +229,11 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  {ptr} = alloca {target_ty}");
                 let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {ptr}");
                 self.vars.insert(name.clone(), (ptr, target_ty));
+                if ty.as_ref().is_some_and(Self::is_unsigned_ty)
+                    || (ty.is_none() && self.expr_is_unsigned(value))
+                {
+                    self.unsigned_vars.insert(name.clone());
+                }
                 Ok(false)
             }
             Stmt::Assign {
@@ -356,7 +386,28 @@ impl LlvmEmitter {
 
     fn emit_expr(&mut self, expr: &Expr) -> Result<(String, String), String> {
         match expr {
-            Expr::Int(n) => Ok((n.clone(), "i32".to_string())),
+            Expr::Int(n) => {
+                let clean: String = n.chars().filter(|&c| c != '_').collect();
+                let (val, is_wide) = if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+                    let v = u64::from_str_radix(hex, 16).unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u64)
+                } else if let Some(bin) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
+                    let v = u64::from_str_radix(bin, 2).unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u64)
+                } else {
+                    let v = clean.parse::<i64>().unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as i64 || v < i32::MIN as i64)
+                };
+                Ok((val, if is_wide { "i64" } else { "i32" }.to_string()))
+            }
+            Expr::Float(f) => {
+                let norm = if f.contains('.') {
+                    f.clone()
+                } else {
+                    format!("{f}.0")
+                };
+                Ok((norm, "double".to_string()))
+            }
             Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.to_string(), "i1".to_string())),
             Expr::String(s) => {
                 let (gname, _) = self.add_global_str(s);
@@ -394,7 +445,15 @@ impl LlvmEmitter {
             Expr::Binary { left, op, right } => {
                 let (lr, lt) = self.emit_expr(left)?;
                 let (rr, rt) = self.emit_expr(right)?;
-                let common = if lt == "i64" || rt == "i64" {
+                let is_float = lt == "double" || rt == "double" || lt == "float" || rt == "float";
+                let is_unsigned = self.expr_is_unsigned(left) || self.expr_is_unsigned(right);
+                let common = if is_float {
+                    if lt == "double" || rt == "double" {
+                        "double"
+                    } else {
+                        "float"
+                    }
+                } else if lt == "i64" || rt == "i64" {
                     "i64"
                 } else {
                     &lt
@@ -402,6 +461,40 @@ impl LlvmEmitter {
                 let l = self.coerce(&lr, &lt, common);
                 let r = self.coerce(&rr, &rt, common);
                 let res = self.next_tmp();
+                if is_float {
+                    match op.as_str() {
+                        "+" => {
+                            let _ = writeln!(self.out, "  {res} = fadd {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "-" => {
+                            let _ = writeln!(self.out, "  {res} = fsub {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "*" => {
+                            let _ = writeln!(self.out, "  {res} = fmul {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "/" => {
+                            let _ = writeln!(self.out, "  {res} = fdiv {common} {l}, {r}");
+                            return Ok((res, common.to_string()));
+                        }
+                        "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                            let pred = match op.as_str() {
+                                "==" => "oeq",
+                                "!=" => "one",
+                                "<" => "olt",
+                                "<=" => "ole",
+                                ">" => "ogt",
+                                ">=" => "oge",
+                                _ => unreachable!(),
+                            };
+                            let _ = writeln!(self.out, "  {res} = fcmp {pred} {common} {l}, {r}");
+                            return Ok((res, "i1".to_string()));
+                        }
+                        _ => return Err(format!("unsupported float op `{op}` in LLVM IR")),
+                    }
+                }
                 match op.as_str() {
                     "+" => {
                         let _ = writeln!(self.out, "  {res} = add {common} {l}, {r}");
@@ -416,11 +509,13 @@ impl LlvmEmitter {
                         Ok((res, common.to_string()))
                     }
                     "/" => {
-                        let _ = writeln!(self.out, "  {res} = sdiv {common} {l}, {r}");
+                        let op_name = if is_unsigned { "udiv" } else { "sdiv" };
+                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
                         Ok((res, common.to_string()))
                     }
                     "%" => {
-                        let _ = writeln!(self.out, "  {res} = srem {common} {l}, {r}");
+                        let op_name = if is_unsigned { "urem" } else { "srem" };
+                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
                         Ok((res, common.to_string()))
                     }
                     "^" => {
@@ -432,17 +527,22 @@ impl LlvmEmitter {
                         Ok((res, common.to_string()))
                     }
                     ">>" => {
-                        let _ = writeln!(self.out, "  {res} = ashr {common} {l}, {r}");
+                        let op_name = if is_unsigned { "lshr" } else { "ashr" };
+                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
                         Ok((res, common.to_string()))
                     }
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                        let pred = match op.as_str() {
-                            "==" => "eq",
-                            "!=" => "ne",
-                            "<" => "slt",
-                            "<=" => "sle",
-                            ">" => "sgt",
-                            ">=" => "sge",
+                        let pred = match (op.as_str(), is_unsigned) {
+                            ("==", _) => "eq",
+                            ("!=", _) => "ne",
+                            ("<", true) => "ult",
+                            ("<", false) => "slt",
+                            ("<=", true) => "ule",
+                            ("<=", false) => "sle",
+                            (">", true) => "ugt",
+                            (">", false) => "sgt",
+                            (">=", true) => "uge",
+                            (">=", false) => "sge",
                             _ => unreachable!(),
                         };
                         let _ = writeln!(self.out, "  {res} = icmp {pred} {common} {l}, {r}");
@@ -468,6 +568,24 @@ impl LlvmEmitter {
                                 let (ar, at) = self.emit_expr(&a.value)?;
                                 let (fmt_str, arg_ty, arg_val) = if at == "ptr" {
                                     (format!("%s{nl}"), "ptr".to_string(), ar)
+                                } else if at == "double" || at == "float" {
+                                    let ext = if at == "float" {
+                                        let tmp = self.next_tmp();
+                                        let _ = writeln!(self.out, "  {tmp} = fpext float {ar} to double");
+                                        tmp
+                                    } else {
+                                        ar
+                                    };
+                                    (format!("%g{nl}"), "double".to_string(), ext)
+                                } else if self.expr_is_unsigned(&a.value) {
+                                    let ext = if at == "i64" {
+                                        ar
+                                    } else {
+                                        let tmp = self.next_tmp();
+                                        let _ = writeln!(self.out, "  {tmp} = zext {at} {ar} to i64");
+                                        tmp
+                                    };
+                                    (format!("%llu{nl}"), "i64".to_string(), ext)
                                 } else {
                                     let ext = self.coerce(&ar, &at, "i64");
                                     (format!("%lld{nl}"), "i64".to_string(), ext)

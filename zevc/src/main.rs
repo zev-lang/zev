@@ -51,6 +51,7 @@ fn main() {
     let check_only = args.iter().any(|a| a == "--check");
     let emit_c_only = args.iter().any(|a| a == "--emit-c");
     let emit_llvm_only = args.iter().any(|a| a == "--emit-llvm");
+    let use_llvm = args.iter().any(|a| a == "--llvm");
     let mut is_lib = args.iter().any(|a| a == "--lib");
     let mut is_release = args.iter().any(|a| a == "--release");
     let is_debug = args.iter().any(|a| a == "--debug");
@@ -433,6 +434,7 @@ fn main() {
             debug: is_debug,
             emit_c_only,
             emit_llvm_only,
+            use_llvm,
             link_libs,
         };
 
@@ -2069,6 +2071,43 @@ fn main() {
         let _ = fs::remove_dir_all(&dir);
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55\nllvm_ok");
+    }
+
+    #[test]
+    fn builds_and_runs_llvm_unsigned_and_float() {
+        let src = r#"
+        use std.io
+
+        fn main() {
+            let x: u64 = 0x9e3779b97f4a7c15
+            let shifted = x >> 12
+            let f = 3.5 * 2.0 + 1.5
+            io.println(shifted)
+            io.println(f)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("llvm_uf.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_llvm_uf_{}", std::process::id()));
+        compile_with_options(
+            &prog,
+            &bin,
+            &BuildOptions {
+                use_llvm: true,
+                release: true,
+                ..Default::default()
+            },
+        )
+        .expect("llvm build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "2783377641436327\n8.5"
+        );
     }
 
     #[test]

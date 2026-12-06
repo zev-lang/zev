@@ -211,6 +211,40 @@ fn emit_glsl_stmt(
             let _ = writeln!(out, "{pad}}}");
             Some(())
         }
+        Stmt::For {
+            var_name,
+            iter,
+            body,
+            ..
+        } => {
+            if let Expr::Range {
+                start,
+                end,
+                inclusive,
+            } = iter
+            {
+                let s = emit_glsl_expr(start, bufs, scalars)?;
+                let e = emit_glsl_expr(end, bufs, scalars)?;
+                let cmp = if *inclusive { "<=" } else { "<" };
+                let _ = writeln!(
+                    out,
+                    "{pad}for (uint {var_name} = uint({s}); {var_name} {cmp} uint({e}); {var_name}++) {{"
+                );
+                emit_glsl_block(body, indent + 1, bufs, scalars, out)?;
+                let _ = writeln!(out, "{pad}}}");
+                Some(())
+            } else {
+                None
+            }
+        }
+        Stmt::Break(_) => {
+            let _ = writeln!(out, "{pad}break;");
+            Some(())
+        }
+        Stmt::Continue(_) => {
+            let _ = writeln!(out, "{pad}continue;");
+            Some(())
+        }
         Stmt::Return(None, _) => {
             let _ = writeln!(out, "{pad}return;");
             Some(())
@@ -256,6 +290,11 @@ fn emit_glsl_expr(
                 other => other,
             };
             Some(format!("({l} {gop} {r})"))
+        }
+        Expr::Cast { expr: inner, ty } => {
+            let e = emit_glsl_expr(inner, bufs, scalars)?;
+            let (gty, _) = scalar_glsl_and_c(ty)?;
+            Some(format!("{gty}({e})"))
         }
         Expr::Index { obj, index } => {
             let o = emit_glsl_expr(obj, bufs, scalars)?;
