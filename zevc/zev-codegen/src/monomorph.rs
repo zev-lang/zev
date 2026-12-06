@@ -24,6 +24,10 @@ struct Monomorphizer {
     instantiated_types: HashSet<String>,
     queue: VecDeque<WorkItem>,
     extra_items: Vec<Item>,
+    fn_ret_types: HashMap<String, TypeExpr>,
+    struct_fields: HashMap<(String, String), TypeExpr>,
+    var_types: HashMap<String, TypeExpr>,
+    current_impl_type: Option<String>,
 }
 
 impl Monomorphizer {
@@ -33,13 +37,33 @@ impl Monomorphizer {
         let mut generic_enums = HashMap::new();
         let mut generic_impls: HashMap<String, Vec<ImplDecl>> = HashMap::new();
 
+        let mut fn_ret_types = HashMap::new();
+        let mut struct_fields = HashMap::new();
+
         for item in &prog.items {
             match item {
                 Item::Fn(f) if has_type_generics(&f.generics) => {
                     generic_fns.insert(f.name.clone(), f.clone());
                 }
+                Item::Fn(f) => {
+                    if let Some(ret) = &f.ret_type {
+                        fn_ret_types.insert(f.name.clone(), ret.clone());
+                    }
+                }
+                Item::ExternBlock { fns, .. } => {
+                    for f in fns {
+                        if let Some(ret) = &f.ret_type {
+                            fn_ret_types.insert(f.name.clone(), ret.clone());
+                        }
+                    }
+                }
                 Item::Struct(s) if has_type_generics(&s.generics) => {
                     generic_structs.insert(s.name.clone(), s.clone());
+                }
+                Item::Struct(s) => {
+                    for f in &s.fields {
+                        struct_fields.insert((s.name.clone(), f.name.clone()), f.ty.clone());
+                    }
                 }
                 Item::Enum(e) if has_type_generics(&e.generics) => {
                     generic_enums.insert(e.name.clone(), e.clone());
@@ -72,6 +96,10 @@ impl Monomorphizer {
             instantiated_types: HashSet::new(),
             queue: VecDeque::new(),
             extra_items: Vec::new(),
+            fn_ret_types,
+            struct_fields,
+            var_types: HashMap::new(),
+            current_impl_type: None,
         }
     }
 
@@ -309,9 +337,21 @@ impl Monomorphizer {
     }
 
     fn rewrite_fn(&mut self, f: &mut FnDecl) {
+        self.var_types.clear();
         for p in &mut f.params {
             if let Some(ty) = &mut p.ty {
                 self.rewrite_type(ty);
+                self.var_types.insert(p.name.clone(), ty.clone());
+            } else if p.name == "self" {
+                if let Some(tname) = &self.current_impl_type {
+                    self.var_types.insert(
+                        "self".to_string(),
+                        TypeExpr::Named {
+                            name: tname.clone(),
+                            args: Vec::new(),
+                        },
+                    );
+                }
             }
         }
         if let Some(ret) = &mut f.ret_type {
@@ -370,11 +410,18 @@ impl Monomorphizer {
 
     fn rewrite_stmt(&mut self, stmt: &mut Stmt) {
         match stmt {
-            Stmt::Binding { ty, value, .. } => {
+            Stmt::Binding {
+                pattern, ty, value, ..
+            } => {
                 if let Some(t) = ty {
                     self.rewrite_type(t);
                 }
                 self.rewrite_expr(value);
+                if let Pattern::Ident(vname) = pattern {
+                    if let Some(inferred) = ty.clone().or_else(|| self.infer_expr_type(value)) {
+                        self.var_types.insert(vname.clone(), inferred);
+                    }
+                }
             }
             Stmt::Assign { target, value, .. } => {
                 self.rewrite_expr(target);
@@ -516,6 +563,13 @@ impl Monomorphizer {
                             type_args.clear();
                             return;
                         }
+                    } else if type_args.is_empty() && self.generic_fns.contains_key(fname) {
+                        if let Some(inferred_args) = self.infer_call_type_args(fname, args) {
+                            if let Some(mangled) = self.enqueue_fn(fname, &inferred_args) {
+                                *callee = Box::new(Expr::Ident(mangled));
+                                return;
+                            }
+                        }
                     }
                 } else if let Expr::GenericRef { name: fname, args: ref_args } = callee.as_mut() {
                     let mut g_concrete = Vec::new();
@@ -550,6 +604,140 @@ impl Monomorphizer {
             }
             _ => {}
         }
+    }
+
+    fn infer_call_type_args(&self, fname: &str, args: &[CallArg]) -> Option<Vec<TypeExpr>> {
+        let tpl = self.generic_fns.get(fname)?;
+        let type_param_names: Vec<String> = tpl
+            .generics
+            .iter()
+            .filter_map(|g| match g {
+                GenericParam::Type(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        if type_param_names.is_empty() {
+            return None;
+        }
+        let param_set: HashSet<&str> = type_param_names.iter().map(|s| s.as_str()).collect();
+        let mut resolved: HashMap<String, TypeExpr> = HashMap::new();
+
+        for (p, a) in tpl.params.iter().zip(args.iter()) {
+            if let Some(pty) = &p.ty {
+                if let Some(aty) = self.infer_expr_type(&a.value) {
+                    unify_type_param(pty, &aty, &param_set, &mut resolved);
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(type_param_names.len());
+        for name in &type_param_names {
+            out.push(resolved.get(name)?.clone());
+        }
+        Some(out)
+    }
+
+    fn infer_expr_type(&self, expr: &Expr) -> Option<TypeExpr> {
+        match expr {
+            Expr::Int(_) => Some(TypeExpr::Named {
+                name: "i32".to_string(),
+                args: Vec::new(),
+            }),
+            Expr::Float(_) => Some(TypeExpr::Named {
+                name: "f64".to_string(),
+                args: Vec::new(),
+            }),
+            Expr::Bool(_) => Some(TypeExpr::Named {
+                name: "bool".to_string(),
+                args: Vec::new(),
+            }),
+            Expr::String(_) => Some(TypeExpr::Named {
+                name: "str".to_string(),
+                args: Vec::new(),
+            }),
+            Expr::Char(_) => Some(TypeExpr::Named {
+                name: "char".to_string(),
+                args: Vec::new(),
+            }),
+            Expr::Ident(n) => self.var_types.get(n).cloned(),
+            Expr::SelfVal => self.var_types.get("self").cloned().or_else(|| {
+                self.current_impl_type.as_ref().map(|t| TypeExpr::Named {
+                    name: t.clone(),
+                    args: Vec::new(),
+                })
+            }),
+            Expr::StructLit { name, args, .. } => Some(TypeExpr::Named {
+                name: name.clone(),
+                args: args.clone(),
+            }),
+            Expr::Cast { ty, .. } => Some(ty.clone()),
+            Expr::Field { obj, name } => {
+                if let Some(TypeExpr::Named { name: sname, .. }) = self.infer_expr_type(obj) {
+                    return self.struct_fields.get(&(sname, name.clone())).cloned();
+                }
+                None
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident(fname) = callee.as_ref() {
+                    self.fn_ret_types.get(fname).cloned()
+                } else {
+                    None
+                }
+            }
+            Expr::Binary { left, op, right } => {
+                if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") {
+                    Some(TypeExpr::Named {
+                        name: "bool".to_string(),
+                        args: Vec::new(),
+                    })
+                } else {
+                    self.infer_expr_type(left)
+                        .or_else(|| self.infer_expr_type(right))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn unify_type_param(
+    pattern: &TypeExpr,
+    concrete: &TypeExpr,
+    params: &HashSet<&str>,
+    resolved: &mut HashMap<String, TypeExpr>,
+) {
+    match (pattern, concrete) {
+        (TypeExpr::Named { name, args }, _) if args.is_empty() && params.contains(name.as_str()) => {
+            resolved.entry(name.clone()).or_insert_with(|| concrete.clone());
+        }
+        (
+            TypeExpr::Named { name: pn, args: pa },
+            TypeExpr::Named { name: cn, args: ca },
+        ) if pn == cn && pa.len() == ca.len() => {
+            for (a, b) in pa.iter().zip(ca.iter()) {
+                if let (TypeArg::Type(ta), TypeArg::Type(tb)) = (a, b) {
+                    unify_type_param(ta, tb, params, resolved);
+                }
+            }
+        }
+        (TypeExpr::View { inner: pi, .. }, TypeExpr::View { inner: ci, .. })
+        | (TypeExpr::RawPtr { inner: pi, .. }, TypeExpr::RawPtr { inner: ci, .. })
+        | (TypeExpr::Array { elem: pi, .. }, TypeExpr::Array { elem: ci, .. }) => {
+            unify_type_param(pi, ci, params, resolved);
+        }
+        (
+            TypeExpr::ErrorUnion { ok: po, err: pe },
+            TypeExpr::ErrorUnion { ok: co, err: ce },
+        ) => {
+            unify_type_param(po, co, params, resolved);
+            unify_type_param(pe, ce, params, resolved);
+        }
+        (TypeExpr::Tuple(ps), TypeExpr::Tuple(cs)) if ps.len() == cs.len() => {
+            for (p, c) in ps.iter().zip(cs.iter()) {
+                unify_type_param(p, c, params, resolved);
+            }
+        }
+        _ => {}
     }
 }
 

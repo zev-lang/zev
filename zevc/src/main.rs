@@ -1455,7 +1455,7 @@ int main(void) {
         }
 
         fn main() {
-            let m1 = pick_max<i32>(12, 42)
+            let m1 = pick_max(12, 42)
             let m2 = pick_max<u64>(100, 77)
             let b = wrap_max<i32>(5, 19)
             let p = Pair<i32, bool> { first: b.get(), second: true }
