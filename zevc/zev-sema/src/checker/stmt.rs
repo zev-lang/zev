@@ -171,6 +171,9 @@ impl<'a> Checker<'a> {
                 span,
             } => {
                 self.check_expr(iter, *span);
+                let prev_loop = self.loop_entry_depth;
+                let outer_depth = self.env.scope_depth();
+                self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
                 self.env.push_scope();
                 let depth = self.env.scope_depth();
                 self.env.define_var(
@@ -187,6 +190,7 @@ impl<'a> Checker<'a> {
                     self.check_stmt(s);
                 }
                 self.env.pop_scope();
+                self.loop_entry_depth = prev_loop;
             }
             Stmt::While { cond, body, span } => {
                 let cond_ty = self.check_expr(cond, *span);
@@ -197,9 +201,19 @@ impl<'a> Checker<'a> {
                         format!("`while` condition must be `bool`, found `{cond_ty}`"),
                     );
                 }
+                let prev_loop = self.loop_entry_depth;
+                let outer_depth = self.env.scope_depth();
+                self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
                 self.check_block(body);
+                self.loop_entry_depth = prev_loop;
             }
-            Stmt::Loop { body, .. } => self.check_block(body),
+            Stmt::Loop { body, .. } => {
+                let prev_loop = self.loop_entry_depth;
+                let outer_depth = self.env.scope_depth();
+                self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
+                self.check_block(body);
+                self.loop_entry_depth = prev_loop;
+            }
             Stmt::Match {
                 scrutinee,
                 arms,

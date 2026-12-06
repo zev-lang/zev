@@ -83,22 +83,89 @@ pub fn get_bool(json: Slice<u8>, key: str, fallback: bool) -> bool {
     return fallback
 }
 
+pub fn has_key(json: Slice<u8>, key: str) -> bool {
+    unsafe {
+        let klen = strlen(key)
+        let jlen = json.len()
+        var i: usize = 0
+        while i + klen + 2 < jlen {
+            if json[i] == 34 {
+                var matched = true
+                var k: usize = 0
+                while k < klen {
+                    if json[i + 1 + k] != (key as *u8)[k] {
+                        matched = false
+                        break
+                    }
+                    k = k + 1
+                }
+                if matched and json[i + 1 + klen] == 34 {
+                    var pos = i + 2 + klen
+                    while pos < jlen and json[pos] == 32 {
+                        pos = pos + 1
+                    }
+                    if pos < jlen and json[pos] == 58 {
+                        return true
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return false
+}
+
+pub fn get_str(json: Slice<u8>, key: str, fallback: Slice<u8>) -> Slice<u8> {
+    unsafe {
+        let klen = strlen(key)
+        let jlen = json.len()
+        var i: usize = 0
+        while i + klen + 2 < jlen {
+            if json[i] == 34 {
+                var matched = true
+                var k: usize = 0
+                while k < klen {
+                    if json[i + 1 + k] != (key as *u8)[k] {
+                        matched = false
+                        break
+                    }
+                    k = k + 1
+                }
+                if matched and json[i + 1 + klen] == 34 {
+                    var pos = i + 2 + klen
+                    while pos < jlen and (json[pos] == 32 or json[pos] == 58) {
+                        pos = pos + 1
+                    }
+                    if pos < jlen and json[pos] == 34 {
+                        let start = pos + 1
+                        var end = start
+                        while end < jlen and json[end] != 34 {
+                            end = end + 1
+                        }
+                        if end < jlen {
+                            return json[start..end]
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return fallback
+}
+
 @test
 fn test_json_helpers() {
-    region r = Arena.new(256) {
-        let raw = "{\"port\":8080,\"ok\":true,\"neg\":-42}"
-        var buf = r.alloc<u8>(34)
-        unsafe {
-            let p = raw as *u8
-            for i in 0..34 {
-                buf[i] = p[i]
-            }
-        }
-        let s = buf[0..34]
-        assert(get_int(s, "port", 0) == 8080)
-        assert(get_int(s, "neg", 0) == -42)
-        assert(get_int(s, "missing", 99) == 99)
-        assert(get_bool(s, "ok", false))
-        assert(not get_bool(s, "missing", false))
-    }
+    let s = "{\"port\":8080,\"ok\":true,\"neg\":-42,\"host\":\"localhost\"}".as_bytes()
+    assert(get_int(s, "port", 0) == 8080)
+    assert(get_int(s, "neg", 0) == -42)
+    assert(get_int(s, "missing", 99) == 99)
+    assert(get_bool(s, "ok", false))
+    assert(not get_bool(s, "missing", false))
+    assert(has_key(s, "host"))
+    assert(not has_key(s, "nope"))
+    let host = get_str(s, "host", "none".as_bytes())
+    assert(host == "localhost")
+    let miss = get_str(s, "nope", "fallback".as_bytes())
+    assert(miss == "fallback")
 }

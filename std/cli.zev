@@ -1,0 +1,45 @@
+module std.cli
+
+extern "c" {
+    fn strcmp(a: str, b: str) -> i32
+}
+
+pub fn has_flag(flag: str) -> bool {
+    let n = env.arg_count()
+    var i: i64 = 1
+    unsafe {
+        while i < n {
+            if strcmp(env.arg(i), flag) == 0 {
+                return true
+            }
+            i = i + 1
+        }
+    }
+    return false
+}
+
+pub fn get_opt(flag: str, fallback: str) -> str {
+    let n = env.arg_count()
+    var i: i64 = 1
+    unsafe {
+        while i + 1 < n {
+            if strcmp(env.arg(i), flag) == 0 {
+                return env.arg(i + 1)
+            }
+            i = i + 1
+        }
+    }
+    return fallback
+}
+
+@test
+fn test_cli_helpers() {
+    assert(not has_flag("--definitely-absent-flag"))
+    assert(strcmp_eq(get_opt("--definitely-absent-opt", "default"), "default"))
+}
+
+fn strcmp_eq(a: str, b: str) -> bool {
+    unsafe {
+        return strcmp(a, b) == 0
+    }
+}

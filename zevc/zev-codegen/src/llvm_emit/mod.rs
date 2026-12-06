@@ -74,6 +74,7 @@ fn emit_llvm_ir_opts(
         debug_info,
         debug_meta: String::new(),
         debug_next_id: 5,
+        overflow_intrinsics: HashSet::new(),
         out: String::new(),
         globals: String::new(),
         extra_fns: String::new(),
@@ -147,6 +148,12 @@ fn emit_llvm_ir_opts(
             rt_decls.push_str(sig);
             rt_decls.push('\n');
         }
+    }
+    for (op_name, ty) in &e.overflow_intrinsics {
+        let _ = writeln!(
+            rt_decls,
+            "declare {{ {ty}, i1 }} @llvm.{op_name}.with.overflow.{ty}({ty}, {ty})"
+        );
     }
     if e.uses_rt {
         rt_decls.push_str(concat!(
@@ -316,6 +323,7 @@ struct LlvmEmitter {
     debug_info: bool,
     debug_meta: String,
     debug_next_id: usize,
+    pub(super) overflow_intrinsics: HashSet<(String, String)>,
     out: String,
     globals: String,
     extra_fns: String,

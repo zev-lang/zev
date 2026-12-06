@@ -7,8 +7,10 @@ mod zev_rt;
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use zev_syntax::ast::{Block, Item, Program, TypeExpr};
 
@@ -346,28 +348,32 @@ pub fn compile_with_options(
     compile_llvm_ir_str(&ll, output_bin, opts)
 }
 
+fn has_lld() -> bool {
+    static HAS_LLD: OnceLock<bool> = OnceLock::new();
+    *HAS_LLD.get_or_init(|| {
+        Command::new("ld.lld")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
 fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Result<(), String> {
     let key = build_cache_key("llvm", ll, opts);
     if try_restore_cached_bin(key, output_bin) {
         return Ok(());
     }
-    let tmp_ll = std::env::temp_dir().join(format!(
-        "zev_stage2_{}_{}.ll",
-        std::process::id(),
-        output_bin
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("out")
-    ));
-    fs::write(&tmp_ll, &ll)
-        .map_err(|e| format!("failed to write temp LLVM IR `{}`: {e}", tmp_ll.display()))?;
     let cc = pick_cc();
     let mut cmd = Command::new(cc);
     if let Some(target) = &opts.target {
         cmd.arg("-target").arg(target);
+    } else if cc == "clang" && has_lld() {
+        cmd.arg("-fuse-ld=lld");
     }
     apply_opt_flags(&mut cmd, opts);
-    cmd.arg("-x").arg("ir").arg(&tmp_ll);
+    cmd.arg("-x").arg("ir").arg("-");
     if ll.contains("@zev_") {
         let rt_obj = zev_rt::ensure_rt_object(cc)?;
         cmd.arg("-x").arg("none").arg(rt_obj).arg("-pthread");
@@ -383,10 +389,18 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
     for lib in &opts.link_libs {
         cmd.arg(format!("-l{lib}"));
     }
-    let status = cmd
-        .status()
+    cmd.stdin(Stdio::piped());
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
-    let _ = fs::remove_file(&tmp_ll);
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(ll.as_bytes())
+            .map_err(|e| format!("failed to pipe LLVM IR to `{cc}`: {e}"))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("failed to wait on `{cc}`: {e}"))?;
     if !status.success() {
         return Err(format!("`{cc}` exited with status {status}"));
     }

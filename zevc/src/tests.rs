@@ -2038,3 +2038,60 @@ fn llvm_target_triple_and_npu_lowering() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "13");
 }
+
+#[test]
+fn sema_rejects_call_aliasing_and_loop_move() {
+    let alias_src = r#"
+    fn swap_add(mut a: i32, b: i32) -> i32 {
+        a = a + b
+        return a
+    }
+    fn main() {
+        var x: i32 = 10
+        let _ = swap_add(mut x, x)
+    }
+    "#;
+    let alias_diags = check_program("alias.zev", &parse_ok(alias_src));
+    assert!(
+        alias_diags.iter().any(|d| d.message.contains("mutably borrowed")),
+        "expected aliasing error, got {alias_diags:?}"
+    );
+
+    let loop_move_src = r#"
+    struct Boxed { v: i32 }
+    fn take(move b: Boxed) -> i32 { return b.v }
+    fn main() {
+        let b = Boxed { v: 1 }
+        for _ in 0..3 {
+            let _ = take(move b)
+        }
+    }
+    "#;
+    let loop_diags = check_program("loop_move.zev", &parse_ok(loop_move_src));
+    assert!(
+        loop_diags.iter().any(|d| d.message.contains("inside a loop")),
+        "expected loop move error, got {loop_diags:?}"
+    );
+}
+
+#[test]
+fn llvm_debug_overflow_aborts() {
+    let src = r#"
+    fn bump(x: i32) -> i32 {
+        return x + 1
+    }
+    fn main() {
+        let _ = bump(2147483647)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_ov_{}", std::process::id()));
+    let opts = zev_codegen::BuildOptions {
+        debug: true,
+        ..Default::default()
+    };
+    zev_codegen::compile_with_options(&prog, &bin, &opts).expect("debug overflow build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(!out.status.success(), "expected i32 overflow in --debug to abort");
+}

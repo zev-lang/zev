@@ -233,6 +233,13 @@ impl<'a> Checker<'a> {
             Expr::Index { obj, index } => {
                 let obj_ty = self.check_expr(obj, span);
                 self.check_expr(index, span);
+                if matches!(index.as_ref(), Expr::Range { .. }) {
+                    return match obj_ty {
+                        Type::Slice(_) | Type::DeviceSlice(_) | Type::Array(_) => obj_ty,
+                        Type::View { inner, .. } => *inner,
+                        _ => Type::Unknown,
+                    };
+                }
                 match obj_ty {
                     Type::Slice(t)
                     | Type::DeviceSlice(t)
@@ -330,7 +337,34 @@ impl<'a> Checker<'a> {
         }
 
         let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
+        let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (i, arg) in args.iter().enumerate() {
+            if let Expr::Ident(name) = &arg.value {
+                if arg.intent == Intent::Mut {
+                    if mut_borrowed.contains(name) || borrowed.contains(name) {
+                        self.error(
+                            codes::MUTATION_ERROR,
+                            span,
+                            format!(
+                                "cannot pass `{name}` as `mut` while it is already borrowed in this call"
+                            ),
+                        );
+                    }
+                    mut_borrowed.insert(name.clone());
+                } else {
+                    if mut_borrowed.contains(name) {
+                        self.error(
+                            codes::MUTATION_ERROR,
+                            span,
+                            format!(
+                                "cannot borrow `{name}` while it is mutably borrowed in this call"
+                            ),
+                        );
+                    }
+                    borrowed.insert(name.clone());
+                }
+            }
             // Check mutability if passing `mut x`
             if arg.intent == Intent::Mut {
                 if let Expr::Ident(name) = &arg.value {
@@ -441,8 +475,10 @@ impl<'a> Checker<'a> {
     }
 
     fn consume_move(&mut self, name: &str, span: Span) -> Type {
+        let loop_depth = self.loop_entry_depth;
         if let Some(info) = self.env.lookup_var_mut(name) {
             let ty = info.ty.clone();
+            let scope_depth = info.scope_depth;
             let already_moved = info.moved;
             if !already_moved && !ty.is_copy() {
                 info.moved = true;
@@ -453,6 +489,14 @@ impl<'a> Checker<'a> {
                     span,
                     format!("cannot move `{name}`: value was already moved"),
                 );
+            } else if let Some(ld) = loop_depth {
+                if scope_depth <= ld && !ty.is_copy() {
+                    self.error(
+                        codes::USE_AFTER_MOVE,
+                        span,
+                        format!("cannot move outer variable `{name}` inside a loop"),
+                    );
+                }
             }
             return ty;
         }

@@ -422,16 +422,41 @@ impl LlvmEmitter {
                     }
                 }
                 match op.as_str() {
-                    "+" => {
-                        let _ = writeln!(self.out, "  {res} = add {common} {l}, {r}");
-                        Ok((res, common.to_string()))
-                    }
-                    "-" => {
-                        let _ = writeln!(self.out, "  {res} = sub {common} {l}, {r}");
-                        Ok((res, common.to_string()))
-                    }
-                    "*" => {
-                        let _ = writeln!(self.out, "  {res} = mul {common} {l}, {r}");
+                    "+" | "-" | "*" => {
+                        if self.debug_info && (common == "i32" || common == "i64") {
+                            let prefix = if is_unsigned { "u" } else { "s" };
+                            let kind = match op.as_str() {
+                                "+" => "add",
+                                "-" => "sub",
+                                "*" => "mul",
+                                _ => unreachable!(),
+                            };
+                            let intr = format!("{prefix}{kind}");
+                            self.overflow_intrinsics
+                                .insert((intr.clone(), common.to_string()));
+                            let pair = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {pair} = call {{ {common}, i1 }} @llvm.{intr}.with.overflow.{common}({common} {l}, {common} {r})"
+                            );
+                            let ov = self.next_tmp();
+                            let _ = writeln!(self.out, "  {ov} = extractvalue {{ {common}, i1 }} {pair}, 1");
+                            let ok_lbl = self.next_lbl("ov_ok");
+                            let trap_lbl = self.next_lbl("ov_trap");
+                            let _ = writeln!(self.out, "  br i1 {ov}, label %{trap_lbl}, label %{ok_lbl}");
+                            self.emit_lbl(&trap_lbl);
+                            self.out.push_str("  call void @abort()\n  unreachable\n");
+                            self.emit_lbl(&ok_lbl);
+                            let _ = writeln!(self.out, "  {res} = extractvalue {{ {common}, i1 }} {pair}, 0");
+                            return Ok((res, common.to_string()));
+                        }
+                        let llvm_op = match op.as_str() {
+                            "+" => "add",
+                            "-" => "sub",
+                            "*" => "mul",
+                            _ => unreachable!(),
+                        };
+                        let _ = writeln!(self.out, "  {res} = {llvm_op} {common} {l}, {r}");
                         Ok((res, common.to_string()))
                     }
                     "/" => {

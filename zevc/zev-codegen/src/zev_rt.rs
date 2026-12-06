@@ -268,18 +268,80 @@ void zev_npu_relu_i32(const ZevRtTensor* a, ZevRtTensor* out) {
 }
 
 typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t work_cv;
+    pthread_cond_t done_cv;
+    pthread_once_t once;
+    size_t num_workers;
+    uint64_t gen;
+    size_t pending;
     void (*fn)(int64_t, void*);
     void* ctx;
-    int64_t start;
-    int64_t end;
-} ZevRtGpuWork;
+    int64_t total;
+    size_t parts;
+} ZevRtPool;
 
-static void* zev_gpu_worker(void* raw) {
-    ZevRtGpuWork* w = (ZevRtGpuWork*)raw;
-    for (int64_t i = w->start; i < w->end; i++) {
-        w->fn(i, w->ctx);
+static ZevRtPool g_zev_pool = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .work_cv = PTHREAD_COND_INITIALIZER,
+    .done_cv = PTHREAD_COND_INITIALIZER,
+    .once = PTHREAD_ONCE_INIT,
+    .num_workers = 0,
+    .gen = 0,
+    .pending = 0,
+    .fn = NULL,
+    .ctx = NULL,
+    .total = 0,
+    .parts = 0,
+};
+
+static void* zev_pool_worker(void* raw) {
+    size_t wid = (size_t)(uintptr_t)raw;
+    uint64_t seen_gen = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_zev_pool.mu);
+        while (g_zev_pool.gen == seen_gen) {
+            pthread_cond_wait(&g_zev_pool.work_cv, &g_zev_pool.mu);
+        }
+        seen_gen = g_zev_pool.gen;
+        void (*fn)(int64_t, void*) = g_zev_pool.fn;
+        void* ctx = g_zev_pool.ctx;
+        int64_t total = g_zev_pool.total;
+        size_t parts = g_zev_pool.parts;
+        pthread_mutex_unlock(&g_zev_pool.mu);
+
+        if (wid < parts) {
+            int64_t chunk = (total + (int64_t)parts - 1) / (int64_t)parts;
+            int64_t s = (int64_t)wid * chunk;
+            int64_t e = s + chunk;
+            if (e > total) e = total;
+            for (int64_t i = s; i < e; i++) {
+                fn(i, ctx);
+            }
+        }
+
+        pthread_mutex_lock(&g_zev_pool.mu);
+        if (g_zev_pool.pending > 0) {
+            g_zev_pool.pending--;
+            if (g_zev_pool.pending == 0) {
+                pthread_cond_signal(&g_zev_pool.done_cv);
+            }
+        }
+        pthread_mutex_unlock(&g_zev_pool.mu);
     }
     return NULL;
+}
+
+static void zev_pool_init(void) {
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    size_t nt = ncpu > 1 ? (size_t)ncpu : 2;
+    if (nt > 16) nt = 16;
+    g_zev_pool.num_workers = nt;
+    for (size_t i = 0; i < nt; i++) {
+        pthread_t t;
+        pthread_create(&t, NULL, zev_pool_worker, (void*)(uintptr_t)i);
+        pthread_detach(t);
+    }
 }
 
 void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
@@ -290,26 +352,21 @@ void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
         }
         return;
     }
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    size_t nt = ncpu > 1 ? (size_t)ncpu : 2;
-    if (nt > 16) nt = 16;
-    if (nt > (size_t)total) nt = (size_t)total;
-    pthread_t tids[16];
-    ZevRtGpuWork works[16];
-    int64_t chunk = (total + (int64_t)nt - 1) / (int64_t)nt;
-    size_t launched = 0;
-    for (size_t ti = 0; ti < nt; ti++) {
-        int64_t s = (int64_t)ti * chunk;
-        if (s >= total) break;
-        int64_t e = s + chunk;
-        if (e > total) e = total;
-        works[ti] = (ZevRtGpuWork){ .fn = fn, .ctx = ctx, .start = s, .end = e };
-        pthread_create(&tids[ti], NULL, zev_gpu_worker, &works[ti]);
-        launched++;
+    pthread_once(&g_zev_pool.once, zev_pool_init);
+    pthread_mutex_lock(&g_zev_pool.mu);
+    size_t parts = g_zev_pool.num_workers;
+    if (parts > (size_t)total) parts = (size_t)total;
+    g_zev_pool.fn = fn;
+    g_zev_pool.ctx = ctx;
+    g_zev_pool.total = total;
+    g_zev_pool.parts = parts;
+    g_zev_pool.pending = g_zev_pool.num_workers;
+    g_zev_pool.gen++;
+    pthread_cond_broadcast(&g_zev_pool.work_cv);
+    while (g_zev_pool.pending > 0) {
+        pthread_cond_wait(&g_zev_pool.done_cv, &g_zev_pool.mu);
     }
-    for (size_t ti = 0; ti < launched; ti++) {
-        pthread_join(tids[ti], NULL);
-    }
+    pthread_mutex_unlock(&g_zev_pool.mu);
 }
 "#;
 
