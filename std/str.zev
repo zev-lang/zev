@@ -38,6 +38,86 @@ pub fn contains(haystack: str, needle: str) -> bool {
     }
 }
 
+pub struct StrView {
+    data: Slice<u8>
+}
+
+impl StrView {
+    pub fn from_slice(s: Slice<u8>) -> Self {
+        return StrView { data: s }
+    }
+
+    pub fn len(self) -> usize {
+        return self.data.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.data.len() == 0
+    }
+
+    pub fn as_bytes(self) -> Slice<u8> {
+        return self.data
+    }
+
+    pub fn byte_at(self, idx: usize) -> u8 {
+        return self.data[idx]
+    }
+
+    pub fn slice(self, start: usize, end: usize) -> Self {
+        return StrView { data: self.data[start..end] }
+    }
+
+    pub fn eq_view(self, other: StrView) -> bool {
+        if self.data.len() != other.data.len() {
+            return false
+        }
+        var i: usize = 0
+        while i < self.data.len() {
+            if self.data[i] != other.data[i] {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    pub fn has_prefix(self, prefix: StrView) -> bool {
+        if prefix.data.len() > self.data.len() {
+            return false
+        }
+        var i: usize = 0
+        while i < prefix.data.len() {
+            if self.data[i] != prefix.data[i] {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    pub fn trim_ascii(self) -> Self {
+        var s: usize = 0
+        var e: usize = self.data.len()
+        while s < e {
+            let b = self.data[s]
+            if b == 32 or b == 9 or b == 10 or b == 13 {
+                s = s + 1
+            } else {
+                break
+            }
+        }
+        while e > s {
+            let b = self.data[e - 1]
+            if b == 32 or b == 9 or b == 10 or b == 13 {
+                e = e - 1
+            } else {
+                break
+            }
+        }
+        return StrView { data: self.data[s..e] }
+    }
+}
+
 @test
 fn test_str_helpers() {
     assert(len("hello") == 5)
@@ -49,4 +129,27 @@ fn test_str_helpers() {
     assert(not starts_with("zev", "zev-lang"))
     assert(contains("hello zev world", "zev"))
     assert(not contains("hello world", "zev"))
+
+    region r = Arena.new(256) {
+        var buf = r.alloc<u8>(7)
+        buf[0] = 32
+        buf[1] = 122
+        buf[2] = 101
+        buf[3] = 118
+        buf[4] = 45
+        buf[5] = 10
+        buf[6] = 32
+        let v = StrView.from_slice(buf[0..7])
+        let trimmed = v.trim_ascii()
+        assert(trimmed.len() == 4)
+        assert(trimmed.byte_at(0) == 122)
+
+        var pbuf = r.alloc<u8>(3)
+        pbuf[0] = 122
+        pbuf[1] = 101
+        pbuf[2] = 118
+        let pv = StrView.from_slice(pbuf[0..3])
+        assert(trimmed.has_prefix(pv))
+        assert(trimmed.slice(0, 3).eq_view(pv))
+    }
 }

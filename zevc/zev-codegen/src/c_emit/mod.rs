@@ -727,7 +727,8 @@ impl CEmitter {
         let need_file = self.out.contains("ZevFile") || self.out.contains("zev_file_");
         let need_arena = self.out.contains("ZevArena") || self.out.contains("zev_arena_");
         let need_argv = self.out.contains("__zev_argc") || self.out.contains("__zev_argv");
-        let need_unistd = need_tcp || self.out.contains("sysconf(") || self.out.contains("close(") || self.out.contains("read(") || self.out.contains("write(") || self.out.contains("usleep(");
+        let need_unistd = need_tcp || self.out.contains("sysconf(") || self.out.contains("sleep(") || self.out.contains("close(") || self.out.contains("read(") || self.out.contains("write(") || self.out.contains("usleep(");
+        let need_time = self.out.contains("time(");
 
         let mut preamble = String::from(
             "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n",
@@ -737,6 +738,9 @@ impl CEmitter {
         }
         if need_unistd {
             preamble.push_str("#include <unistd.h>\n");
+        }
+        if need_time {
+            preamble.push_str("#include <time.h>\n");
         }
         if need_tcp {
             preamble.push_str("#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n");
