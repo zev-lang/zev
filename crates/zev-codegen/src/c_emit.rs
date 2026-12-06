@@ -8,6 +8,7 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         out: String::new(),
         indent: 0,
         mut_vars: HashSet::new(),
+        active_regions: HashSet::new(),
         fn_mut_params: HashMap::new(),
         defer_stack: Vec::new(),
     };
@@ -19,8 +20,9 @@ struct CEmitter {
     out: String,
     indent: usize,
     mut_vars: HashSet<String>,
+    active_regions: HashSet<String>,
     fn_mut_params: HashMap<String, Vec<bool>>,
-    defer_stack: Vec<Vec<Expr>>,
+    defer_stack: Vec<Vec<String>>,
 }
 
 impl CEmitter {
@@ -34,6 +36,21 @@ impl CEmitter {
         self.out.push_str(
             "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n",
         );
+        self.out.push_str(concat!(
+            "typedef struct { uint8_t* buf; size_t cap; size_t offset; } ZevArena;\n",
+            "static inline ZevArena zev_arena_new(size_t cap) {\n",
+            "    return (ZevArena){ .buf = (uint8_t*)malloc(cap), .cap = cap, .offset = 0 };\n",
+            "}\n",
+            "static inline void* zev_arena_alloc(ZevArena* a, size_t size, size_t align) {\n",
+            "    size_t aligned = (a->offset + (align - 1)) & ~(align - 1);\n",
+            "    if (aligned + size > a->cap) { fprintf(stderr, \"zev: region arena out of memory\\n\"); abort(); }\n",
+            "    a->offset = aligned + size;\n",
+            "    return a->buf + aligned;\n",
+            "}\n",
+            "static inline void zev_arena_free(ZevArena* a) {\n",
+            "    free(a->buf); a->buf = NULL; a->cap = 0; a->offset = 0;\n",
+            "}\n\n"
+        ));
 
         // Collect function mut-param signatures
         for item in &prog.items {
@@ -200,22 +217,20 @@ impl CEmitter {
 
     fn emit_defers_for_current_scope(&mut self) -> Result<(), String> {
         if let Some(defers) = self.defer_stack.last().cloned() {
-            for expr in defers.iter().rev() {
+            for stmt_str in defers.iter().rev() {
                 self.write_indent();
-                let s = self.emit_expr_str(expr)?;
-                let _ = writeln!(self.out, "{s};");
+                let _ = writeln!(self.out, "{stmt_str};");
             }
         }
         Ok(())
     }
 
     fn emit_all_defers_on_return(&mut self) -> Result<(), String> {
-        let all: Vec<Vec<Expr>> = self.defer_stack.clone();
+        let all: Vec<Vec<String>> = self.defer_stack.clone();
         for scope in all.iter().rev() {
-            for expr in scope.iter().rev() {
+            for stmt_str in scope.iter().rev() {
                 self.write_indent();
-                let s = self.emit_expr_str(expr)?;
-                let _ = writeln!(self.out, "{s};");
+                let _ = writeln!(self.out, "{stmt_str};");
             }
         }
         Ok(())
@@ -266,8 +281,9 @@ impl CEmitter {
                 }
             }
             Stmt::Defer(expr, _) => {
+                let s = self.emit_expr_str(expr)?;
                 if let Some(top) = self.defer_stack.last_mut() {
-                    top.push(expr.clone());
+                    top.push(s);
                 }
             }
             Stmt::Break(_) => {
@@ -339,8 +355,30 @@ impl CEmitter {
                 self.write_indent();
                 let _ = writeln!(self.out, "{s};");
             }
-            Stmt::Match { .. } | Stmt::Region { .. } => {
-                return Err("`match` and `region` codegen are planned for Stage 2".into());
+            Stmt::Region {
+                name, init, body, ..
+            } => {
+                let cap_expr = Self::extract_arena_cap(init);
+                let cap_str = self.emit_expr_str(cap_expr)?;
+                self.write_indent();
+                self.out.push_str("{\n");
+                self.indent += 1;
+                self.write_indent();
+                let _ = writeln!(self.out, "ZevArena {name} = zev_arena_new((size_t)({cap_str}));");
+                self.active_regions.insert(name.clone());
+                self.defer_stack.push(vec![format!("zev_arena_free(&{name})")]);
+                for stmt in &body.stmts {
+                    self.emit_stmt(stmt)?;
+                }
+                self.emit_defers_for_current_scope()?;
+                self.defer_stack.pop();
+                self.active_regions.remove(name);
+                self.indent -= 1;
+                self.write_indent();
+                self.out.push_str("}\n");
+            }
+            Stmt::Match { .. } => {
+                return Err("`match` codegen is planned for the next Stage 2 step".into());
             }
         }
         Ok(())
@@ -471,11 +509,32 @@ impl CEmitter {
                 let i = self.emit_expr_str(index)?;
                 format!("{o}[{i}]")
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+            } => {
                 if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::Ident(mod_name) = obj.as_ref() {
                         if mod_name == "io" && (name == "println" || name == "print") {
                             return self.emit_io_print(name == "println", args);
+                        }
+                        if name == "alloc" && self.active_regions.contains(mod_name) {
+                            let elem_c = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            let count_s = args
+                                .first()
+                                .map(|a| self.emit_expr_str(&a.value))
+                                .transpose()?
+                                .unwrap_or_else(|| "1".to_string());
+                            return Ok(format!(
+                                "(({elem_c}*)zev_arena_alloc(&{mod_name}, sizeof({elem_c}) * (size_t)({count_s}), _Alignof({elem_c})))"
+                            ));
                         }
                     }
                 }
@@ -525,6 +584,19 @@ impl CEmitter {
         Ok(format!("printf({fmt}, {cast})"))
     }
 
+    fn extract_arena_cap(expr: &Expr) -> &Expr {
+        let inner = match expr {
+            Expr::Try(e) => e.as_ref(),
+            other => other,
+        };
+        if let Expr::Call { args, .. } = inner {
+            if let Some(first) = args.first() {
+                return &first.value;
+            }
+        }
+        inner
+    }
+
     fn infer_c_type(&self, expr: &Expr) -> String {
         match expr {
             Expr::Int(_) => "int32_t".to_string(),
@@ -533,6 +605,25 @@ impl CEmitter {
             Expr::Char(_) => "char".to_string(),
             Expr::Bool(_) => "bool".to_string(),
             Expr::StructLit { name, .. } => name.clone(),
+            Expr::Call {
+                callee, type_args, ..
+            } => {
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if let Expr::Ident(rname) = obj.as_ref() {
+                        if name == "alloc" && self.active_regions.contains(rname) {
+                            let elem_c = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "uint8_t".to_string());
+                            return format!("{elem_c}*");
+                        }
+                    }
+                }
+                "int64_t".to_string()
+            }
             _ => "int64_t".to_string(),
         }
     }

@@ -155,6 +155,7 @@ impl<'a> Checker<'a> {
             .unwrap_or(Type::Unit);
 
         self.env.push_scope();
+        let depth = self.env.scope_depth();
         for p in &f.params {
             let ty = p
                 .ty
@@ -169,6 +170,7 @@ impl<'a> Checker<'a> {
                     is_mut: p.intent == Intent::Mut,
                     moved: false,
                     region_origin,
+                    scope_depth: depth,
                 },
             );
         }

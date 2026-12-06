@@ -124,6 +124,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Closure { params, body, .. } => {
                 self.env.push_scope();
+                let depth = self.env.scope_depth();
                 for p in params {
                     let ty = p
                         .ty
@@ -137,6 +138,7 @@ impl<'a> Checker<'a> {
                             is_mut: p.intent == Intent::Mut,
                             moved: false,
                             region_origin: None,
+                            scope_depth: depth,
                         },
                     );
                 }

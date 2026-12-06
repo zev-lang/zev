@@ -7,7 +7,7 @@ use std::time::Instant;
 use zev_codegen::compile_to_native;
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
-use zev_syntax::{Lexer, Parser, format_program};
+use zev_syntax::{format_program, Lexer, Parser};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -367,7 +367,10 @@ fn handle(raw: Slice<u8>) -> u64 ! HttpError {
             }
             "#,
         );
-        assert!(intent_diags.iter().any(|d| d.code == "E0204"), "{intent_diags:?}");
+        assert!(
+            intent_diags.iter().any(|d| d.code == "E0204"),
+            "{intent_diags:?}"
+        );
     }
 
     #[test]
@@ -379,7 +382,10 @@ fn handle(raw: Slice<u8>) -> u64 ! HttpError {
             }
             "#,
         );
-        assert!(view_diags.iter().any(|d| d.code == "E0301"), "{view_diags:?}");
+        assert!(
+            view_diags.iter().any(|d| d.code == "E0301"),
+            "{view_diags:?}"
+        );
 
         let gpu_diags = check_diags(
             r#"
@@ -445,6 +451,64 @@ fn main() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("25\n"), "unexpected stdout: {stdout}");
         assert!(stdout.contains("60\n"), "unexpected stdout: {stdout}");
-        assert!(stdout.contains("cleanup complete (defer)"), "unexpected stdout: {stdout}");
+        assert!(
+            stdout.contains("cleanup complete (defer)"),
+            "unexpected stdout: {stdout}"
+        );
+    }
+
+    #[test]
+    fn rejects_region_escape() {
+        let diags = check_diags(
+            r#"
+            fn bad() -> u32 {
+                region scratch = Arena.new(1024) {
+                    let buf = scratch.alloc<u32>(4)
+                    return buf
+                }
+            }
+            "#,
+        );
+        assert!(diags.iter().any(|d| d.code == "E0301"), "{diags:?}");
+    }
+
+    #[test]
+    fn builds_and_runs_region_arena() {
+        let src = r#"
+        use std.io
+
+        fn sum_in_region() -> u32 {
+            var total: u32 = 0
+            region scratch = Arena.new(4096) {
+                var buf = scratch.alloc<u32>(5)
+                for i in 0..5 {
+                    buf[i] = (i as u32) * 10
+                }
+                for i in 0..5 {
+                    total += buf[i]
+                }
+            }
+            return total
+        }
+
+        fn main() {
+            let res = sum_in_region()
+            io.println(res)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("region_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_region_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("region build failed");
+        let output = Command::new(&out_bin)
+            .output()
+            .expect("failed to run region binary");
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), "100");
     }
 }

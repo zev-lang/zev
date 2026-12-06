@@ -8,6 +8,7 @@ pub struct VarInfo {
     pub is_mut: bool,
     pub moved: bool,
     pub region_origin: Option<String>,
+    pub scope_depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -22,7 +23,7 @@ pub struct Env {
     pub enums: HashSet<String>,
     pub imported_modules: HashSet<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
-    pub active_regions: Vec<String>,
+    pub active_regions: Vec<(String, usize)>,
 }
 
 impl Env {
@@ -35,6 +36,10 @@ impl Env {
             scopes: vec![HashMap::new()],
             active_regions: Vec::new(),
         }
+    }
+
+    pub fn scope_depth(&self) -> usize {
+        self.scopes.len()
     }
 
     pub fn push_scope(&mut self) {
@@ -70,6 +75,13 @@ impl Env {
     }
 
     pub fn is_region_active(&self, name: &str) -> bool {
-        self.active_regions.iter().any(|r| r == name)
+        self.active_regions.iter().any(|(r, _)| r == name)
+    }
+
+    pub fn region_depth(&self, name: &str) -> Option<usize> {
+        self.active_regions
+            .iter()
+            .find(|(r, _)| r == name)
+            .map(|(_, d)| *d)
     }
 }

@@ -74,6 +74,20 @@ impl<'a> Checker<'a> {
                                 );
                             }
                             let val_ty = self.check_expr(value, *span);
+                            if let Some(val_region) = Self::infer_region_origin(value, &val_ty, &self.env) {
+                                if let Some(r_depth) = self.env.region_depth(&val_region) {
+                                    if info.scope_depth < r_depth {
+                                        self.error(
+                                            "E0301",
+                                            "region_escape",
+                                            *span,
+                                            format!(
+                                                "cannot assign value from region `{val_region}` into outer variable `{name}`"
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
                             if !val_ty.is_compatible_with(&info.ty) {
                                 self.error(
                                     "E0202",
@@ -166,6 +180,7 @@ impl<'a> Checker<'a> {
             } => {
                 self.check_expr(iter, *span);
                 self.env.push_scope();
+                let depth = self.env.scope_depth();
                 self.env.define_var(
                     var_name.clone(),
                     VarInfo {
@@ -173,6 +188,7 @@ impl<'a> Checker<'a> {
                         is_mut: false,
                         moved: false,
                         region_origin: None,
+                        scope_depth: depth,
                     },
                 );
                 for s in &body.stmts {
@@ -227,7 +243,8 @@ impl<'a> Checker<'a> {
                 }
                 self.check_expr(init, *span);
                 self.env.push_scope();
-                self.env.active_regions.push(name.clone());
+                let depth = self.env.scope_depth();
+                self.env.active_regions.push((name.clone(), depth));
                 self.env.define_var(
                     name.clone(),
                     VarInfo {
@@ -235,6 +252,7 @@ impl<'a> Checker<'a> {
                         is_mut: false,
                         moved: false,
                         region_origin: Some(name.clone()),
+                        scope_depth: depth,
                     },
                 );
                 for s in &body.stmts {
@@ -255,6 +273,9 @@ impl<'a> Checker<'a> {
             return Some(r.to_string());
         }
         match expr {
+            Expr::Ident(name) => env
+                .lookup_var(name)
+                .and_then(|v| v.region_origin.clone()),
             Expr::Try(inner) => Self::infer_region_origin(inner, ty, env),
             Expr::Call { callee, args, .. } => {
                 if let Expr::Field { obj, .. } = callee.as_ref() {
@@ -287,6 +308,7 @@ impl<'a> Checker<'a> {
         match pat {
             Pattern::Wildcard => {}
             Pattern::Ident(name) => {
+                let depth = self.env.scope_depth();
                 self.env.define_var(
                     name.clone(),
                     VarInfo {
@@ -294,6 +316,7 @@ impl<'a> Checker<'a> {
                         is_mut,
                         moved: false,
                         region_origin,
+                        scope_depth: depth,
                     },
                 );
             }
