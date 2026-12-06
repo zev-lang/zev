@@ -11,7 +11,8 @@ Import standard library modules with `use std.<module>`.
 | :--- | :--- |
 | `std.algo` | `sum_i32`, `is_sorted_i32`, `min_i32_slice`, `max_i32_slice`, `binary_search_i32`, `reverse_i32` |
 | `std.bytes` | `eq`, `starts_with`, `ends_with`, `count_byte`, `split_once` |
-| `std.env` | `exit_code`, `has` |
+| `std.env` | `exit_code`, `has`, `env.arg_count()`, `env.arg(i)` |
+| `std.fs` | `exists`, `remove_file`, `File.create`, `File.open`, `read`, `write` |
 | `std.map` | `IntMap<V>` (`new`, `insert`, `contains`, `get_or`, `remove`, `len`, `free_buf`) |
 | `std.math` | `abs_i32`, `min_i32`, `max_i32`, `clamp_i32`, `gcd_u64` |
 | `std.mem` | `kb`, `mb`, `align_up`, `is_aligned`, `zero_u8`, `copy_u8` |

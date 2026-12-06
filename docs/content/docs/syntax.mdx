@@ -50,3 +50,18 @@ fn parse_port(s: str) -> u16 ! Error {
 ```
 
 Use `?` to propagate errors or `match` with `ok(v)` / `err(e)`.
+
+## Tuples & Higher-Order Functions
+
+```text
+fn swap(a: i32, b: i32) -> (i32, i32) {
+    return (b, a)
+}
+
+fn apply_twice(x: i32, f: fn(i32) -> i32) -> i32 {
+    return f(f(x))
+}
+
+let (x, y) = swap(10, 20)
+let res = apply_twice(5, |v: i32| -> i32 { return v * 2 })
+```
