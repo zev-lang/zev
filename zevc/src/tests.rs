@@ -1672,3 +1672,76 @@ fn builds_and_runs_llvm_region_slice_and_impl() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15\n60");
 }
+
+#[test]
+fn llvm_ir_compiles_and_runs_enum_match_and_error_unions() {
+    let src = r#"
+    use std.io
+
+    enum Shape {
+        Point
+        Square(i32)
+        Rect(i32, i32)
+    }
+
+    fn area(s: Shape) -> i32 {
+        return match s {
+            Shape.Point => 0,
+            Shape.Square(side) => side * side,
+            Shape.Rect(w, h) => w * h,
+        }
+    }
+
+    fn div_safe(a: i32, b: i32) -> i32 ! i32 {
+        if b == 0 {
+            return err(1)
+        }
+        return ok(a / b)
+    }
+
+    fn double_div(a: i32, b: i32) -> i32 ! i32 {
+        let q = div_safe(a, b)?
+        return ok(q * 2)
+    }
+
+    fn main() {
+        let p = Shape.Point
+        let sq = Shape.Square(5)
+        let rc = Shape.Rect(3, 4)
+        io.println(area(p))
+        io.println(area(sq))
+        io.println(area(rc))
+
+        let r1 = double_div(20, 2)
+        match r1 {
+            ok(v) => io.println(v),
+            err(e) => io.println(-e),
+        }
+
+        let r2 = double_div(20, 0)
+        match r2 {
+            ok(v) => io.println(v),
+            err(e) => io.println(-e),
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("llvm_enum.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+    let bin = std::env::temp_dir().join(format!("zev_llvm_enum_{}", std::process::id()));
+    compile_with_options(
+        &prog,
+        &bin,
+        &BuildOptions {
+            use_llvm: true,
+            release: true,
+            ..Default::default()
+        },
+    )
+    .expect("llvm enum/match build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0\n25\n12\n20\n-1");
+}

@@ -11,14 +11,19 @@ pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
         tmp_id: 0,
         str_id: 0,
         vars: HashMap::new(),
+        var_type_exprs: HashMap::new(),
         var_slice_elems: HashMap::new(),
         unsigned_vars: HashSet::new(),
         mut_vars: HashSet::new(),
         fn_sigs: HashMap::new(),
+        fn_ret_type_exprs: HashMap::new(),
         structs: HashMap::new(),
+        enums: HashMap::new(),
         impl_methods: HashMap::new(),
         regions: HashMap::new(),
         current_impl_type: None,
+        current_ret_type_expr: None,
+        current_lbl: "entry".to_string(),
         loop_stack: Vec::new(),
     };
     e.emit_program(&mono)?;
@@ -36,20 +41,32 @@ struct LlvmImplInfo {
     ret_ty: String,
 }
 
+#[derive(Clone)]
+struct LlvmVariantInfo {
+    name: String,
+    tag: usize,
+    payload_tys: Vec<String>,
+}
+
 struct LlvmEmitter {
     out: String,
     globals: String,
     tmp_id: usize,
     str_id: usize,
     vars: HashMap<String, (String, String)>, // zev_name -> (alloca_reg, llvm_ty)
+    var_type_exprs: HashMap<String, TypeExpr>,
     var_slice_elems: HashMap<String, String>,
     unsigned_vars: HashSet<String>,
     mut_vars: HashSet<String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
+    fn_ret_type_exprs: HashMap<String, TypeExpr>,
     structs: HashMap<String, Vec<(String, String)>>, // struct_name -> [(field_name, llvm_ty)]
+    enums: HashMap<String, Vec<LlvmVariantInfo>>,
     impl_methods: HashMap<(String, String), LlvmImplInfo>,
     regions: HashMap<String, (String, String)>, // region_name -> (buf_ptr_reg, off_alloca)
     current_impl_type: Option<String>,
+    current_ret_type_expr: Option<TypeExpr>,
+    current_lbl: String,
     loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
 }
 
@@ -64,6 +81,11 @@ impl LlvmEmitter {
         let id = self.tmp_id;
         self.tmp_id += 1;
         format!("{prefix}_{id}")
+    }
+
+    fn emit_lbl(&mut self, lbl: &str) {
+        self.current_lbl = lbl.to_string();
+        let _ = writeln!(self.out, "{lbl}:");
     }
 
     fn add_global_str(&mut self, text: &str) -> (String, usize) {
@@ -173,8 +195,15 @@ impl LlvmEmitter {
                 "str" => "ptr".to_string(),
                 "Slice" | "MutSlice" | "DeviceSlice" => "{ ptr, i64 }".to_string(),
                 other if self.structs.contains_key(other) => format!("%struct.{other}"),
+                other if self.enums.contains_key(other) => format!("%enum.{other}"),
                 _ => "i64".to_string(),
             },
+            TypeExpr::ErrorUnion { ok, err } => {
+                let ok_sz = Self::llvm_sizeof(&self.llvm_ty(ok)) as usize;
+                let err_sz = Self::llvm_sizeof(&self.llvm_ty(err)) as usize;
+                let words = ok_sz.max(err_sz).div_ceil(8).max(1);
+                format!("{{ i1, [{words} x i64] }}")
+            }
             TypeExpr::RawPtr { .. } | TypeExpr::View { .. } => "ptr".to_string(),
             _ => "i64".to_string(),
         }
@@ -197,6 +226,36 @@ impl LlvmEmitter {
                     field_tys.join(", ")
                 );
                 self.structs.insert(s.name.clone(), fields);
+            } else if let Item::Enum(e) = item {
+                let mut variants = Vec::with_capacity(e.variants.len());
+                let mut max_bytes = 0usize;
+                for (tag, v) in e.variants.iter().enumerate() {
+                    let payload_tys: Vec<String> =
+                        v.payload.iter().map(|(_, t)| self.llvm_ty(t)).collect();
+                    let bytes: usize = payload_tys
+                        .iter()
+                        .map(|t| Self::llvm_sizeof(t) as usize)
+                        .sum();
+                    if bytes > max_bytes {
+                        max_bytes = bytes;
+                    }
+                    variants.push(LlvmVariantInfo {
+                        name: v.name.clone(),
+                        tag,
+                        payload_tys,
+                    });
+                }
+                if max_bytes == 0 {
+                    let _ = writeln!(self.globals, "%enum.{} = type {{ i32 }}", e.name);
+                } else {
+                    let words = max_bytes.div_ceil(8);
+                    let _ = writeln!(
+                        self.globals,
+                        "%enum.{} = type {{ i32, [{words} x i64] }}",
+                        e.name
+                    );
+                }
+                self.enums.insert(e.name.clone(), variants);
             }
         }
         for item in &prog.items {
@@ -209,6 +268,9 @@ impl LlvmEmitter {
                         .map(|t| self.llvm_ty(t))
                         .unwrap_or_else(|| "void".to_string())
                 };
+                if let Some(rt) = &f.ret_type {
+                    self.fn_ret_type_exprs.insert(f.name.clone(), rt.clone());
+                }
                 self.fn_sigs.insert(f.name.clone(), ret);
             } else if let Item::ExternBlock { fns, .. } = item {
                 for f in fns {
@@ -276,10 +338,13 @@ impl LlvmEmitter {
     fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
         let Some(body) = &f.body else { return Ok(()) };
         self.vars.clear();
+        self.var_type_exprs.clear();
         self.var_slice_elems.clear();
         self.unsigned_vars.clear();
         self.mut_vars.clear();
         self.tmp_id = 0;
+        self.current_lbl = "entry".to_string();
+        self.current_ret_type_expr = f.ret_type.clone();
 
         let ir_name = override_name.unwrap_or(&f.name);
         let is_main = ir_name == "main" && f.ret_type.is_none();
@@ -398,6 +463,18 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  {ptr} = alloca {target_ty}");
                 let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {ptr}");
                 self.vars.insert(name.clone(), (ptr, target_ty));
+                if let Some(te) = ty.clone().or_else(|| match value {
+                    Expr::Call { callee, .. } => {
+                        if let Expr::Ident(fname) = callee.as_ref() {
+                            self.fn_ret_type_exprs.get(fname).cloned()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }) {
+                    self.var_type_exprs.insert(name.clone(), te);
+                }
                 if let Some(elem) = ty
                     .as_ref()
                     .and_then(|t| self.slice_elem_llvm(t))
@@ -571,14 +648,14 @@ impl LlvmEmitter {
                     self.out,
                     "  br i1 {cbool}, label %{then_lbl}, label %{target_else}"
                 );
-                let _ = writeln!(self.out, "{then_lbl}:");
+                self.emit_lbl(&then_lbl);
                 let then_term = self.emit_block(then_block, ret_ty)?;
                 if !then_term {
                     let _ = writeln!(self.out, "  br label %{merge_lbl}");
                 }
                 let mut else_term = false;
                 if let Some(eb) = else_branch {
-                    let _ = writeln!(self.out, "{else_lbl}:");
+                    self.emit_lbl(&else_lbl);
                     else_term = self.emit_stmt(eb, ret_ty)?;
                     if !else_term {
                         let _ = writeln!(self.out, "  br label %{merge_lbl}");
@@ -587,7 +664,7 @@ impl LlvmEmitter {
                 if then_term && else_term {
                     Ok(true)
                 } else {
-                    let _ = writeln!(self.out, "{merge_lbl}:");
+                    self.emit_lbl(&merge_lbl);
                     Ok(false)
                 }
             }
@@ -596,21 +673,21 @@ impl LlvmEmitter {
                 let body_lbl = self.next_lbl("wbody");
                 let end_lbl = self.next_lbl("wend");
                 let _ = writeln!(self.out, "  br label %{cond_lbl}");
-                let _ = writeln!(self.out, "{cond_lbl}:");
+                self.emit_lbl(&cond_lbl);
                 let (cr, ct) = self.emit_expr(cond)?;
                 let cbool = self.coerce(&cr, &ct, "i1");
                 let _ = writeln!(
                     self.out,
                     "  br i1 {cbool}, label %{body_lbl}, label %{end_lbl}"
                 );
-                let _ = writeln!(self.out, "{body_lbl}:");
+                self.emit_lbl(&body_lbl);
                 self.loop_stack.push((cond_lbl.clone(), end_lbl.clone()));
                 let term = self.emit_block(body, ret_ty)?;
                 self.loop_stack.pop();
                 if !term {
                     let _ = writeln!(self.out, "  br label %{cond_lbl}");
                 }
-                let _ = writeln!(self.out, "{end_lbl}:");
+                self.emit_lbl(&end_lbl);
                 Ok(false)
             }
             Stmt::Break(_) => {
@@ -625,11 +702,229 @@ impl LlvmEmitter {
                 }
                 Ok(true)
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                let (_, all_term) = self.emit_match(scrutinee, arms, ret_ty, false)?;
+                Ok(all_term)
+            }
             Stmt::Expr(e, _) => {
                 let _ = self.emit_expr(e)?;
                 Ok(false)
             }
             _ => Ok(false),
+        }
+    }
+
+    fn emit_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        ret_ty: &str,
+        expect_value: bool,
+    ) -> Result<(Option<(String, String)>, bool), String> {
+        let (scr_reg, scr_ty) = self.emit_expr(scrutinee)?;
+        let scr_ptr = self.next_tmp();
+        let _ = writeln!(self.out, "  {scr_ptr} = alloca {scr_ty}");
+        let _ = writeln!(self.out, "  store {scr_ty} {scr_reg}, ptr {scr_ptr}");
+
+        let enum_name = scr_ty.strip_prefix("%enum.").map(|s| s.to_string());
+        let is_err_union = scr_ty.starts_with("{ i1, [");
+
+        let tag_reg = if enum_name.is_some() || is_err_union {
+            let t = self.next_tmp();
+            let tag_ty = if is_err_union { "i1" } else { "i32" };
+            let _ = writeln!(self.out, "  {t} = extractvalue {scr_ty} {scr_reg}, 0");
+            Some((t, tag_ty))
+        } else {
+            None
+        };
+
+        let merge_lbl = self.next_lbl("match_end");
+        let mut incoming: Vec<(String, String, String)> = Vec::new();
+        let mut all_term = !arms.is_empty();
+        let mut fell_through = false;
+
+        for (i, arm) in arms.iter().enumerate() {
+            let arm_lbl = self.next_lbl(&format!("arm_{i}"));
+            let next_lbl = self.next_lbl(&format!("chk_{i}"));
+
+            let mut payload_tys: Vec<String> = Vec::new();
+            let mut is_catchall = false;
+
+            match &arm.pattern {
+                Pattern::Wildcard => {
+                    is_catchall = true;
+                    let _ = writeln!(self.out, "  br label %{arm_lbl}");
+                }
+                Pattern::Ident(bname) => {
+                    is_catchall = true;
+                    self.vars.insert(bname.clone(), (scr_ptr.clone(), scr_ty.clone()));
+                    let _ = writeln!(self.out, "  br label %{arm_lbl}");
+                }
+                Pattern::Variant { path, .. } => {
+                    let vname = path.last().map(|s| s.as_str()).unwrap_or("");
+                    if let Some(ename) = &enum_name {
+                        let vinfo = self
+                            .enums
+                            .get(ename)
+                            .and_then(|vs| vs.iter().find(|v| v.name == vname))
+                            .cloned()
+                            .ok_or_else(|| format!("unknown variant `{vname}` on enum `{ename}`"))?;
+                        payload_tys = vinfo.payload_tys;
+                        if let Some((treg, tty)) = &tag_reg {
+                            let cmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {cmp} = icmp eq {tty} {treg}, {}", vinfo.tag);
+                            let _ = writeln!(
+                                self.out,
+                                "  br i1 {cmp}, label %{arm_lbl}, label %{next_lbl}"
+                            );
+                        }
+                    } else if is_err_union && (vname == "ok" || vname == "err") {
+                        let tag_val = if vname == "ok" { 0 } else { 1 };
+                        let scr_te = match scrutinee {
+                            Expr::Ident(vn) => self.var_type_exprs.get(vn).cloned(),
+                            Expr::Call { callee, .. } => match callee.as_ref() {
+                                Expr::Ident(fn_n) => self.fn_ret_type_exprs.get(fn_n).cloned(),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                        .or_else(|| self.current_ret_type_expr.clone());
+                        if let Some(TypeExpr::ErrorUnion { ok, err }) = scr_te {
+                            let pty = if vname == "ok" {
+                                self.llvm_ty(&ok)
+                            } else {
+                                self.llvm_ty(&err)
+                            };
+                            payload_tys.push(pty);
+                        } else {
+                            payload_tys.push("i64".to_string());
+                        }
+                        if let Some((treg, tty)) = &tag_reg {
+                            let cmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {cmp} = icmp eq {tty} {treg}, {tag_val}");
+                            let _ = writeln!(
+                                self.out,
+                                "  br i1 {cmp}, label %{arm_lbl}, label %{next_lbl}"
+                            );
+                        }
+                    } else {
+                        return Err(format!("cannot match variant `{vname}` on `{scr_ty}` in LLVM IR"));
+                    }
+                }
+                Pattern::Tuple(_) => {
+                    return Err("tuple patterns in match are not yet supported in LLVM IR".into());
+                }
+            }
+
+            self.emit_lbl(&arm_lbl);
+
+            // Bind variant payload variables if any
+            if let Pattern::Variant { args, .. } = &arm.pattern {
+                if !args.is_empty() && !payload_tys.is_empty() {
+                    let pay_ptr = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {pay_ptr} = getelementptr inbounds {scr_ty}, ptr {scr_ptr}, i32 0, i32 1"
+                    );
+                    if payload_tys.len() == 1 {
+                        let pty = &payload_tys[0];
+                        let loaded = self.next_tmp();
+                        let _ = writeln!(self.out, "  {loaded} = load {pty}, ptr {pay_ptr}");
+                        if let Pattern::Ident(bname) = &args[0] {
+                            let bptr = self.next_tmp();
+                            let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
+                            let _ = writeln!(self.out, "  store {pty} {loaded}, ptr {bptr}");
+                            self.vars.insert(bname.clone(), (bptr, pty.clone()));
+                        }
+                    } else {
+                        let pack_ty = format!("{{ {} }}", payload_tys.join(", "));
+                        let loaded = self.next_tmp();
+                        let _ = writeln!(self.out, "  {loaded} = load {pack_ty}, ptr {pay_ptr}");
+                        for (idx, pat) in args.iter().enumerate() {
+                            if let (Pattern::Ident(bname), Some(pty)) = (pat, payload_tys.get(idx)) {
+                                let ext = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {ext} = extractvalue {pack_ty} {loaded}, {idx}"
+                                );
+                                let bptr = self.next_tmp();
+                                let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
+                                let _ = writeln!(self.out, "  store {pty} {ext}, ptr {bptr}");
+                                self.vars.insert(bname.clone(), (bptr, pty.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut arm_term = false;
+            match &arm.body {
+                MatchBody::Expr(e) => {
+                    let (vr, vt) = self.emit_expr(e)?;
+                    if expect_value {
+                        incoming.push((vr, vt, self.current_lbl.clone()));
+                    }
+                    let _ = writeln!(self.out, "  br label %{merge_lbl}");
+                    all_term = false;
+                }
+                MatchBody::Block(b) => {
+                    arm_term = self.emit_block(b, ret_ty)?;
+                    if !arm_term {
+                        if expect_value {
+                            incoming.push(("0".to_string(), "i64".to_string(), self.current_lbl.clone()));
+                        }
+                        let _ = writeln!(self.out, "  br label %{merge_lbl}");
+                        all_term = false;
+                    }
+                }
+            }
+
+            if !is_catchall {
+                self.emit_lbl(&next_lbl);
+                if i + 1 == arms.len() {
+                    fell_through = true;
+                }
+            } else {
+                let _ = arm_term;
+                break;
+            }
+        }
+
+        if fell_through {
+            if expect_value {
+                let fallback_ty = incoming
+                    .first()
+                    .map(|(_, t, _)| t.clone())
+                    .unwrap_or_else(|| "i64".to_string());
+                let zero = if fallback_ty.starts_with('%') || fallback_ty.starts_with('{') {
+                    "zeroinitializer".to_string()
+                } else {
+                    "0".to_string()
+                };
+                incoming.push((zero, fallback_ty, self.current_lbl.clone()));
+            }
+            let _ = writeln!(self.out, "  br label %{merge_lbl}");
+            all_term = false;
+        }
+
+        if all_term {
+            return Ok((None, true));
+        }
+
+        self.emit_lbl(&merge_lbl);
+        if expect_value && !incoming.is_empty() {
+            let phi_ty = incoming[0].1.clone();
+            let phi = self.next_tmp();
+            let pairs: Vec<String> = incoming
+                .iter()
+                .map(|(v, _, l)| format!("[ {v}, %{l} ]"))
+                .collect();
+            let _ = writeln!(self.out, "  {phi} = phi {phi_ty} {}", pairs.join(", "));
+            Ok((Some((phi, phi_ty)), false))
+        } else {
+            Ok((None, false))
         }
     }
 
@@ -765,6 +1060,23 @@ impl LlvmEmitter {
                 Ok((cur, sty))
             }
             Expr::Field { obj, name } => {
+                if let Expr::Ident(ename) = obj.as_ref() {
+                    if let Some(vinfo) = self
+                        .enums
+                        .get(ename)
+                        .and_then(|vs| vs.iter().find(|v| v.name == *name))
+                        .cloned()
+                    {
+                        let ety = format!("%enum.{ename}");
+                        let res = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {res} = insertvalue {ety} zeroinitializer, i32 {}, 0",
+                            vinfo.tag
+                        );
+                        return Ok((res, ety));
+                    }
+                }
                 let (or, ot) = self.emit_expr(obj)?;
                 if let Some(sname) = ot.strip_prefix("%struct.") {
                     if let Some(fdefs) = self.structs.get(sname).cloned() {
@@ -966,6 +1278,57 @@ impl LlvmEmitter {
                             );
                             return Ok((s1, "{ ptr, i64 }".to_string()));
                         }
+                        if let Some(vinfo) = self
+                            .enums
+                            .get(m)
+                            .and_then(|vs| vs.iter().find(|v| v.name == *name))
+                            .cloned()
+                        {
+                            let ety = format!("%enum.{m}");
+                            let tmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {tmp} = alloca {ety}");
+                            let _ = writeln!(self.out, "  store {ety} zeroinitializer, ptr {tmp}");
+                            let tag_ptr = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {tag_ptr} = getelementptr inbounds {ety}, ptr {tmp}, i32 0, i32 0"
+                            );
+                            let _ = writeln!(self.out, "  store i32 {}, ptr {tag_ptr}", vinfo.tag);
+                            if !vinfo.payload_tys.is_empty() {
+                                let pay_ptr = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {pay_ptr} = getelementptr inbounds {ety}, ptr {tmp}, i32 0, i32 1"
+                                );
+                                if vinfo.payload_tys.len() == 1 {
+                                    let pty = &vinfo.payload_tys[0];
+                                    if let Some(a) = args.first() {
+                                        let (ar, at) = self.emit_expr(&a.value)?;
+                                        let coerced = self.coerce(&ar, &at, pty);
+                                        let _ = writeln!(self.out, "  store {pty} {coerced}, ptr {pay_ptr}");
+                                    }
+                                } else {
+                                    let pack_ty = format!("{{ {} }}", vinfo.payload_tys.join(", "));
+                                    let mut cur = "undef".to_string();
+                                    for (idx, pty) in vinfo.payload_tys.iter().enumerate() {
+                                        if let Some(a) = args.get(idx) {
+                                            let (ar, at) = self.emit_expr(&a.value)?;
+                                            let coerced = self.coerce(&ar, &at, pty);
+                                            let next = self.next_tmp();
+                                            let _ = writeln!(
+                                                self.out,
+                                                "  {next} = insertvalue {pack_ty} {cur}, {pty} {coerced}, {idx}"
+                                            );
+                                            cur = next;
+                                        }
+                                    }
+                                    let _ = writeln!(self.out, "  store {pack_ty} {cur}, ptr {pay_ptr}");
+                                }
+                            }
+                            let loaded = self.next_tmp();
+                            let _ = writeln!(self.out, "  {loaded} = load {ety}, ptr {tmp}");
+                            return Ok((loaded, ety));
+                        }
                         if self.structs.contains_key(m) {
                             if let Some(minfo) = self.impl_methods.get(&(m.clone(), name.clone())).cloned() {
                                 let mut cargs = Vec::new();
@@ -1065,6 +1428,40 @@ impl LlvmEmitter {
                     }
                 }
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if (fname == "ok" || fname == "err") && args.len() == 1 {
+                        if let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
+                            let eu_ty = self.llvm_ty(&TypeExpr::ErrorUnion {
+                                ok: ok.clone(),
+                                err: err.clone(),
+                            });
+                            let (vr, vt) = self.emit_expr(&args[0].value)?;
+                            let target_ty = if fname == "ok" {
+                                self.llvm_ty(&ok)
+                            } else {
+                                self.llvm_ty(&err)
+                            };
+                            let coerced = self.coerce(&vr, &vt, &target_ty);
+                            let tmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {tmp} = alloca {eu_ty}");
+                            let _ = writeln!(self.out, "  store {eu_ty} zeroinitializer, ptr {tmp}");
+                            let tag_ptr = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {tag_ptr} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 0"
+                            );
+                            let tag_val = if fname == "ok" { "0" } else { "1" };
+                            let _ = writeln!(self.out, "  store i1 {tag_val}, ptr {tag_ptr}");
+                            let pay_ptr = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {pay_ptr} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 1"
+                            );
+                            let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {pay_ptr}");
+                            let loaded = self.next_tmp();
+                            let _ = writeln!(self.out, "  {loaded} = load {eu_ty}, ptr {tmp}");
+                            return Ok((loaded, eu_ty));
+                        }
+                    }
                     let ret = self
                         .fn_sigs
                         .get(fname)
@@ -1089,6 +1486,47 @@ impl LlvmEmitter {
                     }
                 }
                 Err("unsupported call in Stage 2 LLVM IR emitter".into())
+            }
+            Expr::Match { scrutinee, arms } => {
+                let (val_opt, _) = self.emit_match(scrutinee, arms, "void", true)?;
+                Ok(val_opt.unwrap_or_else(|| ("0".to_string(), "i64".to_string())))
+            }
+            Expr::Try(inner) => {
+                let ok_ty = if let Expr::Call { callee, .. } = inner.as_ref() {
+                    if let Expr::Ident(fname) = callee.as_ref() {
+                        match self.fn_ret_type_exprs.get(fname) {
+                            Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
+                            _ => "i64".to_string(),
+                        }
+                    } else {
+                        "i64".to_string()
+                    }
+                } else {
+                    "i64".to_string()
+                };
+                let (res_reg, res_ty) = self.emit_expr(inner)?;
+                let tmp = self.next_tmp();
+                let _ = writeln!(self.out, "  {tmp} = alloca {res_ty}");
+                let _ = writeln!(self.out, "  store {res_ty} {res_reg}, ptr {tmp}");
+                let tag = self.next_tmp();
+                let _ = writeln!(self.out, "  {tag} = extractvalue {res_ty} {res_reg}, 0");
+                let err_lbl = self.next_lbl("try_err");
+                let ok_lbl = self.next_lbl("try_ok");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {tag}, label %{err_lbl}, label %{ok_lbl}"
+                );
+                self.emit_lbl(&err_lbl);
+                let _ = writeln!(self.out, "  ret {res_ty} {res_reg}");
+                self.emit_lbl(&ok_lbl);
+                let pay_ptr = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {pay_ptr} = getelementptr inbounds {res_ty}, ptr {tmp}, i32 0, i32 1"
+                );
+                let ok_val = self.next_tmp();
+                let _ = writeln!(self.out, "  {ok_val} = load {ok_ty}, ptr {pay_ptr}");
+                Ok((ok_val, ok_ty))
             }
             _ => Err("unsupported expression in Stage 2 LLVM IR emitter".into()),
         }
