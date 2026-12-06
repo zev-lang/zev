@@ -1,0 +1,52 @@
+extern "c" {
+    fn strlen(s: str) -> usize
+    fn strcmp(a: str, b: str) -> i32
+    fn strncmp(a: str, b: str, n: usize) -> i32
+    fn strstr(haystack: str, needle: str) -> *u8
+}
+
+pub fn len(s: str) -> usize {
+    unsafe {
+        return strlen(s)
+    }
+}
+
+pub fn is_empty(s: str) -> bool {
+    return len(s) == 0
+}
+
+pub fn eq(a: str, b: str) -> bool {
+    unsafe {
+        return strcmp(a, b) == 0
+    }
+}
+
+pub fn starts_with(s: str, prefix: str) -> bool {
+    let n = len(prefix)
+    if n > len(s) {
+        return false
+    }
+    unsafe {
+        return strncmp(s, prefix, n) == 0
+    }
+}
+
+pub fn contains(haystack: str, needle: str) -> bool {
+    unsafe {
+        let p = strstr(haystack, needle)
+        return p != 0
+    }
+}
+
+@test
+fn test_str_helpers() {
+    assert(len("hello") == 5)
+    assert(is_empty(""))
+    assert(not is_empty("zev"))
+    assert(eq("zev", "zev"))
+    assert(not eq("zev", "rust"))
+    assert(starts_with("zev-lang", "zev"))
+    assert(not starts_with("zev", "zev-lang"))
+    assert(contains("hello zev world", "zev"))
+    assert(not contains("hello world", "zev"))
+}
