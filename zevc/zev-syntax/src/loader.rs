@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +9,13 @@ use crate::lexer::Lexer;
 use crate::parser::Parser;
 
 pub fn load_program_with_imports(entry_file: &Path) -> Result<(Program, Vec<Diagnostic>), String> {
+    load_program_with_deps(entry_file, &HashMap::new())
+}
+
+pub fn load_program_with_deps(
+    entry_file: &Path,
+    deps: &HashMap<String, PathBuf>,
+) -> Result<(Program, Vec<Diagnostic>), String> {
     let mut visited = HashSet::new();
     let mut all_items = Vec::new();
     let mut all_uses = Vec::new();
@@ -19,6 +26,7 @@ pub fn load_program_with_imports(entry_file: &Path) -> Result<(Program, Vec<Diag
     load_recursive(
         entry_file,
         true,
+        deps,
         &mut visited,
         &mut entry_module,
         &mut all_uses,
@@ -38,9 +46,11 @@ pub fn load_program_with_imports(entry_file: &Path) -> Result<(Program, Vec<Diag
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_recursive(
     file_path: &Path,
     is_entry: bool,
+    deps: &HashMap<String, PathBuf>,
     visited: &mut HashSet<PathBuf>,
     entry_module: &mut Option<Vec<String>>,
     all_uses: &mut Vec<crate::ast::UseDecl>,
@@ -77,6 +87,7 @@ fn load_recursive(
                 load_recursive(
                     &std_file,
                     false,
+                    deps,
                     visited,
                     entry_module,
                     all_uses,
@@ -88,10 +99,30 @@ fn load_recursive(
             continue;
         }
 
+        if let Some(dep_name) = u.path.first() {
+            if let Some(dep_root) = deps.get(dep_name) {
+                if let Some(dep_file) = resolve_dep_path(dep_root, &u.path[1..]) {
+                    load_recursive(
+                        &dep_file,
+                        false,
+                        deps,
+                        visited,
+                        entry_module,
+                        all_uses,
+                        all_items,
+                        all_comments,
+                        all_diags,
+                    )?;
+                }
+                continue;
+            }
+        }
+
         if let Some(target_file) = resolve_import_path(base_dir, &u.path) {
             load_recursive(
                 &target_file,
                 false,
+                deps,
                 visited,
                 entry_module,
                 all_uses,
@@ -110,6 +141,30 @@ fn load_recursive(
     }
 
     Ok(())
+}
+
+fn resolve_dep_path(dep_root: &Path, rel: &[String]) -> Option<PathBuf> {
+    if rel.is_empty() {
+        for cand in ["src/lib.zev", "src/main.zev", "lib.zev"] {
+            let p = dep_root.join(cand);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        return None;
+    }
+    let mut sub = PathBuf::new();
+    for part in rel {
+        sub.push(part);
+    }
+    sub.set_extension("zev");
+    for base in [dep_root.join("src"), dep_root.to_path_buf()] {
+        let cand = base.join(&sub);
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {

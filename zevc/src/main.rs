@@ -13,7 +13,7 @@ use zev_codegen::{
 };
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
-use zev_syntax::{format_program, load_program_with_imports, Lexer, Parser};
+use zev_syntax::{format_program, load_program_with_deps, Lexer, Parser};
 
 fn print_usage() {
     eprintln!(
@@ -140,6 +140,18 @@ fn main() {
         }
     }
 
+    let dep_roots = if let Some((ref root, ref m)) = discovered_manifest {
+        match manifest::resolve_dependencies(root, m) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("zevc: {e}");
+                process::exit(1);
+            }
+        }
+    } else {
+        std::collections::HashMap::new()
+    };
+
     let start = Instant::now();
     if cmd == "doc" {
         let target_path = Path::new(file);
@@ -155,7 +167,7 @@ fn main() {
         let mut combined = String::new();
         for df in &doc_files {
             let df_str = df.display().to_string();
-            let (program, diags) = match load_program_with_imports(df) {
+            let (program, diags) = match load_program_with_deps(df, &dep_roots) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("zevc doc: {e}");
@@ -204,7 +216,7 @@ fn main() {
         let mut total_benches = 0usize;
         for bf in &bench_files {
             let bf_str = bf.display().to_string();
-            let (program, mut diags) = match load_program_with_imports(bf) {
+            let (program, mut diags) = match load_program_with_deps(bf, &dep_roots) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("zevc bench: {e}");
@@ -284,7 +296,7 @@ fn main() {
         let mut failed_files = 0usize;
         for tf in &test_files {
             let tf_str = tf.display().to_string();
-            let (program, mut diags) = match load_program_with_imports(tf) {
+            let (program, mut diags) = match load_program_with_deps(tf, &dep_roots) {
                 Ok(res) => res,
                 Err(e) => {
                     eprintln!("zevc test: {e}");
@@ -368,7 +380,7 @@ fn main() {
     }
 
     if matches!(cmd, "check" | "build" | "run") {
-        let (program, mut diags) = match load_program_with_imports(Path::new(file)) {
+        let (program, mut diags) = match load_program_with_deps(Path::new(file), &dep_roots) {
             Ok(res) => res,
             Err(e) => {
                 eprintln!("zevc: {e}");
@@ -650,6 +662,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use zev_syntax::load_program_with_imports;
     use super::*;
     use zev_codegen::compile_to_native;
     use zev_syntax::ast;
@@ -1907,5 +1920,57 @@ int main(void) {
         assert!(out.status.success());
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("bench bench_sq ..."), "stdout: {stdout}");
+    }
+
+    #[test]
+    fn resolves_manifest_path_dependencies() {
+        let base = std::env::temp_dir().join(format!("zev_deps_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let lib_dir = base.join("mylib");
+        let app_dir = base.join("myapp");
+        manifest::init_project(&lib_dir, "mylib", true).unwrap();
+        manifest::init_project(&app_dir, "myapp", false).unwrap();
+
+        fs::write(
+            app_dir.join("zev.toml"),
+            r#"
+[package]
+name = "myapp"
+version = "0.1.0"
+entry = "src/main.zev"
+kind = "bin"
+
+[dependencies]
+mylib = { path = "../mylib" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            app_dir.join("src/main.zev"),
+            r#"
+use std.io
+use mylib
+
+fn main() {
+    let p = Pair { a: 20, b: 22 }
+    io.println(add_pair(p))
+}
+"#,
+        )
+        .unwrap();
+
+        let (root, man) = manifest::discover_manifest(&app_dir).unwrap().unwrap();
+        let deps = manifest::resolve_dependencies(&root, &man).unwrap();
+        let (prog, diags) = load_program_with_deps(&root.join(&man.entry), &deps).unwrap();
+        assert!(diags.is_empty(), "load diags: {diags:?}");
+        let sema_diags = check_program("main.zev", &prog);
+        assert!(sema_diags.is_empty(), "sema diags: {sema_diags:?}");
+
+        let bin = base.join("myapp_bin");
+        compile_to_native(&prog, &bin, false).expect("dep build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_dir_all(&base);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
     }
 }

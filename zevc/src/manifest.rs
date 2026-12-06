@@ -1,5 +1,15 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    pub name: String,
+    pub path: Option<String>,
+    pub git: Option<String>,
+    pub tag: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZevManifest {
@@ -9,6 +19,7 @@ pub struct ZevManifest {
     pub kind: String, // "bin" | "lib"
     pub release: bool,
     pub libs: Vec<String>,
+    pub deps: Vec<Dependency>,
 }
 
 impl Default for ZevManifest {
@@ -20,6 +31,7 @@ impl Default for ZevManifest {
             kind: "bin".to_string(),
             release: false,
             libs: Vec::new(),
+            deps: Vec::new(),
         }
     }
 }
@@ -70,6 +82,9 @@ pub fn parse_manifest(src: &str) -> Result<ZevManifest, String> {
                 };
             }
             ("build", "libs") => m.libs = parse_str_array(val, idx + 1)?,
+            ("dependencies", dep_name) => {
+                m.deps.push(parse_dependency(dep_name, val, idx + 1)?);
+            }
             _ => {}
         }
     }
@@ -226,4 +241,113 @@ fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, String> {
         items.push(parse_str(part, line_no)?);
     }
     Ok(items)
+}
+
+fn parse_dependency(name: &str, raw: &str, line_no: usize) -> Result<Dependency, String> {
+    let s = raw.trim();
+    if s.starts_with('"') {
+        let p = parse_str(s, line_no)?;
+        return Ok(Dependency {
+            name: name.to_string(),
+            path: Some(p),
+            git: None,
+            tag: None,
+        });
+    }
+    if !(s.starts_with('{') && s.ends_with('}')) {
+        return Err(format!(
+            "zev.toml line {line_no}: expected string or inline table `{{ path = \"...\" }}`"
+        ));
+    }
+    let inner = s[1..s.len() - 1].trim();
+    let mut dep = Dependency {
+        name: name.to_string(),
+        path: None,
+        git: None,
+        tag: None,
+    };
+    for part in inner.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = part.split_once('=') else {
+            return Err(format!(
+                "zev.toml line {line_no}: invalid dependency field `{part}`"
+            ));
+        };
+        match k.trim() {
+            "path" => dep.path = Some(parse_str(v, line_no)?),
+            "git" => dep.git = Some(parse_str(v, line_no)?),
+            "tag" => dep.tag = Some(parse_str(v, line_no)?),
+            other => {
+                return Err(format!(
+                    "zev.toml line {line_no}: unknown dependency key `{other}`"
+                ))
+            }
+        }
+    }
+    if dep.path.is_none() && dep.git.is_none() {
+        return Err(format!(
+            "zev.toml line {line_no}: dependency `{name}` must specify `path` or `git`"
+        ));
+    }
+    Ok(dep)
+}
+
+pub fn resolve_dependencies(
+    manifest_dir: &Path,
+    manifest: &ZevManifest,
+) -> Result<HashMap<String, PathBuf>, String> {
+    let mut out = HashMap::new();
+    resolve_deps_rec(manifest_dir, manifest, &mut out)?;
+    Ok(out)
+}
+
+fn resolve_deps_rec(
+    manifest_dir: &Path,
+    manifest: &ZevManifest,
+    out: &mut HashMap<String, PathBuf>,
+) -> Result<(), String> {
+    for dep in &manifest.deps {
+        if out.contains_key(&dep.name) {
+            continue;
+        }
+        let dep_dir = if let Some(rel) = &dep.path {
+            let p = manifest_dir.join(rel);
+            fs::canonicalize(&p).unwrap_or(p)
+        } else if let Some(url) = &dep.git {
+            let cache_root = manifest_dir.join(".zev").join("deps");
+            fs::create_dir_all(&cache_root)
+                .map_err(|e| format!("failed to create `{}`: {e}", cache_root.display()))?;
+            let target = cache_root.join(&dep.name);
+            if !target.exists() {
+                let mut cmd = Command::new("git");
+                cmd.arg("clone").arg("--depth").arg("1");
+                if let Some(tag) = &dep.tag {
+                    cmd.arg("--branch").arg(tag);
+                }
+                cmd.arg(url).arg(&target);
+                let status = cmd
+                    .status()
+                    .map_err(|e| format!("failed to invoke git: {e}"))?;
+                if !status.success() {
+                    return Err(format!("git clone failed for dependency `{}`", dep.name));
+                }
+            }
+            target
+        } else {
+            continue;
+        };
+
+        out.insert(dep.name.clone(), dep_dir.clone());
+        let nested_toml = dep_dir.join("zev.toml");
+        if nested_toml.is_file() {
+            let text = fs::read_to_string(&nested_toml)
+                .map_err(|e| format!("failed to read `{}`: {e}", nested_toml.display()))?;
+            let nested = parse_manifest(&text)?;
+            resolve_deps_rec(&dep_dir, &nested, out)?;
+        }
+    }
+    Ok(())
 }
