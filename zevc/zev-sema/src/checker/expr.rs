@@ -149,18 +149,7 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             Expr::Match { scrutinee, arms } => {
-                self.check_expr(scrutinee, span);
-                for arm in arms {
-                    self.env.push_scope();
-                    self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
-                    match &arm.body {
-                        MatchBody::Expr(e) => {
-                            self.check_expr(e, arm.span);
-                        }
-                        MatchBody::Block(b) => self.check_block(b),
-                    }
-                    self.env.pop_scope();
-                }
+                self.check_match_arms(scrutinee, arms, span);
                 Type::Unknown
             }
             Expr::Unary { op, expr } => {

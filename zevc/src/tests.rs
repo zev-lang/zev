@@ -2130,3 +2130,135 @@ fn sema_allows_disjoint_branch_moves() {
         "expected USE_AFTER_MOVE after conditional move, got {err_diags:?}"
     );
 }
+
+#[test]
+fn llvm_as_bytes_subslice_and_range_oob_aborts() {
+    let ok_src = r#"
+    use std.io
+
+    fn main() {
+        let s = "hello-zev".as_bytes()
+        let sub = s[6..9]
+        if sub == "zev" {
+            io.println("slice_ok")
+        }
+    }
+    "#;
+    let prog = parse_ok(ok_src);
+    let diags = check_program("as_bytes_ok.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = std::env::temp_dir().join(format!("zev_as_bytes_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("as_bytes build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "slice_ok");
+
+    let oob_src = r#"
+    fn main() {
+        let s = "abc".as_bytes()
+        let _ = s[1..10]
+    }
+    "#;
+    let oob_prog = parse_ok(oob_src);
+    let oob_bin = std::env::temp_dir().join(format!("zev_range_oob_{}", std::process::id()));
+    compile_to_native(&oob_prog, &oob_bin, false).expect("range oob build failed");
+    let oob_out = Command::new(&oob_bin).output().unwrap();
+    let _ = fs::remove_file(&oob_bin);
+    assert!(!oob_out.status.success(), "expected OOB range slice to abort");
+}
+
+#[test]
+fn imported_modules_exclude_test_and_bench_fns() {
+    let dir = std::env::temp_dir().join(format!("zev_mod_test_iso_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("helper.zev"),
+        "pub fn double_it(x: i32) -> i32 { return x * 2 }\n@test\nfn test_helper_internal() { assert(double_it(2) == 4) }\n@bench\nfn bench_helper_internal() { let _ = double_it(2) }\n",
+    )
+    .unwrap();
+    let main_path = dir.join("main.zev");
+    fs::write(
+        &main_path,
+        "use helper\nfn main() {}\n@test\nfn test_main_only() { assert(helper.double_it(3) == 6) }\n",
+    )
+    .unwrap();
+
+    let (prog, diags) = load_program_with_deps(&main_path, &std::collections::HashMap::new()).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(diags.is_empty(), "loader diags: {diags:?}");
+    let tests = zev_codegen::collect_test_names(&prog);
+    assert_eq!(tests, vec!["test_main_only".to_string()]);
+}
+
+#[test]
+fn sema_match_branch_move_merging() {
+    let ok_src = r#"
+    enum Choice { A, B }
+    struct Boxed { v: i32 }
+    fn take(move b: Boxed) -> i32 { return b.v }
+    fn run(c: Choice) -> i32 {
+        let b = Boxed { v: 5 }
+        return match c {
+            Choice.A => take(move b),
+            Choice.B => take(move b),
+        }
+    }
+    "#;
+    let ok_diags = check_program("match_ok.zev", &parse_ok(ok_src));
+    assert!(ok_diags.is_empty(), "expected no errors on disjoint match moves, got {ok_diags:?}");
+
+    let err_src = r#"
+    enum Choice { A, B }
+    struct Boxed { v: i32 }
+    fn take(move b: Boxed) -> i32 { return b.v }
+    fn run(c: Choice) -> i32 {
+        let b = Boxed { v: 5 }
+        let _ = match c {
+            Choice.A => take(move b),
+            Choice.B => 0,
+        }
+        return take(move b)
+    }
+    "#;
+    let err_diags = check_program("match_err.zev", &parse_ok(err_src));
+    assert!(
+        err_diags.iter().any(|d| d.code == "E0205"),
+        "expected USE_AFTER_MOVE after partial match move, got {err_diags:?}"
+    );
+}
+
+#[test]
+fn llvm_defer_lifo_and_try_cleanup() {
+    let src = r#"
+    use std.io
+
+    fn step(fail_it: bool) -> i32 ! i32 {
+        defer io.println("d1")
+        defer io.println("d2")
+        if fail_it {
+            return err(99)
+        }
+        return ok(1)
+    }
+
+    fn main() {
+        defer io.println("main_done")
+        match step(true) {
+            ok(v) => io.println(v),
+            err(e) => io.println(e),
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_defer_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("defer build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "d2\nd1\n99\nmain_done"
+    );
+}

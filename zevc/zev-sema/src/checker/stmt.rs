@@ -223,30 +223,7 @@ impl<'a> Checker<'a> {
                 arms,
                 span,
             } => {
-                self.check_expr(scrutinee, *span);
-                let pre = self.env.snapshot_moved();
-                let mut merged = pre.clone();
-                for arm in arms {
-                    self.env.restore_moved(&pre);
-                    self.env.push_scope();
-                    self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
-                    match &arm.body {
-                        MatchBody::Expr(e) => {
-                            self.check_expr(e, arm.span);
-                        }
-                        MatchBody::Block(b) => self.check_block(b),
-                    }
-                    self.env.pop_scope();
-                    let arm_moved = self.env.snapshot_moved();
-                    for (m_scope, a_scope) in merged.iter_mut().zip(arm_moved.iter()) {
-                        for (k, &v) in a_scope {
-                            if v {
-                                m_scope.insert(k.clone(), true);
-                            }
-                        }
-                    }
-                }
-                self.env.restore_moved(&merged);
+                self.check_match_arms(scrutinee, arms, *span);
             }
             Stmt::Region {
                 name,
@@ -321,6 +298,38 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn check_match_arms(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: zev_diag::Span,
+    ) {
+        self.check_expr(scrutinee, span);
+        let pre = self.env.snapshot_moved();
+        let mut merged = pre.clone();
+        for arm in arms {
+            self.env.restore_moved(&pre);
+            self.env.push_scope();
+            self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
+            match &arm.body {
+                MatchBody::Expr(e) => {
+                    self.check_expr(e, arm.span);
+                }
+                MatchBody::Block(b) => self.check_block(b),
+            }
+            self.env.pop_scope();
+            let arm_moved = self.env.snapshot_moved();
+            for (m_scope, a_scope) in merged.iter_mut().zip(arm_moved.iter()) {
+                for (k, &v) in a_scope {
+                    if v {
+                        m_scope.insert(k.clone(), true);
+                    }
+                }
+            }
+        }
+        self.env.restore_moved(&merged);
     }
 
     pub(super) fn bind_pattern(

@@ -202,4 +202,27 @@ mod tests {
         let (_, exit2) = handle_lsp_message(r#"{"jsonrpc":"2.0","method":"exit"}"#, &mut cache);
         assert!(exit2);
     }
+
+    #[test]
+    fn lsp_did_change_diagnostics_and_definition() {
+        let mut cache = HashMap::new();
+        let (bad_diag, _) = handle_lsp_message(
+            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/chg.zev"},"contentChanges":[{"text":"fn helper() -> i32 { return 1 }\nfn main() {\n    let x: i32 = true\n    let y = helper()\n}\n"}]}}"#,
+            &mut cache,
+        );
+        assert!(bad_diag[0].contains("publishDiagnostics"));
+        assert!(!bad_diag[0].contains("\"diagnostics\":[]"), "expected type error diag: {}", bad_diag[0]);
+
+        let (def_res, _) = handle_lsp_message(
+            r#"{"jsonrpc":"2.0","id":10,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///tmp/chg.zev"},"position":{"line":3,"character":14}}}"#,
+            &mut cache,
+        );
+        assert!(def_res[0].contains("\"line\":0"), "def_res: {}", def_res[0]);
+
+        let (fixed_diag, _) = handle_lsp_message(
+            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/chg.zev"},"contentChanges":[{"text":"fn helper() -> i32 { return 1 }\nfn main() {\n    let x: i32 = 1\n    let y = helper()\n}\n"}]}}"#,
+            &mut cache,
+        );
+        assert!(fixed_diag[0].contains("\"diagnostics\":[]"), "expected cleared diags: {}", fixed_diag[0]);
+    }
 }
