@@ -732,4 +732,30 @@ fn main() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "100");
     }
+
+    #[test]
+    fn builds_and_runs_simd_vectors() {
+        let src = r#"
+        use std.io
+
+        fn main() {
+            let a = Simd<4, i32>.from(1, 2, 3, 4)
+            let b = Simd<4, i32>.splat(10)
+            let c = a * b + Simd<4, i32>.splat(1)
+            io.println(c.reduce_add())
+            io.println(c.reduce_max())
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("simd_test.zev", &prog);
+        assert!(diags.is_empty(), "sema errors: {diags:?}");
+
+        let out_bin = std::env::temp_dir().join(format!("zev_simd_bin_{}", std::process::id()));
+        compile_to_native(&prog, &out_bin, false).expect("simd build failed");
+        let output = Command::new(&out_bin).output().unwrap();
+        let _ = fs::remove_file(&out_bin);
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "104\n41");
+    }
 }

@@ -20,6 +20,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         slice_defs: Vec::new(),
         channel_types: HashMap::new(),
         channel_defs: Vec::new(),
+        simd_types: HashMap::new(),
+        simd_defs: Vec::new(),
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
@@ -65,6 +67,16 @@ struct ChannelTypeInfo {
 }
 
 #[derive(Debug, Clone)]
+struct SimdTypeInfo {
+    c_name: String,
+    elem_c: String,
+    lanes: usize,
+    splat_fn: String,
+    reduce_add_fn: String,
+    reduce_max_fn: String,
+}
+
+#[derive(Debug, Clone)]
 struct ResultTypeInfo {
     c_name: String,
     ok_c: String,  // "void" when ()
@@ -95,6 +107,8 @@ struct CEmitter {
     slice_defs: Vec<SliceTypeInfo>,
     channel_types: HashMap<String, ChannelTypeInfo>,
     channel_defs: Vec<ChannelTypeInfo>,
+    simd_types: HashMap<(String, usize), SimdTypeInfo>,
+    simd_defs: Vec<SimdTypeInfo>,
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
     task_fns: Vec<String>,
@@ -155,6 +169,10 @@ impl CEmitter {
 
     fn register_slices_in_type(&mut self, ty: &TypeExpr) {
         match ty {
+            TypeExpr::Named { name, args } if name == "Simd" => {
+                let (lanes, elem_c) = self.extract_simd_args(args);
+                self.get_or_register_simd(&elem_c, lanes);
+            }
             TypeExpr::Named { name, args } if name == "Channel" => {
                 let elem_c = args
                     .first()
@@ -201,6 +219,27 @@ impl CEmitter {
         };
         self.channel_types.insert(elem_c.to_string(), info.clone());
         self.channel_defs.push(info.clone());
+        info
+    }
+
+    fn get_or_register_simd(&mut self, elem_c: &str, lanes: usize) -> SimdTypeInfo {
+        let key = (elem_c.to_string(), lanes);
+        if let Some(existing) = self.simd_types.get(&key) {
+            return existing.clone();
+        }
+        let safe = Self::sanitize_c_ident(elem_c);
+        let id = self.simd_defs.len();
+        let c_name = format!("ZevSimd_{safe}_{lanes}_{id}");
+        let info = SimdTypeInfo {
+            c_name,
+            elem_c: elem_c.to_string(),
+            lanes,
+            splat_fn: format!("zev_simd_splat_{safe}_{lanes}_{id}"),
+            reduce_add_fn: format!("zev_simd_radd_{safe}_{lanes}_{id}"),
+            reduce_max_fn: format!("zev_simd_rmax_{safe}_{lanes}_{id}"),
+        };
+        self.simd_types.insert(key, info.clone());
+        self.simd_defs.push(info.clone());
         info
     }
 
@@ -377,6 +416,30 @@ impl CEmitter {
                 header,
                 "static inline void {}({}* c) {{ pthread_mutex_lock(&c->mu); c->closed = true; pthread_cond_broadcast(&c->not_empty); pthread_cond_broadcast(&c->not_full); pthread_mutex_unlock(&c->mu); }}\n",
                 ch.close_fn, ch.c_name
+            );
+        }
+
+        // Emit Simd<N, T> vector typedefs & lane helpers
+        for sv in &self.simd_defs {
+            let _ = writeln!(
+                header,
+                "typedef {} {} __attribute__((vector_size({} * sizeof({}))));",
+                sv.elem_c, sv.c_name, sv.lanes, sv.elem_c
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} v) {{ {} r; for (size_t i = 0; i < {}; i++) r[i] = v; return r; }}",
+                sv.c_name, sv.splat_fn, sv.elem_c, sv.c_name, sv.lanes
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} v) {{ {} acc = 0; for (size_t i = 0; i < {}; i++) acc += v[i]; return acc; }}",
+                sv.elem_c, sv.reduce_add_fn, sv.c_name, sv.elem_c, sv.lanes
+            );
+            let _ = writeln!(
+                header,
+                "static inline {} {}({} v) {{ {} m = v[0]; for (size_t i = 1; i < {}; i++) if (v[i] > m) m = v[i]; return m; }}\n",
+                sv.elem_c, sv.reduce_max_fn, sv.c_name, sv.elem_c, sv.lanes
             );
         }
 
@@ -1374,6 +1437,25 @@ impl CEmitter {
                 }
                 if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Simd" {
+                            let (lanes, elem_c) = self.extract_simd_args(gargs);
+                            let sv = self.get_or_register_simd(&elem_c, lanes);
+                            if name == "splat" {
+                                let v = args
+                                    .first()
+                                    .map(|a| self.emit_expr_str(&a.value))
+                                    .transpose()?
+                                    .unwrap_or_else(|| "0".to_string());
+                                return Ok(format!("{}({v})", sv.splat_fn));
+                            }
+                            if name == "from" {
+                                let mut vals = Vec::new();
+                                for a in args {
+                                    vals.push(self.emit_expr_str(&a.value)?);
+                                }
+                                return Ok(format!("({}){{ {} }}", sv.c_name, vals.join(", ")));
+                            }
+                        }
                         if gname == "Channel" && name == "new" {
                             let elem_c = gargs
                                 .first()
@@ -1392,6 +1474,16 @@ impl CEmitter {
                         }
                     }
                     if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "Simd" {
+                            let (lanes, elem_c) = self.extract_simd_args(&ch_args);
+                            let sv = self.get_or_register_simd(&elem_c, lanes);
+                            let v_expr = self.emit_expr_str(obj)?;
+                            match name.as_str() {
+                                "reduce_add" => return Ok(format!("{}({v_expr})", sv.reduce_add_fn)),
+                                "reduce_max" => return Ok(format!("{}({v_expr})", sv.reduce_max_fn)),
+                                _ => {}
+                            }
+                        }
                         if ch_name == "Channel" {
                             let elem_c = ch_args
                                 .first()
@@ -1562,6 +1654,10 @@ impl CEmitter {
         {
             if let Expr::Field { obj, name } = callee.as_ref() {
                 if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                    if gname == "Simd" {
+                        let (lanes, elem_c) = self.extract_simd_args(gargs);
+                        self.get_or_register_simd(&elem_c, lanes);
+                    }
                     if gname == "Channel" && name == "new" {
                         let elem_c = gargs
                             .first()
@@ -1835,6 +1931,24 @@ impl CEmitter {
         }
     }
 
+    fn extract_simd_args(&self, args: &[TypeArg]) -> (usize, String) {
+        let lanes = args
+            .first()
+            .and_then(|a| match a {
+                TypeArg::Int(n) => n.parse::<usize>().ok(),
+                _ => None,
+            })
+            .unwrap_or(4);
+        let elem_c = args
+            .get(1)
+            .and_then(|a| match a {
+                TypeArg::Type(t) => Some(self.c_type(t)),
+                _ => None,
+            })
+            .unwrap_or_else(|| "float".to_string());
+        (lanes, elem_c)
+    }
+
     fn extract_arena_cap(expr: &Expr) -> &Expr {
         let inner = match expr {
             Expr::Try(e) => e.as_ref(),
@@ -1869,6 +1983,12 @@ impl CEmitter {
                     self.fn_ret_types.get(fname).cloned()
                 } else if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if gname == "Simd" && (name == "splat" || name == "from") {
+                            return Some(TypeExpr::Named {
+                                name: "Simd".to_string(),
+                                args: gargs.clone(),
+                            });
+                        }
                         if gname == "Channel" && name == "new" {
                             return Some(TypeExpr::Named {
                                 name: "Channel".to_string(),
@@ -1877,6 +1997,12 @@ impl CEmitter {
                         }
                     }
                     if let Some(TypeExpr::Named { name: ch_name, args: ch_args }) = self.infer_type_expr(obj) {
+                        if ch_name == "Simd" && (name == "reduce_add" || name == "reduce_max") {
+                            return ch_args.get(1).and_then(|a| match a {
+                                TypeArg::Type(t) => Some(t.clone()),
+                                _ => None,
+                            });
+                        }
                         if ch_name == "Channel" && name == "recv" {
                             return ch_args.first().and_then(|a| match a {
                                 TypeArg::Type(t) => Some(t.clone()),
@@ -1933,6 +2059,16 @@ impl CEmitter {
                 } else {
                     None
                 }
+            }
+            Expr::Binary { left, op, .. } => {
+                if !matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") {
+                    if let Some(t) = self.infer_type_expr(left) {
+                        if matches!(&t, TypeExpr::Named { name, .. } if name == "Simd") {
+                            return Some(t);
+                        }
+                    }
+                }
+                None
             }
             Expr::Try(inner) => {
                 if let Some(TypeExpr::ErrorUnion { ok, .. }) = self.infer_type_expr(inner) {
@@ -1997,6 +2133,13 @@ impl CEmitter {
                     .unwrap_or_else(|| "int64_t".to_string())
             }
             TypeExpr::Named { name, args } => match name.as_str() {
+                "Simd" => {
+                    let (lanes, elem_c) = self.extract_simd_args(args);
+                    self.simd_types
+                        .get(&(elem_c, lanes))
+                        .map(|s| s.c_name.clone())
+                        .unwrap_or_else(|| "int64_t".to_string())
+                }
                 "Channel" => {
                     let elem_c = args
                         .first()
