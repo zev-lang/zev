@@ -1,0 +1,100 @@
+extern "c" {
+    fn malloc(size: usize) -> *mut u8
+    fn realloc(ptr: *mut u8, size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+}
+
+pub struct Vec<T> {
+    ptr: *mut T
+    len: usize
+    cap: usize
+}
+
+impl Vec<T> {
+    pub fn new() -> Self {
+        return Vec<T> {
+            ptr: 0 as *mut T,
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    pub fn len(self) -> usize {
+        return self.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.len == 0
+    }
+
+    pub fn push(mut self, value: T) {
+        if self.len == self.cap {
+            var new_cap: usize = 8
+            if self.cap > 0 {
+                new_cap = self.cap * 2
+            }
+            let bytes = new_cap * sizeof<T>()
+            unsafe {
+                if self.ptr == 0 {
+                    self.ptr = malloc(bytes) as *mut T
+                } else {
+                    self.ptr = realloc(self.ptr as *mut u8, bytes) as *mut T
+                }
+            }
+            self.cap = new_cap
+        }
+        self.ptr[self.len] = value
+        self.len = self.len + 1
+    }
+
+    pub fn get(self, idx: usize) -> T {
+        assert(idx < self.len)
+        return self.ptr[idx]
+    }
+
+    pub fn set(mut self, idx: usize, value: T) {
+        assert(idx < self.len)
+        self.ptr[idx] = value
+    }
+
+    pub fn pop(mut self) -> T {
+        assert(self.len > 0)
+        self.len = self.len - 1
+        return self.ptr[self.len]
+    }
+
+    pub fn free_buf(mut self) {
+        if self.ptr != 0 {
+            unsafe {
+                free(self.ptr as *mut u8)
+            }
+            self.ptr = 0 as *mut T
+            self.len = 0
+            self.cap = 0
+        }
+    }
+}
+
+@test
+fn test_vec_helpers() {
+    var v = Vec<i32>.new()
+    assert(v.is_empty())
+
+    var i: i32 = 0
+    while i < 12 {
+        v.push(i * 10)
+        i = i + 1
+    }
+
+    assert(v.len() == 12)
+    assert(v.get(0) == 0)
+    assert(v.get(11) == 110)
+
+    v.set(5, 999)
+    assert(v.get(5) == 999)
+    assert(v.pop() == 110)
+    assert(v.len() == 11)
+
+    v.free_buf()
+    assert(v.is_empty())
+}

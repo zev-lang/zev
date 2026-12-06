@@ -1,0 +1,43 @@
+pub enum Option<T> {
+    Some(T),
+    None,
+}
+
+impl Option<T> {
+    pub fn some(v: T) -> Self {
+        return Option<T>.Some(v)
+    }
+
+    pub fn none() -> Self {
+        return Option<T>.None
+    }
+
+    pub fn is_some(self) -> bool {
+        match self {
+            Some(_) => return true
+            None => return false
+        }
+    }
+
+    pub fn is_none(self) -> bool {
+        return not self.is_some()
+    }
+
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
+            Some(v) => return v
+            None => return fallback
+        }
+    }
+}
+
+@test
+fn test_option_helpers() {
+    let a = Option<i32>.some(42)
+    let b = Option<i32>.none()
+    assert(a.is_some())
+    assert(not a.is_none())
+    assert(b.is_none())
+    assert(a.unwrap_or(0) == 42)
+    assert(b.unwrap_or(99) == 99)
+}

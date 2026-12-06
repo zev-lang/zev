@@ -453,21 +453,30 @@ impl CEmitter {
                                 self.var_types.insert(ename.clone(), (**err).clone());
                             }
                         }
-                    } else if path.len() == 2 {
-                        let ename = &path[0];
-                        let vname = &path[1];
-                        if let Some(einfo) = self.enums.get(ename).cloned() {
-                            if let Some(vinfo) = einfo.variants.get(vname) {
-                                if !einfo.has_payload {
-                                    cond.push_str(&format!("{scr_var} == {ename}_{vname}"));
-                                } else {
-                                    cond.push_str(&format!("{scr_var}.tag == {}", vinfo.tag));
-                                    for (idx, pat) in args.iter().enumerate() {
-                                        if let Pattern::Ident(bname) = pat {
-                                            if let Some((Some(fname), f_c_ty)) = vinfo.payload.get(idx) {
-                                                bindings.push(format!(
-                                                    "{f_c_ty} {bname} = {scr_var}.data.{vname}.{fname};"
-                                                ));
+                    } else if path.len() == 2 || path.len() == 1 {
+                        let (ename_opt, vname) = if path.len() == 2 {
+                            (Some(path[0].clone()), &path[1])
+                        } else {
+                            let en = match &scr_ty {
+                                Some(TypeExpr::Named { name, .. }) => Some(name.clone()),
+                                _ => None,
+                            };
+                            (en, &path[0])
+                        };
+                        if let Some(ename) = ename_opt {
+                            if let Some(einfo) = self.enums.get(&ename).cloned() {
+                                if let Some(vinfo) = einfo.variants.get(vname) {
+                                    if !einfo.has_payload {
+                                        cond.push_str(&format!("{scr_var} == {ename}_{vname}"));
+                                    } else {
+                                        cond.push_str(&format!("{scr_var}.tag == {}", vinfo.tag));
+                                        for (idx, pat) in args.iter().enumerate() {
+                                            if let Pattern::Ident(bname) = pat {
+                                                if let Some((Some(fname), f_c_ty)) = vinfo.payload.get(idx) {
+                                                    bindings.push(format!(
+                                                        "{f_c_ty} {bname} = {scr_var}.data.{vname}.{fname};"
+                                                    ));
+                                                }
                                             }
                                         }
                                     }

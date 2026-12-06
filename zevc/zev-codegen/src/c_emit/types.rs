@@ -291,6 +291,12 @@ impl CEmitter {
                 args,
             } => {
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if fname == "sizeof" {
+                        return Some(TypeExpr::Named {
+                            name: "usize".to_string(),
+                            args: Vec::new(),
+                        });
+                    }
                     self.fn_ret_types.get(fname).cloned()
                 } else if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
@@ -423,7 +429,7 @@ impl CEmitter {
                                 args: vec![TypeArg::Type(inner)],
                             });
                         }
-                        if self.structs.contains(obj_name) {
+                        if self.structs.contains(obj_name) || self.enums.contains_key(obj_name) {
                             if let Some(minfo) = self.impl_methods.get(&(obj_name.clone(), name.clone())) {
                                 return minfo.ret_type.clone().map(|t| match t {
                                     TypeExpr::SelfType => TypeExpr::Named {

@@ -521,6 +521,7 @@ impl CEmitter {
                                 | "puts"
                                 | "strlen"
                                 | "malloc"
+                                | "realloc"
                                 | "free"
                                 | "exit"
                                 | "fopen"

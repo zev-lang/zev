@@ -204,7 +204,29 @@ impl CEmitter {
                 type_args,
                 args,
             } => {
+                if let Expr::GenericRef { name: fname, args: gargs } = callee.as_ref() {
+                    if fname == "sizeof" {
+                        let elem_c = gargs
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.c_type(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "uint8_t".to_string());
+                        return Ok(format!("((size_t)sizeof({elem_c}))"));
+                    }
+                }
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if fname == "sizeof" {
+                        let elem_c = type_args
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.c_type(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "uint8_t".to_string());
+                        return Ok(format!("((size_t)sizeof({elem_c}))"));
+                    }
                     if fname == "assert" {
                         let cond = args
                             .first()
@@ -410,8 +432,8 @@ impl CEmitter {
                                 sinfo.c_name
                             ));
                         }
-                        // Associated function call: Struct.method(args...)
-                        if self.structs.contains(mod_name) {
+                        // Associated function call: Struct.method(args...) or Enum.method(args...)
+                        if self.structs.contains(mod_name) || self.enums.contains_key(mod_name) {
                             if let Some(minfo) = self.impl_methods.get(&(mod_name.clone(), name.clone())).cloned() {
                                 let mut rendered_args = Vec::new();
                                 for a in args {
