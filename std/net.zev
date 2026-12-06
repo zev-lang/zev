@@ -1,0 +1,75 @@
+module std.net
+
+use std.bytes
+
+pub struct HttpRequest {
+    method: Slice<u8>
+    path: Slice<u8>
+    body: Slice<u8>
+}
+
+pub fn parse_http_request(raw: Slice<u8>) -> HttpRequest {
+    let (head, body) = bytes.split_once(raw, "\r\n\r\n")
+    let (first_line, _) = bytes.split_once(head, "\r\n")
+    let (method, rest) = bytes.split_once(first_line, " ")
+    let (path, _) = bytes.split_once(rest, " ")
+    return HttpRequest {
+        method: method,
+        path: path,
+        body: body,
+    }
+}
+
+pub fn parse_http_status(raw: Slice<u8>) -> i32 {
+    let (first_line, _) = bytes.split_once(raw, "\r\n")
+    let (_, after_proto) = bytes.split_once(first_line, " ")
+    let (code_slice, _) = bytes.split_once(after_proto, " ")
+    if code_slice.len() != 3 {
+        return -1
+    }
+    var code: i32 = 0
+    for b in code_slice {
+        if b < 48 or b > 57 {
+            return -1
+        }
+        code = code * 10 + ((b - 48) as i32)
+    }
+    return code
+}
+
+pub fn send_http_200(conn: TcpStream, body: str) {
+    conn.write_all("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+    conn.write_all(body)
+}
+
+pub fn send_http_404(conn: TcpStream) {
+    conn.write_all("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nNot Found")
+}
+
+@test
+fn test_net_helpers() {
+    region r = Arena.new(1024) {
+        let req_bytes = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\nhi"
+        var buf = r.alloc<u8>(43)
+        unsafe {
+            let p = req_bytes as *u8
+            for i in 0..43 {
+                buf[i] = p[i]
+            }
+        }
+        let req = parse_http_request(buf[0..43])
+        assert(req.method == "GET")
+        assert(req.path == "/health")
+        assert(req.body == "hi")
+
+        let resp_bytes = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        var rbuf = r.alloc<u8>(40)
+        unsafe {
+            let rp = resp_bytes as *u8
+            for i in 0..40 {
+                rbuf[i] = rp[i]
+            }
+        }
+        assert(parse_http_status(rbuf[0..40]) == 200)
+    }
+}
