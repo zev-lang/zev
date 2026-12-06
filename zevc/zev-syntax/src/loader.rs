@@ -12,6 +12,7 @@ pub fn load_program_with_imports(entry_file: &Path) -> Result<(Program, Vec<Diag
     let mut visited = HashSet::new();
     let mut all_items = Vec::new();
     let mut all_uses = Vec::new();
+    let mut all_comments = Vec::new();
     let mut all_diags = Vec::new();
     let mut entry_module = None;
 
@@ -22,6 +23,7 @@ pub fn load_program_with_imports(entry_file: &Path) -> Result<(Program, Vec<Diag
         &mut entry_module,
         &mut all_uses,
         &mut all_items,
+        &mut all_comments,
         &mut all_diags,
     )?;
 
@@ -30,6 +32,7 @@ pub fn load_program_with_imports(entry_file: &Path) -> Result<(Program, Vec<Diag
             module: entry_module,
             uses: all_uses,
             items: all_items,
+            comments: all_comments,
         },
         all_diags,
     ))
@@ -42,6 +45,7 @@ fn load_recursive(
     entry_module: &mut Option<Vec<String>>,
     all_uses: &mut Vec<crate::ast::UseDecl>,
     all_items: &mut Vec<Item>,
+    all_comments: &mut Vec<crate::ast::Comment>,
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<(), String> {
     let canonical = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
@@ -60,6 +64,7 @@ fn load_recursive(
 
     if is_entry {
         *entry_module = prog.module;
+        *all_comments = prog.comments;
     }
 
     let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
@@ -82,6 +87,7 @@ fn load_recursive(
                 entry_module,
                 all_uses,
                 all_items,
+                all_comments,
                 all_diags,
             )?;
         }

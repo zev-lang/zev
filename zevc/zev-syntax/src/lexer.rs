@@ -75,12 +75,23 @@ impl<'a> Lexer<'a> {
                         span: Span::new(start_line, start_col, start, self.pos),
                     });
                 } else {
+                    let start_line = self.line;
+                    let start_col = self.col;
+                    let start = self.pos;
+                    self.advance();
+                    self.advance();
+                    let mut text = String::new();
                     while let Some(c) = self.peek() {
                         if c == '\n' {
                             break;
                         }
+                        text.push(c);
                         self.advance();
                     }
+                    tokens.push(Token {
+                        kind: TokenKind::LineComment(text.trim().to_string()),
+                        span: Span::new(start_line, start_col, start, self.pos),
+                    });
                 }
                 continue;
             }

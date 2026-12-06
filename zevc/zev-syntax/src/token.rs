@@ -55,6 +55,7 @@ pub enum TokenKind {
     StringLit(String),
     CharLit(char),
     DocComment(String),
+    LineComment(String),
 
     LParen,
     RParen,

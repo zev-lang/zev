@@ -4,20 +4,65 @@ pub fn format_program(prog: &Program) -> String {
     let mut f = Formatter {
         out: String::new(),
         indent: 0,
+        comments: &prog.comments,
+        comment_idx: 0,
     };
     f.write_program(prog);
     f.out
 }
 
-struct Formatter {
+struct Formatter<'a> {
     out: String,
     indent: usize,
+    comments: &'a [Comment],
+    comment_idx: usize,
 }
 
-impl Formatter {
+impl<'a> Formatter<'a> {
     fn write_indent(&mut self) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
+        }
+    }
+
+    fn emit_comment_line(&mut self, c: &Comment) {
+        self.write_indent();
+        self.out.push_str(if c.is_doc { "///" } else { "//" });
+        if !c.text.is_empty() {
+            self.out.push(' ');
+            self.out.push_str(&c.text);
+        }
+        self.out.push('\n');
+    }
+
+    fn emit_comments_before(&mut self, line: usize) {
+        while let Some(c) = self.comments.get(self.comment_idx) {
+            if c.line < line {
+                self.emit_comment_line(c);
+                self.comment_idx += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn emit_trailing_comment(&mut self, line: usize) {
+        if let Some(c) = self.comments.get(self.comment_idx) {
+            if c.line == line {
+                self.out.push_str(if c.is_doc { " ///" } else { " //" });
+                if !c.text.is_empty() {
+                    self.out.push(' ');
+                    self.out.push_str(&c.text);
+                }
+                self.comment_idx += 1;
+            }
+        }
+    }
+
+    fn flush_remaining_comments(&mut self) {
+        while let Some(c) = self.comments.get(self.comment_idx) {
+            self.emit_comment_line(c);
+            self.comment_idx += 1;
         }
     }
 
@@ -32,6 +77,7 @@ impl Formatter {
         }
 
         for u in &prog.uses {
+            self.emit_comments_before(u.span.line);
             self.out.push_str("use ");
             self.out.push_str(&u.path.join("."));
             if let Some(group) = &u.group {
@@ -39,6 +85,7 @@ impl Formatter {
                 self.out.push_str(&group.join(", "));
                 self.out.push('}');
             }
+            self.emit_trailing_comment(u.span.line);
             self.out.push('\n');
         }
         if !prog.uses.is_empty() && !prog.items.is_empty() {
@@ -51,9 +98,22 @@ impl Formatter {
             }
             self.write_item(item);
         }
+        self.flush_remaining_comments();
+    }
+
+    fn item_start_line(item: &Item) -> usize {
+        match item {
+            Item::Fn(f) => f.attrs.first().map(|a| a.span.line).unwrap_or(f.span.line),
+            Item::Struct(s) => s.attrs.first().map(|a| a.span.line).unwrap_or(s.span.line),
+            Item::Enum(e) => e.span.line,
+            Item::Trait(t) => t.span.line,
+            Item::Impl(im) => im.span.line,
+            Item::TypeAlias { span, .. } | Item::Const { span, .. } => span.line,
+        }
     }
 
     fn write_item(&mut self, item: &Item) {
+        self.emit_comments_before(Self::item_start_line(item));
         match item {
             Item::Fn(f) => self.write_fn(f),
             Item::Struct(s) => self.write_struct(s),
@@ -217,6 +277,7 @@ impl Formatter {
         self.out.push_str(" {\n");
         self.indent += 1;
         for field in &s.fields {
+            self.emit_comments_before(field.span.line);
             self.write_indent();
             if field.is_pub {
                 self.out.push_str("pub ");
@@ -224,6 +285,7 @@ impl Formatter {
             self.out.push_str(&field.name);
             self.out.push_str(": ");
             self.write_type(&field.ty);
+            self.emit_trailing_comment(field.span.line);
             self.out.push('\n');
         }
         self.indent -= 1;
@@ -242,6 +304,7 @@ impl Formatter {
         self.out.push_str(" {\n");
         self.indent += 1;
         for v in &e.variants {
+            self.emit_comments_before(v.span.line);
             self.write_indent();
             self.out.push_str(&v.name);
             if !v.payload.is_empty() {
@@ -258,6 +321,7 @@ impl Formatter {
                 }
                 self.out.push(')');
             }
+            self.emit_trailing_comment(v.span.line);
             self.out.push('\n');
         }
         self.indent -= 1;
@@ -385,7 +449,28 @@ impl Formatter {
         self.out.push('}');
     }
 
+    fn stmt_line(stmt: &Stmt) -> usize {
+        match stmt {
+            Stmt::Binding { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::Return(_, span)
+            | Stmt::Defer(_, span)
+            | Stmt::Break(span)
+            | Stmt::Continue(span)
+            | Stmt::If { span, .. }
+            | Stmt::For { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::Loop { span, .. }
+            | Stmt::Match { span, .. }
+            | Stmt::Region { span, .. }
+            | Stmt::Unsafe { span, .. }
+            | Stmt::Expr(_, span) => span.line,
+        }
+    }
+
     fn write_stmt(&mut self, stmt: &Stmt) {
+        let line = Self::stmt_line(stmt);
+        self.emit_comments_before(line);
         self.write_indent();
         match stmt {
             Stmt::Binding {
@@ -498,6 +583,11 @@ impl Formatter {
                 self.write_expr(expr);
                 self.out.push('\n');
             }
+        }
+        if self.out.ends_with('\n') {
+            self.out.pop();
+            self.emit_trailing_comment(line);
+            self.out.push('\n');
         }
     }
 
@@ -723,7 +813,17 @@ impl Formatter {
                 self.out.push('?');
             }
             Expr::Field { obj, name } => {
+                let needs_parens = matches!(
+                    obj.as_ref(),
+                    Expr::Binary { .. } | Expr::Unary { .. } | Expr::Cast { .. } | Expr::Range { .. }
+                );
+                if needs_parens {
+                    self.out.push('(');
+                }
                 self.write_expr(obj);
+                if needs_parens {
+                    self.out.push(')');
+                }
                 self.out.push('.');
                 self.out.push_str(name);
             }

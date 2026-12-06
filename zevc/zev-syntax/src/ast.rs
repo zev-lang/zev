@@ -1,10 +1,19 @@
 use zev_diag::Span;
 
 #[derive(Debug, Clone)]
+pub struct Comment {
+    pub line: usize,
+    pub col: usize,
+    pub is_doc: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub module: Option<Vec<String>>,
     pub uses: Vec<UseDecl>,
     pub items: Vec<Item>,
+    pub comments: Vec<Comment>,
 }
 
 #[derive(Debug, Clone)]

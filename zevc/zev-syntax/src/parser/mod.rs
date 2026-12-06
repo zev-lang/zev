@@ -32,6 +32,25 @@ impl<'a> Parser<'a> {
         let mut module = None;
         let mut uses = Vec::new();
         let mut items = Vec::new();
+        let comments: Vec<Comment> = self
+            .tokens
+            .iter()
+            .filter_map(|t| match &t.kind {
+                TokenKind::DocComment(text) => Some(Comment {
+                    line: t.span.line,
+                    col: t.span.col,
+                    is_doc: true,
+                    text: text.clone(),
+                }),
+                TokenKind::LineComment(text) => Some(Comment {
+                    line: t.span.line,
+                    col: t.span.col,
+                    is_doc: false,
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
 
         self.skip_trivia();
 
@@ -75,6 +94,7 @@ impl<'a> Parser<'a> {
                 module,
                 uses,
                 items,
+                comments,
             },
             self.diagnostics,
         )
@@ -447,7 +467,7 @@ impl<'a> Parser<'a> {
     fn skip_newlines(&mut self) {
         while matches!(
             self.peek().kind,
-            TokenKind::Newline | TokenKind::DocComment(_)
+            TokenKind::Newline | TokenKind::DocComment(_) | TokenKind::LineComment(_)
         ) {
             self.advance();
         }
@@ -460,7 +480,10 @@ impl<'a> Parser<'a> {
     fn skip_sep(&mut self) {
         while matches!(
             self.peek().kind,
-            TokenKind::Newline | TokenKind::Semi | TokenKind::DocComment(_)
+            TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::DocComment(_)
+                | TokenKind::LineComment(_)
         ) {
             self.advance();
         }

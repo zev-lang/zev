@@ -758,4 +758,28 @@ fn main() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "104\n41");
     }
+
+    #[test]
+    fn preserves_doc_and_line_comments_in_fmt() {
+        let src = r#"module app
+
+use std.io
+
+/// Adds two numbers
+fn add(a: i32, b: i32) -> i32 {
+    // compute sum
+    let sum = a + b // inline note
+    return sum
+}
+"#;
+        let p1 = parse_ok(src);
+        let f1 = format_program(&p1);
+        assert!(f1.contains("/// Adds two numbers"), "{f1}");
+        assert!(f1.contains("// compute sum"), "{f1}");
+        assert!(f1.contains("let sum = a + b // inline note"), "{f1}");
+
+        let p2 = parse_ok(&f1);
+        let f2 = format_program(&p2);
+        assert_eq!(f1, f2);
+    }
 }
