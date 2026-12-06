@@ -5,6 +5,6 @@ Demonstrates hardware vector operations with `Simd<4, i32>` (`from`, `splat`, el
 ## Run
 
 ```bash
-zevc run
-zevc test
+zev run
+zev test
 ```

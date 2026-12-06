@@ -1,6 +1,11 @@
 mod commands;
+mod daemon;
 mod docgen;
+mod inspect;
+mod lsp;
 mod manifest;
+
+pub(crate) use daemon::{extract_json_int, extract_json_str};
 
 use std::collections::HashMap;
 use std::env;
@@ -12,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zevc <init|lex|parse|check|fmt|build|run|test|bench|doc> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm]"
+        "Usage: zev <init|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm]"
     );
 }
 
@@ -41,6 +46,18 @@ fn main() {
     }
 
     let cmd = args[1].as_str();
+    match cmd {
+        "inspect" => daemon::run_inspect(&args),
+        "serve" => {
+            daemon::run_stdio_server();
+            return;
+        }
+        "lsp" => {
+            lsp::run_lsp_server();
+            return;
+        }
+        _ => {}
+    }
     let json = args.iter().any(|a| a == "--json");
     let to_stdout = args.iter().any(|a| a == "--stdout");
     let check_only = args.iter().any(|a| a == "--check");

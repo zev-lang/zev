@@ -1,0 +1,15 @@
+[package]
+name = "zev-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Unified Zev compiler, runner, formatter, inspector, and LSP"
+
+[[bin]]
+name = "zev"
+path = "src/main.rs"
+
+[dependencies]
+zev-codegen = { path = "../zev-codegen" }
+zev-diag = { path = "../zev-diag" }
+zev-sema = { path = "../zev-sema" }
+zev-syntax = { path = "../zev-syntax" }

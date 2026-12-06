@@ -5,6 +5,6 @@ Demonstrates `std.json` (`get_int`, `get_bool`), scoped `region` arena allocatio
 ## Run
 
 ```bash
-zevc run
-zevc test
+zev run
+zev test
 ```

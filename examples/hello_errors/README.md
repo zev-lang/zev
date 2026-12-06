@@ -5,6 +5,6 @@ Demonstrates Zev error unions (`T ! E`), `?` propagation, exhaustive `match` on 
 ## Run
 
 ```bash
-zevc run
-zevc test
+zev run
+zev test
 ```

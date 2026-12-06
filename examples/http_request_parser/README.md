@@ -5,6 +5,6 @@ Demonstrates zero-copy HTTP request and status line parsing with `std.net`, `Sli
 ## Run
 
 ```bash
-zevc run
-zevc test
+zev run
+zev test
 ```

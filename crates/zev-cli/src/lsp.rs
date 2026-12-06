@@ -225,4 +225,37 @@ mod tests {
         );
         assert!(fixed_diag[0].contains("\"diagnostics\":[]"), "expected cleared diags: {}", fixed_diag[0]);
     }
+
+    #[test]
+    fn lsp_did_close_evicts_cached_buffer() {
+        let mut cache = HashMap::new();
+        let uri = "file:///tmp/did_close_test.zev";
+        let _ = handle_lsp_message(
+            &format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","text":"fn main() {{}}"}}}}}}"#),
+            &mut cache,
+        );
+        assert!(cache.contains_key(uri));
+        let _ = handle_lsp_message(
+            &format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didClose","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#),
+            &mut cache,
+        );
+        assert!(
+            !cache.contains_key(uri),
+            "didClose should evict document from cache"
+        );
+    }
+
+    #[test]
+    fn lsp_negative_position_does_not_panic() {
+        let mut cache = HashMap::new();
+        let _ = handle_lsp_message(
+            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/neg.zev","text":"fn main() {}"}}}"#,
+            &mut cache,
+        );
+        let (res, _) = handle_lsp_message(
+            r#"{"jsonrpc":"2.0","id":99,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/neg.zev"},"position":{"line":-1,"character":-1}}}"#,
+            &mut cache,
+        );
+        assert!(!res.is_empty());
+    }
 }

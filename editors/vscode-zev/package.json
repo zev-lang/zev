@@ -52,7 +52,7 @@
       },
       {
         "command": "zev.restartDaemon",
-        "title": "Zev: Restart zevd Daemon"
+        "title": "Zev: Restart Language Server"
       }
     ],
     "menus": {
@@ -67,15 +67,10 @@
     "configuration": {
       "title": "Zev",
       "properties": {
-        "zev.zevcPath": {
+        "zev.path": {
           "type": "string",
-          "default": "zevc",
-          "description": "Path to the zevc compiler executable."
-        },
-        "zev.zevdPath": {
-          "type": "string",
-          "default": "zevd",
-          "description": "Path to the zevd language daemon executable."
+          "default": "zev",
+          "description": "Path to the zev executable."
         },
         "zev.stdDir": {
           "type": "string",

@@ -13,6 +13,9 @@ use crate::checker::Checker;
 use crate::env::StructInfo;
 use crate::types::FnSig;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone)]
 pub struct TypedProgram {
     pub program: Program,

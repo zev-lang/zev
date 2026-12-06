@@ -5,6 +5,6 @@ Demonstrates structured concurrency with `task.scope`, `s.spawn`, and `Channel<T
 ## Run
 
 ```bash
-zevc run
-zevc test
+zev run
+zev test
 ```

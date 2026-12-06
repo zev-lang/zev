@@ -2262,3 +2262,103 @@ fn llvm_defer_lifo_and_try_cleanup() {
         "d2\nd1\n99\nmain_done"
     );
 }
+
+#[test]
+fn llvm_big_struct_in_error_union_and_enum_and_closure() {
+    let src = r#"
+    use std.io
+
+    struct Big { a: i64, b: i64, c: i64, d: i64 }
+
+    fn make_big() -> Big ! i32 {
+        return ok(Big { a: 10, b: 20, c: 30, d: 40 })
+    }
+
+    fn main() {
+        let b = make_big()
+        match b {
+            ok(v) => {
+                let f = || -> i64 { return v.a + v.b + v.c + v.d }
+                io.println(f())
+            }
+            err(e) => io.println(e),
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_big_struct_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("big struct build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success(), "process exited with {:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "100");
+}
+
+#[test]
+fn llvm_defer_runs_on_try_propagation_and_break() {
+    let src = r#"
+    use std.io
+
+    fn inner_fail() -> i32 ! i32 {
+        return err(7)
+    }
+
+    fn outer() -> i32 ! i32 {
+        defer io.println("outer_defer")
+        let v = inner_fail()?
+        return ok(v)
+    }
+
+    fn main() {
+        var i = 0
+        while i < 1 {
+            defer io.println("loop_defer")
+            i += 1
+            break
+        }
+        match outer() {
+            ok(v) => io.println(v),
+            err(e) => io.println(e),
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_try_defer_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("try/defer build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "loop_defer\nouter_defer\n7"
+    );
+}
+
+#[test]
+fn llvm_logical_and_or_short_circuits() {
+    let src = r#"
+    use std.io
+
+    fn boom() -> bool {
+        io.println("BOOM")
+        return true
+    }
+
+    fn main() {
+        let a = false and boom()
+        let b = true or boom()
+        if a or not b {
+            io.println("BAD")
+        } else {
+            io.println("OK")
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_short_circuit_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("short circuit build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "OK");
+}

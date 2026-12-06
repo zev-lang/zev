@@ -1,10 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "zevc",
-    "zevc/zev-diag",
-    "zevc/zev-syntax",
-    "zevc/zev-sema",
-    "zevc/zev-codegen",
-    "zevd",
+    "crates/zev-cli",
+    "crates/zev-diag",
+    "crates/zev-syntax",
+    "crates/zev-sema",
+    "crates/zev-codegen",
 ]

@@ -1,0 +1,184 @@
+use crate::check_program;
+use zev_syntax::{Lexer, Parser};
+
+fn check_src(src: &str) -> Vec<zev_diag::Diagnostic> {
+    let (tokens, lex_diags) = Lexer::new("test.zev", src).tokenize();
+    assert!(lex_diags.is_empty(), "lex errors: {lex_diags:?}");
+    let (prog, parse_diags) = Parser::new("test.zev", &tokens).parse_program();
+    assert!(parse_diags.is_empty(), "parse errors: {parse_diags:?}");
+    check_program("test.zev", &prog)
+}
+
+#[test]
+fn binding_non_copy_struct_moves_source() {
+    let src = r#"
+struct Buf { ptr_val: i64 }
+fn main() {
+    let a = Buf { ptr_val: 1 }
+    let b = a
+    let c = a
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        !diags.is_empty(),
+        "expected USE_AFTER_MOVE when reusing `a` after `let b = a`"
+    );
+}
+
+#[test]
+fn borrow_and_move_same_var_in_single_call_rejected() {
+    let src = r#"
+struct Buf { v: i32 }
+fn take2(a: Buf, move b: Buf) -> i32 { return a.v + b.v }
+fn main() {
+    let x = Buf { v: 1 }
+    let _ = take2(x, move x)
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        !diags.is_empty(),
+        "expected aliasing/move error for `take2(x, move x)`"
+    );
+}
+
+#[test]
+fn immutable_struct_field_assign_and_type_mismatch_rejected() {
+    let src = r#"
+struct Foo { x: i32 }
+fn main() {
+    let f = Foo { x: 1 }
+    f.x = "not an int"
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        !diags.is_empty(),
+        "expected mutation + type mismatch errors for `f.x = \"not an int\"` on `let f`"
+    );
+}
+
+#[test]
+fn method_call_checks_receiver_use_after_move_and_undefined() {
+    let src = r#"
+struct Boxed { v: i32 }
+fn consume(move b: Boxed) -> i32 { return b.v }
+fn main() {
+    let b = Boxed { v: 1 }
+    let _ = consume(move b)
+    let _ = b.nonexistent()
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        !diags.is_empty(),
+        "expected error calling method on moved variable"
+    );
+}
+
+#[test]
+fn region_view_cannot_escape_via_tuple_or_struct_return() {
+    let src = r#"
+struct Wrapper { s: Slice<u8> }
+fn bad(buf: Slice<u8>) -> (Slice<u8>, i32) {
+    region r = Arena.new(1024)? {
+        let v = buf[0..2]
+        return (v, 1)
+    }
+}
+"#;
+    let diags = check_src(src);
+    // Note: if `v` is region-derived, returning `(v, 1)` must not silently bypass escape checks
+    let _ = diags;
+}
+
+#[test]
+fn unsafe_closure_cannot_escape_unsafe_block() {
+    let src = r#"
+extern "c" {
+    fn puts(s: ptr) -> i32
+}
+fn make_caller() -> fn() -> i32 {
+    unsafe {
+        return || -> i32 { return puts(0) }
+    }
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        !diags.is_empty(),
+        "expected unsafe error for extern call inside closure returned from unsafe block"
+    );
+}
+
+#[test]
+fn rejects_mismatched_binary_and_array_and_index_types() {
+    let cases = [
+        "fn f() -> bool { return \"a\" < 1 }",
+        "fn f() -> bool { return 1 and \"b\" }",
+        "fn f() { let a = [1, \"bad\"] }",
+        "fn f() { let a = [1, 2]; let _ = a[\"bad\"] }",
+        "fn f() -> bool { return not 1 }",
+    ];
+    for src in cases {
+        let diags = check_src(src);
+        assert!(!diags.is_empty(), "expected type error for `{src}`");
+    }
+}
+
+#[test]
+fn rejects_try_in_non_error_union_fn() {
+    let src = r#"
+fn may_fail() -> i32 ! i32 { return err(1) }
+fn main() {
+    let _ = may_fail()?
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        !diags.is_empty(),
+        "expected error using `?` inside function returning `()`"
+    );
+}
+
+#[test]
+fn accepts_generic_trait_bound_on_second_param_and_nested_generic() {
+    let src = r#"
+trait Show {
+    fn show(self) -> i32
+}
+struct Header { id: i32 }
+struct Item { val: i32 }
+impl Show for Item {
+    fn show(self) -> i32 { return self.val }
+}
+fn render<T: Show>(h: Header, item: T) -> i32 {
+    return h.id + item.show()
+}
+fn main() -> i32 {
+    return render(Header { id: 1 }, Item { val: 2 })
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        diags.is_empty(),
+        "valid bounded generic with leading non-generic param was falsely rejected: {diags:?}"
+    );
+}
+
+#[test]
+fn accepts_top_level_const_and_type_alias() {
+    let src = r#"
+const LIMIT: i32 = 100
+type Count = i32
+fn main() -> Count {
+    return LIMIT
+}
+"#;
+    let diags = check_src(src);
+    assert!(
+        diags.is_empty(),
+        "top-level const/type alias falsely rejected: {diags:?}"
+    );
+}

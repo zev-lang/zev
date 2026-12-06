@@ -5,6 +5,6 @@ Multi-module Zev showcase demonstrating tuples, generic `Vec<T>`, `IntMap<T>`, `
 ## Run
 
 ```bash
-zevc run
-zevc test
+zev run
+zev test
 ```

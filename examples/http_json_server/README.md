@@ -5,7 +5,7 @@ Concurrent HTTP + JSON request router combining `std.net`, `std.json`, `std.cli`
 ## Run
 
 ```bash
-zevc run
-zevc run -- --serve
-zevc test
+zev run
+zev run -- --serve
+zev test
 ```

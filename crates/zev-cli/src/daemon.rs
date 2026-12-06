@@ -1,70 +1,46 @@
-mod inspect;
-mod lsp;
-
 use std::collections::HashMap;
-use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process;
 
-use inspect::{check_json, complete_json, definition_json, inspect_at, symbols_json};
+use crate::inspect::{check_json, complete_json, definition_json, inspect_at, symbols_json};
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
-        eprintln!("Usage:\n  zevd inspect <file.zev>:<line>:<col> [--json]\n  zevd serve\n  zevd lsp");
+pub fn run_inspect(args: &[String]) -> ! {
+    if args.len() < 3 {
+        eprintln!("Usage: zev inspect <file.zev>:<line>:<col> [--json]");
         process::exit(2);
     }
-
-    match args[1].as_str() {
-        "inspect" => {
-            if args.len() < 3 {
-                eprintln!("Usage: zevd inspect <file.zev>:<line>:<col> [--json]");
-                process::exit(2);
-            }
-            let json = args.iter().any(|a| a == "--json");
-            let (file, line, col) = match parse_location(&args[2]) {
-                Ok(loc) => loc,
-                Err(e) => {
-                    eprintln!("zevd: {e}");
-                    process::exit(2);
-                }
-            };
-            let src = match fs::read_to_string(&file) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("zevd: failed to read `{file}`: {e}");
-                    process::exit(1);
-                }
-            };
-            let report = inspect_at(&file, &src, line, col);
-            if json {
-                println!("{}", report.to_json());
-            } else {
-                match &report.symbol {
-                    Some(s) => println!(
-                        "{}: {} `{}` (mut={}, region={:?}, target={})",
-                        s.kind, s.ty, s.name, s.is_mut, s.region, s.target
-                    ),
-                    None => println!("no symbol at {file}:{line}:{col}"),
-                }
-                for d in &report.diagnostics {
-                    eprint!("{d}");
-                }
-            }
-            process::exit(if report.diagnostics.is_empty() { 0 } else { 1 });
-        }
-        "serve" => {
-            run_stdio_server();
-        }
-        "lsp" => {
-            lsp::run_lsp_server();
-        }
-        other => {
-            eprintln!("zevd: unknown subcommand `{other}` (expected `inspect`, `serve`, or `lsp`)");
+    let json = args.iter().any(|a| a == "--json");
+    let (file, line, col) = match parse_location(&args[2]) {
+        Ok(loc) => loc,
+        Err(e) => {
+            eprintln!("zev: {e}");
             process::exit(2);
         }
+    };
+    let src = match fs::read_to_string(&file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("zev: failed to read `{file}`: {e}");
+            process::exit(1);
+        }
+    };
+    let report = inspect_at(&file, &src, line, col);
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        match &report.symbol {
+            Some(s) => println!(
+                "{}: {} `{}` (mut={}, region={:?}, target={})",
+                s.kind, s.ty, s.name, s.is_mut, s.region, s.target
+            ),
+            None => println!("no symbol at {file}:{line}:{col}"),
+        }
+        for d in &report.diagnostics {
+            eprint!("{d}");
+        }
     }
+    process::exit(if report.diagnostics.is_empty() { 0 } else { 1 });
 }
 
 fn parse_location(arg: &str) -> Result<(String, usize, usize), String> {
@@ -77,7 +53,7 @@ fn parse_location(arg: &str) -> Result<(String, usize, usize), String> {
     Ok((file.to_string(), line, col))
 }
 
-fn run_stdio_server() {
+pub fn run_stdio_server() {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     let mut cache: HashMap<String, String> = HashMap::new();
@@ -104,7 +80,10 @@ fn handle_rpc_line(line: &str, cache: &mut HashMap<String, String>) -> Option<(S
     let method = extract_json_str(line, "method").unwrap_or_default();
 
     if method == "shutdown" {
-        return Some((format!("{{\"id\":{id},\"result\":{{\"status\":\"bye\"}}}}"), true));
+        return Some((
+            format!("{{\"id\":{id},\"result\":{{\"status\":\"bye\"}}}}"),
+            true,
+        ));
     }
 
     let file = extract_json_str(line, "file").unwrap_or_else(|| "untitled.zev".to_string());
@@ -164,7 +143,7 @@ fn handle_rpc_line(line: &str, cache: &mut HashMap<String, String>) -> Option<(S
     }
 }
 
-fn extract_json_str(json: &str, key: &str) -> Option<String> {
+pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
     let pat = format!("\"{key}\"");
     let pos = json.find(&pat)? + pat.len();
     let rest = json[pos..].trim_start();
@@ -191,7 +170,7 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
     None
 }
 
-fn extract_json_int(json: &str, key: &str) -> Option<i64> {
+pub(crate) fn extract_json_int(json: &str, key: &str) -> Option<i64> {
     let pat = format!("\"{key}\"");
     let pos = json.find(&pat)? + pat.len();
     let rest = json[pos..].trim_start();
@@ -266,7 +245,8 @@ fn host() {
         .unwrap();
         let main_path = dir.join("main.zev");
         let main_src = "use helper\n\nfn main() {\n    let v = helper_add(1, 2)\n}\n";
-        let (_, diags, _) = inspect::check_source(&main_path.display().to_string(), main_src);
+        let (_, diags, _) =
+            crate::inspect::check_source(&main_path.display().to_string(), main_src);
         let _ = fs::remove_dir_all(&dir);
         assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
     }
@@ -276,7 +256,8 @@ fn host() {
         let mut cache = HashMap::new();
         let src = "struct Pt { x: i32 }\nfn helper() -> i32 { return 1 }\nfn main() {\n    let p = Pt { x: 2 }\n    let y = helper()\n}\n";
         let escaped = src.replace('\n', "\\n").replace('"', "\\\"");
-        let check_req = format!(r#"{{"id":1,"method":"check","file":"lsp.zev","source":"{escaped}"}}"#);
+        let check_req =
+            format!(r#"{{"id":1,"method":"check","file":"lsp.zev","source":"{escaped}"}}"#);
         let _ = handle_rpc_line(&check_req, &mut cache).unwrap();
 
         let def_req = r#"{"id":2,"method":"definition","file":"lsp.zev","line":5,"col":14}"#;
@@ -285,10 +266,21 @@ fn host() {
 
         let sym_req = r#"{"id":3,"method":"symbols","file":"lsp.zev"}"#;
         let (sym_resp, _) = handle_rpc_line(sym_req, &mut cache).unwrap();
-        assert!(sym_resp.contains("\"Pt\"") && sym_resp.contains("\"helper\"") && sym_resp.contains("\"main\""));
+        assert!(
+            sym_resp.contains("\"Pt\"")
+                && sym_resp.contains("\"helper\"")
+                && sym_resp.contains("\"main\"")
+        );
 
         let cmp_req = r#"{"id":4,"method":"complete","file":"lsp.zev","line":5,"col":12}"#;
         let (cmp_resp, _) = handle_rpc_line(cmp_req, &mut cache).unwrap();
         assert!(cmp_resp.contains("\"helper\"") && cmp_resp.contains("\"Pt\""));
+    }
+
+    #[test]
+    fn extract_json_ignores_escaped_keys_inside_source_string() {
+        let req =
+            r#"{"method":"check","file":"a.zev","source":"let s = \"\\\"id\\\": 999\"","id":42}"#;
+        assert_eq!(extract_json_int(req, "id"), Some(42));
     }
 }

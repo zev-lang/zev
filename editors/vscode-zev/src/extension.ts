@@ -49,11 +49,11 @@ class ZevDaemonClient {
   }
 
   private getDaemonPath(): string {
-    const cfg = vscode.workspace.getConfiguration("zev").get<string>("zevdPath") || "zevd";
-    if (cfg === "zevd") {
+    const cfg = vscode.workspace.getConfiguration("zev").get<string>("path") || "zev";
+    if (cfg === "zev") {
       const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       if (wsRoot) {
-        for (const sub of ["target/release/zevd", "target/debug/zevd", "zev/target/release/zevd", "zev/target/debug/zevd"]) {
+        for (const sub of ["target/release/zev", "target/debug/zev", "zev/target/release/zev", "zev/target/debug/zev"]) {
           const cand = path.join(wsRoot, sub);
           if (fs.existsSync(cand)) {
             return cand;
@@ -62,6 +62,10 @@ class ZevDaemonClient {
       }
     }
     return cfg;
+  }
+
+  public getDaemonPathPublic(): string {
+    return this.getDaemonPath();
   }
 
   private getDaemonEnv(): NodeJS.ProcessEnv {
@@ -114,7 +118,7 @@ class ZevDaemonClient {
     });
 
     this.proc.stderr.on("data", (chunk: Buffer) => {
-      this.output.appendLine(`[zevd] ${chunk.toString("utf8").trimEnd()}`);
+      this.output.appendLine(`[zev] ${chunk.toString("utf8").trimEnd()}`);
     });
 
     this.proc.on("exit", () => {
@@ -411,8 +415,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.languages.registerDocumentFormattingEditProvider("zev", {
       async provideDocumentFormattingEdits(doc) {
-        const zevc =
-          vscode.workspace.getConfiguration("zev").get<string>("zevcPath") || "zevc";
+        const zevBin = daemon.getDaemonPathPublic();
         const tmpFile = path.join(
           os.tmpdir(),
           `zev_fmt_${process.pid}_${Date.now()}.zev`
@@ -420,7 +423,7 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           fs.writeFileSync(tmpFile, doc.getText(), "utf8");
           const formatted = await new Promise<string | null>((resolve) => {
-            cp.execFile(zevc, ["fmt", tmpFile, "--stdout"], (err, stdout) => {
+            cp.execFile(zevBin, ["fmt", tmpFile, "--stdout"], (err, stdout) => {
               if (err) {
                 resolve(null);
               } else {
@@ -448,8 +451,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   function runInTerminal(subcmd: "run" | "build" | "test"): void {
-    const zevc =
-      vscode.workspace.getConfiguration("zev").get<string>("zevcPath") || "zevc";
+    const zevBin = daemon.getDaemonPathPublic();
     const stdDir =
       vscode.workspace.getConfiguration("zev").get<string>("stdDir") || "";
     const editor = vscode.window.activeTextEditor;
@@ -475,7 +477,7 @@ export function activate(context: vscode.ExtensionContext): void {
     terminal.show(true);
     const prefix = stdDir ? `ZEV_STD_DIR="${stdDir}" ` : "";
     const quotedArgs = args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ");
-    terminal.sendText(`${prefix}${zevc} ${quotedArgs}`);
+    terminal.sendText(`${prefix}${zevBin} ${quotedArgs}`);
   }
 
   context.subscriptions.push(
@@ -484,7 +486,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("zev.test", () => runInTerminal("test")),
     vscode.commands.registerCommand("zev.restartDaemon", () => {
       daemon.restart();
-      vscode.window.showInformationMessage("Restarted zevd daemon.");
+      vscode.window.showInformationMessage("Restarted Zev language server.");
     })
   );
 }
