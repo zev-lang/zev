@@ -75,6 +75,56 @@ pub fn compile_tests_to_native(
     Ok(tests)
 }
 
+pub fn collect_bench_names(program: &Program) -> Vec<String> {
+    program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f) if f.attrs.iter().any(|a| a.name == "bench") => Some(f.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn compile_benches_to_native(
+    program: &Program,
+    output_bin: &Path,
+) -> Result<Vec<String>, String> {
+    let benches = collect_bench_names(program);
+    let mut bench_prog = program.clone();
+    bench_prog
+        .items
+        .retain(|item| !matches!(item, Item::Fn(f) if f.name == "main"));
+
+    let mut c_src = emit_c(&bench_prog)?;
+    c_src.push_str("\n#include <time.h>\nint main(void) {\n");
+    for b in &benches {
+        c_src.push_str(&format!(
+            "    {{\n        clock_t __t0 = clock();\n        for (int __i = 0; __i < 1000; __i++) {{ {b}(); }}\n        clock_t __t1 = clock();\n        double __us = ((double)(__t1 - __t0) / (double)CLOCKS_PER_SEC) * 1000000.0;\n        printf(\"bench {b} ... %.2f us (1000 iters, %.3f us/iter)\\n\", __us, __us / 1000.0);\n    }}\n"
+        ));
+    }
+    c_src.push_str("    return 0;\n}\n");
+
+    let c_path = output_bin.with_extension("bench.c");
+    fs::write(&c_path, &c_src).map_err(|e| format!("failed to write C file: {e}"))?;
+    let mut cmd = Command::new("clang");
+    cmd.arg("-std=c11")
+        .arg("-O3")
+        .arg("-march=x86-64-v3")
+        .arg(&c_path)
+        .arg("-o")
+        .arg(output_bin)
+        .arg("-lpthread");
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to invoke clang: {e}"))?;
+    let _ = fs::remove_file(&c_path);
+    if !status.success() {
+        return Err(format!("`clang` exited with status {status}"));
+    }
+    Ok(benches)
+}
+
 pub fn compile_to_native(
     program: &Program,
     output_bin: &Path,

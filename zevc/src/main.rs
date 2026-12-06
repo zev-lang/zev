@@ -1,3 +1,4 @@
+mod docgen;
 mod manifest;
 
 use std::env;
@@ -7,7 +8,8 @@ use std::process::{self, Command};
 use std::time::Instant;
 
 use zev_codegen::{
-    compile_lib_with_options, compile_tests_to_native, compile_with_options, BuildOptions,
+    compile_benches_to_native, compile_lib_with_options, compile_tests_to_native,
+    compile_with_options, BuildOptions,
 };
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
@@ -15,7 +17,7 @@ use zev_syntax::{format_program, load_program_with_imports, Lexer, Parser};
 
 fn print_usage() {
     eprintln!(
-        "Usage: zevc <init|lex|parse|check|fmt|build|run|test> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]"
+        "Usage: zevc <init|lex|parse|check|fmt|build|run|test|bench|doc> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--emit-c]"
     );
 }
 
@@ -106,9 +108,9 @@ fn main() {
 
     let file_owned = if let Some(p) = pos_arg {
         p
-    } else if matches!(cmd, "check" | "fmt" | "build" | "run" | "test") {
+    } else if matches!(cmd, "check" | "fmt" | "build" | "run" | "test" | "bench" | "doc") {
         if let Some((ref root, ref m)) = discovered_manifest {
-            if cmd == "test" {
+            if matches!(cmd, "test" | "bench" | "doc") {
                 root.display().to_string()
             } else {
                 root.join(&m.entry).display().to_string()
@@ -139,6 +141,125 @@ fn main() {
     }
 
     let start = Instant::now();
+    if cmd == "doc" {
+        let target_path = Path::new(file);
+        let mut doc_files = Vec::new();
+        if discovered_manifest.is_some() && target_path.is_dir() {
+            manifest::collect_zev_files_recursive(&target_path.join("src"), &mut doc_files);
+        } else if target_path.is_dir() {
+            manifest::collect_zev_files_recursive(target_path, &mut doc_files);
+        } else {
+            doc_files.push(target_path.to_path_buf());
+        }
+
+        let mut combined = String::new();
+        for df in &doc_files {
+            let df_str = df.display().to_string();
+            let (program, diags) = match load_program_with_imports(df) {
+                Ok(res) => res,
+                Err(e) => {
+                    eprintln!("zevc doc: {e}");
+                    process::exit(1);
+                }
+            };
+            if !diags.is_empty() {
+                for d in &diags {
+                    eprint!("{d}");
+                }
+                process::exit(1);
+            }
+            combined.push_str(&docgen::render_markdown_docs(&df_str, &program));
+        }
+
+        if to_stdout {
+            print!("{combined}");
+        } else {
+            let out_path = out_flag.unwrap_or_else(|| PathBuf::from("API.md"));
+            if let Err(e) = fs::write(&out_path, &combined) {
+                eprintln!("zevc doc: failed to write `{}`: {e}", out_path.display());
+                process::exit(1);
+            }
+            println!(
+                "generated `{}` ({} file(s)) in {:.2}ms",
+                out_path.display(),
+                doc_files.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        process::exit(0);
+    }
+
+    if cmd == "bench" {
+        let target_path = Path::new(file);
+        let mut bench_files = Vec::new();
+        if discovered_manifest.is_some() && target_path.is_dir() {
+            manifest::collect_zev_files_recursive(&target_path.join("src"), &mut bench_files);
+            manifest::collect_zev_files_recursive(&target_path.join("benches"), &mut bench_files);
+        } else if target_path.is_dir() {
+            manifest::collect_zev_files_recursive(target_path, &mut bench_files);
+        } else {
+            bench_files.push(target_path.to_path_buf());
+        }
+
+        let mut total_benches = 0usize;
+        for bf in &bench_files {
+            let bf_str = bf.display().to_string();
+            let (program, mut diags) = match load_program_with_imports(bf) {
+                Ok(res) => res,
+                Err(e) => {
+                    eprintln!("zevc bench: {e}");
+                    process::exit(1);
+                }
+            };
+            if diags.is_empty() {
+                diags.extend(check_program(&bf_str, &program));
+            }
+            if !diags.is_empty() {
+                for d in &diags {
+                    eprint!("{d}");
+                }
+                process::exit(1);
+            }
+            let bench_bin = std::env::temp_dir().join(format!(
+                "zev_bench_{}_{}",
+                std::process::id(),
+                bf.file_stem().and_then(|s| s.to_str()).unwrap_or("b")
+            ));
+            let names = match compile_benches_to_native(&program, &bench_bin) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("zevc bench: codegen failed for `{bf_str}`: {e}");
+                    process::exit(1);
+                }
+            };
+            if names.is_empty() {
+                let _ = fs::remove_file(&bench_bin);
+                continue;
+            }
+            total_benches += names.len();
+            let out = Command::new(&bench_bin).output();
+            let _ = fs::remove_file(&bench_bin);
+            match out {
+                Ok(o) if o.status.success() => {
+                    print!("{}", String::from_utf8_lossy(&o.stdout));
+                }
+                Ok(o) => {
+                    eprint!("{}", String::from_utf8_lossy(&o.stderr));
+                    process::exit(1);
+                }
+                Err(e) => {
+                    eprintln!("zevc bench: failed to run `{bf_str}`: {e}");
+                    process::exit(1);
+                }
+            }
+        }
+        println!(
+            "\nbench result: ok. {total_benches} benchmark(s) ran in {:.2}ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        process::exit(0);
+    }
+
     if cmd == "test" {
         let target_path = Path::new(file);
         let mut test_files = Vec::new();
@@ -1758,5 +1879,33 @@ int main(void) {
             diags.iter().any(|d| d.code == "E0404"),
             "expected E0404 trait_bound_not_satisfied, got {diags:?}"
         );
+    }
+
+    #[test]
+    fn generates_markdown_docs_and_runs_bench() {
+        let src = r#"
+        /// Computes square of x.
+        pub fn sq(x: i32) -> i32 {
+            return x * x
+        }
+
+        @bench
+        fn bench_sq() {
+            let _ = sq(12)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let md = docgen::render_markdown_docs("math_demo.zev", &prog);
+        assert!(md.contains("## `fn sq(x: i32) -> i32`"));
+        assert!(md.contains("Computes square of x."));
+
+        let bin = std::env::temp_dir().join(format!("zev_bench_ut_{}", std::process::id()));
+        let names = compile_benches_to_native(&prog, &bin).expect("bench compile failed");
+        assert_eq!(names, vec!["bench_sq"]);
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("bench bench_sq ..."), "stdout: {stdout}");
     }
 }
