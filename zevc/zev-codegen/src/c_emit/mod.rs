@@ -493,7 +493,17 @@ impl CEmitter {
                     for f in fns {
                         if !matches!(
                             f.name.as_str(),
-                            "abs" | "puts" | "strlen" | "malloc" | "free" | "exit" | "fopen" | "fclose"
+                            "abs"
+                                | "puts"
+                                | "strlen"
+                                | "malloc"
+                                | "free"
+                                | "exit"
+                                | "fopen"
+                                | "fclose"
+                                | "getenv"
+                                | "time"
+                                | "sleep"
                         ) {
                             self.emit_fn_sig(f, None);
                             self.out.push_str(";\n");

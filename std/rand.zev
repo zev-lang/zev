@@ -1,0 +1,52 @@
+pub struct Rng {
+    state: u64
+}
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        var s: u64 = seed
+        if s == 0 {
+            s = 0x9e3779b97f4a7c15
+        }
+        return Rng { state: s }
+    }
+
+    pub fn next_u64(mut self) -> u64 {
+        var x: u64 = self.state
+        x = x ^ (x >> 12)
+        x = x ^ (x << 25)
+        x = x ^ (x >> 27)
+        self.state = x
+        return x * 0x2545f4914f6cdd1d
+    }
+
+    pub fn range_u32(mut self, lo: u32, hi: u32) -> u32 {
+        if hi <= lo {
+            return lo
+        }
+        let span: u64 = (hi - lo) as u64
+        var x: u64 = self.state
+        x = x ^ (x >> 12)
+        x = x ^ (x << 25)
+        x = x ^ (x >> 27)
+        self.state = x
+        let v: u64 = (x * 0x2545f4914f6cdd1d) % span
+        return lo + (v as u32)
+    }
+}
+
+@test
+fn test_rand_helpers() {
+    var rng = Rng.new(42)
+    let a = rng.next_u64()
+    let b = rng.next_u64()
+    assert(a != b)
+
+    var i: u32 = 0
+    while i < 20 {
+        let r = rng.range_u32(10, 20)
+        assert(r >= 10)
+        assert(r < 20)
+        i = i + 1
+    }
+}

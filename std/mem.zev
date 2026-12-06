@@ -1,0 +1,69 @@
+module std.mem
+
+pub fn kb(n: usize) -> usize {
+    return n * 1024
+}
+
+pub fn mb(n: usize) -> usize {
+    return n * 1024 * 1024
+}
+
+pub fn align_up(val: usize, align: usize) -> usize
+    requires align > 0
+{
+    let rem = val % align
+    if rem == 0 {
+        return val
+    }
+    return val + (align - rem)
+}
+
+pub fn is_aligned(val: usize, align: usize) -> bool
+    requires align > 0
+{
+    return (val % align) == 0
+}
+
+pub fn zero_u8(mut buf: MutSlice<u8>) {
+    for i in 0..buf.len() {
+        buf[i] = 0_u8
+    }
+}
+
+pub fn copy_u8(mut dst: MutSlice<u8>, src: Slice<u8>) -> usize {
+    var count = dst.len()
+    if src.len() < count {
+        count = src.len()
+    }
+    for i in 0..count {
+        dst[i] = src[i]
+    }
+    return count
+}
+
+@test
+fn test_mem_helpers() {
+    assert(kb(4) == 4096)
+    assert(mb(1) == 1048576)
+    assert(align_up(65, 64) == 128)
+    assert(align_up(128, 64) == 128)
+    assert(is_aligned(128, 64))
+    assert(not is_aligned(129, 64))
+
+    region r = Arena.new(kb(1)) {
+        var src = r.alloc<u8>(3)
+        src[0] = 10_u8
+        src[1] = 20_u8
+        src[2] = 30_u8
+
+        var dst = r.alloc<u8>(4)
+        zero_u8(mut dst)
+        assert(dst[3] == 0_u8)
+
+        let copied = copy_u8(mut dst, src)
+        assert(copied == 3)
+        assert(dst[0] == 10_u8)
+        assert(dst[2] == 30_u8)
+        assert(dst[3] == 0_u8)
+    }
+}

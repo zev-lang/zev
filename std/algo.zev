@@ -1,0 +1,101 @@
+module std.algo
+
+pub fn sum_i32(s: Slice<i32>) -> i64 {
+    var total: i64 = 0
+    for v in s {
+        total += v as i64
+    }
+    return total
+}
+
+pub fn is_sorted_i32(s: Slice<i32>) -> bool {
+    if s.len() <= 1 {
+        return true
+    }
+    for i in 1..s.len() {
+        if s[i - 1] > s[i] {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn min_i32_slice(s: Slice<i32>) -> i32
+    requires s.len() > 0
+{
+    var best = s[0]
+    for i in 1..s.len() {
+        if s[i] < best {
+            best = s[i]
+        }
+    }
+    return best
+}
+
+pub fn max_i32_slice(s: Slice<i32>) -> i32
+    requires s.len() > 0
+{
+    var best = s[0]
+    for i in 1..s.len() {
+        if s[i] > best {
+            best = s[i]
+        }
+    }
+    return best
+}
+
+pub fn binary_search_i32(haystack: Slice<i32>, target: i32) -> i64 {
+    var lo: usize = 0
+    var hi: usize = haystack.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let val = haystack[mid]
+        if val == target {
+            return mid as i64
+        } else if val < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return -1
+}
+
+pub fn reverse_i32(mut s: MutSlice<i32>) {
+    if s.len() <= 1 {
+        return
+    }
+    var i: usize = 0
+    var j: usize = s.len() - 1
+    while i < j {
+        let tmp = s[i]
+        s[i] = s[j]
+        s[j] = tmp
+        i += 1
+        j -= 1
+    }
+}
+
+@test
+fn test_algo_helpers() {
+    region r = Arena.new(4096) {
+        var nums = r.alloc<i32>(5)
+        nums[0] = 10
+        nums[1] = 20
+        nums[2] = 30
+        nums[3] = 40
+        nums[4] = 50
+
+        assert(sum_i32(nums) == 150)
+        assert(is_sorted_i32(nums))
+        assert(min_i32_slice(nums) == 10)
+        assert(max_i32_slice(nums) == 50)
+        assert(binary_search_i32(nums, 30) == 2)
+        assert(binary_search_i32(nums, 99) == -1)
+
+        reverse_i32(mut nums)
+        assert(nums[0] == 50)
+        assert(nums[4] == 10)
+        assert(not is_sorted_i32(nums))
+    }
+}

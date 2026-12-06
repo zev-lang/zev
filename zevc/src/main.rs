@@ -5,8 +5,7 @@ use std::process::{self, Command};
 use std::time::Instant;
 
 use zev_codegen::{
-    compile_lib_with_options, compile_tests_to_native, compile_to_native, compile_with_options,
-    BuildOptions,
+    compile_lib_with_options, compile_tests_to_native, compile_with_options, BuildOptions,
 };
 use zev_diag::{escape_json, format_diagnostics_json};
 use zev_sema::check_program;
@@ -415,6 +414,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zev_codegen::compile_to_native;
     use zev_syntax::ast;
 
     fn parse_ok(src: &str) -> ast::Program {

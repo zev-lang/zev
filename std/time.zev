@@ -1,0 +1,25 @@
+extern "c" {
+    fn sleep(seconds: u32) -> u32
+    fn time(tloc: *u8) -> i64
+}
+
+pub fn sleep_s(seconds: u32) {
+    unsafe {
+        let _ = sleep(seconds)
+    }
+}
+
+pub fn now_unix_s() -> i64 {
+    unsafe {
+        return time(0)
+    }
+}
+
+@test
+fn test_time_helpers() {
+    let t1 = now_unix_s()
+    assert(t1 > 1700000000)
+    sleep_s(0)
+    let t2 = now_unix_s()
+    assert(t2 >= t1)
+}
