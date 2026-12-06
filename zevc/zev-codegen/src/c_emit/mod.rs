@@ -33,6 +33,8 @@ pub fn emit_c(prog: &Program) -> Result<String, String> {
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
+        closure_vars: HashMap::new(),
+        last_closure_info: None,
         task_scope_var: None,
         defer_stack: Vec::new(),
         pre_stmts: Vec::new(),
@@ -72,6 +74,8 @@ pub fn emit_c_header(prog: &Program) -> String {
         result_types: HashMap::new(),
         result_defs: Vec::new(),
         task_fns: Vec::new(),
+        closure_vars: HashMap::new(),
+        last_closure_info: None,
         task_scope_var: None,
         defer_stack: Vec::new(),
         pre_stmts: Vec::new(),
@@ -161,6 +165,12 @@ struct TensorTypeInfo {
 }
 
 #[derive(Debug, Clone)]
+struct ClosureInfo {
+    c_name: String,
+    ret_ty: Option<TypeExpr>,
+}
+
+#[derive(Debug, Clone)]
 struct ResultTypeInfo {
     c_name: String,
     ok_c: String,  // "void" when ()
@@ -199,6 +209,8 @@ struct CEmitter {
     result_types: HashMap<(String, String), ResultTypeInfo>,
     result_defs: Vec<ResultTypeInfo>,
     task_fns: Vec<String>,
+    closure_vars: HashMap<String, ClosureInfo>,
+    last_closure_info: Option<ClosureInfo>,
     task_scope_var: Option<String>,
     defer_stack: Vec<Vec<String>>,
     pre_stmts: Vec<String>,
@@ -754,6 +766,8 @@ impl CEmitter {
         let Some(body) = &f.body else { return Ok(()) };
         self.mut_vars.clear();
         self.var_types.clear();
+        self.closure_vars.clear();
+        self.last_closure_info = None;
         self.current_fn_ret = f.ret_type.clone();
         self.current_fn_name = override_name.unwrap_or(&f.name).to_string();
         self.current_ensures = f

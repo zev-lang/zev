@@ -122,7 +122,7 @@ impl<'a> Checker<'a> {
                     Type::Unknown
                 }
             }
-            Expr::Closure { params, body, .. } => {
+            Expr::Closure { params, ret, body } => {
                 self.env.push_scope();
                 let depth = self.env.scope_depth();
                 for p in params {
@@ -142,7 +142,13 @@ impl<'a> Checker<'a> {
                         },
                     );
                 }
+                let closure_ret = ret
+                    .as_ref()
+                    .map(|r| self.resolve_type(r))
+                    .unwrap_or(Type::Unknown);
+                let saved_ret = std::mem::replace(&mut self.current_ret, closure_ret);
                 self.check_block(body);
+                self.current_ret = saved_ret;
                 self.env.pop_scope();
                 Type::Unknown
             }

@@ -107,12 +107,18 @@ impl CEmitter {
                         args: Vec::new(),
                     }),
                 );
-                let c_ty = inferred_ty
-                    .as_ref()
-                    .map(|t| self.c_type(t))
-                    .unwrap_or_else(|| self.infer_c_type(value));
                 let val = self.emit_expr_str(value)?;
                 self.flush_pre_stmts();
+                let c_ty = if let Some(cinfo) = self.last_closure_info.take() {
+                    let cn = cinfo.c_name.clone();
+                    self.closure_vars.insert(name.clone(), cinfo);
+                    cn
+                } else {
+                    inferred_ty
+                        .as_ref()
+                        .map(|t| self.c_type(t))
+                        .unwrap_or_else(|| self.infer_c_type(value))
+                };
                 self.write_indent();
                 let qual = if *is_const { "const " } else { "" };
                 let _ = writeln!(self.out, "{qual}{c_ty} {name} = {val};");

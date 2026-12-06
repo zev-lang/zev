@@ -327,6 +327,9 @@ impl CEmitter {
                 args,
             } => {
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if let Some(cinfo) = self.closure_vars.get(fname) {
+                        return cinfo.ret_ty.clone();
+                    }
                     if fname == "sizeof" {
                         return Some(TypeExpr::Named {
                             name: "usize".to_string(),

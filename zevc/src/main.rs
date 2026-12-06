@@ -1973,4 +1973,33 @@ fn main() {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
     }
+
+    #[test]
+    fn builds_and_runs_closures_with_captures() {
+        let src = r#"
+        use std.io
+
+        fn main() {
+            let factor = 3
+            let offset = 7
+            let transform = |x: i32| -> i32 {
+                return x * factor + offset
+            }
+            let a = transform(10)
+            let b = transform(4)
+            io.println(a)
+            io.println(b)
+        }
+        "#;
+        let prog = parse_ok(src);
+        let diags = check_program("closure_test.zev", &prog);
+        assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+        let bin = std::env::temp_dir().join(format!("zev_closure_bin_{}", std::process::id()));
+        compile_to_native(&prog, &bin, false).expect("closure build failed");
+        let out = Command::new(&bin).output().unwrap();
+        let _ = fs::remove_file(&bin);
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "37\n19");
+    }
 }
