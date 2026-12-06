@@ -539,6 +539,31 @@ impl CEmitter {
             );
         }
 
+        let npu_matmul_spv = if self.tensor_types.contains_key("float") {
+            crate::gpu_vk::compile_npu_matmul_to_spirv("float")
+        } else {
+            None
+        };
+        let npu_relu_spv = if self.tensor_types.contains_key("float") {
+            crate::gpu_vk::compile_npu_relu_to_spirv("float")
+        } else {
+            None
+        };
+        let has_npu_vk = npu_matmul_spv.is_some() || npu_relu_spv.is_some();
+
+        if !self.vk_kernels.is_empty() || has_npu_vk {
+            header.push_str(crate::gpu_vk::emit_vulkan_runtime_c());
+            header.push('\n');
+        }
+        if let Some(spv) = &npu_matmul_spv {
+            let words: Vec<String> = spv.iter().map(|w| format!("0x{w:08x}u")).collect();
+            let _ = writeln!(header, "static const uint32_t zev_spv_npu_matmul[] = {{ {} }};", words.join(", "));
+        }
+        if let Some(spv) = &npu_relu_spv {
+            let words: Vec<String> = spv.iter().map(|w| format!("0x{w:08x}u")).collect();
+            let _ = writeln!(header, "static const uint32_t zev_spv_npu_relu[] = {{ {} }};", words.join(", "));
+        }
+
         // Emit Tensor<T, ...> typedefs & @npu CPU-fallback helpers
         for tv in &self.tensor_defs {
             let sinfo = self.slice_types.get(&tv.elem_c);
@@ -560,14 +585,24 @@ impl CEmitter {
                     tv.c_name, tv.from_slice_fn, slice_c, tv.c_name, tv.new_fn, tv.elem_c
                 );
             }
+            let vk_matmul_try = if tv.elem_c == "float" && npu_matmul_spv.is_some() {
+                "ZevVkBuf bufs[] = { { .ptr = (void*)a.data, .byte_len = a.len * sizeof(float), .writeback = false }, { .ptr = (void*)b.data, .byte_len = b.len * sizeof(float), .writeback = false }, { .ptr = (void*)c.data, .byte_len = c.len * sizeof(float), .writeback = true } }; struct { uint32_t m; uint32_t k; uint32_t n; } pc = { (uint32_t)a.rows, (uint32_t)a.cols, (uint32_t)b.cols }; if (zev_vk_dispatch(zev_spv_npu_matmul, sizeof(zev_spv_npu_matmul), (uint32_t)c.len, bufs, 3, &pc, (uint32_t)sizeof(pc))) { return c; } "
+            } else {
+                ""
+            };
             let _ = writeln!(
                 header,
-                "static inline {} {}({} a, {} b) {{ if (a.cols != b.rows) {{ fprintf(stderr, \"zev: tensor matmul shape mismatch (%zu vs %zu)\\n\", a.cols, b.rows); abort(); }} {} c = {}(a.rows, b.cols); for (size_t i = 0; i < a.rows; i++) {{ for (size_t j = 0; j < b.cols; j++) {{ {} acc = ({})0; for (size_t k = 0; k < a.cols; k++) {{ acc += a.data[i * a.cols + k] * b.data[k * b.cols + j]; }} c.data[i * b.cols + j] = acc; }} }} return c; }}",
+                "static inline {} {}({} a, {} b) {{ if (a.cols != b.rows) {{ fprintf(stderr, \"zev: tensor matmul shape mismatch (%zu vs %zu)\\n\", a.cols, b.rows); abort(); }} {} c = {}(a.rows, b.cols); {vk_matmul_try}for (size_t i = 0; i < a.rows; i++) {{ for (size_t j = 0; j < b.cols; j++) {{ {} acc = ({})0; for (size_t k = 0; k < a.cols; k++) {{ acc += a.data[i * a.cols + k] * b.data[k * b.cols + j]; }} c.data[i * b.cols + j] = acc; }} }} return c; }}",
                 tv.c_name, tv.matmul_fn, tv.c_name, tv.c_name, tv.c_name, tv.new_fn, tv.elem_c, tv.elem_c
             );
+            let vk_relu_try = if tv.elem_c == "float" && npu_relu_spv.is_some() {
+                "ZevVkBuf bufs[] = { { .ptr = (void*)a.data, .byte_len = a.len * sizeof(float), .writeback = false }, { .ptr = (void*)c.data, .byte_len = c.len * sizeof(float), .writeback = true } }; struct { uint32_t len; } pc = { (uint32_t)a.len }; if (zev_vk_dispatch(zev_spv_npu_relu, sizeof(zev_spv_npu_relu), (uint32_t)a.len, bufs, 2, &pc, (uint32_t)sizeof(pc))) { return c; } "
+            } else {
+                ""
+            };
             let _ = writeln!(
                 header,
-                "static inline {} {}({} a) {{ {} c = {}(a.rows, a.cols); for (size_t i = 0; i < a.len; i++) {{ {} v = a.data[i]; c.data[i] = v > ({})0 ? v : ({})0; }} return c; }}\n",
+                "static inline {} {}({} a) {{ {} c = {}(a.rows, a.cols); {vk_relu_try}for (size_t i = 0; i < a.len; i++) {{ {} v = a.data[i]; c.data[i] = v > ({})0 ? v : ({})0; }} return c; }}\n",
                 tv.c_name, tv.relu_fn, tv.c_name, tv.c_name, tv.new_fn, tv.elem_c, tv.elem_c, tv.elem_c
             );
         }
@@ -586,8 +621,6 @@ impl CEmitter {
         }
 
         if !self.vk_kernels.is_empty() {
-            header.push_str(crate::gpu_vk::emit_vulkan_runtime_c());
-            header.push('\n');
             for (kname, vk) in &self.vk_kernels {
                 let words: Vec<String> = vk.spirv_words.iter().map(|w| format!("0x{w:08x}u")).collect();
                 let _ = writeln!(

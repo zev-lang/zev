@@ -1794,3 +1794,49 @@ fn llvm_ir_compiles_and_runs_closures() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15\n42\n21\n27");
 }
+
+#[test]
+fn vulkan_spirv_supports_u8_f16_bool_shared_and_npu_tensors() {
+    let src = r#"
+    use std.io
+
+    @gpu
+    fn byte_half_kernel(
+        mut out_b: DeviceSlice<u8>,
+        inp_h: DeviceSlice<f16>,
+        enable: bool,
+    ) {
+        let gid = gpu.global_id()
+        let lid = gpu.local_id()
+        let tile = gpu.shared<f16, 64>()
+        tile[lid] = inp_h[gid]
+        gpu.barrier()
+        if enable {
+            out_b[gid] = (tile[lid] as u8)
+        }
+    }
+
+    fn main() {
+        region r = Arena.new(4096) {
+            let a_s = r.alloc<f32>(4)
+            let t = Tensor<f32, 2, 2>.from_slice(a_s)
+            let m = npu.matmul(t, t)
+            let act = npu.relu(m)
+            io.println(act.len)
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("vk_expand.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+
+    let c_src = zev_codegen::emit_c(&prog).expect("emit_c failed");
+    assert!(
+        c_src.contains("zev_spv_byte_half_kernel"),
+        "expected SPIR-V for @gpu u8/f16/bool/shared kernel"
+    );
+    assert!(
+        c_src.contains("zev_spv_npu_matmul") && c_src.contains("zev_spv_npu_relu"),
+        "expected SPIR-V for @npu Tensor matmul and relu"
+    );
+}

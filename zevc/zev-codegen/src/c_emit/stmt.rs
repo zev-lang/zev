@@ -160,6 +160,32 @@ impl CEmitter {
                     Pattern::Wildcard => self.next_tmp("discard"),
                     _ => return Err("Stage 1 codegen supports identifier bindings only".into()),
                 };
+                if let Expr::Call {
+                    callee, type_args, ..
+                } = value
+                {
+                    if let Expr::Field { obj, name: mname } = callee.as_ref() {
+                        if matches!(obj.as_ref(), Expr::Ident(m) if m == "gpu") && mname == "shared" {
+                            let elem_c = type_args
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.c_type(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "float".to_string());
+                            let sz = type_args
+                                .get(1)
+                                .and_then(|a| match a {
+                                    TypeArg::Int(n) => Some(n.as_str()),
+                                    _ => None,
+                                })
+                                .unwrap_or("64");
+                            self.write_indent();
+                            let _ = writeln!(self.out, "{elem_c} {name}[{sz}] = {{0}};");
+                            return Ok(());
+                        }
+                    }
+                }
                 let inferred_ty = ty.clone().or_else(|| self.infer_type_expr(value));
                 self.var_types.insert(
                     name.clone(),

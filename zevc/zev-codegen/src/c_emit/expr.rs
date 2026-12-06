@@ -343,6 +343,15 @@ impl CEmitter {
                         if mod_name == "gpu" && name == "global_id" {
                             return Ok("__zev_gid".to_string());
                         }
+                        if mod_name == "gpu" && name == "local_id" {
+                            return Ok("(__zev_gid % 64)".to_string());
+                        }
+                        if mod_name == "gpu" && name == "group_id" {
+                            return Ok("(__zev_gid / 64)".to_string());
+                        }
+                        if mod_name == "gpu" && name == "barrier" {
+                            return Ok("((void)0)".to_string());
+                        }
                         if mod_name == "gpu" && name == "default_device" {
                             return Ok("((int64_t)1)".to_string());
                         }
@@ -893,6 +902,15 @@ impl CEmitter {
                         }
                         if mod_name == "gpu" && name == "global_id" {
                             return Ok("__zev_gid".to_string());
+                        }
+                        if mod_name == "gpu" && name == "local_id" {
+                            return Ok("(__zev_gid % 64)".to_string());
+                        }
+                        if mod_name == "gpu" && name == "group_id" {
+                            return Ok("(__zev_gid / 64)".to_string());
+                        }
+                        if mod_name == "gpu" && name == "barrier" {
+                            return Ok("((void)0)".to_string());
                         }
                         if mod_name == "gpu" && name == "default_device" {
                             return Ok("((int64_t)1)".to_string());

@@ -266,6 +266,16 @@ impl CEmitter {
                             .unwrap_or_else(|| "int32_t".to_string());
                         self.get_or_register_channel(&elem_c);
                     }
+                    if gname == "Tensor" {
+                        let elem_c = gargs
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.c_type(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "float".to_string());
+                        self.get_or_register_tensor(&elem_c);
+                    }
                 }
                 if let Expr::Ident(rname) = obj.as_ref() {
                     if name == "alloc" && self.active_regions.contains(rname) {
@@ -747,6 +757,7 @@ impl CEmitter {
                 "u32" => "uint32_t".to_string(),
                 "u64" => "uint64_t".to_string(),
                 "usize" => "size_t".to_string(),
+                "f16" => "_Float16".to_string(),
                 "f32" => "float".to_string(),
                 "f64" => "double".to_string(),
                 "bool" => "bool".to_string(),
