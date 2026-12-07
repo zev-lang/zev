@@ -2,7 +2,7 @@ use std.io
 use std.str
 
 fn main() {
-    var s = OwnedString.new()
+    var s = String.new()
     var i: i64 = 0
     while i < 500000 {
         s.push_str("zev-lang!")

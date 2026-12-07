@@ -1,0 +1,74 @@
+module std.ffi
+
+pub type c_int = i32
+pub type c_uint = u32
+pub type c_long = i64
+pub type c_ulong = u64
+pub type c_size = usize
+pub type c_char = i8
+pub type c_str = str
+
+extern "c" {
+    fn malloc(size: usize) -> *mut u8
+    fn realloc(ptr: *mut u8, size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+    fn memcpy(dst: *mut u8, src: *u8, n: usize) -> *mut u8
+}
+
+pub fn null_u8() -> *mut u8 {
+    unsafe {
+        return 0 as *mut u8
+    }
+}
+
+pub fn is_null(p: *u8) -> bool {
+    return (p as usize) == 0
+}
+
+pub fn is_null_mut(p: *mut u8) -> bool {
+    return (p as usize) == 0
+}
+
+pub fn alloc(bytes: usize) -> *mut u8 {
+    unsafe {
+        return malloc(bytes)
+    }
+}
+
+pub fn realloc_bytes(ptr: *mut u8, bytes: usize) -> *mut u8 {
+    unsafe {
+        return realloc(ptr, bytes)
+    }
+}
+
+pub fn free_bytes(ptr: *mut u8) {
+    if (ptr as usize) != 0 {
+        unsafe {
+            free(ptr)
+        }
+    }
+}
+
+pub fn copy_bytes(dst: *mut u8, src: *u8, n: usize) -> *mut u8 {
+    unsafe {
+        return memcpy(dst, src, n)
+    }
+}
+
+@test
+fn test_ffi_helpers() {
+    let n = null_u8()
+    assert(is_null_mut(n))
+    let buf = alloc(16)
+    assert(not is_null_mut(buf))
+    unsafe {
+        buf[0] = 65_u8
+        buf[1] = 0_u8
+    }
+    let grown = realloc_bytes(buf, 32)
+    assert(not is_null_mut(grown))
+    unsafe {
+        assert(grown[0] == 65_u8)
+    }
+    free_bytes(grown)
+}

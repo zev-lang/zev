@@ -12,19 +12,19 @@ pub fn is_abs(p: str) -> bool {
     }
 }
 
-pub fn join(a: str, b: str) -> OwnedString {
+pub fn join(a: str, b: str) -> String {
     let alen = str.len(a)
     let blen = str.len(b)
     if alen == 0 {
-        return OwnedString.from_str(b)
+        return String.from_str(b)
     }
     if blen == 0 {
-        return OwnedString.from_str(a)
+        return String.from_str(a)
     }
     if is_abs(b) {
-        return OwnedString.from_str(b)
+        return String.from_str(b)
     }
-    var out = OwnedString.from_str(a)
+    var out = String.from_str(a)
     unsafe {
         if (a as *u8)[alen - 1] != 47_u8 {
             out.push_byte(47_u8)
@@ -34,7 +34,7 @@ pub fn join(a: str, b: str) -> OwnedString {
     return out
 }
 
-pub fn filename(p: str) -> OwnedString {
+pub fn filename(p: str) -> String {
     var n = str.len(p)
     unsafe {
         let raw = p as *u8
@@ -46,16 +46,16 @@ pub fn filename(p: str) -> OwnedString {
             if raw[i - 1] == 47_u8 {
                 let s = str.dup_range(raw, i, n)
                 let slen = n - i
-                return OwnedString.from_raw(s, slen, slen + 1)
+                return String.from_raw(s, slen, slen + 1)
             }
             i = i - 1
         }
         let s = str.dup_range(raw, 0, n)
-        return OwnedString.from_raw(s, n, n + 1)
+        return String.from_raw(s, n, n + 1)
     }
 }
 
-pub fn parent(p: str) -> OwnedString {
+pub fn parent(p: str) -> String {
     var n = str.len(p)
     unsafe {
         let raw = p as *u8
@@ -66,18 +66,18 @@ pub fn parent(p: str) -> OwnedString {
         while i > 0 {
             if raw[i - 1] == 47_u8 {
                 if i == 1 {
-                    return OwnedString.from_str("/")
+                    return String.from_str("/")
                 }
                 let s = str.dup_range(raw, 0, i - 1)
-                return OwnedString.from_raw(s, i - 1, i)
+                return String.from_raw(s, i - 1, i)
             }
             i = i - 1
         }
     }
-    return OwnedString.from_str("")
+    return String.from_str("")
 }
 
-pub fn extension(p: str) -> OwnedString {
+pub fn extension(p: str) -> String {
     let fname = filename(p)
     let flen = fname.len()
     unsafe {
@@ -86,19 +86,19 @@ pub fn extension(p: str) -> OwnedString {
         while i > 0 {
             if raw[i - 1] == 46_u8 {
                 if i == 1 {
-                    return OwnedString.from_str("")
+                    return String.from_str("")
                 }
                 let s = str.dup_range(raw, i, flen)
                 let elen = flen - i
-                return OwnedString.from_raw(s, elen, elen + 1)
+                return String.from_raw(s, elen, elen + 1)
             }
             i = i - 1
         }
     }
-    return OwnedString.from_str("")
+    return String.from_str("")
 }
 
-pub fn stem(p: str) -> OwnedString {
+pub fn stem(p: str) -> String {
     let fname = filename(p)
     let flen = fname.len()
     unsafe {
@@ -107,15 +107,15 @@ pub fn stem(p: str) -> OwnedString {
         while i > 0 {
             if raw[i - 1] == 46_u8 {
                 if i == 1 {
-                    return OwnedString.from_str(fname.as_str())
+                    return String.from_str(fname.as_str())
                 }
                 let s = str.dup_range(raw, 0, i - 1)
-                return OwnedString.from_raw(s, i - 1, i)
+                return String.from_raw(s, i - 1, i)
             }
             i = i - 1
         }
     }
-    return OwnedString.from_str(fname.as_str())
+    return String.from_str(fname.as_str())
 }
 
 @test

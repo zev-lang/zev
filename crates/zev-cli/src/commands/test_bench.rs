@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{self, Command};
 use std::time::Instant;
 
-use zev_codegen::{compile_benches_to_native, compile_tests_to_native};
+use zev_codegen::{BuildOptions, compile_benches_to_native, compile_tests_with_options};
 use zev_diag::format_diagnostics_json;
 use zev_sema::check_program;
 use zev_syntax::load_program_with_deps;
@@ -146,7 +146,27 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
             std::process::id(),
             tf.file_stem().and_then(|s| s.to_str()).unwrap_or("t")
         ));
-        let names = match compile_tests_to_native(&program, &test_bin) {
+        let (pkg_name, pkg_version, pkg_module) = if let Some((_, ref m)) = ctx.discovered_manifest {
+            let pname = m.effective_name().to_string();
+            let pver = m
+                .package
+                .as_ref()
+                .map(|p| p.version.clone())
+                .unwrap_or_else(|| "0.0.0".to_string());
+            let pmod = m.module.clone().unwrap_or_else(|| pname.clone());
+            (Some(pname), Some(pver), Some(pmod))
+        } else {
+            (None, None, None)
+        };
+        let test_opts = BuildOptions {
+            use_llvm: true,
+            link_libs: ctx.link_libs.clone(),
+            pkg_name,
+            pkg_version,
+            pkg_module,
+            ..Default::default()
+        };
+        let names = match compile_tests_with_options(&program, &test_bin, &test_opts) {
             Ok(n) => n,
             Err(e) => {
                 failed_files += 1;

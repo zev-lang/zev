@@ -55,8 +55,8 @@ pub fn error(msg: str) {
     eprintln(msg)
 }
 
-pub fn read_line() -> OwnedString {
-    var out = OwnedString.new()
+pub fn read_line() -> String {
+    var out = String.new()
     unsafe {
         while true {
             let ch = getchar()

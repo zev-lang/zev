@@ -3,7 +3,7 @@ use std.io
 use std.str
 
 fn main() {
-    var payload = OwnedString.new()
+    var payload = String.new()
     var k: i64 = 0
     while k < 32768 {
         payload.push_str("0123456789abcdef0123456789abcdef")

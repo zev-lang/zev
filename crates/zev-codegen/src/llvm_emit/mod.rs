@@ -106,6 +106,7 @@ pub fn emit_llvm_ir_for_target_opts(
     debug_info: bool,
     overflow_checks: bool,
     target_triple: Option<&str>,
+    pkg: (&str, &str, &str),
 ) -> Result<String, String> {
     emit_llvm_ir_opts(
         prog,
@@ -115,7 +116,7 @@ pub fn emit_llvm_ir_for_target_opts(
         debug_info,
         overflow_checks,
         target_triple,
-        ("app", "0.0.0", "app"),
+        pkg,
     )
 }
 
@@ -1170,9 +1171,14 @@ impl LlvmEmitter {
                 "define i32 @main(i32 %__argc, ptr %__argv){dbg_attr} {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv"
             );
         } else {
+            let inline_attr = if !self.debug_info && !is_main && body.stmts.len() <= 4 {
+                " inlinehint"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 self.out,
-                "define {ret_ty} @{ir_name}({}){dbg_attr} {{\nentry:",
+                "define {ret_ty} @{ir_name}({}){inline_attr}{dbg_attr} {{\nentry:",
                 sig_params.join(", ")
             );
         }

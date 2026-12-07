@@ -4,8 +4,8 @@ use std.os
 use std.pkg
 use std.str
 
-fn format_greeting(target: str) -> OwnedString {
-    var msg = OwnedString.from_str("hello, ")
+fn format_greeting(target: str) -> String {
+    var msg = String.from_str("hello, ")
     msg.push_str(target)
     msg.push_byte(33_u8)
     return msg

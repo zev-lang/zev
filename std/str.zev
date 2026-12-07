@@ -122,18 +122,18 @@ impl StrView {
     }
 }
 
-pub struct OwnedString {
+pub struct String {
     ptr: *mut u8
     len: usize
     cap: usize
 }
 
-impl OwnedString {
+impl String {
     pub fn new() -> Self {
         unsafe {
             let p = malloc(16)
             p[0] = 0_u8
-            return OwnedString {
+            return String {
                 ptr: p,
                 len: 0,
                 cap: 16,
@@ -142,7 +142,7 @@ impl OwnedString {
     }
 
     pub fn from_raw(p: *mut u8, n: usize, cap: usize) -> Self {
-        return OwnedString {
+        return String {
             ptr: p,
             len: n,
             cap: cap,
@@ -156,7 +156,7 @@ impl OwnedString {
             let p = malloc(cap)
             memcpy(p, s as *u8, n)
             p[n] = 0_u8
-            return OwnedString {
+            return String {
                 ptr: p,
                 len: n,
                 cap: cap,
@@ -287,7 +287,7 @@ fn test_str_helpers() {
         assert(trimmed.slice(0, 3).eq_view(pv))
     }
 
-    var owned = OwnedString.from_str("zev")
+    var owned = String.from_str("zev")
     assert(owned.len() == 3)
     owned.push_byte(33_u8)
     assert(owned.len() == 4)

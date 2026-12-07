@@ -143,6 +143,9 @@ fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
     if opts.no_overflow_checks {
         h ^= 0x10;
     }
+    if opts.opt_size {
+        h ^= 0x20;
+    }
     if let Some(t) = &opts.target {
         h ^= fnv1a_hash(t.as_bytes());
     }
@@ -203,6 +206,7 @@ fn store_cached_bin(key: u64, output_bin: &Path) {
 pub struct BuildOptions {
     pub release: bool,
     pub debug: bool,
+    pub opt_size: bool,
     pub no_overflow_checks: bool,
     pub emit_llvm_only: bool,
     pub use_llvm: bool,
@@ -234,6 +238,21 @@ pub fn collect_test_names(program: &Program) -> Vec<String> {
 pub fn compile_tests_to_native(
     program: &Program,
     output_bin: &Path,
+) -> Result<Vec<String>, String> {
+    compile_tests_with_options(
+        program,
+        output_bin,
+        &BuildOptions {
+            use_llvm: true,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn compile_tests_with_options(
+    program: &Program,
+    output_bin: &Path,
+    opts: &BuildOptions,
 ) -> Result<Vec<String>, String> {
     let tests = collect_test_names(program);
     let mut test_prog = program.clone();
@@ -306,14 +325,7 @@ pub fn compile_tests_to_native(
         span,
     }));
 
-    compile_with_options(
-        &test_prog,
-        output_bin,
-        &BuildOptions {
-            use_llvm: true,
-            ..Default::default()
-        },
-    )?;
+    compile_with_options(&test_prog, output_bin, opts)?;
     Ok(tests)
 }
 
@@ -395,7 +407,11 @@ fn pick_cc() -> &'static str {
 }
 
 fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
-    if opts.release {
+    if opts.opt_size {
+        cmd.arg("-Oz");
+        #[cfg(target_os = "linux")]
+        cmd.arg("-Wl,-s");
+    } else if opts.release {
         cmd.arg("-O3");
         if cfg!(target_arch = "x86_64") {
             cmd.arg("-march=x86-64-v3");
@@ -419,6 +435,11 @@ pub fn compile_with_options(
         opts.debug,
         overflow_checks,
         opts.target.as_deref(),
+        (
+            opts.pkg_name.as_deref().unwrap_or("app"),
+            opts.pkg_version.as_deref().unwrap_or("0.0.0"),
+            opts.pkg_module.as_deref().unwrap_or("app"),
+        ),
     )?;
     if opts.emit_llvm_only {
         fs::write(output_bin, ll)

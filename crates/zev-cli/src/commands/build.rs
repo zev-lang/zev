@@ -93,9 +93,15 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                 )
             });
 
+    let opt_size = ctx
+        .discovered_manifest
+        .as_ref()
+        .is_some_and(|(_, m)| m.effective_opt(None) == crate::manifest::OptLevel::Size);
+
     let build_opts = BuildOptions {
         release: ctx.is_release,
         debug: ctx.is_debug,
+        opt_size,
         no_overflow_checks,
         emit_llvm_only: ctx.emit_llvm_only,
         use_llvm: ctx.use_llvm,

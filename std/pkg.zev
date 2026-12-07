@@ -1,12 +1,9 @@
 module std.pkg
 
+use std.ffi
 use std.fs
 use std.path
 use std.str
-
-extern "c" {
-    fn malloc(size: usize) -> *mut u8
-}
 
 pub struct ModError {
     pub line: usize
@@ -23,6 +20,7 @@ pub struct ModFile {
     opt_level: *mut u8
     dep_names: *mut u8
     dep_cnt: usize
+    member_names: *mut u8
     member_cnt: usize
 }
 
@@ -128,10 +126,14 @@ impl ModFile {
             var entry_path = str.dup_cstr("src/main.zev")
             var opt_level = str.dup_cstr("debug")
             var dep_cap: usize = 256
-            var dep_buf = malloc(dep_cap)
+            var dep_buf = ffi.alloc(dep_cap)
             dep_buf[0] = 124_u8
             var dep_len: usize = 1
             var dep_cnt: usize = 0
+            var mem_cap: usize = 256
+            var mem_buf = ffi.alloc(mem_cap)
+            mem_buf[0] = 124_u8
+            var mem_len: usize = 1
             var member_cnt: usize = 0
 
             var pos = skip_ws_and_comments(raw, len, 0)
@@ -258,7 +260,19 @@ impl ModFile {
                                         let eq = scan_string_end(raw, len, pos)
                                         if eq >= 0 {
                                             member_cnt = member_cnt + 1
-                                            pos = skip_ws_and_comments(raw, len, (eq as usize) + 1)
+                                            let ms = pos + 1
+                                            let me = eq as usize
+                                            let mlen = me - ms
+                                            if mem_len + mlen + 2 < mem_cap {
+                                                var mk: usize = 0
+                                                while mk < mlen {
+                                                    mem_buf[mem_len + mk] = raw[ms + mk]
+                                                    mk = mk + 1
+                                                }
+                                                mem_buf[mem_len + mlen] = 124_u8
+                                                mem_len = mem_len + mlen + 1
+                                            }
+                                            pos = skip_ws_and_comments(raw, len, me + 1)
                                         } else {
                                             break
                                         }
@@ -311,6 +325,7 @@ impl ModFile {
             }
 
             dep_buf[dep_len] = 0_u8
+            mem_buf[mem_len] = 0_u8
             return ok(ModFile {
                 mod_name: mod_name,
                 pkg_name: pkg_name,
@@ -320,6 +335,7 @@ impl ModFile {
                 opt_level: opt_level,
                 dep_names: dep_buf,
                 dep_cnt: dep_cnt,
+                member_names: mem_buf,
                 member_cnt: member_cnt,
             })
         }
@@ -376,8 +392,16 @@ impl ModFile {
         return self.member_cnt
     }
 
+    pub fn dep_name(self, idx: usize) -> String {
+        return nth_pipe_item(self.dep_names, idx)
+    }
+
+    pub fn member_name(self, idx: usize) -> String {
+        return nth_pipe_item(self.member_names, idx)
+    }
+
     pub fn has_dep(self, name: str) -> bool {
-        var needle = OwnedString.from_str("|")
+        var needle = String.from_str("|")
         needle.push_str(name)
         needle.push_byte(124_u8)
         unsafe {
@@ -393,6 +417,7 @@ impl ModFile {
         str.free_cstr(self.entry_path)
         str.free_cstr(self.opt_level)
         str.free_cstr(self.dep_names)
+        str.free_cstr(self.member_names)
         unsafe {
             self.mod_name = 0 as *mut u8
             self.pkg_name = 0 as *mut u8
@@ -401,13 +426,46 @@ impl ModFile {
             self.entry_path = 0 as *mut u8
             self.opt_level = 0 as *mut u8
             self.dep_names = 0 as *mut u8
+            self.member_names = 0 as *mut u8
         }
     }
 }
 
+fn nth_pipe_item(buf: *mut u8, idx: usize) -> String {
+    if (buf as usize) == 0 {
+        return String.new()
+    }
+    unsafe {
+        let len = str.len(buf as str)
+        var cur_idx: usize = 0
+        var i: usize = 0
+        while i < len {
+            if buf[i] == 124_u8 {
+                let start = i + 1
+                var end = start
+                while end < len and buf[end] != 124_u8 {
+                    end = end + 1
+                }
+                if end > start {
+                    if cur_idx == idx {
+                        let s = str.dup_range(buf as *u8, start, end)
+                        let slen = end - start
+                        return String.from_raw(s, slen, slen + 1)
+                    }
+                    cur_idx = cur_idx + 1
+                }
+                i = end
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    return String.new()
+}
+
 @test
 fn test_pkg_modfile_parse_and_load() -> () ! ModError {
-    let sample = "module app.gateway\npackage {\n    name: \"zev-gateway\",\n    version: \"1.2.3\",\n}\ntargets {\n    default: x86_64_v3,\n}\nartifacts {\n    bin \"gateway\" {\n        entry: \"src/app.zev\",\n        opt: speed,\n    },\n}\ndependencies {\n    \"zlib\": { system: \"zlib\" },\n}\n"
+    let sample = "module app.gateway\npackage {\n    name: \"zev-gateway\",\n    version: \"1.2.3\",\n}\nworkspace {\n    members: [\"core\", \"cli\"],\n}\ntargets {\n    default: x86_64_v3,\n}\nartifacts {\n    bin \"gateway\" {\n        entry: \"src/app.zev\",\n        opt: speed,\n    },\n}\ndependencies {\n    \"zlib\": { system: \"zlib\" },\n}\n"
     let mf = ModFile.parse(sample)?
     assert(str.eq(mf.module_name(), "app.gateway"))
     assert(str.eq(mf.package_name(), "zev-gateway"))
@@ -416,6 +474,10 @@ fn test_pkg_modfile_parse_and_load() -> () ! ModError {
     assert(str.eq(mf.entry(), "src/app.zev"))
     assert(str.eq(mf.opt(), "speed"))
     assert(mf.dep_count() == 1)
+    assert(str.eq(mf.dep_name(0).as_str(), "zlib"))
+    assert(mf.member_count() == 2)
+    assert(str.eq(mf.member_name(0).as_str(), "core"))
+    assert(str.eq(mf.member_name(1).as_str(), "cli"))
     assert(mf.has_dep("zlib"))
     assert(not mf.has_dep("openssl"))
     assert(str.eq(pkg.version(), "0.0.0"))

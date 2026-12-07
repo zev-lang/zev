@@ -1,9 +1,9 @@
 module std.os
 
+use std.ffi
 use std.str
 
 extern "c" {
-    fn malloc(size: usize) -> *mut u8
     fn getenv(name: str) -> str
     fn getcwd(buf: *mut u8, size: usize) -> *mut u8
     fn chdir(path: str) -> i32
@@ -17,17 +17,17 @@ pub fn pid() -> i32 {
     }
 }
 
-pub fn cwd() -> OwnedString {
+pub fn cwd() -> String {
     unsafe {
         let cap: usize = 4096
-        let buf = malloc(cap)
+        let buf = ffi.alloc(cap)
         let res = getcwd(buf, cap)
         if (res as usize) == 0 {
             buf[0] = 0_u8
-            return OwnedString.from_raw(buf, 0, cap)
+            return String.from_raw(buf, 0, cap)
         }
         let n = str.len(buf as str)
-        return OwnedString.from_raw(buf, n, cap)
+        return String.from_raw(buf, n, cap)
     }
 }
 

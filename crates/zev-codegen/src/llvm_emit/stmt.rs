@@ -53,7 +53,8 @@ impl LlvmEmitter {
                 _ => unreachable!(),
             };
             if !self.overflow_checks {
-                let _ = writeln!(self.out, "  {res} = {kind} {ty} {lhs}, {rhs}");
+                let wrap_flag = if is_unsigned { "nuw" } else { "nsw" };
+                let _ = writeln!(self.out, "  {res} = {kind} {wrap_flag} {ty} {lhs}, {rhs}");
                 return Ok(res);
             }
             let intr = format!("{prefix}{kind}");

@@ -11,6 +11,7 @@ The Zev Standard Library package (`module std`, `version: "0.0.0"`).
 | `std.cli` | Command-line flag and argument parsing |
 | `std.console` | Console stdout/stderr, status helpers (`info`, `success`, `warn`, `error`), and `read_line` |
 | `std.env` | Process environment variable access |
+| `std.ffi` | C ABI type aliases (`c_int`, `c_str`, etc.), null-pointer checks, and allocator helpers |
 | `std.fs` | File & directory operations (`mkdir_all`, `is_dir`, `read_to_string`, `copy_file`, etc.) |
 | `std.json` | Lightweight JSON inspection helpers |
 | `std.map` | Hash/string map utilities |
@@ -23,7 +24,7 @@ The Zev Standard Library package (`module std`, `version: "0.0.0"`).
 | `std.pkg` | Compile-time `pkg.*` metadata and runtime `ModFile` (`zev.mod`) parser |
 | `std.process` | Subprocess execution (`run`, `output`) |
 | `std.rand` | Pseudo-random number generation |
-| `std.str` | C-string helpers, `StrView`, `OwnedString`, and shared string buffer utilities |
+| `std.str` | C-string helpers, `StrView`, `String`, and shared string buffer utilities |
 | `std.time` | Clocks, timestamps, and sleep helpers |
 | `std.vec` | Growable `Vec<T>` container with `Drop` |
 

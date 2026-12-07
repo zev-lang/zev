@@ -1,5 +1,6 @@
 module std.fs
 
+use std.ffi
 use std.str
 
 extern "c" {
@@ -16,8 +17,6 @@ extern "c" {
     fn fread(ptr: *mut u8, size: usize, count: usize, fp: *mut FILE) -> usize
     fn fseek(fp: *mut FILE, offset: i64, whence: i32) -> i32
     fn ftell(fp: *mut FILE) -> i64
-    fn malloc(size: usize) -> *mut u8
-    fn free(ptr: *mut u8)
 }
 
 pub fn exists(path: str) -> bool {
@@ -68,7 +67,7 @@ pub fn mkdir_all(path: str) -> bool {
             }
             i = i + 1
         }
-        free(buf)
+        ffi.free_bytes(buf)
     }
     if is_dir(path) {
         return true
@@ -119,25 +118,25 @@ pub fn read_bytes(path: str, mut buf: MutSlice<u8>) -> usize {
     }
 }
 
-pub fn read_to_string(path: str) -> OwnedString {
+pub fn read_to_string(path: str) -> String {
     unsafe {
         let fp = fopen(path, "rb")
         if (fp as usize) == 0 {
-            return OwnedString.new()
+            return String.new()
         }
         let _ = fseek(fp, 0, 2)
         let sz = ftell(fp)
         let _ = fseek(fp, 0, 0)
         if sz <= 0 {
             let _ = fclose(fp)
-            return OwnedString.new()
+            return String.new()
         }
         let n = sz as usize
-        let buf = malloc(n + 1)
+        let buf = ffi.alloc(n + 1)
         let read_n = fread(buf, 1, n, fp)
         let _ = fclose(fp)
         buf[read_n] = 0_u8
-        return OwnedString.from_raw(buf, read_n, n + 1)
+        return String.from_raw(buf, read_n, n + 1)
     }
 }
 

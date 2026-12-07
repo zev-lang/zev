@@ -83,6 +83,7 @@ impl<'a> Checker<'a> {
                             | "os"
                             | "process"
                             | "console"
+                            | "ffi"
                             | "File"
                             | "Channel"
                             | "TcpListener"
