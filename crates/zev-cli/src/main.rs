@@ -207,6 +207,18 @@ fn main() {
         HashMap::new()
     };
 
+    for dep_dir in dep_roots.values() {
+        if let Ok(text) = std::fs::read_to_string(dep_dir.join("zev.mod")) {
+            if let Ok(dm) = manifest::parse_manifest(&text) {
+                for lib in dm.system_libs() {
+                    if !link_libs.contains(&lib) {
+                        link_libs.push(lib);
+                    }
+                }
+            }
+        }
+    }
+
     let ctx = CliContext {
         file,
         json,

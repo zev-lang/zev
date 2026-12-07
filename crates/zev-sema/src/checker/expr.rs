@@ -550,6 +550,34 @@ impl<'a> Checker<'a> {
                 }
             }
             if let Expr::GenericRef { name: tn, args: ta } = obj.as_ref() {
+                if (tn == "Slice" || tn == "MutSlice") && name == "from_raw" {
+                    if !self.in_unsafe {
+                        self.error(
+                            codes::UNSAFE_REQUIRED,
+                            span,
+                            format!("`{tn}.from_raw` requires an `unsafe` block"),
+                        );
+                    }
+                    if args.len() != 2 {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`{tn}.from_raw` expects 2 arguments (ptr, len), got {}", args.len()),
+                        );
+                    }
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    let elem_ty = match ta.first() {
+                        Some(TypeArg::Type(t)) => self.resolve_type(t),
+                        _ => Type::Unknown,
+                    };
+                    return if tn == "MutSlice" {
+                        Type::MutSlice(Box::new(elem_ty))
+                    } else {
+                        Type::Slice(Box::new(elem_ty))
+                    };
+                }
                 if tn == "Channel" && name == "new" {
                     if let Some(TypeArg::Type(t)) = ta.first() {
                         let elem_ty = self.resolve_type(t);

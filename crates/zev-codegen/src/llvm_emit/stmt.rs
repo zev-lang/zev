@@ -130,10 +130,8 @@ impl LlvmEmitter {
             for d in defers.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
             }
-            for (vname, vptr, dfn) in drops.iter().rev() {
-                if !self.moved_vars.contains(vname) {
-                    let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
-                }
+            for (_vname, vptr, dfn, df_ptr) in drops.iter().rev() {
+                self.emit_drop_if_alive(vptr, dfn, df_ptr);
             }
             for buf in rfrees.iter().rev() {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
@@ -155,16 +153,61 @@ impl LlvmEmitter {
             for d in scope.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
             }
-            for (vname, vptr, dfn) in drops.iter().rev() {
-                if !self.moved_vars.contains(vname) {
-                    let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
-                }
+            for (_vname, vptr, dfn, df_ptr) in drops.iter().rev() {
+                self.emit_drop_if_alive(vptr, dfn, df_ptr);
             }
             for buf in rfrees.iter().rev() {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
             }
         }
         Ok(())
+    }
+
+    pub(super) fn mark_var_moved(&mut self, name: &str) {
+        if let Some(df) = self.drop_flags.get(name).cloned() {
+            let _ = writeln!(self.out, "  store i1 0, ptr {df}");
+        }
+        self.moved_vars.insert(name.to_string());
+    }
+
+    pub(super) fn mark_expr_moved(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Ident(name) => self.mark_var_moved(name),
+            Expr::StructLit { fields, .. } => {
+                for (_, val) in fields {
+                    self.mark_expr_moved(val);
+                }
+            }
+            Expr::Tuple(elems) | Expr::Array(elems) => {
+                for e in elems {
+                    self.mark_expr_moved(e);
+                }
+            }
+            Expr::Call { callee, args, .. } => {
+                let is_wrapping_ctor = matches!(
+                    callee.as_ref(),
+                    Expr::Ident(n) if n == "ok" || n == "err" || n == "Some" || n.chars().next().is_some_and(|c| c.is_uppercase())
+                );
+                for a in args {
+                    if is_wrapping_ctor || a.intent == Intent::Move {
+                        self.mark_expr_moved(&a.value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn emit_drop_if_alive(&mut self, vptr: &str, dfn: &str, df_ptr: &str) {
+        let alive = self.next_tmp();
+        let drop_lbl = self.next_lbl("drop_ok");
+        let skip_lbl = self.next_lbl("drop_skip");
+        let _ = writeln!(self.out, "  {alive} = load i1, ptr {df_ptr}");
+        let _ = writeln!(self.out, "  br i1 {alive}, label %{drop_lbl}, label %{skip_lbl}");
+        self.emit_lbl(&drop_lbl);
+        let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
+        let _ = writeln!(self.out, "  br label %{skip_lbl}");
+        self.emit_lbl(&skip_lbl);
     }
 
     fn bind_tuple_pattern(&mut self, pattern: &Pattern, val_reg: &str, val_ty: &str) {
@@ -215,17 +258,19 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  {ptr} = alloca {target_ty}");
                 let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {ptr}");
                 self.vars.insert(name.clone(), (ptr.clone(), target_ty.clone()));
-                if let Expr::Ident(src_name) = value {
-                    self.moved_vars.insert(src_name.clone());
-                }
+                self.mark_expr_moved(value);
                 if let Some(sname) = target_ty.strip_prefix("%struct.") {
                     if let Some(dinfo) = self
                         .impl_methods
                         .get(&(sname.to_string(), "drop".to_string()))
                         .cloned()
                     {
+                        let df = self.next_tmp();
+                        let _ = writeln!(self.out, "  {df} = alloca i1");
+                        let _ = writeln!(self.out, "  store i1 1, ptr {df}");
+                        self.drop_flags.insert(name.clone(), df.clone());
                         if let Some(top_d) = self.drop_vars.last_mut() {
-                            top_d.push((name.clone(), ptr, dinfo.ir_name));
+                            top_d.push((name.clone(), ptr, dinfo.ir_name, df));
                         }
                     }
                 }
@@ -450,9 +495,7 @@ impl LlvmEmitter {
             }
             Stmt::Return(expr_opt, _) => {
                 if let Some(e) = expr_opt {
-                    if let Expr::Ident(ret_name) = e {
-                        self.moved_vars.insert(ret_name.clone());
-                    }
+                    self.mark_expr_moved(e);
                     let (r, t) = self.emit_expr(e)?;
                     let mut c = self.coerce(&r, &t, ret_ty);
                     if ret_ty.starts_with("{ i1, [") && t != ret_ty {

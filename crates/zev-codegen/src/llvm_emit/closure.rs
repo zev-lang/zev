@@ -240,6 +240,7 @@ impl LlvmEmitter {
         let saved_defers = std::mem::take(&mut self.defer_stack);
         let saved_rfrees = std::mem::take(&mut self.region_frees);
         let saved_drops = std::mem::take(&mut self.drop_vars);
+        let saved_drop_flags = std::mem::take(&mut self.drop_flags);
         let saved_moved = std::mem::take(&mut self.moved_vars);
         self.defer_stack.push(Vec::new());
         self.region_frees.push(Vec::new());
@@ -291,6 +292,7 @@ impl LlvmEmitter {
         for (i, s) in body.stmts.iter().enumerate() {
             if i + 1 == len && ret_ty != "void" {
                 if let Stmt::Expr(e, _) = s {
+                    self.mark_expr_moved(e);
                     let (vr, vt) = self.emit_expr(e)?;
                     let c = self.coerce(&vr, &vt, &ret_ty);
                     self.emit_all_defers(&ret_ty)?;
@@ -311,10 +313,8 @@ impl LlvmEmitter {
             for d in defers.iter().rev() {
                 let _ = self.emit_stmt(d, &ret_ty)?;
             }
-            for (vname, vptr, dfn) in drops.iter().rev() {
-                if !self.moved_vars.contains(vname) {
-                    let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
-                }
+            for (_vname, vptr, dfn, df_ptr) in drops.iter().rev() {
+                self.emit_drop_if_alive(vptr, dfn, df_ptr);
             }
             for buf in rfrees.iter().rev() {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
@@ -344,6 +344,7 @@ impl LlvmEmitter {
         self.defer_stack = saved_defers;
         self.region_frees = saved_rfrees;
         self.drop_vars = saved_drops;
+        self.drop_flags = saved_drop_flags;
         self.moved_vars = saved_moved;
 
         let c0 = self.next_tmp();

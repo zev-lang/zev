@@ -73,6 +73,18 @@ impl Vec<T> {
         }
     }
 
+    pub fn as_slice(self) -> Slice<T> {
+        unsafe {
+            return Slice<T>.from_raw(self.ptr as *T, self.len)
+        }
+    }
+
+    pub fn as_mut_slice(mut self) -> MutSlice<T> {
+        unsafe {
+            return MutSlice<T>.from_raw(self.ptr, self.len)
+        }
+    }
+
     pub fn free_buf(mut self) {
         if self.ptr != 0 {
             unsafe {
@@ -108,6 +120,15 @@ fn test_vec_helpers() {
     assert(v.get(5) == 999)
     assert(v.pop() == 110)
     assert(v.len() == 11)
+
+    let ro = v.as_slice()
+    assert(ro.len() == 11)
+    assert(ro[0] == 0)
+    assert(ro[5] == 999)
+
+    var rw = v.as_mut_slice()
+    rw[0] = 42
+    assert(v.get(0) == 42)
 
     v.free_buf()
     assert(v.is_empty())

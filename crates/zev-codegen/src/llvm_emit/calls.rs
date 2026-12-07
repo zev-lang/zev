@@ -13,6 +13,25 @@ impl LlvmEmitter {
     ) -> Result<(String, String), String> {
                 if let Expr::Field { obj, name } = callee.as_ref() {
                     if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if (gname == "Slice" || gname == "MutSlice") && name == "from_raw" {
+                            let (pr, pt) = if let Some(a) = args.first() {
+                                self.emit_expr(&a.value)?
+                            } else {
+                                ("null".to_string(), "ptr".to_string())
+                            };
+                            let cp = self.coerce(&pr, &pt, "ptr");
+                            let (lr, lt) = if let Some(a) = args.get(1) {
+                                self.emit_expr(&a.value)?
+                            } else {
+                                ("0".to_string(), "i64".to_string())
+                            };
+                            let cl = self.coerce(&lr, &lt, "i64");
+                            let s0 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {cp}, 0");
+                            let s1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {s1} = insertvalue {{ ptr, i64 }} {s0}, i64 {cl}, 1");
+                            return Ok((s1, "{ ptr, i64 }".to_string()));
+                        }
                         if gname == "Simd" {
                             let lanes = ty_int_arg(gargs, 0).unwrap_or(4);
                             let elem_ty = gargs
@@ -1264,9 +1283,7 @@ impl LlvmEmitter {
                     let mut cargs = Vec::new();
                     for (idx, a) in args.iter().enumerate() {
                         if a.intent == Intent::Move {
-                            if let Expr::Ident(mn) = &a.value {
-                                self.moved_vars.insert(mn.clone());
-                            }
+                            self.mark_expr_moved(&a.value);
                         }
                         let is_mut = mut_flags.get(idx).copied().unwrap_or(false) || a.intent == Intent::Mut;
                         if is_mut {

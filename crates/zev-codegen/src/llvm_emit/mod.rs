@@ -170,6 +170,7 @@ fn emit_llvm_ir_opts(
         regions: HashMap::new(),
         region_frees: Vec::new(),
         drop_vars: Vec::new(),
+        drop_flags: HashMap::new(),
         moved_vars: HashSet::new(),
         current_impl_type: None,
         current_ret_type_expr: None,
@@ -461,7 +462,8 @@ struct LlvmEmitter {
     vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
     regions: HashMap<String, (String, String, String)>, // region_name -> (buf_ptr_reg, off_alloca, cap_reg)
     region_frees: Vec<Vec<String>>,
-    drop_vars: Vec<Vec<(String, String, String)>>, // (var_name, alloca_ptr, drop_fn_ir)
+    drop_vars: Vec<Vec<(String, String, String, String)>>, // (var_name, alloca_ptr, drop_fn_ir, drop_flag_ptr)
+    drop_flags: HashMap<String, String>,                  // var_name -> drop_flag_ptr (alloca i1)
     moved_vars: HashSet<String>,
     current_impl_type: Option<String>,
     current_ret_type_expr: Option<TypeExpr>,
@@ -601,9 +603,25 @@ impl LlvmEmitter {
             Expr::Call {
                 callee, type_args, ..
             } => {
-                if let Expr::Field { obj, name } = callee.as_ref() {
+                if let Expr::Ident(fname) = callee.as_ref() {
+                    if let Some(te) = self.fn_ret_type_exprs.get(fname) {
+                        return self.slice_elem_llvm(te);
+                    }
+                } else if let Expr::Field { obj, name } = callee.as_ref() {
                     if name == "as_bytes" {
                         return Some("i8".to_string());
+                    }
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                        if matches!(gname.as_str(), "Slice" | "MutSlice" | "DeviceSlice") && name == "from_raw" {
+                            let elem = gargs
+                                .first()
+                                .and_then(|a| match a {
+                                    TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| "i8".to_string());
+                            return Some(elem);
+                        }
                     }
                     if let Expr::Ident(rname) = obj.as_ref() {
                         if name == "alloc" && self.regions.contains_key(rname) {
@@ -615,6 +633,20 @@ impl LlvmEmitter {
                                 })
                                 .unwrap_or_else(|| "i8".to_string());
                             return Some(elem_ty);
+                        }
+                    }
+                    let owner = match obj.as_ref() {
+                        Expr::SelfVal => self.current_impl_type.clone(),
+                        Expr::Ident(vn) => self.vars.get(vn).and_then(|(_, t)| {
+                            t.strip_prefix("%struct.").map(|s| s.to_string())
+                        }),
+                        _ => None,
+                    };
+                    if let Some(owner) = owner {
+                        if let Some(info) = self.impl_methods.get(&(owner, name.clone())) {
+                            if let Some(te) = &info.ret_type_expr {
+                                return self.slice_elem_llvm(te);
+                            }
                         }
                     }
                 }
@@ -1062,6 +1094,7 @@ impl LlvmEmitter {
         self.defer_stack.clear();
         self.region_frees.clear();
         self.drop_vars.clear();
+        self.drop_flags.clear();
         self.moved_vars.clear();
         self.unsigned_vars.clear();
         self.mut_vars.clear();

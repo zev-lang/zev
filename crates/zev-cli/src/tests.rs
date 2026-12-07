@@ -2575,3 +2575,66 @@ fn builds_and_runs_task_scope_and_gpu_error_propagation() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "SCOPE_ERR_OK");
 }
+
+#[test]
+fn drop_move_elision_avoids_double_drop() {
+    let src = r#"
+    struct ErrVal {
+        code: i32
+    }
+
+    struct Tracked {
+        id: i32
+    }
+
+    impl Tracked {
+        pub fn drop(mut self) {
+            if self.id == 1 {
+                io.println("DROP1")
+            } else if self.id == 2 {
+                io.println("DROP2")
+            } else {
+                io.println("DROP3")
+            }
+        }
+    }
+
+    struct Wrapper {
+        inner: Tracked
+    }
+
+    fn make_ok(flag: bool) -> Tracked ! ErrVal {
+        let t1 = Tracked { id: 1 }
+        if flag {
+            return ok(t1)
+        }
+        let t2 = Tracked { id: 2 }
+        return ok(t2)
+    }
+
+    fn make_wrapped() -> Wrapper {
+        let t3 = Tracked { id: 3 }
+        return Wrapper { inner: t3 }
+    }
+
+    fn main() -> () ! ErrVal {
+        let a = make_ok(true)?
+        let b = make_ok(false)?
+        let w = make_wrapped()
+        io.println("DONE")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("drop_move_elision_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_drop_elision_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("drop move elision build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    // make_ok(false) drops t1 (DROP1) before returning t2; then DONE; then b (DROP2) and a (DROP1) in reverse order.
+    // Crucially, neither t1 (when flag=true), t2, nor t3 is double-dropped inside make_ok / make_wrapped.
+    assert_eq!(lines, vec!["DROP1", "DONE", "DROP2", "DROP1"]);
+}

@@ -195,6 +195,10 @@ fn test_map_helpers() {
     assert(sm.contains("alpha"))
     assert(sm.get_or("beta", -1) == 20)
     assert(sm.get_or("gamma", -1) == -1)
+    assert(sm.remove("alpha"))
+    assert(not sm.contains("alpha"))
+    assert(sm.len() == 1)
+    assert(not sm.remove("alpha"))
     sm.free_buf()
 }
 
@@ -324,6 +328,27 @@ impl StrMap<V> {
             steps = steps + 1
         }
         return fallback
+    }
+
+    pub fn remove(mut self, key: str) -> bool {
+        var idx = (fnv1a_str(key) as usize) % self.cap
+        var steps: usize = 0
+        while steps < self.cap {
+            let state = self.used[idx]
+            if state == 0 {
+                return false
+            }
+            unsafe {
+                if state == 1 and strcmp(self.keys[idx] as str, key) == 0 {
+                    self.used[idx] = 2
+                    self.count = self.count - 1
+                    return true
+                }
+            }
+            idx = (idx + 1) % self.cap
+            steps = steps + 1
+        }
+        return false
     }
 
     pub fn free_buf(mut self) {
