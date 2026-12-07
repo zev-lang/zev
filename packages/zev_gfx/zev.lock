@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `zev_gfx`
+lock_version: "1"
+
+package {
+    name: "zev_gfx",
+    module: "zev_gfx",
+    version: "0.1.0",
+}
+
+dependencies {
+}

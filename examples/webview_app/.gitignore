@@ -1,0 +1,6 @@
+target/
+.zev-cache/
+*.o
+*.a
+*.so
+*.out

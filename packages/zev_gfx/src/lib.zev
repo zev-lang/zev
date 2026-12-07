@@ -1,0 +1,145 @@
+module zev_gfx
+
+extern "c" {
+    fn calloc(count: usize, size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+}
+
+@gpu
+fn gpu_clear_kernel(dst: MutSlice<u32>, color: u32) {
+    let i = gpu.global_id()
+    if i < dst.len() {
+        dst[i] = color
+    }
+}
+
+@gpu
+fn gpu_gradient_kernel(dst: MutSlice<u32>, width: u32, height: u32) {
+    let i = gpu.global_id()
+    if i < dst.len() {
+        let idx = i as u32
+        let x = idx % width
+        let y = idx / width
+        let r = (x * 255_u32) / width
+        let g = (y * 255_u32) / height
+        let b = 180_u32
+        dst[i] = (0xFF_u32 << 24_u32) | (r << 16_u32) | (g << 8_u32) | b
+    }
+}
+
+pub struct Framebuffer {
+    pub width: u32
+    pub height: u32
+    pixels: *mut u32
+    len: usize
+}
+
+impl Framebuffer {
+    pub fn new(width: u32, height: u32) -> Self {
+        let count = (width as usize) * (height as usize)
+        unsafe {
+            let buf = calloc(count, sizeof<u32>()) as *mut u32
+            return Framebuffer {
+                width: width,
+                height: height,
+                pixels: buf,
+                len: count,
+            }
+        }
+    }
+
+    pub fn as_slice(self) -> Slice<u32> {
+        unsafe {
+            return Slice<u32>.from_raw(self.pixels as *u32, self.len)
+        }
+    }
+
+    pub fn as_mut_slice(mut self) -> MutSlice<u32> {
+        unsafe {
+            return MutSlice<u32>.from_raw(self.pixels, self.len)
+        }
+    }
+
+    pub fn clear(mut self, argb: u32) {
+        let dev = gpu.default_device()
+        unsafe {
+            var dst = MutSlice<u32>.from_raw(self.pixels, self.len)
+            gpu.launch(gpu_clear_kernel, self.len as i64, mut dst, argb)
+        }
+    }
+
+    pub fn draw_gradient(mut self) {
+        unsafe {
+            var dst = MutSlice<u32>.from_raw(self.pixels, self.len)
+            gpu.launch(gpu_gradient_kernel, self.len as i64, mut dst, self.width, self.height)
+        }
+    }
+
+    pub fn set_pixel(mut self, x: u32, y: u32, argb: u32) {
+        if x < self.width and y < self.height {
+            let idx = (y as usize) * (self.width as usize) + (x as usize)
+            unsafe {
+                self.pixels[idx] = argb
+            }
+        }
+    }
+
+    pub fn get_pixel(self, x: u32, y: u32) -> u32 {
+        if x < self.width and y < self.height {
+            let idx = (y as usize) * (self.width as usize) + (x as usize)
+            unsafe {
+                return self.pixels[idx]
+            }
+        }
+        return 0_u32
+    }
+
+    pub fn fill_rect(mut self, x: i32, y: i32, w: u32, h: u32, argb: u32) {
+        var row: u32 = 0_u32
+        while row < h {
+            let py = y + (row as i32)
+            if py >= 0 and (py as u32) < self.height {
+                var col: u32 = 0_u32
+                while col < w {
+                    let px = x + (col as i32)
+                    if px >= 0 and (px as u32) < self.width {
+                        self.set_pixel(px as u32, py as u32, argb)
+                    }
+                    col += 1_u32
+                }
+            }
+            row += 1_u32
+        }
+    }
+
+    pub fn free_buf(mut self) {
+        if (self.pixels as usize) != 0 {
+            unsafe {
+                free(self.pixels as *mut u8)
+                self.pixels = 0 as *mut u32
+            }
+            self.len = 0
+        }
+    }
+}
+
+impl Drop for Framebuffer {
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
+}
+
+@test
+fn test_gfx_framebuffer() {
+    var fb = Framebuffer.new(64_u32, 64_u32)
+    fb.clear(0xFF1E293B_u32)
+    assert(fb.get_pixel(0_u32, 0_u32) == 0xFF1E293B_u32)
+
+    fb.fill_rect(10, 10, 20_u32, 20_u32, 0xFF38BDF8_u32)
+    assert(fb.get_pixel(15_u32, 15_u32) == 0xFF38BDF8_u32)
+    assert(fb.get_pixel(0_u32, 0_u32) == 0xFF1E293B_u32)
+
+    fb.draw_gradient()
+    let center = fb.get_pixel(32_u32, 32_u32)
+    assert(center != 0_u32)
+}

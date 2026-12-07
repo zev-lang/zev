@@ -1,0 +1,12 @@
+// Auto-generated lockfile for Zev package `webview_app`
+lock_version: "1"
+
+package {
+    name: "webview_app",
+    module: "webview_app",
+    version: "0.1.0",
+}
+
+dependencies {
+    "zev_webview": { path: "../../packages/zev_webview", hash: "4e331a609363c9ee" },
+}

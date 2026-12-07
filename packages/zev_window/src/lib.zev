@@ -44,10 +44,54 @@ extern "c" {
         text: str,
         length: i32,
     ) -> i32
+    fn XDrawRectangle(
+        display: *mut u8,
+        drawable: u64,
+        gc: *mut u8,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> i32
     fn XFlush(display: *mut u8) -> i32
     fn XPending(display: *mut u8) -> i32
     fn XNextEvent(display: *mut u8, event_return: *mut u8) -> i32
+    fn XDefaultVisual(display: *mut u8, screen: i32) -> *mut u8
+    fn XDefaultDepth(display: *mut u8, screen: i32) -> i32
+    fn XCreateImage(
+        display: *mut u8,
+        visual: *mut u8,
+        depth: u32,
+        format: i32,
+        offset: i32,
+        data: *mut u8,
+        width: u32,
+        height: u32,
+        bitmap_pad: i32,
+        bytes_per_line: i32,
+    ) -> *mut u8
+    fn XPutImage(
+        display: *mut u8,
+        drawable: u64,
+        gc: *mut u8,
+        image: *mut u8,
+        src_x: i32,
+        src_y: i32,
+        dest_x: i32,
+        dest_y: i32,
+        width: u32,
+        height: u32,
+    ) -> i32
+    fn XFree(data: *mut u8) -> i32
     fn strlen(s: str) -> usize
+}
+
+pub enum WindowEvent {
+    Expose
+    KeyPress(u32)
+    MouseDown(i32, i32)
+    Resize(u32, u32)
+    Other(i32)
 }
 
 pub struct WindowError {
@@ -76,7 +120,7 @@ impl Window {
             let fg = XWhitePixel(dpy, scr)
             let win = XCreateSimpleWindow(dpy, root, 100, 100, width, height, 1_u32, fg, bg)
             let _ = XStoreName(dpy, win, title)
-            let _ = XSelectInput(dpy, win, 32769) // ExposureMask | KeyPressMask
+            let _ = XSelectInput(dpy, win, 163845) // ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask
             let _ = XMapWindow(dpy, win)
             let gc = XDefaultGC(dpy, scr)
             let _ = XFlush(dpy)
@@ -91,6 +135,14 @@ impl Window {
         }
     }
 
+    pub fn width(self) -> u32 {
+        return self.width
+    }
+
+    pub fn height(self) -> u32 {
+        return self.height
+    }
+
     pub fn set_color(self, rgb: u64) {
         unsafe {
             let _ = XSetForeground(self.display, self.gc, rgb)
@@ -100,6 +152,39 @@ impl Window {
     pub fn fill_rect(self, x: i32, y: i32, w: u32, h: u32) {
         unsafe {
             let _ = XFillRectangle(self.display, self.handle, self.gc, x, y, w, h)
+        }
+    }
+
+    pub fn draw_rect(self, x: i32, y: i32, w: u32, h: u32) {
+        unsafe {
+            let _ = XDrawRectangle(self.display, self.handle, self.gc, x, y, w, h)
+        }
+    }
+
+    /// Blits a `0xAARRGGBB` pixel slice (`width * height`) into the window.
+    pub fn blit(self, pixels: Slice<u32>, width: u32, height: u32) {
+        if pixels.len() < (width as usize) * (height as usize) {
+            return
+        }
+        unsafe {
+            let vis = XDefaultVisual(self.display, self.screen)
+            let depth = XDefaultDepth(self.display, self.screen) as u32
+            let img = XCreateImage(
+                self.display,
+                vis,
+                depth,
+                2, // ZPixmap
+                0,
+                pixels.ptr as *mut u8,
+                width,
+                height,
+                32,
+                (width * 4_u32) as i32,
+            )
+            if (img as usize) != 0 {
+                let _ = XPutImage(self.display, self.handle, self.gc, img, 0, 0, 0, 0, width, height)
+                let _ = XFree(img)
+            }
         }
     }
 
@@ -122,14 +207,40 @@ impl Window {
         }
     }
 
-    /// Blocks until the next X11 event and returns its event type (`2` = KeyPress, `12` = Expose).
-    pub fn next_event(self) -> i32 {
+    /// Blocks until the next X11 event and returns a typed `WindowEvent`.
+    pub fn poll_event(mut self) -> WindowEvent {
         let buf = ffi.alloc(192)
         unsafe {
             let _ = XNextEvent(self.display, buf)
             let ev_type = (buf as *i32)[0]
+            if ev_type == 12 {
+                ffi.free_bytes(buf)
+                return WindowEvent.Expose
+            }
+            if ev_type == 2 {
+                // XKeyEvent.keycode is at byte offset 84 on 64-bit Linux X11
+                let keycode = (((buf as usize) + 84) as *u32)[0]
+                ffi.free_bytes(buf)
+                return WindowEvent.KeyPress(keycode)
+            }
+            if ev_type == 4 {
+                // XButtonEvent.x / y are at byte offsets 64 and 68 on 64-bit Linux X11
+                let mx = (((buf as usize) + 64) as *i32)[0]
+                let my = (((buf as usize) + 68) as *i32)[0]
+                ffi.free_bytes(buf)
+                return WindowEvent.MouseDown(mx, my)
+            }
+            if ev_type == 22 {
+                // XConfigureEvent.width / height are at byte offsets 56 and 60 on 64-bit Linux X11
+                let rw = (((buf as usize) + 56) as *u32)[0]
+                let rh = (((buf as usize) + 60) as *u32)[0]
+                self.width = rw
+                self.height = rh
+                ffi.free_bytes(buf)
+                return WindowEvent.Resize(rw, rh)
+            }
             ffi.free_bytes(buf)
-            return ev_type
+            return WindowEvent.Other(ev_type)
         }
     }
 
@@ -141,6 +252,12 @@ impl Window {
                 self.display = 0 as *mut u8
             }
         }
+    }
+}
+
+impl Drop for Window {
+    pub fn drop(mut self) {
+        self.close()
     }
 }
 

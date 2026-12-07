@@ -12,6 +12,10 @@ artifacts {
     },
 }
 
+targets {
+    default: native,
+}
+
 dependencies {
     "zev_window": { path: "../../packages/zev_window" },
 }

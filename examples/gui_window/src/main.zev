@@ -3,15 +3,26 @@ use std.console
 use std.pkg
 use zev_window
 
-fn draw_scene(w: Window) {
+fn draw_scene(w: Window, click_x: i32, click_y: i32, clicks: i32) {
+    let ww = w.width()
+    let wh = w.height()
     w.set_color(0x1E293B_u64)
-    w.fill_rect(0, 0, 640_u32, 400_u32)
+    w.fill_rect(0, 0, ww, wh)
+
     w.set_color(0x38BDF8_u64)
-    w.fill_rect(40, 40, 560_u32, 120_u32)
+    w.fill_rect(40, 40, ww - 80_u32, 110_u32)
+
     w.set_color(0xFFFFFF_u64)
-    w.draw_text(64, 100, pkg.name())
-    w.draw_text(64, 125, pkg.version())
-    w.draw_text(64, 220, "Press any key in the window to close...")
+    w.draw_text(64, 90, f"{pkg.name()} v{pkg.version()} ({ww}x{wh})")
+    w.draw_text(64, 118, f"Clicks: {clicks}  Last: ({click_x}, {click_y})")
+    w.draw_text(64, 200, "Click anywhere to place marker; press any key to close...")
+
+    if clicks > 0 {
+        w.set_color(0xF43F5E_u64)
+        w.fill_rect(click_x - 12, click_y - 12, 24_u32, 24_u32)
+        w.set_color(0xFFFFFF_u64)
+        w.draw_rect(click_x - 12, click_y - 12, 24_u32, 24_u32)
+    }
     w.flush()
 }
 
@@ -19,19 +30,29 @@ fn main() {
     match Window.open("Zev Desktop Window", 640_u32, 400_u32) {
         ok(win) => {
             var w = win
-            draw_scene(w)
-            console.success("window opened (press any key in window to close)")
+            var click_x: i32 = 320
+            var click_y: i32 = 260
+            var clicks: i32 = 0
+            draw_scene(w, click_x, click_y, clicks)
+            console.success("window opened (click to draw, press any key in window to close)")
             if not cli.has_flag("--once") {
                 while true {
-                    let ev = w.next_event()
-                    if ev == 12 {
-                        draw_scene(w)
-                    } else if ev == 2 {
-                        break
+                    match w.poll_event() {
+                        WindowEvent.Expose => draw_scene(w, click_x, click_y, clicks),
+                        WindowEvent.MouseDown(mx, my) => {
+                            click_x = mx
+                            click_y = my
+                            clicks += 1
+                            draw_scene(w, click_x, click_y, clicks)
+                        }
+                        WindowEvent.Resize(_, _) => draw_scene(w, click_x, click_y, clicks),
+                        WindowEvent.KeyPress(_) => {
+                            break
+                        }
+                        WindowEvent.Other(_) => {}
                     }
                 }
             }
-            w.close()
         }
         err(e) => {
             console.warn(e.message)

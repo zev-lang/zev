@@ -1,0 +1,46 @@
+use std.cli
+use std.console
+use zev_gfx
+use zev_window
+
+fn main() {
+    let w: u32 = 480_u32
+    let h: u32 = 320_u32
+    var fb = Framebuffer.new(w, h)
+    fb.draw_gradient()
+    fb.fill_rect(40, 40, 140_u32, 90_u32, 0xFF38BDF8_u32)
+    fb.fill_rect(220, 120, 180_u32, 120_u32, 0xFFF43F5E_u32)
+
+    match Window.open("Zev GFX Demo", w, h) {
+        ok(win) => {
+            var win_mut = win
+            win_mut.blit(fb.as_slice(), w, h)
+            win_mut.flush()
+            console.success(f"gfx_demo window opened ({w}x{h}, press any key to close)")
+            if not cli.has_flag("--once") {
+                while true {
+                    match win_mut.poll_event() {
+                        WindowEvent.Expose => {
+                            win_mut.blit(fb.as_slice(), w, h)
+                            win_mut.flush()
+                        }
+                        WindowEvent.KeyPress(_) => {
+                            break
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        err(e) => {
+            console.warn(e.message)
+        }
+    }
+}
+
+@test
+fn test_gfx_demo_renders() {
+    var fb = Framebuffer.new(32_u32, 32_u32)
+    fb.clear(0xFF0000FF_u32)
+    assert(fb.get_pixel(10_u32, 10_u32) == 0xFF0000FF_u32)
+}

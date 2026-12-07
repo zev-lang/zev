@@ -8,5 +8,5 @@ package {
 }
 
 dependencies {
-    "zev_window": { path: "../../packages/zev_window" },
+    "zev_window": { path: "../../packages/zev_window", hash: "82acb1b876310e13" },
 }
