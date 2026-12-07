@@ -53,6 +53,7 @@ pub enum TokenKind {
     IntLit(String),
     FloatLit(String),
     StringLit(String),
+    FStringLit(String),
     CharLit(char),
     DocComment(String),
     LineComment(String),

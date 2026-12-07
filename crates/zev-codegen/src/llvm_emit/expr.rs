@@ -77,6 +77,87 @@ impl LlvmEmitter {
                 let (gname, _) = self.add_global_str(s);
                 Ok((gname, "ptr".to_string()))
             }
+            Expr::FString(parts) => {
+                if parts.is_empty() {
+                    let (g, _) = self.add_global_str("");
+                    return Ok((g, "ptr".to_string()));
+                }
+                if parts.len() == 1 {
+                    if let FStringPart::Literal(s) = &parts[0] {
+                        let (g, _) = self.add_global_str(s);
+                        return Ok((g, "ptr".to_string()));
+                    }
+                }
+                self.uses_rt = true;
+                let n = parts.len();
+                let parts_arr = self.next_tmp();
+                let owned_arr = self.next_tmp();
+                let _ = writeln!(self.out, "  {parts_arr} = alloca [{n} x ptr]");
+                let _ = writeln!(self.out, "  {owned_arr} = alloca [{n} x i8]");
+                for (idx, part) in parts.iter().enumerate() {
+                    let (str_ptr, is_owned) = match part {
+                        FStringPart::Literal(s) => {
+                            let (g, _) = self.add_global_str(s);
+                            (g, "0")
+                        }
+                        FStringPart::Expr(e) => {
+                            let (vr, vt) = self.emit_expr(e)?;
+                            if vt == "ptr" {
+                                (vr, "0")
+                            } else if vt == "i1" {
+                                let p = self.next_tmp();
+                                let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_bool(i1 {vr})");
+                                (p, "1")
+                            } else if vt == "double" || vt == "float" {
+                                let dv = if vt == "float" {
+                                    let tmp = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {tmp} = fpext float {vr} to double");
+                                    tmp
+                                } else {
+                                    vr
+                                };
+                                let p = self.next_tmp();
+                                let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_f64(double {dv})");
+                                (p, "1")
+                            } else if self.expr_is_unsigned(e) {
+                                let uv = if vt == "i64" {
+                                    vr
+                                } else {
+                                    let tmp = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {tmp} = zext {vt} {vr} to i64");
+                                    tmp
+                                };
+                                let p = self.next_tmp();
+                                let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_u64(i64 {uv})");
+                                (p, "1")
+                            } else {
+                                let iv = self.coerce(&vr, &vt, "i64");
+                                let p = self.next_tmp();
+                                let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_i64(i64 {iv})");
+                                (p, "1")
+                            }
+                        }
+                    };
+                    let p_slot = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p_slot} = getelementptr inbounds [{n} x ptr], ptr {parts_arr}, i64 0, i64 {idx}"
+                    );
+                    let _ = writeln!(self.out, "  store ptr {str_ptr}, ptr {p_slot}");
+                    let o_slot = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {o_slot} = getelementptr inbounds [{n} x i8], ptr {owned_arr}, i64 0, i64 {idx}"
+                    );
+                    let _ = writeln!(self.out, "  store i8 {is_owned}, ptr {o_slot}");
+                }
+                let joined = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {joined} = call ptr @zev_fmt_join(i32 {n}, ptr {parts_arr}, ptr {owned_arr})"
+                );
+                Ok((joined, "ptr".to_string()))
+            }
             Expr::SelfVal => {
                 let (ptr, ty) = self
                     .vars

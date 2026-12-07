@@ -469,6 +469,56 @@ char* zev_fs_list_dir(const char* path) {
     buf[len] = '\0';
     return buf;
 }
+
+char* zev_fmt_i64(int64_t v) {
+    char* b = (char*)malloc(32);
+    if (!b) return NULL;
+    snprintf(b, 32, "%lld", (long long)v);
+    return b;
+}
+
+char* zev_fmt_u64(uint64_t v) {
+    char* b = (char*)malloc(32);
+    if (!b) return NULL;
+    snprintf(b, 32, "%llu", (unsigned long long)v);
+    return b;
+}
+
+char* zev_fmt_f64(double v) {
+    char* b = (char*)malloc(64);
+    if (!b) return NULL;
+    snprintf(b, 64, "%g", v);
+    return b;
+}
+
+char* zev_fmt_bool(bool v) {
+    const char* s = v ? "true" : "false";
+    size_t n = strlen(s) + 1;
+    char* b = (char*)malloc(n);
+    if (!b) return NULL;
+    memcpy(b, s, n);
+    return b;
+}
+
+char* zev_fmt_join(int32_t count, const char** parts, const uint8_t* owned) {
+    size_t total = 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (parts[i]) total += strlen(parts[i]);
+    }
+    char* out = (char*)malloc(total + 1);
+    if (!out) return NULL;
+    size_t off = 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (parts[i]) {
+            size_t len = strlen(parts[i]);
+            memcpy(out + off, parts[i], len);
+            off += len;
+            if (owned && owned[i]) free((void*)parts[i]);
+        }
+    }
+    out[off] = '\0';
+    return out;
+}
 "#;
 
 pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {

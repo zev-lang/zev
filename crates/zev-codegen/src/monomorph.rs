@@ -531,6 +531,13 @@ impl Monomorphizer {
                     }
                 }
             }
+            Expr::FString(parts) => {
+                for p in parts {
+                    if let FStringPart::Expr(e) = p {
+                        self.rewrite_expr(e);
+                    }
+                }
+            }
             Expr::If {
                 cond,
                 then_block,
@@ -695,7 +702,7 @@ impl Monomorphizer {
                 name: "bool".to_string(),
                 args: Vec::new(),
             }),
-            Expr::String(_) => Some(TypeExpr::Named {
+            Expr::String(_) | Expr::FString(_) => Some(TypeExpr::Named {
                 name: "str".to_string(),
                 args: Vec::new(),
             }),
@@ -1100,6 +1107,15 @@ fn subst_expr(e: &Expr, subst: &HashMap<String, TypeExpr>) -> Expr {
                 })
                 .collect(),
         },
+        Expr::FString(parts) => Expr::FString(
+            parts
+                .iter()
+                .map(|p| match p {
+                    FStringPart::Literal(s) => FStringPart::Literal(s.clone()),
+                    FStringPart::Expr(e) => FStringPart::Expr(subst_expr(e, subst)),
+                })
+                .collect(),
+        ),
         Expr::If {
             cond,
             then_block,

@@ -688,7 +688,7 @@ fn infer_expr_type_name(expr: &Expr) -> String {
     match expr {
         Expr::Int(_) => "i32".to_string(),
         Expr::Float(_) => "f64".to_string(),
-        Expr::String(_) => "str".to_string(),
+        Expr::String(_) | Expr::FString(_) => "str".to_string(),
         Expr::Bool(_) => "bool".to_string(),
         Expr::Char(_) => "char".to_string(),
         Expr::StructLit { name, .. } => name.clone(),

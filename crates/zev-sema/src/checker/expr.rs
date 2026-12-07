@@ -38,6 +38,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::String(_) => Type::Str,
+            Expr::FString(parts) => {
+                for p in parts {
+                    if let FStringPart::Expr(e) = p {
+                        self.check_expr(e, span);
+                    }
+                }
+                Type::Str
+            }
             Expr::Char(_) => Type::Char,
             Expr::Bool(_) => Type::Bool,
             Expr::SelfVal | Expr::SelfType => Type::Unknown,

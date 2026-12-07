@@ -736,6 +736,34 @@ impl<'a> Formatter<'a> {
                 }
                 self.out.push('"');
             }
+            Expr::FString(parts) => {
+                self.out.push_str("f\"");
+                for p in parts {
+                    match p {
+                        FStringPart::Literal(s) => {
+                            for ch in s.chars() {
+                                match ch {
+                                    '"' => self.out.push_str("\\\""),
+                                    '\\' => self.out.push_str("\\\\"),
+                                    '\n' => self.out.push_str("\\n"),
+                                    '\r' => self.out.push_str("\\r"),
+                                    '\t' => self.out.push_str("\\t"),
+                                    '\0' => self.out.push_str("\\0"),
+                                    '{' => self.out.push_str("{{"),
+                                    '}' => self.out.push_str("}}"),
+                                    c => self.out.push(c),
+                                }
+                            }
+                        }
+                        FStringPart::Expr(e) => {
+                            self.out.push('{');
+                            self.write_expr(e);
+                            self.out.push('}');
+                        }
+                    }
+                }
+                self.out.push('"');
+            }
             Expr::Char(c) => {
                 self.out.push('\'');
                 match c {

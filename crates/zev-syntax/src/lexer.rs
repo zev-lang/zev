@@ -107,6 +107,11 @@ impl<'a> Lexer<'a> {
                 continue;
             }
 
+            if ch == 'f' && self.peek_nth(1) == Some('"') {
+                tokens.push(self.lex_f_string());
+                continue;
+            }
+
             if is_ident_start(ch) {
                 tokens.push(self.lex_ident_or_kw());
                 continue;
@@ -489,6 +494,103 @@ impl<'a> Lexer<'a> {
         }
         Token {
             kind: TokenKind::StringLit(val),
+            span: Span::new(line, col, start, self.pos),
+        }
+    }
+
+    fn lex_f_string(&mut self) -> Token {
+        let line = self.line;
+        let col = self.col;
+        let start = self.pos;
+        self.advance(); // 'f'
+        self.advance(); // '"'
+        let mut val = String::new();
+        let mut closed = false;
+        let mut brace_depth = 0usize;
+        let mut in_inner_str = false;
+        while let Some(c) = self.peek() {
+            if brace_depth > 0 {
+                if in_inner_str {
+                    val.push(c);
+                    self.advance();
+                    if c == '\\' {
+                        if let Some(esc) = self.peek() {
+                            val.push(esc);
+                            self.advance();
+                        }
+                    } else if c == '"' {
+                        in_inner_str = false;
+                    }
+                    continue;
+                }
+                if c == '"' {
+                    in_inner_str = true;
+                    val.push(c);
+                    self.advance();
+                    continue;
+                }
+                if c == '{' {
+                    brace_depth += 1;
+                } else if c == '}' {
+                    brace_depth -= 1;
+                }
+                val.push(c);
+                self.advance();
+                continue;
+            }
+            if c == '"' {
+                self.advance();
+                closed = true;
+                break;
+            }
+            if c == '{' {
+                if self.peek_nth(1) == Some('{') {
+                    val.push('{');
+                    val.push('{');
+                    self.advance();
+                    self.advance();
+                } else {
+                    brace_depth = 1;
+                    val.push('{');
+                    self.advance();
+                }
+                continue;
+            }
+            if c == '}' && self.peek_nth(1) == Some('}') {
+                val.push('}');
+                val.push('}');
+                self.advance();
+                self.advance();
+                continue;
+            }
+            if c == '\\' {
+                self.advance();
+                if let Some(esc) = self.peek() {
+                    self.advance();
+                    match esc {
+                        'n' => val.push('\n'),
+                        't' => val.push('\t'),
+                        'r' => val.push('\r'),
+                        '\\' => val.push('\\'),
+                        '"' => val.push('"'),
+                        '0' => val.push('\0'),
+                        other => val.push(other),
+                    }
+                }
+            } else {
+                val.push(c);
+                self.advance();
+            }
+        }
+        if !closed {
+            self.error(
+                codes::UNTERMINATED_STRING,
+                Span::new(line, col, start, self.pos),
+                "unterminated f-string literal",
+            );
+        }
+        Token {
+            kind: TokenKind::FStringLit(val),
             span: Span::new(line, col, start, self.pos),
         }
     }

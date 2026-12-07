@@ -426,6 +426,11 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Ok(Expr::String(s))
             }
+            TokenKind::FStringLit(raw) => {
+                let span = tok.span;
+                self.advance();
+                self.parse_f_string_parts(&raw, span)
+            }
             TokenKind::CharLit(c) => {
                 self.advance();
                 Ok(Expr::Char(c))
@@ -613,5 +618,89 @@ impl<'a> Parser<'a> {
             then_block,
             else_expr,
         })
+    }
+
+    fn parse_f_string_parts(&mut self, raw: &str, span: zev_diag::Span) -> Result<Expr, ()> {
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        let chars: Vec<char> = raw.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '{' {
+                if i + 1 < chars.len() && chars[i + 1] == '{' {
+                    lit.push('{');
+                    i += 2;
+                    continue;
+                }
+                if !lit.is_empty() {
+                    parts.push(crate::ast::FStringPart::Literal(std::mem::take(&mut lit)));
+                }
+                i += 1;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                let mut expr_src = String::new();
+                while i < chars.len() && depth > 0 {
+                    let ec = chars[i];
+                    if in_str {
+                        expr_src.push(ec);
+                        if ec == '\\' && i + 1 < chars.len() {
+                            i += 1;
+                            expr_src.push(chars[i]);
+                        } else if ec == '"' {
+                            in_str = false;
+                        }
+                    } else if ec == '"' {
+                        in_str = true;
+                        expr_src.push(ec);
+                    } else if ec == '{' {
+                        depth += 1;
+                        expr_src.push(ec);
+                    } else if ec == '}' {
+                        depth -= 1;
+                        if depth > 0 {
+                            expr_src.push(ec);
+                        }
+                    } else {
+                        expr_src.push(ec);
+                    }
+                    i += 1;
+                }
+                if depth > 0 || expr_src.trim().is_empty() {
+                    self.diagnostics.push(zev_diag::Diagnostic::from_code(
+                        codes::UNEXPECTED_TOKEN,
+                        self.file,
+                        span,
+                        "invalid interpolation expression inside f-string",
+                    ));
+                    return Err(());
+                }
+                let sub_lex = crate::lexer::Lexer::new(self.file, &expr_src);
+                let (sub_toks, sub_lex_diags) = sub_lex.tokenize();
+                if !sub_lex_diags.is_empty() {
+                    self.diagnostics.extend(sub_lex_diags);
+                    return Err(());
+                }
+                let mut sub_parser = super::Parser::new(self.file, &sub_toks);
+                let sub_expr = sub_parser.parse_expr()?;
+                if !sub_parser.diagnostics.is_empty() {
+                    self.diagnostics.extend(sub_parser.diagnostics);
+                    return Err(());
+                }
+                parts.push(crate::ast::FStringPart::Expr(sub_expr));
+                continue;
+            }
+            if c == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
+                lit.push('}');
+                i += 2;
+                continue;
+            }
+            lit.push(c);
+            i += 1;
+        }
+        if !lit.is_empty() {
+            parts.push(crate::ast::FStringPart::Literal(lit));
+        }
+        Ok(Expr::FString(parts))
     }
 }

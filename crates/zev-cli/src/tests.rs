@@ -2729,3 +2729,32 @@ fn builds_and_runs_formal_impl_drop_for_type() {
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines, vec!["BODY", "GUARD_DROPPED"]);
 }
+
+#[test]
+fn builds_and_runs_fstring_interpolation() {
+    let src = r#"
+    fn main() {
+        let name = "Zev"
+        let age: i32 = 2
+        let u: u64 = 42_u64
+        let ok_flag = true
+        let ratio = 1.5
+        let msg = f"hi {name}, v={age}, u={u}, ok={ok_flag}, r={ratio}, {{raw}}"
+        io.println(msg)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let formatted = zev_syntax::fmt::format_program(&prog);
+    let _reparsed = parse_ok(&formatted);
+    let diags = zev_sema::check_program("fstring_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_fstring_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("fstring build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "hi Zev, v=2, u=42, ok=true, r=1.5, {raw}"
+    );
+}

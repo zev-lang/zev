@@ -170,6 +170,13 @@ impl LlvmEmitter {
                 }
             }
             Expr::Block(b) => self.collect_captures_block(b, bound, seen, out),
+            Expr::FString(parts) => {
+                for p in parts {
+                    if let FStringPart::Expr(e) = p {
+                        self.collect_captures_expr(e, bound, seen, out);
+                    }
+                }
+            }
             _ => {}
         }
     }

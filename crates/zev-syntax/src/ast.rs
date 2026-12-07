@@ -294,10 +294,17 @@ pub struct CallArg {
 }
 
 #[derive(Debug, Clone)]
+pub enum FStringPart {
+    Literal(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
 pub enum Expr {
     Int(String),
     Float(String),
     String(String),
+    FString(Vec<FStringPart>),
     Char(char),
     Bool(bool),
     Ident(String),
