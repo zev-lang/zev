@@ -2911,3 +2911,27 @@ fn builds_and_runs_nested_generics() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "NESTED_GEN_OK");
 }
+
+#[test]
+fn builds_and_runs_release_thinlto_mode() {
+    let src = r#"
+    fn add_mul(a: i64, b: i64) -> i64 {
+        return (a + b) * 3
+    }
+
+    fn main() {
+        io.println(add_mul(4, 6))
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("release_lto.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_rel_lto_{}", std::process::id()));
+    let mut opts = zev_codegen::BuildOptions::default();
+    opts.release = true;
+    zev_codegen::compile_with_options(&prog, &bin, &opts).expect("release build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "30");
+}

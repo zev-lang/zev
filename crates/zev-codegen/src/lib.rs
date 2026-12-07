@@ -465,7 +465,7 @@ fn has_lld() -> bool {
 }
 
 fn compile_ir_to_object(ll: &str, cc: &str, opts: &BuildOptions) -> Result<PathBuf, String> {
-    compile_ir_to_object_impl(ll, cc, opts, false)
+    compile_ir_to_object_impl(ll, cc, opts, false, false)
 }
 
 fn compile_ir_to_object_impl(
@@ -473,8 +473,13 @@ fn compile_ir_to_object_impl(
     cc: &str,
     opts: &BuildOptions,
     pic: bool,
+    thin_lto: bool,
 ) -> Result<PathBuf, String> {
-    let tag = if pic { "obj_pic" } else { "obj" };
+    let tag = match (pic, thin_lto) {
+        (true, _) => "obj_pic",
+        (false, true) => "obj_thinlto",
+        (false, false) => "obj",
+    };
     let key = build_cache_key(tag, ll, opts);
     let dir = cache_dir();
     let _ = fs::create_dir_all(&dir);
@@ -491,6 +496,9 @@ fn compile_ir_to_object_impl(
         cmd.arg("-fPIC");
     }
     apply_opt_flags(&mut cmd, opts);
+    if thin_lto {
+        cmd.arg("-flto=thin");
+    }
     cmd.arg("-c").arg("-x").arg("ir").arg("-").arg("-o").arg(&tmp_obj);
     cmd.stdin(Stdio::piped());
     let mut child = cmd
@@ -518,12 +526,16 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
         return Ok(());
     }
     let cc = pick_cc();
-    let obj_path = compile_ir_to_object(ll, cc, opts)?;
+    let use_thin_lto = opts.release && cc == "clang" && has_lld() && opts.target.is_none();
+    let obj_path = compile_ir_to_object_impl(ll, cc, opts, false, use_thin_lto)?;
     let mut cmd = Command::new(cc);
     if let Some(target) = &opts.target {
         cmd.arg("-target").arg(target);
     } else if cc == "clang" && has_lld() {
         cmd.arg("-fuse-ld=lld");
+        if use_thin_lto {
+            cmd.arg("-flto=thin");
+        }
     }
     cmd.arg(&obj_path);
     if ll.contains("@zev_") {
@@ -577,7 +589,7 @@ pub fn compile_lib_with_options(
     let static_path = out_dir.join(format!("lib{lib_name}.a"));
 
     let cc = pick_cc();
-    let obj_path = compile_ir_to_object_impl(&ll_source, cc, opts, true)?;
+    let obj_path = compile_ir_to_object_impl(&ll_source, cc, opts, true, false)?;
 
     // 1. Shared library (.so / .dylib)
     let mut shared_cmd = Command::new(cc);
