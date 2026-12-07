@@ -2858,3 +2858,56 @@ fn builds_and_runs_const_fn_ctfe() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "150");
 }
+
+#[test]
+fn builds_and_runs_nested_generics() {
+    let src = r#"
+    struct Pair<T> {
+        first: T
+        second: T
+    }
+
+    struct Wrapper<T> {
+        item: T
+    }
+
+    impl Wrapper<T> {
+        pub fn new(val: T) -> Self {
+            return Wrapper<T> { item: val }
+        }
+        pub fn get(self) -> T {
+            return self.item
+        }
+    }
+
+    fn wrap_opt(flag: bool, p: Pair<i32>) -> Option<Pair<i32>> {
+        if flag {
+            return Some(p)
+        }
+        return None
+    }
+
+    fn main() {
+        let p = Pair<i32> { first: 11, second: 31 }
+        let w = Wrapper<Pair<i32>>.new(p)
+        let got = w.get()
+        assert(got.first + got.second == 42)
+
+        let p2 = Pair<i32> { first: 5, second: 7 }
+        match wrap_opt(true, p2) {
+            Some(v) => { assert(v.first + v.second == 12) },
+            None => { assert(false) },
+        }
+        io.println("NESTED_GEN_OK")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("nested_gen_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_nested_gen_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("nested generics build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "NESTED_GEN_OK");
+}

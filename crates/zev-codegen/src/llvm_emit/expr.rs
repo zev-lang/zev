@@ -201,6 +201,9 @@ impl LlvmEmitter {
                 Ok((r, ty))
             }
             Expr::Ident(n) => {
+                if n == "None" && !self.vars.contains_key("None") {
+                    return Ok(self.pack_option_enum("0", "0", "i64", false));
+                }
                 if !self.vars.contains_key(n) {
                     if let Some(c) = self.constants.get(n).cloned() {
                         return Ok(c);

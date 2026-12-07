@@ -61,6 +61,38 @@ impl LlvmEmitter {
                             .cloned()
                             .ok_or_else(|| format!("unknown variant `{vname}` on enum `{ename}`"))?;
                         payload_tys = vinfo.payload_tys;
+                        if ename == "Option" && vname == "Some" {
+                            let scr_te = match scrutinee {
+                                Expr::Ident(vn) => self.var_type_exprs.get(vn).cloned(),
+                                Expr::Call { callee, .. } => match callee.as_ref() {
+                                    Expr::Ident(fn_n) => self.fn_ret_type_exprs.get(fn_n).cloned(),
+                                    Expr::Field { obj: fobj, name: mname } => {
+                                        let direct = if let Expr::Ident(tname) = fobj.as_ref() {
+                                            self.impl_methods.get(&(tname.clone(), mname.clone()))
+                                        } else {
+                                            None
+                                        };
+                                        direct
+                                            .or_else(|| {
+                                                self.impl_methods
+                                                    .iter()
+                                                    .find(|((_, mn), _)| mn == mname)
+                                                    .map(|(_, info)| info)
+                                            })
+                                            .and_then(|info| info.ret_type_expr.clone())
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            if let Some(TypeExpr::Named { name: oname, args: oargs }) = scr_te {
+                                if oname == "Option" {
+                                    if let Some(TypeArg::Type(inner_t)) = oargs.first() {
+                                        payload_tys = vec![self.llvm_ty(inner_t)];
+                                    }
+                                }
+                            }
+                        }
                         if let Some((treg, tty)) = &tag_reg {
                             let cmp = self.next_tmp();
                             let _ = writeln!(self.out, "  {cmp} = icmp eq {tty} {treg}, {}", vinfo.tag);

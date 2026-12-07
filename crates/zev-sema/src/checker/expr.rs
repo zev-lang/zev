@@ -53,6 +53,9 @@ impl<'a> Checker<'a> {
                 if name == "_" {
                     return Type::Unknown;
                 }
+                if name == "None" {
+                    return Type::Option(Box::new(Type::Unknown));
+                }
                 if let Some(info) = self.env.lookup_var(name).cloned() {
                     if info.moved {
                         let diag = self
@@ -526,6 +529,10 @@ impl<'a> Checker<'a> {
         }
 
         let sig = if let Expr::Ident(fname) = callee {
+            if fname == "Some" && args.len() == 1 {
+                let inner = self.check_expr(&args[0].value, span);
+                return Type::Option(Box::new(inner));
+            }
             if fname == "assert" {
                 for a in args {
                     let ty = self.check_expr(&a.value, span);

@@ -1281,6 +1281,10 @@ impl LlvmEmitter {
                             return Ok((loaded, eu_ty));
                         }
                     }
+                    if fname == "Some" && args.len() == 1 && !self.fn_sigs.contains_key("Some") {
+                        let (vr, vt) = self.emit_expr(&args[0].value)?;
+                        return Ok(self.pack_option_enum("1", &vr, &vt, false));
+                    }
                     let resolved_name = if let Some(cm) = &self.current_module {
                         let mangled = format!("__zev_mod_{cm}__{fname}");
                         if self.fn_sigs.contains_key(&mangled) {
@@ -1404,7 +1408,7 @@ impl LlvmEmitter {
     }
 
     /// Packs a value and `is_some` (`i1`) flag into `%enum.Option`.
-    fn pack_option_enum(
+    pub(super) fn pack_option_enum(
         &mut self,
         is_some_i1: &str,
         val: &str,
@@ -1422,24 +1426,23 @@ impl LlvmEmitter {
         let _ = writeln!(self.out, "  store i32 {tag_val}, ptr {tp}");
         let pp = self.next_tmp();
         let _ = writeln!(self.out, "  {pp} = getelementptr inbounds {opt_ty}, ptr {opt_ptr}, i32 0, i32 1");
-        let val64 = if val_ty == "i64" {
-            val.to_string()
+        if val_ty == "i64" {
+            let _ = writeln!(self.out, "  store i64 {val}, ptr {pp}");
         } else if matches!(val_ty, "i8" | "i16" | "i32") {
             let ext_op = if is_unsigned { "zext" } else { "sext" };
             let v64 = self.next_tmp();
             let _ = writeln!(self.out, "  {v64} = {ext_op} {val_ty} {val} to i64");
-            v64
+            let _ = writeln!(self.out, "  store i64 {v64}, ptr {pp}");
         } else {
-            self.coerce(val, val_ty, "i64")
-        };
-        let _ = writeln!(self.out, "  store i64 {val64}, ptr {pp}");
+            let _ = writeln!(self.out, "  store {val_ty} {val}, ptr {pp}");
+        }
         let res = self.next_tmp();
         let _ = writeln!(self.out, "  {res} = load {opt_ty}, ptr {opt_ptr}");
         (res, opt_ty)
     }
 
     /// Lazily defines `%enum.Option = type { i32, [1 x i64] }` if `std/option` was not imported.
-    fn ensure_option_enum(&mut self) -> String {
+    pub(super) fn ensure_option_enum(&mut self) -> String {
         if !self.enums.contains_key("Option") {
             let _ = writeln!(self.globals, "%enum.Option = type {{ i32, [1 x i64] }}");
             self.enums.insert(

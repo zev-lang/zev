@@ -931,6 +931,7 @@ impl LlvmEmitter {
                 "TcpListener" | "TcpStream" => "i32".to_string(),
                 "File" | "Channel" => "ptr".to_string(),
                 "GpuDevice" => "i64".to_string(),
+                "Option" => "%enum.Option".to_string(),
                 other if self.structs.contains_key(other) => format!("%struct.{other}"),
                 other if self.enums.contains_key(other) => format!("%enum.{other}"),
                 _ => "i64".to_string(),
@@ -1051,6 +1052,7 @@ impl LlvmEmitter {
                 self.enums.insert(e.name.clone(), variants);
             }
         }
+        self.ensure_option_enum();
         for item in &prog.items {
             if let Item::Fn(f) = item {
                 let ir_name = Self::ir_fn_name(f);
