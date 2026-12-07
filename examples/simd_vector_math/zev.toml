@@ -1,9 +1,0 @@
-[package]
-name = "simd_vector_math"
-version = "0.1.0"
-entry = "src/main.zev"
-kind = "bin"
-
-[build]
-release = false
-libs = []

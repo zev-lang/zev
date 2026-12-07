@@ -86,7 +86,9 @@ impl LlvmEmitter {
                             } else {
                                 self.llvm_ty(&err)
                             };
-                            payload_tys.push(pty);
+                            if pty != "void" {
+                                payload_tys.push(pty);
+                            }
                         } else {
                             payload_tys.push("i64".to_string());
                         }

@@ -17,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zev <init|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm]"
+        "Usage: zev <init|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm]"
     );
 }
 
@@ -25,7 +25,7 @@ fn first_positional_arg(args: &[String]) -> Option<String> {
     let mut i = 2;
     while i < args.len() {
         let a = &args[i];
-        if a == "-l" || a == "-o" || a == "--target" {
+        if a == "-l" || a == "-o" || a == "--target" || a == "--bin" {
             i += 2;
             continue;
         }
@@ -75,7 +75,7 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "-o")
         .map(|w| PathBuf::from(&w[1]));
-    let target = args
+    let mut target = args
         .windows(2)
         .find(|w| w[0] == "--target")
         .map(|w| w[1].clone())
@@ -83,6 +83,10 @@ fn main() {
             args.iter()
                 .find_map(|a| a.strip_prefix("--target=").map(|s| s.to_string()))
         });
+    let selected_bin = args
+        .windows(2)
+        .find(|w| w[0] == "--bin")
+        .map(|w| w[1].clone());
 
     let pos_arg = first_positional_arg(&args);
     if cmd == "init" {
@@ -114,7 +118,9 @@ fn main() {
         let path = PathBuf::from(&p);
         if path.is_dir() && !matches!(cmd, "test" | "bench" | "doc") {
             if let Some((ref root, ref m)) = discovered_manifest {
-                root.join(&m.entry).display().to_string()
+                root.join(m.effective_entry(selected_bin.as_deref()))
+                    .display()
+                    .to_string()
             } else {
                 p
             }
@@ -125,11 +131,28 @@ fn main() {
         if let Some((ref root, ref m)) = discovered_manifest {
             if matches!(cmd, "test" | "bench" | "doc") {
                 root.display().to_string()
+            } else if m.is_virtual_workspace() {
+                if let Some(first_member) = m.workspace.as_ref().and_then(|w| w.members.first()) {
+                    let mdir = root.join(first_member);
+                    if let Ok(Some((mroot, mm))) = manifest::discover_manifest(&mdir) {
+                        mroot
+                            .join(mm.effective_entry(selected_bin.as_deref()))
+                            .display()
+                            .to_string()
+                    } else {
+                        mdir.join("src/main.zev").display().to_string()
+                    }
+                } else {
+                    eprintln!("zev: workspace has no members");
+                    process::exit(2);
+                }
             } else {
-                root.join(&m.entry).display().to_string()
+                root.join(m.effective_entry(selected_bin.as_deref()))
+                    .display()
+                    .to_string()
             }
         } else {
-            eprintln!("zev: no input file given and no `zev.toml` found in current or parent directories");
+            eprintln!("zev: no input file given and no `zev.mod` found in current or parent directories");
             print_usage();
             process::exit(2);
         }
@@ -139,15 +162,31 @@ fn main() {
     };
 
     if let Some((_, ref m)) = discovered_manifest {
-        if m.kind == "lib" && !is_lib {
+        if m.effective_is_lib(selected_bin.as_deref()) && !is_lib {
             is_lib = true;
         }
-        if m.release && !is_debug && !is_release {
+        let opt = m.effective_opt(selected_bin.as_deref());
+        if matches!(
+            opt,
+            manifest::OptLevel::Safe | manifest::OptLevel::Speed | manifest::OptLevel::Size
+        ) && !is_debug
+            && !is_release
+        {
             is_release = true;
         }
-        for lib in &m.libs {
-            if !link_libs.contains(lib) {
-                link_libs.push(lib.clone());
+        if target.is_none() {
+            if let Some(triple) = m
+                .primary_artifact(selected_bin.as_deref())
+                .and_then(|a| a.target)
+                .and_then(|t| t.llvm_triple().map(|s| s.to_string()))
+                .or_else(|| m.targets.default.llvm_triple().map(|s| s.to_string()))
+            {
+                target = Some(triple);
+            }
+        }
+        for lib in m.system_libs() {
+            if !link_libs.contains(&lib) {
+                link_libs.push(lib);
             }
         }
     }

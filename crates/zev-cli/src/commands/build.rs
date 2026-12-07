@@ -64,6 +64,24 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     }
 
     let typed = typed.expect("typed program available when diagnostics are empty");
+    let (pkg_name, pkg_version, pkg_module) = if let Some((_, ref m)) = ctx.discovered_manifest {
+        let pname = m.effective_name().to_string();
+        let pver = m
+            .package
+            .as_ref()
+            .map(|p| p.version.clone())
+            .unwrap_or_else(|| "0.0.0".to_string());
+        let pmod = m.module.clone().unwrap_or_else(|| pname.clone());
+        (Some(pname), Some(pver), Some(pmod))
+    } else {
+        let stem = Path::new(&ctx.file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("app")
+            .to_string();
+        (Some(stem.clone()), Some("0.0.0".to_string()), Some(stem))
+    };
+
     let build_opts = BuildOptions {
         release: ctx.is_release,
         debug: ctx.is_debug,
@@ -71,6 +89,9 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         use_llvm: ctx.use_llvm,
         link_libs: ctx.link_libs.clone(),
         target: ctx.target.clone(),
+        pkg_name,
+        pkg_version,
+        pkg_module,
     };
 
     if cmd == "build" && ctx.is_lib {
@@ -92,7 +113,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             ),
             None => {
                 if let Some((ref root, ref m)) = ctx.discovered_manifest {
-                    (root.join("target"), m.name.clone())
+                    (root.join("target"), m.effective_name().to_string())
                 } else {
                     (
                         Path::new(&ctx.file)
@@ -140,10 +161,11 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     } else if let Some((ref root, ref m)) = ctx.discovered_manifest {
         let target_dir = root.join("target");
         let _ = fs::create_dir_all(&target_dir);
+        let name = m.effective_name();
         target_dir.join(if ctx.emit_llvm_only {
-            format!("{}.ll", m.name)
+            format!("{name}.ll")
         } else {
-            m.name.clone()
+            name.to_string()
         })
     } else {
         let stem = Path::new(&ctx.file)

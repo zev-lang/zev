@@ -78,6 +78,7 @@ impl<'a> Checker<'a> {
                             | "net"
                             | "task"
                             | "env"
+                            | "pkg"
                             | "File"
                             | "Channel"
                             | "TcpListener"
@@ -576,6 +577,18 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                }
+            }
+            if let Expr::Ident(m) = obj.as_ref() {
+                if m == "pkg" && matches!(name.as_str(), "name" | "version" | "module" | "target") {
+                    if !args.is_empty() {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`pkg.{name}` takes 0 arguments, got {}", args.len()),
+                        );
+                    }
+                    return Type::Str;
                 }
             }
             let obj_ty = self.check_expr(obj, span);

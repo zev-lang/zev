@@ -583,10 +583,20 @@ impl LlvmEmitter {
                         if name == "download" {
                             return self.emit_expr(obj);
                         }
+                        if m == "pkg" && matches!(name.as_str(), "name" | "version" | "module" | "target") {
+                            let val = match name.as_str() {
+                                "name" => self.pkg_name.clone(),
+                                "version" => self.pkg_version.clone(),
+                                "module" => self.pkg_module.clone(),
+                                _ => self.pkg_target.clone(),
+                            };
+                            let (gname, _) = self.add_global_str(&val);
+                            return Ok((gname, "ptr".to_string()));
+                        }
                         if self.imported_modules.contains(m)
                             && !matches!(
                                 m.as_str(),
-                                "io" | "env" | "gpu" | "npu" | "task" | "TcpListener" | "TcpStream" | "File"
+                                "io" | "env" | "gpu" | "npu" | "task" | "pkg" | "TcpListener" | "TcpStream" | "File"
                             )
                             && !(m == "bytes" && name == "split_once")
                             && !self.vars.contains_key(m)

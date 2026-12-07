@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `http_request_parser`
+lock_version: "1"
+
+package {
+    name: "http_request_parser",
+    module: "examples.http_request_parser",
+    version: "0.1.0",
+}
+
+dependencies {
+}

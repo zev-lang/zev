@@ -83,11 +83,16 @@ pub fn compile_typed_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
-    let ll = llvm_emit::emit_llvm_ir_typed_opts(
+    let ll = llvm_emit::emit_llvm_ir_typed_with_pkg(
         typed,
         "main.zev",
         opts.debug,
         opts.target.as_deref(),
+        (
+            opts.pkg_name.as_deref().unwrap_or("app"),
+            opts.pkg_version.as_deref().unwrap_or("0.0.0"),
+            opts.pkg_module.as_deref().unwrap_or("app"),
+        ),
     )?;
     if opts.emit_llvm_only {
         fs::write(output_bin, ll)
@@ -106,13 +111,23 @@ pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
     h
 }
 
-pub(crate) fn cache_dir() -> PathBuf {
+pub fn cache_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("ZEV_CACHE_DIR") {
         if !custom.is_empty() {
             return PathBuf::from(custom);
         }
     }
-    PathBuf::from(".zev/cache")
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("zev").join("cache");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join(".cache").join("zev").join("cache");
+        }
+    }
+    std::env::temp_dir().join("zev_cache")
 }
 
 fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
@@ -125,6 +140,15 @@ fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
     }
     if let Some(t) = &opts.target {
         h ^= fnv1a_hash(t.as_bytes());
+    }
+    if let Some(n) = &opts.pkg_name {
+        h ^= fnv1a_hash(n.as_bytes());
+    }
+    if let Some(v) = &opts.pkg_version {
+        h ^= fnv1a_hash(v.as_bytes());
+    }
+    if let Some(m) = &opts.pkg_module {
+        h ^= fnv1a_hash(m.as_bytes());
     }
     h
 }
@@ -178,6 +202,9 @@ pub struct BuildOptions {
     pub use_llvm: bool,
     pub link_libs: Vec<String>,
     pub target: Option<String>,
+    pub pkg_name: Option<String>,
+    pub pkg_version: Option<String>,
+    pub pkg_module: Option<String>,
 }
 
 #[derive(Debug, Clone)]

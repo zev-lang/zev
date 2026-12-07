@@ -559,12 +559,26 @@ impl LlvmEmitter {
                             Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
                             _ => "i64".to_string(),
                         },
-                        Expr::Field { name: mname, .. } => self
-                            .impl_methods
-                            .iter()
-                            .find(|((_, mn), _)| mn == mname)
-                            .map(|(_, info)| info.ret_ty.clone())
-                            .unwrap_or_else(|| "i64".to_string()),
+                        Expr::Field { obj: fobj, name: mname } => {
+                            let direct = if let Expr::Ident(tname) = fobj.as_ref() {
+                                self.impl_methods.get(&(tname.clone(), mname.clone()))
+                            } else {
+                                None
+                            };
+                            let found = direct.or_else(|| {
+                                self.impl_methods
+                                    .iter()
+                                    .find(|((_, mn), _)| mn == mname)
+                                    .map(|(_, info)| info)
+                            });
+                            match found {
+                                Some(info) => match &info.ret_type_expr {
+                                    Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
+                                    _ => info.ret_ty.clone(),
+                                },
+                                None => "i64".to_string(),
+                            }
+                        }
                         _ => "i64".to_string(),
                     },
                     Expr::Ident(vname) => match self.var_type_exprs.get(vname) {

@@ -68,6 +68,18 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         }
     };
 
+    if cmd == "fmt" && std::path::Path::new(&ctx.file).file_name().and_then(|s| s.to_str()) == Some("zev.mod") {
+        let parsed = match manifest::parse_manifest(&src) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        };
+        let formatted = manifest::format_manifest(&parsed);
+        finish_fmt(ctx, &src, &formatted);
+    }
+
     let (tokens, mut diags) = Lexer::new(&ctx.file, &src).tokenize();
 
     if cmd == "lex" {
@@ -126,47 +138,47 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             }
 
             let formatted = format_program(&program);
-            if ctx.check_only {
-                let is_formatted = src == formatted;
-                if ctx.json {
-                    println!(
-                        "{{\"status\":\"{}\",\"file\":\"{}\",\"formatted\":{}}}",
-                        if is_formatted {
-                            "ok"
-                        } else {
-                            "needs_formatting"
-                        },
-                        escape_json(&ctx.file),
-                        is_formatted
-                    );
-                } else if !is_formatted {
-                    eprintln!("fmt: `{}` is not formatted", ctx.file);
-                }
-                process::exit(if is_formatted { 0 } else { 1 });
-            } else if ctx.to_stdout {
-                print!("{formatted}");
-            } else {
-                if src != formatted {
-                    if let Err(e) = fs::write(&ctx.file, &formatted) {
-                        eprintln!("zev: failed to write `{}`: {e}", ctx.file);
-                        process::exit(1);
-                    }
-                }
-                if ctx.json {
-                    println!(
-                        "{{\"status\":\"ok\",\"file\":\"{}\",\"updated\":{}}}",
-                        escape_json(&ctx.file),
-                        src != formatted
-                    );
-                } else {
-                    println!("formatted `{}`", ctx.file);
-                }
-            }
-            process::exit(0);
+            finish_fmt(ctx, &src, &formatted);
         }
         other => {
             eprintln!("zev: unknown command `{other}` (expected `lex`, `parse`, `check`, `fmt`, `build`, or `run`)");
             process::exit(2);
         }
     }
+}
+
+fn finish_fmt(ctx: &CliContext, src: &str, formatted: &str) -> ! {
+    if ctx.check_only {
+        let is_formatted = src == formatted;
+        if ctx.json {
+            println!(
+                "{{\"status\":\"{}\",\"file\":\"{}\",\"formatted\":{}}}",
+                if is_formatted { "ok" } else { "needs_formatting" },
+                escape_json(&ctx.file),
+                is_formatted
+            );
+        } else if !is_formatted {
+            eprintln!("fmt: `{}` is not formatted", ctx.file);
+        }
+        process::exit(if is_formatted { 0 } else { 1 });
+    } else if ctx.to_stdout {
+        print!("{formatted}");
+    } else {
+        if src != formatted {
+            if let Err(e) = fs::write(&ctx.file, formatted) {
+                eprintln!("zev: failed to write `{}`: {e}", ctx.file);
+                process::exit(1);
+            }
+        }
+        if ctx.json {
+            println!(
+                "{{\"status\":\"ok\",\"file\":\"{}\",\"updated\":{}}}",
+                escape_json(&ctx.file),
+                src != formatted
+            );
+        } else {
+            println!("formatted `{}`", ctx.file);
+        }
+    }
+    process::exit(0);
 }

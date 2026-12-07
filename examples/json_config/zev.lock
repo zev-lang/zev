@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `json_config`
+lock_version: "1"
+
+package {
+    name: "json_config",
+    module: "examples.json_config",
+    version: "0.1.0",
+}
+
+dependencies {
+}

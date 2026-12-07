@@ -998,34 +998,71 @@ fn parses_manifest_and_initializes_project() {
     let dir = std::env::temp_dir().join(format!("zev_init_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     manifest::init_project(&dir, "demo_app", false).expect("init failed");
+    assert!(dir.join("zev.mod").is_file());
+    assert!(dir.join("zev.lock").is_file());
 
     let found = manifest::discover_manifest(&dir.join("src"))
         .expect("discover failed")
         .expect("manifest should exist");
     assert_eq!(found.0, dir);
-    assert_eq!(found.1.name, "demo_app");
-    assert_eq!(found.1.entry, "src/main.zev");
-    assert_eq!(found.1.kind, "bin");
+    assert_eq!(found.1.effective_name(), "demo_app");
+    assert_eq!(found.1.effective_entry(None), "src/main.zev");
+    assert!(!found.1.effective_is_lib(None));
 
     let parsed = manifest::parse_manifest(
         r#"
-        # comment
-        [package]
-        name = "my_lib"
-        version = "0.2.0"
-        entry = "src/lib.zev"
-        kind = "lib"
+        // line comment
+        module app.gateway
 
-        [build]
-        release = true
-        libs = ["m", "pthread"]
+        package {
+            name: "zev-gateway",
+            version: "0.2.0",
+        }
+
+        targets {
+            default: native,
+            supported: [x86_64_v3, arm64_neon],
+        }
+
+        artifacts {
+            lib "gateway_core" {
+                entry: "src/lib.zev",
+                kind: static,
+                opt: speed,
+            },
+        }
+
+        dependencies {
+            "zlib": {
+                system: "zlib",
+                header: "zlib.h",
+            },
+        }
         "#,
     )
     .expect("parse_manifest failed");
-    assert_eq!(parsed.name, "my_lib");
-    assert_eq!(parsed.kind, "lib");
-    assert!(parsed.release);
-    assert_eq!(parsed.libs, vec!["m", "pthread"]);
+    assert_eq!(parsed.module.as_deref(), Some("app.gateway"));
+    assert_eq!(parsed.effective_name(), "zev-gateway");
+    assert!(parsed.effective_is_lib(None));
+    assert_eq!(parsed.effective_opt(None), manifest::OptLevel::Speed);
+    assert_eq!(parsed.system_libs(), vec!["zlib"]);
+    assert_eq!(
+        parsed.targets.supported,
+        vec![manifest::TargetPreset::X86_64V3, manifest::TargetPreset::Arm64Neon]
+    );
+
+    let err = manifest::parse_manifest(
+        r#"
+        artifacts {
+            bin "app" {
+                entry: "src/main.zev",
+                opt: turbo,
+            },
+        }
+        "#,
+    )
+    .expect_err("unknown opt level should fail");
+    assert!(err.contains("unknown opt level `turbo`"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1309,16 +1346,35 @@ fn resolves_manifest_path_dependencies() {
     manifest::init_project(&app_dir, "myapp", false).unwrap();
 
     fs::write(
-        app_dir.join("zev.toml"),
+        base.join("zev.mod"),
         r#"
-[package]
-name = "myapp"
-version = "0.1.0"
-entry = "src/main.zev"
-kind = "bin"
+workspace {
+    members: ["mylib", "myapp"],
+}
+"#,
+    )
+    .unwrap();
 
-[dependencies]
-mylib = { path = "../mylib" }
+    fs::write(
+        app_dir.join("zev.mod"),
+        r#"
+module myapp
+
+package {
+    name: "myapp",
+    version: "0.1.0",
+}
+
+artifacts {
+    bin "myapp" {
+        entry: "src/main.zev",
+        opt: debug,
+    },
+}
+
+dependencies {
+    "mylib": { workspace: true },
+}
 "#,
     )
     .unwrap();
@@ -1337,8 +1393,14 @@ io.println(add_pair(p))
     .unwrap();
 
     let (root, man) = manifest::discover_manifest(&app_dir).unwrap().unwrap();
+    assert_eq!(
+        man.workspace_root.as_deref(),
+        Some(base.as_path()),
+        "expected workspace root to be discovered"
+    );
     let deps = manifest::resolve_dependencies(&root, &man).unwrap();
-    let (prog, diags) = load_program_with_deps(&root.join(&man.entry), &deps).unwrap();
+    let entry = man.effective_entry(None);
+    let (prog, diags) = load_program_with_deps(&root.join(&entry), &deps).unwrap();
     assert!(diags.is_empty(), "load diags: {diags:?}");
     let sema_diags = check_program("main.zev", &prog);
     assert!(sema_diags.is_empty(), "sema diags: {sema_diags:?}");
@@ -1897,7 +1959,7 @@ fn incremental_cache_writes_and_reuses_artifacts() {
     let bin1 = std::env::temp_dir().join(format!("zev_cache_a_{}", std::process::id()));
     let bin2 = std::env::temp_dir().join(format!("zev_cache_b_{}", std::process::id()));
     compile_to_native(&prog, &bin1, false).expect("first build failed");
-    assert!(std::path::Path::new(".zev/cache").exists());
+    assert!(zev_codegen::cache_dir().exists());
     compile_to_native(&prog, &bin2, false).expect("cached build failed");
 
     let out = Command::new(&bin2).output().unwrap();

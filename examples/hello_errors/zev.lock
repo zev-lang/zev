@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `hello_errors`
+lock_version: "1"
+
+package {
+    name: "hello_errors",
+    module: "examples.hello_errors",
+    version: "0.1.0",
+}
+
+dependencies {
+}

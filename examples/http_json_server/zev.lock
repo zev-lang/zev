@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `http_json_server`
+lock_version: "1"
+
+package {
+    name: "http_json_server",
+    module: "examples.http_json_server",
+    version: "0.1.0",
+}
+
+dependencies {
+}

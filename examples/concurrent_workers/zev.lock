@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `concurrent_workers`
+lock_version: "1"
+
+package {
+    name: "concurrent_workers",
+    module: "examples.concurrent_workers",
+    version: "0.1.0",
+}
+
+dependencies {
+}

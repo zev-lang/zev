@@ -25,7 +25,7 @@ fn host_target_triple() -> &'static str {
 }
 
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, "main.zev", false, None)
+    emit_llvm_ir_opts(prog, false, None, "main.zev", false, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_with_debug(
@@ -33,11 +33,11 @@ pub fn emit_llvm_ir_with_debug(
     source_file: &str,
     debug_info: bool,
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, None)
+    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, None)
+    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_typed_opts(
@@ -46,11 +46,37 @@ pub fn emit_llvm_ir_typed_opts(
     debug_info: bool,
     target_triple: Option<&str>,
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(&typed.program, false, Some(typed), source_file, debug_info, target_triple)
+    emit_llvm_ir_opts(
+        &typed.program,
+        false,
+        Some(typed),
+        source_file,
+        debug_info,
+        target_triple,
+        ("app", "0.0.0", "app"),
+    )
+}
+
+pub fn emit_llvm_ir_typed_with_pkg(
+    typed: &zev_sema::TypedProgram,
+    source_file: &str,
+    debug_info: bool,
+    target_triple: Option<&str>,
+    pkg: (&str, &str, &str),
+) -> Result<String, String> {
+    emit_llvm_ir_opts(
+        &typed.program,
+        false,
+        Some(typed),
+        source_file,
+        debug_info,
+        target_triple,
+        pkg,
+    )
 }
 
 pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true, None, "main.zev", false, None)
+    emit_llvm_ir_opts(prog, true, None, "main.zev", false, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_for_target(
@@ -59,7 +85,15 @@ pub fn emit_llvm_ir_for_target(
     debug_info: bool,
     target_triple: Option<&str>,
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, target_triple)
+    emit_llvm_ir_opts(
+        prog,
+        false,
+        None,
+        source_file,
+        debug_info,
+        target_triple,
+        ("app", "0.0.0", "app"),
+    )
 }
 
 fn emit_llvm_ir_opts(
@@ -69,6 +103,7 @@ fn emit_llvm_ir_opts(
     source_file: &str,
     debug_info: bool,
     target_triple: Option<&str>,
+    pkg: (&str, &str, &str),
 ) -> Result<String, String> {
     let mono = crate::monomorph::monomorphize(prog);
     let mut e = LlvmEmitter {
@@ -118,6 +153,10 @@ fn emit_llvm_ir_opts(
         defer_stack: Vec::new(),
         uses_rt: false,
         uses_vk: false,
+        pkg_name: pkg.0.to_string(),
+        pkg_version: pkg.1.to_string(),
+        pkg_module: pkg.2.to_string(),
+        pkg_target: target_triple.unwrap_or("native").to_string(),
     };
     if let Some(tp) = typed {
         for (fname, sig) in &tp.fn_sigs {
@@ -348,6 +387,7 @@ struct LlvmImplInfo {
     has_self: bool,
     mut_self: bool,
     ret_ty: String,
+    ret_type_expr: Option<TypeExpr>,
 }
 
 #[derive(Clone)]
@@ -404,6 +444,10 @@ struct LlvmEmitter {
     defer_stack: Vec<Vec<Stmt>>,
     uses_rt: bool,
     uses_vk: bool,
+    pub(super) pkg_name: String,
+    pub(super) pkg_version: String,
+    pub(super) pkg_module: String,
+    pub(super) pkg_target: String,
 }
 
 impl LlvmEmitter {
@@ -956,6 +1000,7 @@ impl LlvmEmitter {
                                 has_self,
                                 mut_self,
                                 ret_ty,
+                                ret_type_expr: m.ret_type.clone(),
                             },
                         );
                     }

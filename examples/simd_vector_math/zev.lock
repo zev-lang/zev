@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `simd_vector_math`
+lock_version: "1"
+
+package {
+    name: "simd_vector_math",
+    module: "examples.simd_vector_math",
+    version: "0.1.0",
+}
+
+dependencies {
+}

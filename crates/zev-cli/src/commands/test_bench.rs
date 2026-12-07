@@ -15,9 +15,12 @@ use super::CliContext;
 pub fn run_bench(ctx: &CliContext, start: Instant) -> ! {
     let target_path = Path::new(&ctx.file);
     let mut bench_files = Vec::new();
-    if ctx.discovered_manifest.is_some() && target_path.is_dir() {
-        manifest::collect_zev_files_recursive(&target_path.join("src"), &mut bench_files);
-        manifest::collect_zev_files_recursive(&target_path.join("benches"), &mut bench_files);
+    if let Some((ref root, ref m)) = ctx.discovered_manifest {
+        if target_path.is_dir() {
+            collect_manifest_files(root, m, target_path, "benches", &mut bench_files);
+        } else {
+            bench_files.push(target_path.to_path_buf());
+        }
     } else if target_path.is_dir() {
         manifest::collect_zev_files_recursive(target_path, &mut bench_files);
     } else {
@@ -86,9 +89,12 @@ pub fn run_bench(ctx: &CliContext, start: Instant) -> ! {
 pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
     let target_path = Path::new(&ctx.file);
     let mut test_files = Vec::new();
-    if ctx.discovered_manifest.is_some() && target_path.is_dir() {
-        manifest::collect_zev_files_recursive(&target_path.join("src"), &mut test_files);
-        manifest::collect_zev_files_recursive(&target_path.join("tests"), &mut test_files);
+    if let Some((ref root, ref m)) = ctx.discovered_manifest {
+        if target_path.is_dir() {
+            collect_manifest_files(root, m, target_path, "tests", &mut test_files);
+        } else {
+            test_files.push(target_path.to_path_buf());
+        }
     } else if target_path.is_dir() {
         if let Ok(entries) = fs::read_dir(target_path) {
             for ent in entries.flatten() {
@@ -192,4 +198,37 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
         );
     }
     process::exit(if failed_files == 0 { 0 } else { 1 });
+}
+
+fn collect_manifest_files(
+    root: &Path,
+    m: &manifest::ZevManifest,
+    target_path: &Path,
+    extra_dir: &str,
+    out: &mut Vec<std::path::PathBuf>,
+) {
+    if let Some(ws) = &m.workspace {
+        for rel in &ws.members {
+            let mdir = root.join(rel);
+            manifest::collect_zev_files_recursive(&mdir.join("src"), out);
+            manifest::collect_zev_files_recursive(&mdir.join(extra_dir), out);
+        }
+    }
+    manifest::collect_zev_files_recursive(&target_path.join("src"), out);
+    manifest::collect_zev_files_recursive(&target_path.join(extra_dir), out);
+    if !target_path.join("src").exists() {
+        if let Ok(entries) = fs::read_dir(target_path) {
+            let mut top: Vec<std::path::PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("zev"))
+                .collect();
+            top.sort();
+            for p in top {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
 }

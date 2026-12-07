@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `std`
+lock_version: "1"
+
+package {
+    name: "std",
+    module: "std",
+    version: "0.0.0",
+}
+
+dependencies {
+}

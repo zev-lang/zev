@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `zev_showcase`
+lock_version: "1"
+
+package {
+    name: "zev_showcase",
+    module: "examples.zev_showcase",
+    version: "0.1.0",
+}
+
+dependencies {
+}
