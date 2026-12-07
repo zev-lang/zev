@@ -47,7 +47,7 @@ pub fn run_init(pos_arg: Option<&str>, is_lib: bool) -> ! {
                 .unwrap_or_else(|| "zev_app".to_string())
         });
     if let Err(e) = manifest::init_project(&target_dir, &pkg_name, is_lib) {
-        eprintln!("zevc init: {e}");
+        eprintln!("zev init: {e}");
         process::exit(1);
     }
     println!(
@@ -63,7 +63,7 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     let src = match fs::read_to_string(&ctx.file) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("zevc: failed to read `{}`: {e}", ctx.file);
+            eprintln!("zev: failed to read `{}`: {e}", ctx.file);
             process::exit(1);
         }
     };
@@ -148,7 +148,7 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             } else {
                 if src != formatted {
                     if let Err(e) = fs::write(&ctx.file, &formatted) {
-                        eprintln!("zevc: failed to write `{}`: {e}", ctx.file);
+                        eprintln!("zev: failed to write `{}`: {e}", ctx.file);
                         process::exit(1);
                     }
                 }
@@ -165,7 +165,7 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             process::exit(0);
         }
         other => {
-            eprintln!("zevc: unknown command `{other}` (expected `lex`, `parse`, `check`, `fmt`, `build`, or `run`)");
+            eprintln!("zev: unknown command `{other}` (expected `lex`, `parse`, `check`, `fmt`, `build`, or `run`)");
             process::exit(2);
         }
     }

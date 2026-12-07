@@ -26,7 +26,7 @@ pub fn run_doc(ctx: &CliContext, start: Instant) -> ! {
         let (program, diags) = match load_program_with_deps(df, &ctx.dep_roots) {
             Ok(res) => res,
             Err(e) => {
-                eprintln!("zevc doc: {e}");
+                eprintln!("zev doc: {e}");
                 process::exit(1);
             }
         };
@@ -44,7 +44,7 @@ pub fn run_doc(ctx: &CliContext, start: Instant) -> ! {
     } else {
         let out_path = ctx.out_flag.clone().unwrap_or_else(|| PathBuf::from("API.md"));
         if let Err(e) = fs::write(&out_path, &combined) {
-            eprintln!("zevc doc: failed to write `{}`: {e}", out_path.display());
+            eprintln!("zev doc: failed to write `{}`: {e}", out_path.display());
             process::exit(1);
         }
         println!(

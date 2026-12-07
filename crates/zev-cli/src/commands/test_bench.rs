@@ -30,7 +30,7 @@ pub fn run_bench(ctx: &CliContext, start: Instant) -> ! {
         let (program, mut diags) = match load_program_with_deps(bf, &ctx.dep_roots) {
             Ok(res) => res,
             Err(e) => {
-                eprintln!("zevc bench: {e}");
+                eprintln!("zev bench: {e}");
                 process::exit(1);
             }
         };
@@ -51,7 +51,7 @@ pub fn run_bench(ctx: &CliContext, start: Instant) -> ! {
         let names = match compile_benches_to_native(&program, &bench_bin) {
             Ok(n) => n,
             Err(e) => {
-                eprintln!("zevc bench: codegen failed for `{bf_str}`: {e}");
+                eprintln!("zev bench: codegen failed for `{bf_str}`: {e}");
                 process::exit(1);
             }
         };
@@ -71,7 +71,7 @@ pub fn run_bench(ctx: &CliContext, start: Instant) -> ! {
                 process::exit(1);
             }
             Err(e) => {
-                eprintln!("zevc bench: failed to run `{bf_str}`: {e}");
+                eprintln!("zev bench: failed to run `{bf_str}`: {e}");
                 process::exit(1);
             }
         }
@@ -111,7 +111,7 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
         let (program, mut diags) = match load_program_with_deps(tf, &ctx.dep_roots) {
             Ok(res) => res,
             Err(e) => {
-                eprintln!("zevc test: {e}");
+                eprintln!("zev test: {e}");
                 process::exit(1);
             }
         };
@@ -144,7 +144,7 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
             Ok(n) => n,
             Err(e) => {
                 failed_files += 1;
-                eprintln!("zevc test: codegen failed for `{tf_str}`: {e}");
+                eprintln!("zev test: codegen failed for `{tf_str}`: {e}");
                 continue;
             }
         };

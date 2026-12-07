@@ -121,7 +121,7 @@ fn publish_diagnostics_notification(uri: &str, src: &str) -> String {
             let line = d.span.line.saturating_sub(1);
             let col = scalar_col_to_utf16(src, d.span.line, d.span.col);
             format!(
-                "{{\"range\":{{\"start\":{{\"line\":{line},\"character\":{col}}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"severity\":1,\"source\":\"zevd\",\"message\":\"{}\"}}",
+                "{{\"range\":{{\"start\":{{\"line\":{line},\"character\":{col}}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"severity\":1,\"source\":\"zev\",\"message\":\"{}\"}}",
                 col + 1,
                 escape_json(&d.message)
             )
@@ -142,7 +142,7 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
         "initialize" => {
             let rid = id.unwrap_or(0);
             let resp = format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":{rid},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{}}}},\"serverInfo\":{{\"name\":\"zevd\",\"version\":\"0.1.0\"}}}}}}"
+                "{{\"jsonrpc\":\"2.0\",\"id\":{rid},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{{}}}},\"serverInfo\":{{\"name\":\"zev\",\"version\":\"0.1.0\"}}}}}}"
             );
             (vec![resp], false)
         }

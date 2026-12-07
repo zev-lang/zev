@@ -300,8 +300,8 @@ fn host() {
     }
 
     #[test]
-    fn resolves_imports_in_zevd_check() {
-        let dir = std::env::temp_dir().join(format!("zevd_imp_test_{}", std::process::id()));
+    fn resolves_imports_in_zev_check() {
+        let dir = std::env::temp_dir().join(format!("zev_imp_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(

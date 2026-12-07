@@ -216,7 +216,7 @@ fn emit_llvm_ir_opts(
             .unwrap_or(".")
             .replace('"', "\\\"");
         format!(
-            "\n!llvm.dbg.cu = !{{!0}}\n!llvm.module.flags = !{{!3, !4}}\n!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"zevc\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)\n!1 = !DIFile(filename: \"{fname}\", directory: \"{dir}\")\n!2 = !DISubroutineType(types: !{{}})\n!3 = !{{i32 7, !\"Dwarf Version\", i32 4}}\n!4 = !{{i32 2, !\"Debug Info Version\", i32 3}}\n{}",
+            "\n!llvm.dbg.cu = !{{!0}}\n!llvm.module.flags = !{{!3, !4}}\n!0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, producer: \"zev\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)\n!1 = !DIFile(filename: \"{fname}\", directory: \"{dir}\")\n!2 = !DISubroutineType(types: !{{}})\n!3 = !{{i32 7, !\"Dwarf Version\", i32 4}}\n!4 = !{{i32 2, !\"Debug Info Version\", i32 3}}\n{}",
             e.debug_meta
         )
     } else {

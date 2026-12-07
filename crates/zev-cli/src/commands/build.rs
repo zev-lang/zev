@@ -14,7 +14,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     let (program, mut diags) = match load_program_with_deps(Path::new(&ctx.file), &ctx.dep_roots) {
         Ok(res) => res,
         Err(e) => {
-            eprintln!("zevc: {e}");
+            eprintln!("zev: {e}");
             process::exit(1);
         }
     };
@@ -129,7 +129,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                 process::exit(0);
             }
             Err(err) => {
-                eprintln!("zevc: library build failed: {err}");
+                eprintln!("zev: library build failed: {err}");
                 process::exit(1);
             }
         }
@@ -159,7 +159,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     let out_path = ctx.out_flag.clone().unwrap_or(default_out);
 
     if let Err(err) = compile_typed_with_options(&typed, &out_path, &build_opts) {
-        eprintln!("zevc: codegen failed: {err}");
+        eprintln!("zev: codegen failed: {err}");
         process::exit(1);
     }
 
@@ -185,7 +185,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     match status {
         Ok(s) => process::exit(s.code().unwrap_or(1)),
         Err(e) => {
-            eprintln!("zevc: failed to execute binary: {e}");
+            eprintln!("zev: failed to execute binary: {e}");
             process::exit(1);
         }
     }

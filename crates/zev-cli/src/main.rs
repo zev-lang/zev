@@ -129,7 +129,7 @@ fn main() {
                 root.join(&m.entry).display().to_string()
             }
         } else {
-            eprintln!("zevc: no input file given and no `zev.toml` found in current or parent directories");
+            eprintln!("zev: no input file given and no `zev.toml` found in current or parent directories");
             print_usage();
             process::exit(2);
         }
@@ -156,7 +156,7 @@ fn main() {
         match manifest::resolve_dependencies(root, m) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("zevc: {e}");
+                eprintln!("zev: {e}");
                 process::exit(1);
             }
         }
