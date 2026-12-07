@@ -178,14 +178,16 @@ impl<'a> Checker<'a> {
             let found = im.methods.iter().find(|m| m.name == req.name);
             match found {
                 None => {
-                    self.error(
-                        codes::MISSING_TRAIT_METHOD,
-                        im.span,
-                        format!(
-                            "`impl {trait_name}` is missing required method `{}`",
-                            req.name
-                        ),
-                    );
+                    if req.body.is_none() {
+                        self.error(
+                            codes::MISSING_TRAIT_METHOD,
+                            im.span,
+                            format!(
+                                "`impl {trait_name}` is missing required method `{}`",
+                                req.name
+                            ),
+                        );
+                    }
                 }
                 Some(m) => {
                     if m.params.len() != req.params.len() {

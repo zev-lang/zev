@@ -449,6 +449,41 @@ impl<'a> Checker<'a> {
             }
             self.env.functions.get(fname).cloned()
         } else if let Expr::Field { obj, name } = callee {
+            if let Expr::GenericRef { name: tn, args: ta } = obj.as_ref() {
+                if tn == "Channel" && name == "new" {
+                    if let Some(TypeArg::Type(t)) = ta.first() {
+                        let elem_ty = self.resolve_type(t);
+                        if !elem_ty.is_send() {
+                            self.error(
+                                codes::MEMORY_ESCAPE,
+                                span,
+                                format!("`Channel<{elem_ty}>` element type is not `Send` (contains raw pointer or region view)"),
+                            );
+                        }
+                    }
+                }
+            }
+            if name == "spawn" {
+                if let Some(first_arg) = args.first() {
+                    if let Expr::Closure { params, body, .. } = &first_arg.value {
+                        let mut bound: std::collections::HashSet<String> =
+                            params.iter().map(|p| p.name.clone()).collect();
+                        let mut captured = Vec::new();
+                        collect_free_idents_block(body, &mut bound, &mut captured);
+                        for cname in captured {
+                            if let Some(vinfo) = self.env.lookup_var(&cname) {
+                                if vinfo.region_origin.is_some() || !vinfo.ty.is_send() {
+                                    self.error(
+                                        codes::MEMORY_ESCAPE,
+                                        span,
+                                        format!("cannot capture `{cname}` (non-Send or region-bound) in `task.scope` spawn"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let obj_ty = self.check_expr(obj, span);
             if name == "as_bytes" && args.is_empty() && matches!(obj_ty, Type::Str | Type::Unknown) {
                 return Type::Slice(Box::new(Type::Int(IntKind::U8)));
@@ -710,6 +745,99 @@ impl<'a> Checker<'a> {
             return ty;
         }
         Type::Unknown
+    }
+}
+
+fn collect_free_idents_block(
+    block: &Block,
+    bound: &mut std::collections::HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    for s in &block.stmts {
+        match s {
+            Stmt::Binding {
+                pattern, value, ..
+            } => {
+                collect_free_idents_expr(value, bound, out);
+                if let Pattern::Ident(n) = pattern {
+                    bound.insert(n.clone());
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                collect_free_idents_expr(target, bound, out);
+                collect_free_idents_expr(value, bound, out);
+            }
+            Stmt::Return(Some(e), _) | Stmt::Defer(e, _) | Stmt::Expr(e, _) => {
+                collect_free_idents_expr(e, bound, out);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                collect_free_idents_expr(cond, bound, out);
+                collect_free_idents_block(then_block, bound, out);
+                if let Some(eb) = else_branch {
+                    let b = Block {
+                        stmts: vec![eb.as_ref().clone()],
+                        span: block.span,
+                    };
+                    collect_free_idents_block(&b, bound, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_free_idents_expr(cond, bound, out);
+                collect_free_idents_block(body, bound, out);
+            }
+            Stmt::Loop { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Region { body, .. } => {
+                collect_free_idents_block(body, bound, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_free_idents_expr(
+    expr: &Expr,
+    bound: &mut std::collections::HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    match expr {
+        Expr::Ident(n) => {
+            if !bound.contains(n) && !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            collect_free_idents_expr(left, bound, out);
+            collect_free_idents_expr(right, bound, out);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. }
+        | Expr::Try(inner)
+        | Expr::Field { obj: inner, .. } => collect_free_idents_expr(inner, bound, out),
+        Expr::Index { obj, index } => {
+            collect_free_idents_expr(obj, bound, out);
+            collect_free_idents_expr(index, bound, out);
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_free_idents_expr(callee, bound, out);
+            for a in args {
+                collect_free_idents_expr(&a.value, bound, out);
+            }
+        }
+        Expr::Tuple(items) | Expr::Array(items) => {
+            for it in items {
+                collect_free_idents_expr(it, bound, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_free_idents_expr(v, bound, out);
+            }
+        }
+        _ => {}
     }
 }
 

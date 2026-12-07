@@ -107,6 +107,8 @@ fn emit_llvm_ir_opts(
         vk_kernels: HashMap::new(),
         regions: HashMap::new(),
         region_frees: Vec::new(),
+        drop_vars: Vec::new(),
+        moved_vars: HashSet::new(),
         current_impl_type: None,
         current_ret_type_expr: None,
         current_ensures: Vec::new(),
@@ -387,6 +389,8 @@ struct LlvmEmitter {
     vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
     regions: HashMap<String, (String, String, String)>, // region_name -> (buf_ptr_reg, off_alloca, cap_reg)
     region_frees: Vec<Vec<String>>,
+    drop_vars: Vec<Vec<(String, String, String)>>, // (var_name, alloca_ptr, drop_fn_ir)
+    moved_vars: HashSet<String>,
     current_impl_type: Option<String>,
     current_ret_type_expr: Option<TypeExpr>,
     current_ensures: Vec<Expr>,
@@ -977,6 +981,8 @@ impl LlvmEmitter {
         self.fn_var_sigs.clear();
         self.defer_stack.clear();
         self.region_frees.clear();
+        self.drop_vars.clear();
+        self.moved_vars.clear();
         self.unsigned_vars.clear();
         self.mut_vars.clear();
         self.mut_var_types.clear();

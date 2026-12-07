@@ -8,6 +8,7 @@ impl LlvmEmitter {
     pub(super) fn emit_block(&mut self, block: &Block, ret_ty: &str) -> Result<bool, String> {
         self.defer_stack.push(Vec::new());
         self.region_frees.push(Vec::new());
+        self.drop_vars.push(Vec::new());
         let mut terminated = false;
         for s in &block.stmts {
             if self.emit_stmt(s, ret_ty)? {
@@ -17,9 +18,15 @@ impl LlvmEmitter {
         }
         let defers = self.defer_stack.pop().unwrap_or_default();
         let rfrees = self.region_frees.pop().unwrap_or_default();
+        let drops = self.drop_vars.pop().unwrap_or_default();
         if !terminated {
             for d in defers.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
+            }
+            for (vname, vptr, dfn) in drops.iter().rev() {
+                if !self.moved_vars.contains(vname) {
+                    let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
+                }
             }
             for buf in rfrees.iter().rev() {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
@@ -31,9 +38,20 @@ impl LlvmEmitter {
     pub(super) fn emit_all_defers(&mut self, ret_ty: &str) -> Result<(), String> {
         let all = self.defer_stack.clone();
         let all_rfrees = self.region_frees.clone();
-        for (scope, rfrees) in all.iter().rev().zip(all_rfrees.iter().rev()) {
+        let all_drops = self.drop_vars.clone();
+        for ((scope, rfrees), drops) in all
+            .iter()
+            .rev()
+            .zip(all_rfrees.iter().rev())
+            .zip(all_drops.iter().rev())
+        {
             for d in scope.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
+            }
+            for (vname, vptr, dfn) in drops.iter().rev() {
+                if !self.moved_vars.contains(vname) {
+                    let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
+                }
             }
             for buf in rfrees.iter().rev() {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
@@ -89,7 +107,21 @@ impl LlvmEmitter {
                 let ptr = self.next_tmp();
                 let _ = writeln!(self.out, "  {ptr} = alloca {target_ty}");
                 let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {ptr}");
-                self.vars.insert(name.clone(), (ptr, target_ty));
+                self.vars.insert(name.clone(), (ptr.clone(), target_ty.clone()));
+                if let Expr::Ident(src_name) = value {
+                    self.moved_vars.insert(src_name.clone());
+                }
+                if let Some(sname) = target_ty.strip_prefix("%struct.") {
+                    if let Some(dinfo) = self
+                        .impl_methods
+                        .get(&(sname.to_string(), "drop".to_string()))
+                        .cloned()
+                    {
+                        if let Some(top_d) = self.drop_vars.last_mut() {
+                            top_d.push((name.clone(), ptr, dinfo.ir_name));
+                        }
+                    }
+                }
                 if let Some(TypeExpr::RawPtr { inner, .. }) = ty.as_ref() {
                     self.var_ptr_elems.insert(name.clone(), self.llvm_ty(inner));
                 } else if let Expr::Cast { ty: cty, .. } = value {
@@ -321,6 +353,9 @@ impl LlvmEmitter {
             }
             Stmt::Return(expr_opt, _) => {
                 if let Some(e) = expr_opt {
+                    if let Expr::Ident(ret_name) = e {
+                        self.moved_vars.insert(ret_name.clone());
+                    }
                     let (r, t) = self.emit_expr(e)?;
                     let mut c = self.coerce(&r, &t, ret_ty);
                     if ret_ty.starts_with("{ i1, [") && t != ret_ty {

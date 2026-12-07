@@ -1121,6 +1121,11 @@ impl LlvmEmitter {
                     let mut_flags = self.fn_mut_params.get(fname).cloned().unwrap_or_default();
                     let mut cargs = Vec::new();
                     for (idx, a) in args.iter().enumerate() {
+                        if a.intent == Intent::Move {
+                            if let Expr::Ident(mn) = &a.value {
+                                self.moved_vars.insert(mn.clone());
+                            }
+                        }
                         let is_mut = mut_flags.get(idx).copied().unwrap_or(false) || a.intent == Intent::Mut;
                         if is_mut {
                             if let Expr::Ident(vn) = &a.value {

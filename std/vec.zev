@@ -83,6 +83,10 @@ impl Vec<T> {
             self.cap = 0
         }
     }
+
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
 }
 
 @test

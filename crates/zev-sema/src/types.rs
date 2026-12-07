@@ -118,6 +118,23 @@ impl Type {
         }
     }
 
+    pub fn is_send(&self) -> bool {
+        match self {
+            Type::RawPtr { .. } | Type::View { .. } => false,
+            Type::Struct {
+                region_bound: Some(_),
+                ..
+            } => false,
+            Type::Tuple(items) => items.iter().all(Type::is_send),
+            Type::Array(inner)
+            | Type::Slice(inner)
+            | Type::MutSlice(inner)
+            | Type::Option(inner) => inner.is_send(),
+            Type::ErrorUnion { ok, err } => ok.is_send() && err.is_send(),
+            _ => true,
+        }
+    }
+
     pub fn view_region(&self) -> Option<&str> {
         match self {
             Type::View { region, .. } => region.as_deref(),

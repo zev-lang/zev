@@ -239,8 +239,11 @@ impl LlvmEmitter {
         let saved_loops = std::mem::take(&mut self.loop_stack);
         let saved_defers = std::mem::take(&mut self.defer_stack);
         let saved_rfrees = std::mem::take(&mut self.region_frees);
+        let saved_drops = std::mem::take(&mut self.drop_vars);
+        let saved_moved = std::mem::take(&mut self.moved_vars);
         self.defer_stack.push(Vec::new());
         self.region_frees.push(Vec::new());
+        self.drop_vars.push(Vec::new());
         self.tmp_id = 0;
         self.current_ret_type_expr = ret.cloned();
 
@@ -304,8 +307,14 @@ impl LlvmEmitter {
         if !terminated {
             let defers = self.defer_stack.pop().unwrap_or_default();
             let rfrees = self.region_frees.pop().unwrap_or_default();
+            let drops = self.drop_vars.pop().unwrap_or_default();
             for d in defers.iter().rev() {
                 let _ = self.emit_stmt(d, &ret_ty)?;
+            }
+            for (vname, vptr, dfn) in drops.iter().rev() {
+                if !self.moved_vars.contains(vname) {
+                    let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
+                }
             }
             for buf in rfrees.iter().rev() {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
@@ -334,6 +343,8 @@ impl LlvmEmitter {
         self.loop_stack = saved_loops;
         self.defer_stack = saved_defers;
         self.region_frees = saved_rfrees;
+        self.drop_vars = saved_drops;
+        self.moved_vars = saved_moved;
 
         let c0 = self.next_tmp();
         let _ = writeln!(
