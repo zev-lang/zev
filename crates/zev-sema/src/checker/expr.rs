@@ -68,6 +68,9 @@ impl<'a> Checker<'a> {
                     || matches!(
                         name.as_str(),
                         "Arena"
+                            | "bytes"
+                            | "math"
+                            | "str"
                             | "gpu"
                             | "npu"
                             | "io"

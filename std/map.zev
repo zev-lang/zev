@@ -143,13 +143,22 @@ impl IntMap<V> {
     }
 
     pub fn free_buf(mut self) {
-        unsafe {
-            free(self.keys as *mut u8)
-            free(self.vals as *mut u8)
-            free(self.used as *mut u8)
+        if self.cap > 0 {
+            unsafe {
+                free(self.keys as *mut u8)
+                free(self.vals as *mut u8)
+                free(self.used as *mut u8)
+                self.keys = 0 as *mut usize
+                self.vals = 0 as *mut V
+                self.used = 0 as *mut u8
+            }
+            self.cap = 0
+            self.count = 0
         }
-        self.cap = 0
-        self.count = 0
+    }
+
+    pub fn drop(mut self) {
+        self.free_buf()
     }
 }
 
@@ -318,12 +327,21 @@ impl StrMap<V> {
     }
 
     pub fn free_buf(mut self) {
-        unsafe {
-            free(self.keys as *mut u8)
-            free(self.vals as *mut u8)
-            free(self.used as *mut u8)
+        if self.cap > 0 {
+            unsafe {
+                free(self.keys as *mut u8)
+                free(self.vals as *mut u8)
+                free(self.used as *mut u8)
+                self.keys = 0 as *mut usize
+                self.vals = 0 as *mut V
+                self.used = 0 as *mut u8
+            }
+            self.cap = 0
+            self.count = 0
         }
-        self.cap = 0
-        self.count = 0
+    }
+
+    pub fn drop(mut self) {
+        self.free_buf()
     }
 }
