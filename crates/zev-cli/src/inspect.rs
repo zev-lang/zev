@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -68,12 +67,23 @@ impl InspectReport {
 
 pub fn check_source(file: &str, src: &str) -> (Program, Vec<Diagnostic>, f64) {
     let start = Instant::now();
-    let (prog, mut diags) = match load_program_from_source(Path::new(file), src, &HashMap::new()) {
+    let deps = Path::new(file)
+        .parent()
+        .and_then(|p| crate::manifest::discover_manifest(p).ok().flatten())
+        .and_then(|(root, m)| crate::manifest::resolve_dependencies(&root, &m).ok())
+        .unwrap_or_default();
+    let (prog, mut diags) = match load_program_from_source(Path::new(file), src, &deps) {
         Ok(res) => res,
-        Err(_) => {
+        Err(e) => {
             let (tokens, mut d) = Lexer::new(file, src).tokenize();
             let (p, pd) = Parser::new(file, &tokens).parse_program();
             d.extend(pd);
+            d.push(Diagnostic::from_code(
+                zev_diag::codes::SYNTAX_ERROR,
+                file,
+                zev_diag::Span::new(1, 1, 0, 0),
+                e,
+            ));
             (p, d)
         }
     };
