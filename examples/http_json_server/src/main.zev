@@ -48,7 +48,15 @@ fn main() {
         })
     })
 
-    let sum = ch.recv() + ch.recv()
+    let a = match ch.recv() {
+        Some(v) => v,
+        None => 0,
+    }
+    let b = match ch.recv() {
+        Some(v) => v,
+        None => 0,
+    }
+    let sum = a + b
     ch.close()
     io.println(pkg.name())
     io.println(pkg.version())

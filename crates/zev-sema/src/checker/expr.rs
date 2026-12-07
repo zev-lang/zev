@@ -628,16 +628,21 @@ impl<'a> Checker<'a> {
                     };
                 }
                 if tn == "Channel" && name == "new" {
-                    if let Some(TypeArg::Type(t)) = ta.first() {
-                        let elem_ty = self.resolve_type(t);
-                        if !elem_ty.is_send() {
-                            self.error(
-                                codes::MEMORY_ESCAPE,
-                                span,
-                                format!("`Channel<{elem_ty}>` element type is not `Send` (contains raw pointer or region view)"),
-                            );
-                        }
+                    let elem_ty = match ta.first() {
+                        Some(TypeArg::Type(t)) => self.resolve_type(t),
+                        _ => Type::Unknown,
+                    };
+                    if !elem_ty.is_send() {
+                        self.error(
+                            codes::MEMORY_ESCAPE,
+                            span,
+                            format!("`Channel<{elem_ty}>` element type is not `Send` (contains raw pointer or region view)"),
+                        );
                     }
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    return Type::Channel(Box::new(elem_ty));
                 }
             }
             if name == "spawn" {
@@ -704,6 +709,17 @@ impl<'a> Checker<'a> {
                 }
             }
             let obj_ty = self.check_expr(obj, span);
+            if let Type::Channel(elem_ty) = &obj_ty {
+                for a in args {
+                    self.check_expr(&a.value, span);
+                }
+                return match name.as_str() {
+                    "recv" | "try_recv" => Type::Option(elem_ty.clone()),
+                    "try_send" => Type::Bool,
+                    "send" | "close" => Type::Unit,
+                    _ => Type::Unknown,
+                };
+            }
             if name == "as_bytes" && args.is_empty() && matches!(obj_ty, Type::Str | Type::Unknown) {
                 return Type::Slice(Box::new(Type::Int(IntKind::U8)));
             }

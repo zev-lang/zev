@@ -519,9 +519,16 @@ fn builds_and_runs_task_scope_and_channel() {
 
         var sum: i32 = 0
         for _ in 0..4 {
-            sum += ch.recv()
+            match ch.recv() {
+                Some(v) => { sum += v },
+                None => {},
+            }
         }
         ch.close()
+        match ch.recv() {
+            Some(_) => { assert(false) },
+            None => {},
+        }
         io.println(sum)
     }
     "#;
@@ -2554,7 +2561,11 @@ fn builds_and_runs_task_scope_and_gpu_error_propagation() {
                 ch.send(x * 2)
             })
         })?
-        let out = ch.recv()
+        var out: i32 = -1
+        match ch.recv() {
+            Some(v) => { out = v },
+            None => {},
+        }
         ch.close()
         assert(out == 42)
         return ok(())

@@ -929,7 +929,7 @@ impl LlvmEmitter {
                             _ => {}
                         }
                     }
-                    if ot == "ptr" && matches!(name.as_str(), "send" | "try_send" | "recv" | "close") {
+                    if ot == "ptr" && matches!(name.as_str(), "send" | "try_send" | "recv" | "try_recv" | "close") {
                         let ch_elem = match obj.as_ref() {
                             Expr::Ident(vn) => self.var_type_exprs.get(vn).and_then(|te| match te {
                                 TypeExpr::Named { name: tn, args: ta } if tn == "Channel" => {
@@ -967,10 +967,11 @@ impl LlvmEmitter {
                                 "recv" => {
                                     let tmp = self.next_tmp();
                                     let _ = writeln!(self.out, "  {tmp} = alloca {elem_ty}");
-                                    let _ = writeln!(self.out, "  call void @zev_chan_recv(ptr {or}, ptr {tmp})");
+                                    let ok = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {ok} = call zeroext i1 @zev_chan_recv_opt(ptr {or}, ptr {tmp})");
                                     let val = self.next_tmp();
                                     let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {tmp}");
-                                    return Ok((val, elem_ty));
+                                    return Ok(self.pack_option_enum(&ok, &val, &elem_ty, false));
                                 }
                                 "try_recv" => {
                                     let tmp = self.next_tmp();

@@ -32,6 +32,7 @@ pub enum Type {
     MutSlice(Box<Type>),
     DeviceSlice(Box<Type>),
     Tensor(Box<Type>),
+    Channel(Box<Type>),
     RawPtr {
         is_mut: bool,
         inner: Box<Type>,
@@ -166,7 +167,8 @@ impl Type {
             | (Type::DeviceSlice(a), Type::DeviceSlice(b))
             | (Type::Array(a), Type::Array(b))
             | (Type::Option(a), Type::Option(b))
-            | (Type::Tensor(a), Type::Tensor(b)) => a.is_compatible_with(b),
+            | (Type::Tensor(a), Type::Tensor(b))
+            | (Type::Channel(a), Type::Channel(b)) => a.is_compatible_with(b),
             (
                 Type::RawPtr { is_mut: m1, inner: a },
                 Type::RawPtr { is_mut: m2, inner: b },
@@ -237,6 +239,7 @@ impl fmt::Display for Type {
             Type::MutSlice(t) => write!(f, "MutSlice<{t}>"),
             Type::DeviceSlice(t) => write!(f, "DeviceSlice<{t}>"),
             Type::Tensor(t) => write!(f, "Tensor<{t}>"),
+            Type::Channel(t) => write!(f, "Channel<{t}>"),
             Type::RawPtr { is_mut, inner } => {
                 if *is_mut {
                     write!(f, "*mut {inner}")

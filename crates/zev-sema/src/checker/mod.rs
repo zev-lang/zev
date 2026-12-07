@@ -619,6 +619,14 @@ impl<'a> Checker<'a> {
                         })
                         .unwrap_or(Type::Unknown),
                 )),
+                "Channel" => Type::Channel(Box::new(
+                    args.first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.resolve_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or(Type::Unknown),
+                )),
                 "Option" => Type::Option(Box::new(
                     args.first()
                         .and_then(|a| match a {

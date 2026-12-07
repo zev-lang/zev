@@ -16,7 +16,10 @@ fn parallel_sum(workers: i32) -> i32 {
 
     var total: i32 = 0
     for _ in 0..workers {
-        total += ch.recv()
+        match ch.recv() {
+            Some(v) => { total += v },
+            None => {},
+        }
     }
     ch.close()
     return total
