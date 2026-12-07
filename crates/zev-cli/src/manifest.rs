@@ -217,7 +217,25 @@ fn strip_comment(line: &str) -> &str {
 fn parse_str(raw: &str, line_no: usize) -> Result<String, String> {
     let s = raw.trim();
     if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        Ok(s[1..s.len() - 1].to_string())
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some(other) => out.push(other),
+                    None => break,
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        Ok(out)
     } else {
         Err(format!(
             "zev.toml line {line_no}: expected quoted string, got `{s}`"
@@ -237,8 +255,32 @@ fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let mut items = Vec::new();
-    for part in inner.split(',') {
-        items.push(parse_str(part, line_no)?);
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for c in inner.chars() {
+        if escaped {
+            cur.push(c);
+            escaped = false;
+        } else if c == '\\' && in_quotes {
+            cur.push(c);
+            escaped = true;
+        } else if c == '"' {
+            in_quotes = !in_quotes;
+            cur.push(c);
+        } else if c == ',' && !in_quotes {
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                items.push(parse_str(trimmed, line_no)?);
+            }
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        items.push(parse_str(trimmed, line_no)?);
     }
     Ok(items)
 }
@@ -310,8 +352,12 @@ fn resolve_deps_rec(
     out: &mut HashMap<String, PathBuf>,
 ) -> Result<(), String> {
     for dep in &manifest.deps {
-        if out.contains_key(&dep.name) {
-            continue;
+        if dep.name.is_empty()
+            || dep.name.contains('/')
+            || dep.name.contains('\\')
+            || dep.name.contains("..")
+        {
+            return Err(format!("invalid dependency name `{}`", dep.name));
         }
         let dep_dir = if let Some(rel) = &dep.path {
             let p = manifest_dir.join(rel);
@@ -334,12 +380,34 @@ fn resolve_deps_rec(
                 if !status.success() {
                     return Err(format!("git clone failed for dependency `{}`", dep.name));
                 }
+            } else if let Some(tag) = &dep.tag {
+                let _ = Command::new("git")
+                    .arg("-C")
+                    .arg(&target)
+                    .args(["fetch", "--depth", "1", "origin", tag])
+                    .status();
+                let _ = Command::new("git")
+                    .arg("-C")
+                    .arg(&target)
+                    .args(["checkout", "FETCH_HEAD"])
+                    .status();
             }
             target
         } else {
             continue;
         };
 
+        if let Some(existing) = out.get(&dep.name) {
+            if existing != &dep_dir {
+                return Err(format!(
+                    "conflicting dependency `{}`: `{}` vs `{}`",
+                    dep.name,
+                    existing.display(),
+                    dep_dir.display()
+                ));
+            }
+            continue;
+        }
         out.insert(dep.name.clone(), dep_dir.clone());
         let nested_toml = dep_dir.join("zev.toml");
         if nested_toml.is_file() {

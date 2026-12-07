@@ -93,7 +93,11 @@ pub fn ident_at_cursor(file: &str, src: &str, line: usize, col: usize) -> Option
     let (tokens, _) = Lexer::new(file, src).tokenize();
     tokens.iter().find_map(|t| {
         if t.span.line == line {
-            let len = t.span.end.saturating_sub(t.span.start).max(1);
+            let len = src
+                .get(t.span.start..t.span.end)
+                .map(|s| s.chars().count())
+                .unwrap_or(1)
+                .max(1);
             if col >= t.span.col && col <= t.span.col + len {
                 if let TokenKind::Ident(name) = &t.kind {
                     return Some(name.clone());
@@ -224,9 +228,22 @@ fn find_binding_span_in_block(
                     found = Some(inner);
                 }
                 if let Some(eb) = else_branch {
-                    if let Stmt::Unsafe { body: b, .. } = eb.as_ref() {
-                        if let Some(inner) = find_binding_span_in_block(b, name, cursor_line) {
-                            found = Some(inner);
+                    match eb.as_ref() {
+                        Stmt::Unsafe { body: b, .. } => {
+                            if let Some(inner) = find_binding_span_in_block(b, name, cursor_line) {
+                                found = Some(inner);
+                            }
+                        }
+                        other => {
+                            let tmp_block = Block {
+                                stmts: vec![other.clone()],
+                                span: *span,
+                            };
+                            if let Some(inner) =
+                                find_binding_span_in_block(&tmp_block, name, cursor_line)
+                            {
+                                found = Some(inner);
+                            }
                         }
                     }
                 }
@@ -387,7 +404,7 @@ pub fn complete_json(file: &str, src: &str, line: usize, col: usize) -> String {
     // Check if cursor is right after `<ident>.`
     let dot_receiver = tokens
         .windows(2)
-        .filter(|w| w[1].span.line == line && w[1].span.col <= col)
+        .filter(|w| w[1].span.line == line && w[1].span.col <= col && col <= w[1].span.col + 2)
         .last()
         .and_then(|w| {
             if matches!(w[1].kind, TokenKind::Dot) {

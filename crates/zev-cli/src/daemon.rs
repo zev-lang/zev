@@ -11,7 +11,14 @@ pub fn run_inspect(args: &[String]) -> ! {
         process::exit(2);
     }
     let json = args.iter().any(|a| a == "--json");
-    let (file, line, col) = match parse_location(&args[2]) {
+    let loc_arg = match args[2..].iter().find(|a| *a != "--json") {
+        Some(a) => a,
+        None => {
+            eprintln!("Usage: zev inspect <file.zev>:<line>:<col> [--json]");
+            process::exit(2);
+        }
+    };
+    let (file, line, col) = match parse_location(loc_arg) {
         Ok(loc) => loc,
         Err(e) => {
             eprintln!("zev: {e}");
@@ -87,26 +94,34 @@ fn handle_rpc_line(line: &str, cache: &mut HashMap<String, String>) -> Option<(S
     }
 
     let file = extract_json_str(line, "file").unwrap_or_else(|| "untitled.zev".to_string());
-    if let Some(src) = extract_json_str(line, "source") {
-        cache.insert(file.clone(), src);
-    }
-
-    let src = match cache.get(&file) {
-        Some(s) => s.clone(),
-        None => match fs::read_to_string(&file) {
+    let src = if let Some(s) = extract_json_str(line, "source") {
+        cache.insert(file.clone(), s.clone());
+        s
+    } else if file != "untitled.zev" {
+        match fs::read_to_string(&file) {
             Ok(s) => {
                 cache.insert(file.clone(), s.clone());
                 s
             }
             Err(e) => {
-                return Some((
-                    format!(
-                        "{{\"id\":{id},\"error\":{{\"message\":\"failed to read file: {e}\"}}}}"
-                    ),
-                    false,
-                ));
+                if let Some(cached) = cache.get(&file) {
+                    cached.clone()
+                } else {
+                    let msg = zev_diag::escape_json(&format!("failed to read file: {e}"));
+                    return Some((
+                        format!("{{\"id\":{id},\"error\":{{\"message\":\"{msg}\"}}}}"),
+                        false,
+                    ));
+                }
             }
-        },
+        }
+    } else if let Some(cached) = cache.get(&file) {
+        cached.clone()
+    } else {
+        return Some((
+            format!("{{\"id\":{id},\"error\":{{\"message\":\"no source provided\"}}}}"),
+            false,
+        ));
     };
 
     match method.as_str() {
@@ -157,6 +172,16 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
                 'n' => out.push('\n'),
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(uc) = char::from_u32(code) {
+                            out.push(uc);
+                        }
+                    }
+                }
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
                 other => out.push(other),
@@ -171,15 +196,56 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
 }
 
 pub(crate) fn extract_json_int(json: &str, key: &str) -> Option<i64> {
-    let pat = format!("\"{key}\"");
-    let pos = json.find(&pat)? + pat.len();
-    let rest = json[pos..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let num: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '-')
-        .collect();
-    num.parse().ok()
+    let bytes = json.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            let start = i + 1;
+            let mut j = start;
+            let mut k_esc = false;
+            while j < bytes.len() {
+                if k_esc {
+                    k_esc = false;
+                } else if bytes[j] == b'\\' {
+                    k_esc = true;
+                } else if bytes[j] == b'"' {
+                    break;
+                }
+                j += 1;
+            }
+            if j < bytes.len() && &json[start..j] == key {
+                let after = json[j + 1..].trim_start();
+                if let Some(rest) = after.strip_prefix(':') {
+                    let num_str: String = rest
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit() || *c == '-')
+                        .collect();
+                    if let Ok(v) = num_str.parse::<i64>() {
+                        return Some(v);
+                    }
+                }
+            }
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    None
 }
 
 #[cfg(test)]

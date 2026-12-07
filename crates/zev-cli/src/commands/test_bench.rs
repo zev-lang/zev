@@ -105,6 +105,7 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
 
     let mut total_tests = 0usize;
     let mut failed_files = 0usize;
+    let mut json_errors: Vec<String> = Vec::new();
     for tf in &test_files {
         let tf_str = tf.display().to_string();
         let (program, mut diags) = match load_program_with_deps(tf, &ctx.dep_roots) {
@@ -120,10 +121,12 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
         if !diags.is_empty() {
             failed_files += 1;
             if ctx.json {
-                println!(
-                    "{}",
-                    format_diagnostics_json(&tf_str, &diags, 0.0, program.items.len())
-                );
+                json_errors.push(format_diagnostics_json(
+                    &tf_str,
+                    &diags,
+                    0.0,
+                    program.items.len(),
+                ));
             } else {
                 for d in &diags {
                     eprint!("{d}");
@@ -172,10 +175,11 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     if ctx.json {
         println!(
-            "{{\"status\":\"{}\",\"passed\":{},\"failed_files\":{},\"compile_time_ms\":{:.3}}}",
+            "{{\"status\":\"{}\",\"passed\":{},\"failed_files\":{},\"errors\":[{}],\"compile_time_ms\":{:.3}}}",
             if failed_files == 0 { "ok" } else { "failed" },
             total_tests,
             failed_files,
+            json_errors.join(","),
             elapsed_ms
         );
     } else {

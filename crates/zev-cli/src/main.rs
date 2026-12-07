@@ -89,21 +89,38 @@ fn main() {
         commands::run_init(pos_arg.as_deref(), is_lib);
     }
 
-    let discovered_manifest = if pos_arg.is_none() {
-        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        match manifest::discover_manifest(&cwd) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("zevc: {e}");
-                process::exit(1);
+    let search_start = match &pos_arg {
+        Some(p) => {
+            let path = PathBuf::from(p);
+            if path.is_dir() {
+                path
+            } else {
+                path.parent()
+                    .map(|parent| parent.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("."))
             }
         }
-    } else {
-        None
+        None => env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let discovered_manifest = match manifest::discover_manifest(&search_start) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("zev: {e}");
+            process::exit(1);
+        }
     };
 
     let file = if let Some(p) = pos_arg {
-        p
+        let path = PathBuf::from(&p);
+        if path.is_dir() && !matches!(cmd, "test" | "bench" | "doc") {
+            if let Some((ref root, ref m)) = discovered_manifest {
+                root.join(&m.entry).display().to_string()
+            } else {
+                p
+            }
+        } else {
+            p
+        }
     } else if matches!(cmd, "check" | "fmt" | "build" | "run" | "test" | "bench" | "doc") {
         if let Some((ref root, ref m)) = discovered_manifest {
             if matches!(cmd, "test" | "bench" | "doc") {

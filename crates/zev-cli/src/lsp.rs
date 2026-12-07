@@ -35,14 +35,16 @@ fn read_lsp_message<R: BufRead>(reader: &mut R) -> Option<String> {
         if trimmed.is_empty() {
             break;
         }
-        if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
-            if let Ok(len) = rest.trim().parse::<usize>() {
-                content_len = len;
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("Content-Length") {
+                if let Ok(len) = v.trim().parse::<usize>() {
+                    content_len = len;
+                }
             }
         }
     }
     if content_len == 0 {
-        return None;
+        return Some(String::new());
     }
     let mut buf = vec![0u8; content_len];
     reader.read_exact(&mut buf).ok()?;
@@ -55,7 +57,47 @@ fn write_lsp_message<W: Write>(writer: &mut W, body: &str) {
 }
 
 fn uri_to_path(uri: &str) -> String {
-    uri.strip_prefix("file://").unwrap_or(uri).to_string()
+    let raw = uri.strip_prefix("file://").unwrap_or(uri);
+    let mut out = Vec::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn scalar_col_to_utf16(src: &str, line_1: usize, col_1: usize) -> usize {
+    let target_line = src.lines().nth(line_1.saturating_sub(1)).unwrap_or("");
+    target_line
+        .chars()
+        .take(col_1.saturating_sub(1))
+        .map(|c| c.len_utf16())
+        .sum()
+}
+
+fn utf16_col_to_scalar(src: &str, line_1: usize, char_0: usize) -> usize {
+    let target_line = src.lines().nth(line_1.saturating_sub(1)).unwrap_or("");
+    let mut u16_acc = 0usize;
+    let mut scalar_idx = 0usize;
+    for c in target_line.chars() {
+        if u16_acc >= char_0 {
+            break;
+        }
+        u16_acc += c.len_utf16();
+        scalar_idx += 1;
+    }
+    scalar_idx + 1
 }
 
 fn load_source(uri: &str, cache: &mut HashMap<String, String>) -> String {
@@ -77,7 +119,7 @@ fn publish_diagnostics_notification(uri: &str, src: &str) -> String {
         .iter()
         .map(|d| {
             let line = d.span.line.saturating_sub(1);
-            let col = d.span.col.saturating_sub(1);
+            let col = scalar_col_to_utf16(src, d.span.line, d.span.col);
             format!(
                 "{{\"range\":{{\"start\":{{\"line\":{line},\"character\":{col}}},\"end\":{{\"line\":{line},\"character\":{}}}}},\"severity\":1,\"source\":\"zevd\",\"message\":\"{}\"}}",
                 col + 1,
@@ -129,9 +171,10 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
         "textDocument/hover" => {
             let rid = id.unwrap_or(0);
             let uri = crate::extract_json_str(msg, "uri").unwrap_or_default();
-            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
-            let col = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize + 1;
             let src = load_source(&uri, cache);
+            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
+            let char_0 = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize;
+            let col = utf16_col_to_scalar(&src, line, char_0);
             let report = inspect_at(&uri_to_path(&uri), &src, line, col);
             let result = match report.symbol {
                 Some(s) => format!(
@@ -147,14 +190,15 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
         "textDocument/definition" => {
             let rid = id.unwrap_or(0);
             let uri = crate::extract_json_str(msg, "uri").unwrap_or_default();
-            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
-            let col = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize + 1;
             let src = load_source(&uri, cache);
+            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
+            let char_0 = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize;
+            let col = utf16_col_to_scalar(&src, line, char_0);
             let def_json = crate::inspect::definition_json(&uri_to_path(&uri), &src, line, col);
             let result = if let Some(dline) = crate::extract_json_int(&def_json, "line") {
                 let dcol = crate::extract_json_int(&def_json, "col").unwrap_or(1);
                 let l0 = (dline - 1).max(0);
-                let c0 = (dcol - 1).max(0);
+                let c0 = scalar_col_to_utf16(&src, dline.max(1) as usize, dcol.max(1) as usize);
                 format!(
                     "{{\"uri\":\"{}\",\"range\":{{\"start\":{{\"line\":{l0},\"character\":{c0}}},\"end\":{{\"line\":{l0},\"character\":{}}}}}}}",
                     escape_json(&uri),
@@ -164,6 +208,20 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
                 "null".to_string()
             };
             (vec![format!("{{\"jsonrpc\":\"2.0\",\"id\":{rid},\"result\":{result}}}")], false)
+        }
+        "textDocument/completion" => {
+            let rid = id.unwrap_or(0);
+            let uri = crate::extract_json_str(msg, "uri").unwrap_or_default();
+            let src = load_source(&uri, cache);
+            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
+            let char_0 = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize;
+            let col = utf16_col_to_scalar(&src, line, char_0);
+            let comp = crate::inspect::complete_json(&uri_to_path(&uri), &src, line, col);
+            let items = comp
+                .strip_prefix("{\"items\":")
+                .and_then(|s| s.strip_suffix('}'))
+                .unwrap_or("[]");
+            (vec![format!("{{\"jsonrpc\":\"2.0\",\"id\":{rid},\"result\":{items}}}")], false)
         }
         _ => {
             if let Some(rid) = id {

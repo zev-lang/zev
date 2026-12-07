@@ -179,7 +179,9 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
     }
 
     let status = Command::new(&out_path).status();
-    let _ = fs::remove_file(&out_path);
+    if ctx.out_flag.is_none() {
+        let _ = fs::remove_file(&out_path);
+    }
     match status {
         Ok(s) => process::exit(s.code().unwrap_or(1)),
         Err(e) => {
