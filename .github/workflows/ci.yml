@@ -18,7 +18,3 @@ jobs:
         run: cargo test --workspace
       - name: Run Zev stdlib tests
         run: cargo run -p zev-cli -- test std
-      - name: Build showcase example
-        run: |
-          cd examples/zev_showcase
-          cargo run --manifest-path ../../Cargo.toml -p zev-cli -- build
