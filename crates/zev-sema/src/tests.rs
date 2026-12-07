@@ -89,8 +89,10 @@ fn bad(buf: Slice<u8>) -> (Slice<u8>, i32) {
 }
 "#;
     let diags = check_src(src);
-    // Note: if `v` is region-derived, returning `(v, 1)` must not silently bypass escape checks
-    let _ = diags;
+    assert!(
+        !diags.is_empty(),
+        "expected MEMORY_ESCAPE when returning `(v, 1)` from region `r`"
+    );
 }
 
 #[test]
@@ -180,5 +182,62 @@ fn main() -> Count {
     assert!(
         diags.is_empty(),
         "top-level const/type alias falsely rejected: {diags:?}"
+    );
+}
+
+#[test]
+fn slice_is_read_only_and_mut_slice_is_writable() {
+    let bad = r#"
+fn write_ro(s: Slice<u8>) {
+    s[0] = 1_u8
+}
+"#;
+    let diags = check_src(bad);
+    assert!(
+        diags.iter().any(|d| d.code == "E0203"),
+        "expected E0203 when mutating Slice<u8>: {diags:?}"
+    );
+
+    let ok = r#"
+fn read_only(s: Slice<u8>) -> u8 { return s[0] }
+fn pass_mut_as_ro(mut m: MutSlice<u8>) -> u8 {
+    m[0] = 7_u8
+    return read_only(m)
+}
+"#;
+    let ok_diags = check_src(ok);
+    assert!(ok_diags.is_empty(), "unexpected diags: {ok_diags:?}");
+}
+
+#[test]
+fn raw_pointer_ops_require_unsafe() {
+    let bad = r#"
+fn bad(p: *mut u8) -> u8 {
+    return p[0]
+}
+"#;
+    let diags = check_src(bad);
+    assert!(
+        diags.iter().any(|d| d.code == "E0303"),
+        "expected E0303 for raw pointer index outside unsafe: {diags:?}"
+    );
+}
+
+#[test]
+fn defer_checked_at_scope_exit_catches_use_after_move() {
+    let bad = r#"
+struct Buf { v: i32 }
+fn read(b: Buf) -> i32 { return b.v }
+fn consume(move b: Buf) {}
+fn main() {
+    let b = Buf { v: 1 }
+    defer read(b)
+    consume(move b)
+}
+"#;
+    let diags = check_src(bad);
+    assert!(
+        diags.iter().any(|d| d.code == "E0205"),
+        "expected E0205 for defer using variable moved later in block: {diags:?}"
     );
 }

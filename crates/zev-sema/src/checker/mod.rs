@@ -18,6 +18,8 @@ pub struct Checker<'a> {
     in_unsafe: bool,
     in_region_escape_check: Option<String>,
     loop_entry_depth: Option<usize>,
+    current_impl_type: Option<String>,
+    current_fn_generics: HashMap<String, Vec<String>>,
     traits: HashMap<String, Vec<FnDecl>>,
     impl_traits: HashSet<(String, String)>,
     fn_generic_bounds: HashMap<String, Vec<(usize, Vec<String>)>>,
@@ -35,6 +37,8 @@ impl<'a> Checker<'a> {
             in_unsafe: false,
             in_region_escape_check: None,
             loop_entry_depth: None,
+            current_impl_type: None,
+            current_fn_generics: HashMap::new(),
             traits: HashMap::new(),
             impl_traits: HashSet::new(),
             fn_generic_bounds: HashMap::new(),
@@ -54,9 +58,20 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Pass 1: collect structs, enums, and function signatures
+        // Pass 1: collect structs, enums, type aliases, consts, and function signatures
         for item in &prog.items {
             match item {
+                Item::TypeAlias { name, ty, .. } => {
+                    let resolved = self.resolve_type(ty);
+                    self.env.type_aliases.insert(name.clone(), resolved);
+                }
+                Item::Const { name, ty, .. } => {
+                    let resolved = ty
+                        .as_ref()
+                        .map(|t| self.resolve_type(t))
+                        .unwrap_or(Type::IntLit);
+                    self.env.consts.insert(name.clone(), resolved);
+                }
                 Item::Struct(s) => self.collect_struct(s),
                 Item::Trait(t) => {
                     self.traits.insert(t.name.clone(), t.methods.clone());
@@ -64,36 +79,83 @@ impl<'a> Checker<'a> {
                 Item::Enum(e) => {
                     self.env.enums.insert(e.name.clone());
                 }
-                Item::Fn(f) => self.collect_fn(f, false),
+                Item::Fn(f) => {
+                    let sig = self.build_fn_sig(f, false);
+                    self.env.functions.insert(f.name.clone(), sig);
+                }
                 Item::ExternBlock { fns, .. } => {
                     for f in fns {
-                        self.collect_fn(f, true);
+                        let sig = self.build_fn_sig(f, true);
+                        self.env.functions.insert(f.name.clone(), sig);
                     }
                 }
                 Item::Impl(im) => {
-                    if let (Some(trait_name), TypeExpr::Named { name: target_name, .. }) =
-                        (&im.trait_name, &im.target)
-                    {
-                        self.impl_traits
-                            .insert((target_name.clone(), trait_name.clone()));
+                    let target_name = match &im.target {
+                        TypeExpr::Named { name, .. } => Some(name.clone()),
+                        _ => None,
+                    };
+                    if let (Some(trait_name), Some(tname)) = (&im.trait_name, &target_name) {
+                        if !self.impl_traits.insert((tname.clone(), trait_name.clone())) {
+                            self.error(
+                                codes::TRAIT_SIGNATURE_MISMATCH,
+                                im.span,
+                                format!("duplicate `impl {trait_name} for {tname}`"),
+                            );
+                        }
                     }
+                    let prev_impl = self.current_impl_type.clone();
+                    self.current_impl_type = target_name.clone();
                     for m in &im.methods {
-                        self.collect_fn(m, false);
+                        let sig = self.build_fn_sig(m, false);
+                        if let Some(tname) = &target_name {
+                            self.env
+                                .methods
+                                .insert((tname.clone(), m.name.clone()), sig);
+                        } else {
+                            self.env.functions.insert(m.name.clone(), sig);
+                        }
                     }
+                    self.current_impl_type = prev_impl;
                 }
-                _ => {}
             }
         }
 
-        // Pass 2: check function bodies and impl methods
+        // Pass 2: check constants, function bodies, and impl methods
         for item in &prog.items {
             match item {
+                Item::Const {
+                    name,
+                    ty,
+                    value,
+                    span,
+                    ..
+                } => {
+                    let vty = self.check_expr(value, *span);
+                    if let Some(decl_ty) = ty {
+                        let expected = self.resolve_type(decl_ty);
+                        if !vty.is_compatible_with(&expected) {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                *span,
+                                format!("const `{name}` type mismatch: expected `{expected}`, found `{vty}`"),
+                            );
+                        }
+                    } else {
+                        self.env.consts.insert(name.clone(), vty);
+                    }
+                }
                 Item::Fn(f) => self.check_fn(f),
                 Item::Impl(im) => {
+                    let prev_impl = self.current_impl_type.clone();
+                    self.current_impl_type = match &im.target {
+                        TypeExpr::Named { name, .. } => Some(name.clone()),
+                        _ => None,
+                    };
                     self.check_impl_trait(im);
                     for m in &im.methods {
                         self.check_fn(m);
                     }
+                    self.current_impl_type = prev_impl;
                 }
                 _ => {}
             }
@@ -241,17 +303,39 @@ impl<'a> Checker<'a> {
         );
     }
 
-    fn collect_fn(&mut self, f: &FnDecl, is_extern: bool) {
-        let mut bounds_list = Vec::new();
-        let mut t_idx = 0usize;
+    fn build_fn_sig(&mut self, f: &FnDecl, is_extern: bool) -> FnSig {
+        let mut generic_bounds: HashMap<String, Vec<String>> = HashMap::new();
+        let mut generic_names: HashSet<String> = HashSet::new();
         for g in &f.generics {
             match g {
-                GenericParam::Type(_) => t_idx += 1,
-                GenericParam::Bounded { bounds, .. } => {
-                    bounds_list.push((t_idx, bounds.clone()));
-                    t_idx += 1;
+                GenericParam::Type(n) => {
+                    generic_names.insert(n.clone());
+                }
+                GenericParam::Bounded { name, bounds } => {
+                    generic_names.insert(name.clone());
+                    generic_bounds.insert(name.clone(), bounds.clone());
                 }
                 GenericParam::Region(_) => {}
+            }
+        }
+        let prev_gens = std::mem::take(&mut self.current_fn_generics);
+        for gname in &generic_names {
+            self.current_fn_generics.insert(
+                gname.clone(),
+                generic_bounds.get(gname).cloned().unwrap_or_default(),
+            );
+        }
+
+        let mut bounds_list = Vec::new();
+        for (p_idx, p) in f.params.iter().enumerate() {
+            if let Some(TypeExpr::Named { name, args }) = &p.ty {
+                if args.is_empty() {
+                    if let Some(bounds) = generic_bounds.get(name) {
+                        if !bounds.is_empty() {
+                            bounds_list.push((p_idx, bounds.clone()));
+                        }
+                    }
+                }
             }
         }
         if !bounds_list.is_empty() {
@@ -276,7 +360,19 @@ impl<'a> Checker<'a> {
                     .ty
                     .as_ref()
                     .map(|t| self.resolve_type(t))
-                    .unwrap_or(Type::Unknown),
+                    .unwrap_or_else(|| {
+                        if p.name == "self" {
+                            self.current_impl_type
+                                .as_ref()
+                                .map(|n| Type::Struct {
+                                    name: n.clone(),
+                                    region_bound: None,
+                                })
+                                .unwrap_or(Type::Unknown)
+                        } else {
+                            Type::Unknown
+                        }
+                    }),
             })
             .collect();
         let ret = f
@@ -285,19 +381,30 @@ impl<'a> Checker<'a> {
             .map(|t| self.resolve_type(t))
             .unwrap_or(Type::Unit);
 
-        self.env.functions.insert(
-            f.name.clone(),
-            FnSig {
-                target,
-                is_extern,
-                params,
-                ret,
-            },
-        );
+        self.current_fn_generics = prev_gens;
+        FnSig {
+            target,
+            is_extern,
+            params,
+            ret,
+        }
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
         let Some(body) = &f.body else { return };
+
+        let prev_gens = std::mem::take(&mut self.current_fn_generics);
+        for g in &f.generics {
+            match g {
+                GenericParam::Type(n) => {
+                    self.current_fn_generics.insert(n.clone(), Vec::new());
+                }
+                GenericParam::Bounded { name, bounds } => {
+                    self.current_fn_generics.insert(name.clone(), bounds.clone());
+                }
+                GenericParam::Region(_) => {}
+            }
+        }
 
         let prev_target = self.current_target;
         let prev_ret = self.current_ret.clone();
@@ -315,7 +422,19 @@ impl<'a> Checker<'a> {
                 .ty
                 .as_ref()
                 .map(|t| self.resolve_type(t))
-                .unwrap_or(Type::Unknown);
+                .unwrap_or_else(|| {
+                    if p.name == "self" {
+                        self.current_impl_type
+                            .as_ref()
+                            .map(|n| Type::Struct {
+                                name: n.clone(),
+                                region_bound: None,
+                            })
+                            .unwrap_or(Type::Unknown)
+                    } else {
+                        Type::Unknown
+                    }
+                });
             let region_origin = ty.view_region().map(str::to_string);
             self.env.define_var(
                 p.name.clone(),
@@ -362,6 +481,7 @@ impl<'a> Checker<'a> {
 
         self.current_target = prev_target;
         self.current_ret = prev_ret;
+        self.current_fn_generics = prev_gens;
     }
 
     fn fn_target(attrs: &[Attr]) -> Target {
@@ -379,7 +499,14 @@ impl<'a> Checker<'a> {
         match ty {
             TypeExpr::Unit => Type::Unit,
             TypeExpr::Never => Type::Never,
-            TypeExpr::SelfType => Type::Unknown,
+            TypeExpr::SelfType => self
+                .current_impl_type
+                .as_ref()
+                .map(|n| Type::Struct {
+                    name: n.clone(),
+                    region_bound: None,
+                })
+                .unwrap_or(Type::Unknown),
             TypeExpr::Tuple(items) => {
                 Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect())
             }
@@ -392,7 +519,14 @@ impl<'a> Checker<'a> {
                 ok: Box::new(self.resolve_type(ok)),
                 err: Box::new(self.resolve_type(err)),
             },
-            TypeExpr::RawPtr { .. } | TypeExpr::Fn { .. } => Type::Unknown,
+            TypeExpr::RawPtr { is_mut, inner } => Type::RawPtr {
+                is_mut: *is_mut,
+                inner: Box::new(self.resolve_type(inner)),
+            },
+            TypeExpr::Fn { params, ret } => Type::Fn {
+                params: params.iter().map(|p| self.resolve_type(p)).collect(),
+                ret: Box::new(self.resolve_type(ret)),
+            },
             TypeExpr::Named { name, args } => match name.as_str() {
                 "bool" => Type::Bool,
                 "char" => Type::Char,
@@ -414,7 +548,15 @@ impl<'a> Checker<'a> {
                 "bf16" => Type::Float(FloatKind::Bf16),
                 "f32" => Type::Float(FloatKind::F32),
                 "f64" => Type::Float(FloatKind::F64),
-                "Slice" | "MutSlice" => Type::Slice(Box::new(
+                "Slice" => Type::Slice(Box::new(
+                    args.first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.resolve_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or(Type::Unknown),
+                )),
+                "MutSlice" => Type::MutSlice(Box::new(
                     args.first()
                         .and_then(|a| match a {
                             TypeArg::Type(t) => Some(self.resolve_type(t)),
@@ -447,7 +589,11 @@ impl<'a> Checker<'a> {
                         .unwrap_or(Type::Unknown),
                 )),
                 other => {
-                    if self.env.structs.contains_key(other) {
+                    if let Some(aliased) = self.env.type_aliases.get(other) {
+                        aliased.clone()
+                    } else if self.current_fn_generics.contains_key(other) {
+                        Type::GenericParam(other.to_string())
+                    } else if self.env.structs.contains_key(other) {
                         let region_bound = args.first().and_then(|a| match a {
                             TypeArg::Type(TypeExpr::Named { name: r, .. }) => Some(r.clone()),
                             _ => None,
@@ -463,6 +609,18 @@ impl<'a> Checker<'a> {
                     }
                 }
             },
+        }
+    }
+
+    pub(super) fn is_type_copy(&self, ty: &Type) -> bool {
+        if ty.is_copy() {
+            return true;
+        }
+        match ty {
+            Type::Struct { name, .. } | Type::Enum(name) => {
+                self.impl_traits.contains(&(name.clone(), "Copy".to_string()))
+            }
+            _ => false,
         }
     }
 

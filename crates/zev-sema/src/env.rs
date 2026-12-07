@@ -19,6 +19,9 @@ pub struct StructInfo {
 
 pub struct Env {
     pub functions: HashMap<String, FnSig>,
+    pub methods: HashMap<(String, String), FnSig>,
+    pub consts: HashMap<String, Type>,
+    pub type_aliases: HashMap<String, Type>,
     pub structs: HashMap<String, StructInfo>,
     pub enums: HashSet<String>,
     pub imported_modules: HashSet<String>,
@@ -30,6 +33,9 @@ impl Env {
     pub fn new() -> Self {
         Self {
             functions: HashMap::new(),
+            methods: HashMap::new(),
+            consts: HashMap::new(),
+            type_aliases: HashMap::new(),
             structs: HashMap::new(),
             enums: HashSet::new(),
             imported_modules: HashSet::new(),

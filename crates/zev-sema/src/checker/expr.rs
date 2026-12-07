@@ -59,6 +59,8 @@ impl<'a> Checker<'a> {
                         self.diagnostics.push(diag);
                     }
                     info.ty
+                } else if let Some(cty) = self.env.consts.get(name) {
+                    cty.clone()
                 } else if self.env.functions.contains_key(name)
                     || self.env.structs.contains_key(name)
                     || self.env.enums.contains(name)
@@ -87,7 +89,14 @@ impl<'a> Checker<'a> {
                     .map(|e| self.check_expr(e, span))
                     .unwrap_or(Type::Unknown);
                 for it in items.iter().skip(1) {
-                    self.check_expr(it, span);
+                    let it_ty = self.check_expr(it, span);
+                    if !it_ty.is_compatible_with(&elem) {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("array element type mismatch: expected `{elem}`, found `{it_ty}`"),
+                        );
+                    }
                 }
                 Type::Array(Box::new(elem))
             }
@@ -121,12 +130,14 @@ impl<'a> Checker<'a> {
             Expr::Closure { params, ret, body } => {
                 self.env.push_scope();
                 let depth = self.env.scope_depth();
+                let mut param_tys = Vec::with_capacity(params.len());
                 for p in params {
                     let ty = p
                         .ty
                         .as_ref()
                         .map(|t| self.resolve_type(t))
                         .unwrap_or(Type::Unknown);
+                    param_tys.push(ty.clone());
                     self.env.define_var(
                         p.name.clone(),
                         crate::env::VarInfo {
@@ -142,11 +153,16 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|r| self.resolve_type(r))
                     .unwrap_or(Type::Unknown);
-                let saved_ret = std::mem::replace(&mut self.current_ret, closure_ret);
+                let saved_ret = std::mem::replace(&mut self.current_ret, closure_ret.clone());
+                let saved_unsafe = std::mem::replace(&mut self.in_unsafe, false);
                 self.check_block(body);
+                self.in_unsafe = saved_unsafe;
                 self.current_ret = saved_ret;
                 self.env.pop_scope();
-                Type::Unknown
+                Type::Fn {
+                    params: param_tys,
+                    ret: Box::new(closure_ret),
+                }
             }
             Expr::Match { scrutinee, arms } => {
                 self.check_match_arms(scrutinee, arms, span);
@@ -160,7 +176,29 @@ impl<'a> Checker<'a> {
                 }
                 let ty = self.check_expr(expr, span);
                 match op.as_str() {
-                    "not" => Type::Bool,
+                    "not" => {
+                        if ty != Type::Bool && ty != Type::Unknown {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                span,
+                                format!("`not` requires `bool`, found `{ty}`"),
+                            );
+                        }
+                        Type::Bool
+                    }
+                    "*" => {
+                        if !self.in_unsafe {
+                            self.error(
+                                codes::UNSAFE_REQUIRED,
+                                span,
+                                "dereferencing a raw pointer requires an `unsafe` block",
+                            );
+                        }
+                        match ty {
+                            Type::RawPtr { inner, .. } => *inner,
+                            _ => Type::Unknown,
+                        }
+                    }
                     "-" | "~" => ty,
                     _ => ty,
                 }
@@ -169,16 +207,45 @@ impl<'a> Checker<'a> {
                 let lt = self.check_expr(left, span);
                 let rt = self.check_expr(right, span);
                 match op.as_str() {
-                    "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or" => Type::Bool,
-                    _ => {
-                        if lt != Type::Unknown
-                            && rt != Type::Unknown
-                            && lt.is_numeric()
-                            && rt.is_numeric()
+                    "and" | "or" => {
+                        if (lt != Type::Bool && lt != Type::Unknown)
+                            || (rt != Type::Bool && rt != Type::Unknown)
                         {
-                            lt
-                        } else {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                span,
+                                format!("logical `{op}` requires `bool` operands, found `{lt}` and `{rt}`"),
+                            );
+                        }
+                        Type::Bool
+                    }
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                        if !lt.is_compatible_with(&rt) {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                span,
+                                format!("cannot compare `{lt}` and `{rt}` with `{op}`"),
+                            );
+                        }
+                        Type::Bool
+                    }
+                    _ => {
+                        if !lt.is_compatible_with(&rt)
+                            || (lt != Type::Unknown && !lt.is_numeric())
+                            || (rt != Type::Unknown && !rt.is_numeric())
+                        {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                span,
+                                format!("invalid operands `{lt}` and `{rt}` for `{op}`"),
+                            );
                             Type::Unknown
+                        } else if matches!(lt, Type::IntLit | Type::FloatLit)
+                            && !matches!(rt, Type::IntLit | Type::FloatLit | Type::Unknown)
+                        {
+                            rt
+                        } else {
+                            lt
                         }
                     }
                 }
@@ -189,14 +256,55 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             Expr::Cast { expr, ty } => {
-                self.check_expr(expr, span);
-                self.resolve_type(ty)
+                let src_ty = self.check_expr(expr, span);
+                let dst_ty = self.resolve_type(ty);
+                if matches!(dst_ty, Type::RawPtr { .. })
+                    && !matches!(src_ty, Type::RawPtr { .. } | Type::Unknown)
+                    && !self.in_unsafe
+                {
+                    self.error(
+                        codes::UNSAFE_REQUIRED,
+                        span,
+                        "casting to a raw pointer requires an `unsafe` block",
+                    );
+                }
+                dst_ty
             }
             Expr::Try(inner) => {
                 let ty = self.check_expr(inner, span);
                 match ty {
-                    Type::ErrorUnion { ok, .. } => *ok,
-                    Type::Option(inner_t) => *inner_t,
+                    Type::ErrorUnion { ok, err } => {
+                        match &self.current_ret {
+                            Type::ErrorUnion { err: fn_err, .. } => {
+                                if !err.is_compatible_with(fn_err) {
+                                    self.error(
+                                        codes::TRY_OPERATOR_TYPE,
+                                        span,
+                                        format!("`?` error type `{err}` is incompatible with function error `{fn_err}`"),
+                                    );
+                                }
+                            }
+                            Type::Unknown => {}
+                            other => {
+                                self.error(
+                                    codes::TRY_OPERATOR_TYPE,
+                                    span,
+                                    format!("cannot use `?` on `T ! E` in function returning `{other}`"),
+                                );
+                            }
+                        }
+                        *ok
+                    }
+                    Type::Option(inner_t) => {
+                        if !matches!(self.current_ret, Type::Option(_) | Type::Unknown) {
+                            self.error(
+                                codes::TRY_OPERATOR_TYPE,
+                                span,
+                                format!("cannot use `?` on `Option` in function returning `{}`", self.current_ret),
+                            );
+                        }
+                        *inner_t
+                    }
                     Type::Unknown => Type::Unknown,
                     other => {
                         self.error(
@@ -221,20 +329,36 @@ impl<'a> Checker<'a> {
             }
             Expr::Index { obj, index } => {
                 let obj_ty = self.check_expr(obj, span);
-                self.check_expr(index, span);
+                let idx_ty = self.check_expr(index, span);
+                if matches!(obj_ty, Type::RawPtr { .. }) && !self.in_unsafe {
+                    self.error(
+                        codes::UNSAFE_REQUIRED,
+                        span,
+                        "indexing a raw pointer requires an `unsafe` block",
+                    );
+                }
                 if matches!(index.as_ref(), Expr::Range { .. }) {
                     return match obj_ty {
-                        Type::Slice(_) | Type::DeviceSlice(_) | Type::Array(_) => obj_ty,
-                        Type::View { inner, .. } => *inner,
+                        Type::Slice(_) | Type::MutSlice(_) | Type::DeviceSlice(_) | Type::Array(_) => obj_ty,
+                        Type::View { .. } => obj_ty,
                         _ => Type::Unknown,
                     };
                 }
+                if idx_ty != Type::Unknown && !idx_ty.is_int() {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("index must be an integer, found `{idx_ty}`"),
+                    );
+                }
                 match obj_ty {
                     Type::Slice(t)
+                    | Type::MutSlice(t)
                     | Type::DeviceSlice(t)
                     | Type::Array(t)
+                    | Type::RawPtr { inner: t, .. }
                     | Type::View { inner: t, .. } => match *t {
-                        Type::Slice(elem) => *elem,
+                        Type::Slice(elem) | Type::MutSlice(elem) => *elem,
                         other => other,
                     },
                     _ => Type::Unknown,
@@ -294,13 +418,24 @@ impl<'a> Checker<'a> {
             }
             self.env.functions.get(fname).cloned()
         } else if let Expr::Field { obj, name } = callee {
-            if name == "as_bytes" && args.is_empty() {
-                let obj_ty = self.check_expr(obj, span);
-                if matches!(obj_ty, Type::Str | Type::Unknown) {
-                    return Type::Slice(Box::new(Type::Int(IntKind::U8)));
-                }
+            let obj_ty = self.check_expr(obj, span);
+            if name == "as_bytes" && args.is_empty() && matches!(obj_ty, Type::Str | Type::Unknown) {
+                return Type::Slice(Box::new(Type::Int(IntKind::U8)));
             }
-            None
+            if let Type::Struct { name: sname, .. } = &obj_ty {
+                if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
+                    Some(msig)
+                } else {
+                    self.error(
+                        codes::UNDEFINED_IDENT,
+                        span,
+                        format!("no method `{name}` found on struct `{sname}`"),
+                    );
+                    None
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -341,13 +476,24 @@ impl<'a> Checker<'a> {
                         );
                     }
                     mut_borrowed.insert(name.clone());
+                } else if arg.intent == Intent::Move {
+                    if mut_borrowed.contains(name) || borrowed.contains(name) {
+                        self.error(
+                            codes::USE_AFTER_MOVE,
+                            span,
+                            format!(
+                                "cannot `move {name}` while it is borrowed in the same call"
+                            ),
+                        );
+                    }
+                    mut_borrowed.insert(name.clone());
                 } else {
                     if mut_borrowed.contains(name) {
                         self.error(
                             codes::MUTATION_ERROR,
                             span,
                             format!(
-                                "cannot borrow `{name}` while it is mutably borrowed in this call"
+                                "cannot borrow `{name}` while it is mutably/exclusively used in this call"
                             ),
                         );
                     }
@@ -375,7 +521,9 @@ impl<'a> Checker<'a> {
 
             // Check call-site intent against known function signature
             if let Some(fn_sig) = &sig {
-                if let Some(param_sig) = fn_sig.params.get(i) {
+                let is_method = matches!(callee, Expr::Field { .. });
+                let param_idx = if is_method { i + 1 } else { i };
+                if let Some(param_sig) = fn_sig.params.get(param_idx) {
                     if arg.intent != param_sig.intent {
                         let patch_code = match (&arg.value, param_sig.intent) {
                             (Expr::Ident(n), Intent::Mut) => format!("mut {n}"),
@@ -411,7 +559,9 @@ impl<'a> Checker<'a> {
             };
 
             if let Some(fn_sig) = &sig {
-                if let Some(param_sig) = fn_sig.params.get(i) {
+                let is_method = matches!(callee, Expr::Field { .. });
+                let param_idx = if is_method { i + 1 } else { i };
+                if let Some(param_sig) = fn_sig.params.get(param_idx) {
                     if !arg_ty.is_compatible_with(&param_sig.ty) {
                         self.error(
                             codes::TYPE_MISMATCH,
@@ -463,7 +613,7 @@ impl<'a> Checker<'a> {
         sig.map(|s| s.ret).unwrap_or(Type::Unknown)
     }
 
-    fn consume_move(&mut self, name: &str, span: Span) -> Type {
+    pub(super) fn consume_move(&mut self, name: &str, span: Span) -> Type {
         let loop_depth = self.loop_entry_depth;
         if let Some(info) = self.env.lookup_var_mut(name) {
             let ty = info.ty.clone();

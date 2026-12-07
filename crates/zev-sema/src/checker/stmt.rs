@@ -8,8 +8,16 @@ use crate::types::{Target, Type};
 impl<'a> Checker<'a> {
     pub(super) fn check_block(&mut self, block: &Block) {
         self.env.push_scope();
+        let mut defers: Vec<(&Expr, zev_diag::Span)> = Vec::new();
         for stmt in &block.stmts {
-            self.check_stmt(stmt);
+            if let Stmt::Defer(expr, span) = stmt {
+                defers.push((expr, *span));
+            } else {
+                self.check_stmt(stmt);
+            }
+        }
+        for (expr, span) in defers.into_iter().rev() {
+            self.check_expr(expr, span);
         }
         self.env.pop_scope();
     }
@@ -25,6 +33,11 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 let val_ty = self.check_expr(value, *span);
+                if let Expr::Ident(src_name) = value {
+                    if !self.is_type_copy(&val_ty) {
+                        self.consume_move(src_name, *span);
+                    }
+                }
                 let decl_ty = ty.as_ref().map(|t| self.resolve_type(t));
 
                 if let Some(expected) = &decl_ty {
@@ -47,79 +60,89 @@ impl<'a> Checker<'a> {
                 span,
                 ..
             } => {
-                if let Expr::Ident(name) = target {
-                    if name != "_" {
-                        if let Some(info) = self.env.lookup_var(name).cloned() {
-                            if !info.is_mut {
+                let val_ty = self.check_expr(value, *span);
+                if let Some(val_region) = Self::infer_region_origin(value, &val_ty, &self.env) {
+                    if let Some(root_name) = Self::place_root_ident(target) {
+                        if let Some(info) = self.env.lookup_var(root_name) {
+                            if let Some(r_depth) = self.env.region_depth(&val_region) {
+                                if info.scope_depth < r_depth {
+                                    self.error(
+                                        codes::MEMORY_ESCAPE,
+                                        *span,
+                                        format!(
+                                            "cannot assign value from region `{val_region}` into outer variable `{root_name}`"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(root_name) = Self::place_root_ident(target) {
+                    if root_name != "_" {
+                        if let Some(info) = self.env.lookup_var(root_name).cloned() {
+                            let allow_mut_slice_elem = matches!(target, Expr::Index { .. })
+                                && matches!(info.ty, Type::MutSlice(_) | Type::RawPtr { is_mut: true, .. });
+                            if !info.is_mut && !allow_mut_slice_elem {
                                 let diag = self
                                     .diag(
                                         codes::MUTATION_ERROR,
                                         *span,
-                                        format!("cannot assign to immutable `let` binding `{name}`"),
+                                        format!("cannot assign to immutable `let` binding `{root_name}`"),
                                     )
                                     .with_hint(format!(
-                                        "declare `{name}` with `var` instead of `let`"
+                                        "declare `{root_name}` with `var` instead of `let`"
                                     ))
-                                    .with_patch("replace_keyword", format!("var {name}"));
+                                    .with_patch("replace_keyword", format!("var {root_name}"));
                                 self.diagnostics.push(diag);
                             }
                             if info.moved {
                                 self.error(
                                     codes::USE_AFTER_MOVE,
                                     *span,
-                                    format!("cannot assign through moved variable `{name}`"),
+                                    format!("cannot assign through moved variable `{root_name}`"),
                                 );
                             }
-                            let val_ty = self.check_expr(value, *span);
-                            if let Some(val_region) = Self::infer_region_origin(value, &val_ty, &self.env) {
-                                if let Some(r_depth) = self.env.region_depth(&val_region) {
-                                    if info.scope_depth < r_depth {
-                                        self.error(
-                                            codes::MEMORY_ESCAPE,
-                                            *span,
-                                            format!(
-                                                "cannot assign value from region `{val_region}` into outer variable `{name}`"
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
-                            if !val_ty.is_compatible_with(&info.ty) {
-                                self.error(
-                                    codes::TYPE_MISMATCH,
-                                    *span,
-                                    format!(
-                                        "cannot assign `{val_ty}` to `{name}` of type `{}`",
-                                        info.ty
-                                    ),
-                                );
-                            }
-                            return;
                         }
                     }
                 }
-                self.check_expr(target, *span);
-                self.check_expr(value, *span);
+
+                let target_ty = self.check_expr(target, *span);
+                if let Expr::Index { obj, .. } = target {
+                    let obj_ty = self.check_expr(obj, *span);
+                    if matches!(obj_ty, Type::Slice(_)) {
+                        self.error(
+                            codes::MUTATION_ERROR,
+                            *span,
+                            "cannot mutate elements of read-only `Slice`; use `MutSlice`",
+                        );
+                    }
+                }
+                if !val_ty.is_compatible_with(&target_ty) {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        *span,
+                        format!("cannot assign `{val_ty}` to `{target_ty}`"),
+                    );
+                }
             }
             Stmt::Return(val, span) => {
                 let ret_ty = match val {
                     Some(e) => {
-                        if let Expr::Ident(name) = e {
-                            if let Some(v) = self.env.lookup_var(name) {
-                                if let Some(origin) = &v.region_origin {
-                                    if self.env.is_region_active(origin) {
-                                        self.error(
-                                            codes::MEMORY_ESCAPE,
-                                            *span,
-                                            format!(
-                                                "`{name}` borrows from region `{origin}` and cannot escape via `return`"
-                                            ),
-                                        );
-                                    }
-                                }
+                        let ty = self.check_expr(e, *span);
+                        for origin in Self::collect_region_origins(e, &ty, &self.env) {
+                            if self.env.is_region_active(&origin) {
+                                self.error(
+                                    codes::MEMORY_ESCAPE,
+                                    *span,
+                                    format!(
+                                        "value borrows from region `{origin}` and cannot escape via `return`"
+                                    ),
+                                );
                             }
                         }
-                        self.check_expr(e, *span)
+                        ty
                     }
                     None => Type::Unit,
                 };
@@ -174,7 +197,15 @@ impl<'a> Checker<'a> {
                 body,
                 span,
             } => {
-                self.check_expr(iter, *span);
+                let iter_ty = self.check_expr(iter, *span);
+                let elem_ty = match iter_ty {
+                    Type::Slice(t)
+                    | Type::MutSlice(t)
+                    | Type::DeviceSlice(t)
+                    | Type::Array(t) => *t,
+                    _ if matches!(iter, Expr::Range { .. }) => Type::IntLit,
+                    _ => Type::Unknown,
+                };
                 let prev_loop = self.loop_entry_depth;
                 let outer_depth = self.env.scope_depth();
                 self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
@@ -183,7 +214,7 @@ impl<'a> Checker<'a> {
                 self.env.define_var(
                     var_name.clone(),
                     VarInfo {
-                        ty: Type::Unknown,
+                        ty: elem_ty,
                         is_mut: false,
                         moved: false,
                         region_origin: None,
@@ -270,34 +301,61 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn infer_region_origin(expr: &Expr, ty: &Type, env: &crate::env::Env) -> Option<String> {
+    fn place_root_ident(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Ident(name) => Some(name.as_str()),
+            Expr::Field { obj, .. } | Expr::Index { obj, .. } => Self::place_root_ident(obj),
+            _ => None,
+        }
+    }
+
+    fn collect_region_origins(expr: &Expr, ty: &Type, env: &crate::env::Env) -> Vec<String> {
+        let mut out = Vec::new();
         if let Some(r) = ty.view_region() {
-            return Some(r.to_string());
+            out.push(r.to_string());
         }
         match expr {
-            Expr::Ident(name) => env
-                .lookup_var(name)
-                .and_then(|v| v.region_origin.clone()),
-            Expr::Try(inner) => Self::infer_region_origin(inner, ty, env),
+            Expr::Ident(name) => {
+                if let Some(r) = env.lookup_var(name).and_then(|v| v.region_origin.as_ref()) {
+                    out.push(r.clone());
+                }
+            }
+            Expr::Try(inner) | Expr::Unary { expr: inner, .. } => {
+                out.extend(Self::collect_region_origins(inner, ty, env));
+            }
+            Expr::Index { obj, .. } | Expr::Field { obj, .. } => {
+                out.extend(Self::collect_region_origins(obj, &Type::Unknown, env));
+            }
+            Expr::Tuple(items) | Expr::Array(items) => {
+                for it in items {
+                    out.extend(Self::collect_region_origins(it, &Type::Unknown, env));
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for (_, val) in fields {
+                    out.extend(Self::collect_region_origins(val, &Type::Unknown, env));
+                }
+            }
             Expr::Call { callee, args, .. } => {
                 if let Expr::Field { obj, .. } = callee.as_ref() {
                     if let Expr::Ident(name) = obj.as_ref() {
                         if env.is_region_active(name) {
-                            return Some(name.clone());
+                            out.push(name.clone());
                         }
                     }
+                    out.extend(Self::collect_region_origins(obj, &Type::Unknown, env));
                 }
                 for a in args {
-                    if let Expr::Ident(name) = &a.value {
-                        if env.is_region_active(name) {
-                            return Some(name.clone());
-                        }
-                    }
+                    out.extend(Self::collect_region_origins(&a.value, &Type::Unknown, env));
                 }
-                None
             }
-            _ => None,
+            _ => {}
         }
+        out
+    }
+
+    fn infer_region_origin(expr: &Expr, ty: &Type, env: &crate::env::Env) -> Option<String> {
+        Self::collect_region_origins(expr, ty, env).into_iter().next()
     }
 
     pub(super) fn check_match_arms(
@@ -355,8 +413,16 @@ impl<'a> Checker<'a> {
                 );
             }
             Pattern::Tuple(pats) => {
-                for p in pats {
-                    self.bind_pattern(p, Type::Unknown, is_mut, region_origin.clone());
+                let elem_tys = match &ty {
+                    Type::Tuple(ts) => Some(ts.as_slice()),
+                    _ => None,
+                };
+                for (i, p) in pats.iter().enumerate() {
+                    let sub_ty = elem_tys
+                        .and_then(|ts| ts.get(i))
+                        .cloned()
+                        .unwrap_or(Type::Unknown);
+                    self.bind_pattern(p, sub_ty, is_mut, region_origin.clone());
                 }
             }
             Pattern::Variant { args, .. } => {

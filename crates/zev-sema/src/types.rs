@@ -29,8 +29,13 @@ pub enum Type {
     Tuple(Vec<Type>),
     Array(Box<Type>),
     Slice(Box<Type>),
+    MutSlice(Box<Type>),
     DeviceSlice(Box<Type>),
     Tensor(Box<Type>),
+    RawPtr {
+        is_mut: bool,
+        inner: Box<Type>,
+    },
     View {
         region: Option<String>,
         inner: Box<Type>,
@@ -40,6 +45,11 @@ pub enum Type {
         err: Box<Type>,
     },
     Option(Box<Type>),
+    Fn {
+        params: Vec<Type>,
+        ret: Box<Type>,
+    },
+    GenericParam(String),
     Unknown,
 }
 
@@ -80,6 +90,9 @@ impl Type {
                 | Type::IntLit
                 | Type::Float(_)
                 | Type::FloatLit
+                | Type::Slice(_)
+                | Type::RawPtr { .. }
+                | Type::Fn { .. }
                 | Type::Unknown
         )
     }
@@ -91,8 +104,18 @@ impl Type {
         )
     }
 
+    pub fn is_int(&self) -> bool {
+        matches!(self, Type::Int(_) | Type::IntLit)
+    }
+
     pub fn is_view(&self) -> bool {
-        matches!(self, Type::View { .. })
+        match self {
+            Type::View { .. } => true,
+            Type::Tuple(items) => items.iter().any(Type::is_view),
+            Type::Array(inner) | Type::Option(inner) => inner.is_view(),
+            Type::ErrorUnion { ok, err } => ok.is_view() || err.is_view(),
+            _ => false,
+        }
     }
 
     pub fn view_region(&self) -> Option<&str> {
@@ -110,15 +133,27 @@ impl Type {
         if *self == Type::Never || *other == Type::Never {
             return true;
         }
+        if matches!(self, Type::GenericParam(_)) || matches!(other, Type::GenericParam(_)) {
+            return true;
+        }
         match (self, other) {
             (Type::IntLit, Type::Int(_)) | (Type::Int(_), Type::IntLit) => true,
             (Type::FloatLit, Type::Float(_)) | (Type::Float(_), Type::FloatLit) => true,
-            (Type::View { inner: a, .. }, Type::View { inner: b, .. }) => a.is_compatible_with(b),
-            (Type::Slice(a), Type::Slice(b))
+            (
+                Type::View { region: r1, inner: a },
+                Type::View { region: r2, inner: b },
+            ) => (r1.is_none() || r2.is_none() || r1 == r2) && a.is_compatible_with(b),
+            (Type::MutSlice(a), Type::Slice(b)) => a.is_compatible_with(b),
+            (Type::MutSlice(a), Type::MutSlice(b))
+            | (Type::Slice(a), Type::Slice(b))
             | (Type::DeviceSlice(a), Type::DeviceSlice(b))
             | (Type::Array(a), Type::Array(b))
             | (Type::Option(a), Type::Option(b))
             | (Type::Tensor(a), Type::Tensor(b)) => a.is_compatible_with(b),
+            (
+                Type::RawPtr { is_mut: m1, inner: a },
+                Type::RawPtr { is_mut: m2, inner: b },
+            ) => (*m1 == *m2 || *m1) && a.is_compatible_with(b),
             (
                 Type::ErrorUnion { ok: ok1, err: e1 },
                 Type::ErrorUnion { ok: ok2, err: e2 },
@@ -126,7 +161,24 @@ impl Type {
             (Type::Tuple(a), Type::Tuple(b)) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.is_compatible_with(y))
             }
-            (Type::Struct { name: a, .. }, Type::Struct { name: b, .. }) => a == b,
+            (
+                Type::Fn { params: p1, ret: r1 },
+                Type::Fn { params: p2, ret: r2 },
+            ) => {
+                p1.len() == p2.len()
+                    && p1.iter().zip(p2).all(|(x, y)| x.is_compatible_with(y))
+                    && r1.is_compatible_with(r2)
+            }
+            (
+                Type::Struct {
+                    name: a,
+                    region_bound: ra,
+                },
+                Type::Struct {
+                    name: b,
+                    region_bound: rb,
+                },
+            ) => a == b && (ra.is_none() || rb.is_none() || ra == rb),
             _ => self == other,
         }
     }
@@ -165,8 +217,27 @@ impl fmt::Display for Type {
             }
             Type::Array(t) => write!(f, "[{t}; _]"),
             Type::Slice(t) => write!(f, "Slice<{t}>"),
+            Type::MutSlice(t) => write!(f, "MutSlice<{t}>"),
             Type::DeviceSlice(t) => write!(f, "DeviceSlice<{t}>"),
             Type::Tensor(t) => write!(f, "Tensor<{t}>"),
+            Type::RawPtr { is_mut, inner } => {
+                if *is_mut {
+                    write!(f, "*mut {inner}")
+                } else {
+                    write!(f, "*{inner}")
+                }
+            }
+            Type::Fn { params, ret } => {
+                write!(f, "fn(")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                write!(f, ") -> {ret}")
+            }
+            Type::GenericParam(n) => write!(f, "{n}"),
             Type::View { region, inner } => {
                 if let Some(r) = region {
                     write!(f, "view<{r}> {inner}")
