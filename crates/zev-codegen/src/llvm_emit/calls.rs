@@ -764,6 +764,20 @@ impl LlvmEmitter {
                             if let Some(minfo) = self.impl_methods.get(&(m.clone(), name.clone())).cloned() {
                                 let mut cargs = Vec::new();
                                 for a in args {
+                                    if a.intent == Intent::Mut {
+                                        if let Expr::Ident(vn) = &a.value {
+                                            if let Some((slot, _)) = self.vars.get(vn).cloned() {
+                                                if self.mut_vars.contains(vn) {
+                                                    let p = self.next_tmp();
+                                                    let _ = writeln!(self.out, "  {p} = load ptr, ptr {slot}");
+                                                    cargs.push(format!("ptr {p}"));
+                                                } else {
+                                                    cargs.push(format!("ptr {slot}"));
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                    }
                                     let (ar, at) = self.emit_expr(&a.value)?;
                                     cargs.push(format!("{at} {ar}"));
                                 }
@@ -1128,6 +1142,20 @@ impl LlvmEmitter {
                                     cargs.push(format!("{ot} {or}"));
                                 }
                                 for a in args {
+                                    if a.intent == Intent::Mut {
+                                        if let Expr::Ident(vn) = &a.value {
+                                            if let Some((slot, _)) = self.vars.get(vn).cloned() {
+                                                if self.mut_vars.contains(vn) {
+                                                    let p = self.next_tmp();
+                                                    let _ = writeln!(self.out, "  {p} = load ptr, ptr {slot}");
+                                                    cargs.push(format!("ptr {p}"));
+                                                } else {
+                                                    cargs.push(format!("ptr {slot}"));
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                    }
                                     let (ar, at) = self.emit_expr(&a.value)?;
                                     cargs.push(format!("{at} {ar}"));
                                 }
@@ -1415,7 +1443,13 @@ impl LlvmEmitter {
         val_ty: &str,
         is_unsigned: bool,
     ) -> (String, String) {
-        let opt_ty = self.ensure_option_enum();
+        let inner_sz = self.llvm_sizeof(val_ty);
+        let opt_ty = if inner_sz <= 8 {
+            self.ensure_option_enum()
+        } else {
+            let words = (inner_sz as usize).div_ceil(8);
+            format!("{{ i32, [{words} x i64] }}")
+        };
         let opt_ptr = self.next_tmp();
         let _ = writeln!(self.out, "  {opt_ptr} = alloca {opt_ty}");
         let _ = writeln!(self.out, "  store {opt_ty} zeroinitializer, ptr {opt_ptr}");

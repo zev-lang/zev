@@ -2960,3 +2960,21 @@ fn zev_run_forwards_unknown_flags_without_double_dash() {
     assert_eq!(z2, vec!["zev", "run"]);
     assert_eq!(r2, vec!["--release"]);
 }
+
+#[test]
+fn unchecked_fn_omits_slice_oob_traps_in_ir() {
+    let src = r#"
+    @unchecked
+    fn sum_unchecked(s: Slice<i32>) -> i32 {
+        return s[0] + s[1]
+    }
+
+    fn main() {
+        io.println(0)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let ir = zev_codegen::emit_llvm_ir_for_target(&prog, "unchecked.zev", false, None)
+        .expect("emit ir failed");
+    assert!(!ir.contains("slice_oob"), "expected no slice_oob in @unchecked fn:\n{ir}");
+}

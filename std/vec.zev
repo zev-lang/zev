@@ -65,11 +65,13 @@ impl Vec<T> {
         }
     }
 
-    pub fn pop(mut self) -> T {
-        assert(self.len > 0)
+    pub fn pop(mut self) -> Option<T> {
+        if self.len == 0 {
+            return None
+        }
         self.len = self.len - 1
         unsafe {
-            return self.ptr[self.len]
+            return Some(self.ptr[self.len])
         }
     }
 
@@ -118,7 +120,10 @@ fn test_vec_helpers() {
 
     v.set(5, 999)
     assert(v.get(5) == 999)
-    assert(v.pop() == 110)
+    match v.pop() {
+        Some(val) => assert(val == 110),
+        None => assert(false),
+    }
     assert(v.len() == 11)
 
     let ro = v.as_slice()

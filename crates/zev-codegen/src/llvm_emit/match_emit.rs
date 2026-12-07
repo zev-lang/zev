@@ -17,7 +17,13 @@ impl LlvmEmitter {
         let _ = writeln!(self.out, "  {scr_ptr} = alloca {scr_ty}");
         let _ = writeln!(self.out, "  store {scr_ty} {scr_reg}, ptr {scr_ptr}");
 
-        let enum_name = scr_ty.strip_prefix("%enum.").map(|s| s.to_string());
+        let enum_name = scr_ty.strip_prefix("%enum.").map(|s| s.to_string()).or_else(|| {
+            if scr_ty.starts_with("{ i32, [") {
+                Some("Option".to_string())
+            } else {
+                None
+            }
+        });
         let is_err_union = scr_ty.starts_with("{ i1, [");
 
         let tag_reg = if enum_name.is_some() || is_err_union {

@@ -10,6 +10,12 @@ pub const ZEV_RT_C: &str = r#"
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <fcntl.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#else
+#include <poll.h>
+#endif
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -518,6 +524,83 @@ char* zev_fmt_join(int32_t count, const char** parts, const uint8_t* owned) {
     }
     out[off] = '\0';
     return out;
+}
+
+int32_t zev_net_set_nonblocking(int32_t fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+int32_t zev_evloop_new(void) {
+#ifdef __linux__
+    return epoll_create1(0);
+#else
+    return -1;
+#endif
+}
+
+int32_t zev_evloop_add(int32_t loop_fd, int32_t fd, uint32_t events) {
+#ifdef __linux__
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    if (events & 1u) ev.events |= EPOLLIN;
+    if (events & 2u) ev.events |= EPOLLOUT;
+    ev.data.fd = fd;
+    return epoll_ctl(loop_fd, EPOLL_CTL_ADD, fd, &ev);
+#else
+    (void)loop_fd; (void)fd; (void)events;
+    return -1;
+#endif
+}
+
+int32_t zev_evloop_mod(int32_t loop_fd, int32_t fd, uint32_t events) {
+#ifdef __linux__
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    if (events & 1u) ev.events |= EPOLLIN;
+    if (events & 2u) ev.events |= EPOLLOUT;
+    ev.data.fd = fd;
+    return epoll_ctl(loop_fd, EPOLL_CTL_MOD, fd, &ev);
+#else
+    (void)loop_fd; (void)fd; (void)events;
+    return -1;
+#endif
+}
+
+int32_t zev_evloop_del(int32_t loop_fd, int32_t fd) {
+#ifdef __linux__
+    return epoll_ctl(loop_fd, EPOLL_CTL_DEL, fd, NULL);
+#else
+    (void)loop_fd; (void)fd;
+    return -1;
+#endif
+}
+
+int32_t zev_evloop_wait(int32_t loop_fd, int32_t* out_fds, uint32_t* out_events, int32_t max_events, int32_t timeout_ms) {
+#ifdef __linux__
+    if (max_events <= 0) return 0;
+    if (max_events > 256) max_events = 256;
+    struct epoll_event evs[256];
+    int n = epoll_wait(loop_fd, evs, max_events, timeout_ms);
+    if (n <= 0) return n;
+    for (int i = 0; i < n; i++) {
+        out_fds[i] = evs[i].data.fd;
+        uint32_t mask = 0;
+        if (evs[i].events & EPOLLIN) mask |= 1u;
+        if (evs[i].events & EPOLLOUT) mask |= 2u;
+        if (evs[i].events & (EPOLLERR | EPOLLHUP)) mask |= 4u;
+        out_events[i] = mask;
+    }
+    return n;
+#else
+    (void)loop_fd; (void)out_fds; (void)out_events; (void)max_events; (void)timeout_ms;
+    return -1;
+#endif
+}
+
+void zev_evloop_close(int32_t loop_fd) {
+    if (loop_fd >= 0) close(loop_fd);
 }
 "#;
 

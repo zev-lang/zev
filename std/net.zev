@@ -2,6 +2,79 @@ module std.net
 
 use std.bytes
 
+extern "c" {
+    fn zev_net_set_nonblocking(fd: i32) -> i32
+    fn zev_evloop_new() -> i32
+    fn zev_evloop_add(loop_fd: i32, fd: i32, events: u32) -> i32
+    fn zev_evloop_mod(loop_fd: i32, fd: i32, events: u32) -> i32
+    fn zev_evloop_del(loop_fd: i32, fd: i32) -> i32
+    fn zev_evloop_wait(loop_fd: i32, out_fds: *mut i32, out_events: *mut u32, max_events: i32, timeout_ms: i32) -> i32
+    fn zev_evloop_close(loop_fd: i32)
+}
+
+pub fn set_nonblocking(fd: i32) -> bool {
+    unsafe {
+        return zev_net_set_nonblocking(fd) == 0
+    }
+}
+
+pub struct EventLoop {
+    fd: i32
+}
+
+impl EventLoop {
+    pub fn new() -> Self {
+        unsafe {
+            return EventLoop { fd: zev_evloop_new() }
+        }
+    }
+
+    pub fn is_valid(self) -> bool {
+        return self.fd >= 0
+    }
+
+    pub fn add(self, fd: i32, events: u32) -> bool {
+        unsafe {
+            return zev_evloop_add(self.fd, fd, events) == 0
+        }
+    }
+
+    pub fn modify(self, fd: i32, events: u32) -> bool {
+        unsafe {
+            return zev_evloop_mod(self.fd, fd, events) == 0
+        }
+    }
+
+    pub fn remove(self, fd: i32) -> bool {
+        unsafe {
+            return zev_evloop_del(self.fd, fd) == 0
+        }
+    }
+
+    pub fn wait(self, mut fds: MutSlice<i32>, mut events: MutSlice<u32>, timeout_ms: i32) -> i32 {
+        var max_n = fds.len()
+        if events.len() < max_n {
+            max_n = events.len()
+        }
+        unsafe {
+            return zev_evloop_wait(self.fd, fds.ptr, events.ptr, max_n as i32, timeout_ms)
+        }
+    }
+
+    pub fn close(mut self) {
+        if self.fd >= 0 {
+            unsafe {
+                zev_evloop_close(self.fd)
+            }
+            self.fd = -1
+        }
+    }
+
+    pub fn drop(mut self) {
+        self.close()
+    }
+}
+
 pub struct HttpRequest {
     method: Slice<u8>
     path: Slice<u8>
@@ -72,4 +145,19 @@ fn test_net_helpers() {
         }
         assert(parse_http_status(rbuf[0..40]) == 200)
     }
+}
+
+
+@test
+fn test_event_loop() {
+    var ev = EventLoop.new()
+    assert(ev.is_valid())
+    region r = Arena.new(1024) {
+        var fds = r.alloc<i32>(8)
+        var events = r.alloc<u32>(8)
+        let n = ev.wait(mut fds, mut events, 0)
+        assert(n == 0)
+    }
+    ev.close()
+    assert(not ev.is_valid())
 }

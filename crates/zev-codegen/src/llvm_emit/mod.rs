@@ -25,7 +25,7 @@ fn host_target_triple() -> &'static str {
 }
 
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, "main.zev", false, true, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(prog, false, None, "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
 }
 
 pub fn emit_llvm_ir_with_debug(
@@ -33,11 +33,11 @@ pub fn emit_llvm_ir_with_debug(
     source_file: &str,
     debug_info: bool,
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, true, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, true, None, ("app", "0.0.0", "app"), None)
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, true, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
 }
 
 pub fn emit_llvm_ir_typed_opts(
@@ -55,6 +55,7 @@ pub fn emit_llvm_ir_typed_opts(
         true,
         target_triple,
         ("app", "0.0.0", "app"),
+        None,
     )
 }
 
@@ -75,11 +76,12 @@ pub fn emit_llvm_ir_typed_with_pkg(
         overflow_checks,
         target_triple,
         pkg,
+        None,
     )
 }
 
 pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true, None, "main.zev", false, true, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(prog, true, None, "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
 }
 
 pub fn emit_llvm_ir_for_target(
@@ -97,6 +99,7 @@ pub fn emit_llvm_ir_for_target(
         true,
         target_triple,
         ("app", "0.0.0", "app"),
+        None,
     )
 }
 
@@ -117,6 +120,29 @@ pub fn emit_llvm_ir_for_target_opts(
         overflow_checks,
         target_triple,
         pkg,
+        None,
+    )
+}
+
+pub fn emit_module_llvm_ir_for_target_opts(
+    prog: &Program,
+    source_file: &str,
+    debug_info: bool,
+    overflow_checks: bool,
+    target_triple: Option<&str>,
+    pkg: (&str, &str, &str),
+    module_filter: Option<Option<&str>>,
+) -> Result<String, String> {
+    emit_llvm_ir_opts(
+        prog,
+        false,
+        None,
+        source_file,
+        debug_info,
+        overflow_checks,
+        target_triple,
+        pkg,
+        module_filter,
     )
 }
 
@@ -129,6 +155,7 @@ fn emit_llvm_ir_opts(
     overflow_checks: bool,
     target_triple: Option<&str>,
     pkg: (&str, &str, &str),
+    module_filter: Option<Option<&str>>,
 ) -> Result<String, String> {
     let mono = crate::monomorph::monomorphize(prog);
     let mut e = LlvmEmitter {
@@ -177,6 +204,8 @@ fn emit_llvm_ir_opts(
         moved_vars: HashSet::new(),
         current_impl_type: None,
         current_module: None,
+        module_filter: module_filter.map(|o| o.map(|s| s.to_string())),
+        in_unchecked: false,
         current_ret_type_expr: None,
         current_ensures: Vec::new(),
         current_lbl: "entry".to_string(),
@@ -212,7 +241,11 @@ fn emit_llvm_ir_opts(
         }
     }
     e.emit_program(&mono)?;
-    let mut rt_decls = String::from("@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n");
+    let mut rt_decls = match module_filter {
+        Some(Some(_)) => String::from("@__zev_argc = external global i32\n@__zev_argv = external global ptr\n"),
+        Some(None) => String::from("@__zev_argc = global i32 0\n@__zev_argv = global ptr null\n"),
+        None => String::from("@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n"),
+    };
     for (name, sig) in [
         ("printf", "declare i32 @printf(ptr, ...)"),
         ("malloc", "declare ptr @malloc(i64)"),
@@ -479,6 +512,8 @@ struct LlvmEmitter {
     moved_vars: HashSet<String>,
     current_impl_type: Option<String>,
     current_module: Option<String>,
+    module_filter: Option<Option<String>>,
+    in_unchecked: bool,
     current_ret_type_expr: Option<TypeExpr>,
     current_ensures: Vec<Expr>,
     current_lbl: String,
@@ -519,6 +554,9 @@ impl LlvmEmitter {
     }
 
     pub(super) fn emit_trap_if(&mut self, cond_reg: &str, trap_if_true: bool, prefix: &str) {
+        if self.in_unchecked && prefix.ends_with("oob") {
+            return;
+        }
         let ok_lbl = self.next_lbl(&format!("{prefix}_ok"));
         let trap_lbl = self.next_lbl(&format!("{prefix}_trap"));
         if trap_if_true {
@@ -931,7 +969,21 @@ impl LlvmEmitter {
                 "TcpListener" | "TcpStream" => "i32".to_string(),
                 "File" | "Channel" => "ptr".to_string(),
                 "GpuDevice" => "i64".to_string(),
-                "Option" => "%enum.Option".to_string(),
+                "Option" => {
+                    let inner_sz = args
+                        .first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.llvm_sizeof(&self.llvm_ty(t))),
+                            _ => None,
+                        })
+                        .unwrap_or(8);
+                    if inner_sz <= 8 {
+                        "%enum.Option".to_string()
+                    } else {
+                        let words = (inner_sz as usize).div_ceil(8);
+                        format!("{{ i32, [{words} x i64] }}")
+                    }
+                }
                 other if self.structs.contains_key(other) => format!("%struct.{other}"),
                 other if self.enums.contains_key(other) => format!("%enum.{other}"),
                 _ => "i64".to_string(),
@@ -1150,24 +1202,82 @@ impl LlvmEmitter {
             }
         }
 
+        let filter_owned = self.module_filter.clone();
         for item in &prog.items {
             if let Item::Fn(f) = item {
                 let ir_name = Self::ir_fn_name(f);
-                self.current_module = f.module_name.clone();
-                self.emit_fn(f, Some(&ir_name))?;
-                self.current_module = None;
+                let should_emit = match &filter_owned {
+                    None => true,
+                    Some(target_mod) => f.module_name.as_deref() == target_mod.as_deref(),
+                };
+                if should_emit {
+                    self.current_module = f.module_name.clone();
+                    self.emit_fn(f, Some(&ir_name))?;
+                    self.current_module = None;
+                } else if f.body.is_some() {
+                    self.emit_fn_declare(f, &ir_name, None);
+                }
             } else if let Item::Impl(im) = item {
                 if let TypeExpr::Named { name: target_name, .. } = &im.target {
-                    self.current_impl_type = Some(target_name.clone());
-                    for m in &im.methods {
-                        let ir_name = format!("{target_name}_{}", m.name);
-                        self.emit_fn(m, Some(&ir_name))?;
+                    let should_emit = match &filter_owned {
+                        None => true,
+                        Some(target_mod) => target_mod.is_none(),
+                    };
+                    if should_emit {
+                        self.current_impl_type = Some(target_name.clone());
+                        for m in &im.methods {
+                            let ir_name = format!("{target_name}_{}", m.name);
+                            self.emit_fn(m, Some(&ir_name))?;
+                        }
+                        self.current_impl_type = None;
+                    } else {
+                        for m in &im.methods {
+                            if m.body.is_some() {
+                                let ir_name = format!("{target_name}_{}", m.name);
+                                self.emit_fn_declare(m, &ir_name, Some(target_name));
+                            }
+                        }
                     }
-                    self.current_impl_type = None;
                 }
             }
         }
         Ok(())
+    }
+
+    fn emit_fn_declare(&mut self, f: &FnDecl, ir_name: &str, impl_target: Option<&str>) {
+        if !self.declared_externs.insert(ir_name.to_string()) {
+            return;
+        }
+        let ret = if f.name == "main" && f.ret_type.is_none() {
+            "i32".to_string()
+        } else {
+            f.ret_type
+                .as_ref()
+                .map(|t| match t {
+                    TypeExpr::SelfType => impl_target
+                        .map(|tn| self.self_llvm_ty(tn))
+                        .unwrap_or_else(|| "i64".to_string()),
+                    other => self.llvm_ty(other),
+                })
+                .unwrap_or_else(|| "void".to_string())
+        };
+        let mut pts = Vec::new();
+        for p in &f.params {
+            let pty = if p.intent == Intent::Mut {
+                "ptr".to_string()
+            } else if p.name == "self" {
+                impl_target
+                    .map(|tn| self.self_llvm_ty(tn))
+                    .unwrap_or_else(|| "i64".to_string())
+            } else {
+                p.ty
+                    .as_ref()
+                    .map(|t| self.llvm_ty(t))
+                    .unwrap_or_else(|| "i64".to_string())
+            };
+            pts.push(pty);
+        }
+        let _ = writeln!(self.out, "declare {ret} @{ir_name}({})", pts.join(", "));
     }
 
     fn ir_fn_name(f: &FnDecl) -> String {
@@ -1182,6 +1292,8 @@ impl LlvmEmitter {
 
     fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
         let Some(body) = &f.body else { return Ok(()) };
+        let prev_unchecked = self.in_unchecked;
+        self.in_unchecked = f.attrs.iter().any(|a| a.name == "unchecked");
         self.vars.clear();
         self.var_type_exprs.clear();
         self.var_slice_elems.clear();
@@ -1422,6 +1534,7 @@ impl LlvmEmitter {
                 }
             }
         }
+        self.in_unchecked = prev_unchecked;
         Ok(())
     }
 
@@ -1449,6 +1562,24 @@ impl LlvmEmitter {
                     return cur;
                 }
             }
+        }
+        if (from == "%enum.Option" || from.starts_with("{ i32, ["))
+            && (to == "%enum.Option" || to.starts_with("{ i32, ["))
+        {
+            let tmp_f = self.next_tmp();
+            let tmp_t = self.next_tmp();
+            let _ = writeln!(self.out, "  {tmp_f} = alloca {from}");
+            let _ = writeln!(self.out, "  store {from} {reg}, ptr {tmp_f}");
+            let _ = writeln!(self.out, "  {tmp_t} = alloca {to}");
+            let _ = writeln!(self.out, "  store {to} zeroinitializer, ptr {tmp_t}");
+            let copy_sz = self.llvm_sizeof(from).min(self.llvm_sizeof(to));
+            let _ = writeln!(
+                self.out,
+                "  call void @llvm.memcpy.p0.p0.i64(ptr {tmp_t}, ptr {tmp_f}, i64 {copy_sz}, i1 false)"
+            );
+            let loaded = self.next_tmp();
+            let _ = writeln!(self.out, "  {loaded} = load {to}, ptr {tmp_t}");
+            return loaded;
         }
         let res = self.next_tmp();
         match (from, to) {

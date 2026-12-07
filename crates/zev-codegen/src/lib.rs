@@ -431,17 +431,90 @@ pub fn compile_with_options(
     opts: &BuildOptions,
 ) -> Result<(), String> {
     let overflow_checks = !opts.release && !opts.no_overflow_checks;
+    let pkg = (
+        opts.pkg_name.as_deref().unwrap_or("app"),
+        opts.pkg_version.as_deref().unwrap_or("0.0.0"),
+        opts.pkg_module.as_deref().unwrap_or("app"),
+    );
+
+    if !opts.emit_llvm_only && opts.target.is_none() {
+        let mut mods: Vec<Option<String>> = Vec::new();
+        for item in &program.items {
+            if let zev_syntax::ast::Item::Fn(f) = item {
+                if f.body.is_some() && !mods.contains(&f.module_name) {
+                    mods.push(f.module_name.clone());
+                }
+            }
+        }
+        if mods.len() > 1 && mods.iter().any(|m| m.is_none()) {
+            let cc = pick_cc();
+            let use_thin_lto = opts.release && cc == "clang" && has_lld();
+            let mut obj_paths = Vec::with_capacity(mods.len());
+            let mut needs_rt = false;
+            let mut needs_vk = false;
+            for m in &mods {
+                let ll = llvm_emit::emit_module_llvm_ir_for_target_opts(
+                    program,
+                    "main.zev",
+                    opts.debug,
+                    overflow_checks,
+                    None,
+                    pkg,
+                    Some(m.as_deref()),
+                )?;
+                if ll.contains("@zev_") {
+                    needs_rt = true;
+                }
+                if ll.contains("@zev_vk_dispatch") {
+                    needs_vk = true;
+                }
+                obj_paths.push(compile_ir_to_object_impl(&ll, cc, opts, false, use_thin_lto)?);
+            }
+            if let Some(parent) = output_bin.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let mut cmd = Command::new(cc);
+            if cc == "clang" && has_lld() {
+                cmd.arg("-fuse-ld=lld");
+                if use_thin_lto {
+                    cmd.arg("-flto=thin");
+                }
+            }
+            for obj in &obj_paths {
+                cmd.arg(obj);
+            }
+            if needs_rt {
+                let rt_obj = zev_rt::ensure_rt_object(cc)?;
+                cmd.arg(rt_obj).arg("-pthread");
+            }
+            if needs_vk {
+                let vk_obj = zev_rt::ensure_vk_rt_object(cc)?;
+                cmd.arg(vk_obj);
+                if !opts.link_libs.iter().any(|l| l == "vulkan") {
+                    cmd.arg("-lvulkan");
+                }
+            }
+            cmd.arg("-o").arg(output_bin);
+            for lib in &opts.link_libs {
+                cmd.arg(format!("-l{lib}"));
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
+            if !status.success() {
+                return Err(format!("`{cc}` exited with status {status}"));
+            }
+            return Ok(());
+        }
+    }
+
     let ll = llvm_emit::emit_llvm_ir_for_target_opts(
         program,
         "main.zev",
         opts.debug,
         overflow_checks,
         opts.target.as_deref(),
-        (
-            opts.pkg_name.as_deref().unwrap_or("app"),
-            opts.pkg_version.as_deref().unwrap_or("0.0.0"),
-            opts.pkg_module.as_deref().unwrap_or("app"),
-        ),
+        pkg,
     )?;
     if opts.emit_llvm_only {
         fs::write(output_bin, ll)
