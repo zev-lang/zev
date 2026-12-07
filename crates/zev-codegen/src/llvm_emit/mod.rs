@@ -246,21 +246,70 @@ fn emit_llvm_ir_opts(
         Some(None) => String::from("@__zev_argc = global i32 0\n@__zev_argv = global ptr null\n"),
         None => String::from("@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n"),
     };
-    for (name, sig) in [
-        ("printf", "declare i32 @printf(ptr, ...)"),
-        ("malloc", "declare ptr @malloc(i64)"),
-        ("free", "declare void @free(ptr)"),
-        ("abort", "declare void @abort()"),
-        ("strlen", "declare i64 @strlen(ptr)"),
-        ("memcmp", "declare i32 @memcmp(ptr, ptr, i64)"),
-        ("memcpy", "declare ptr @memcpy(ptr, ptr, i64)"),
-        ("memset", "declare ptr @memset(ptr, i32, i64)"),
-        ("calloc", "declare ptr @calloc(i64, i64)"),
-        ("realloc", "declare ptr @realloc(ptr, i64)"),
-    ] {
-        if !e.declared_externs.contains(name) {
-            rt_decls.push_str(sig);
-            rt_decls.push('\n');
+    let is_wasm = target_triple.is_some_and(|t| t.starts_with("wasm32"));
+    if is_wasm {
+        rt_decls.push_str(concat!(
+            "@__zev_wasm_heap = internal global i32 65536\n",
+            "define internal ptr @malloc(i64 %sz) {\nentry:\n",
+            "  %sz32 = trunc i64 %sz to i32\n",
+            "  %aligned0 = add i32 %sz32, 15\n",
+            "  %aligned = and i32 %aligned0, -16\n",
+            "  %cur = load i32, ptr @__zev_wasm_heap\n",
+            "  %nxt = add i32 %cur, %aligned\n",
+            "  store i32 %nxt, ptr @__zev_wasm_heap\n",
+            "  %p = inttoptr i32 %cur to ptr\n",
+            "  ret ptr %p\n}\n",
+            "define internal void @free(ptr %p) {\nentry:\n  ret void\n}\n",
+            "define internal void @abort() {\nentry:\n  unreachable\n}\n",
+            "define internal i32 @printf(ptr %fmt, ...) {\nentry:\n  ret i32 0\n}\n",
+            "define internal ptr @memset(ptr %dst, i32 %val, i64 %n) {\nentry:\n",
+            "  %b = trunc i32 %val to i8\n",
+            "  %i = alloca i64\n  store i64 0, ptr %i\n  br label %loop\nloop:\n",
+            "  %idx = load i64, ptr %i\n  %c = icmp slt i64 %idx, %n\n  br i1 %c, label %body, label %done\nbody:\n",
+            "  %p = getelementptr inbounds i8, ptr %dst, i64 %idx\n  store i8 %b, ptr %p\n",
+            "  %ni = add i64 %idx, 1\n  store i64 %ni, ptr %i\n  br label %loop\ndone:\n  ret ptr %dst\n}\n",
+            "define internal ptr @memcpy(ptr %dst, ptr %src, i64 %n) {\nentry:\n",
+            "  %i = alloca i64\n  store i64 0, ptr %i\n  br label %loop\nloop:\n",
+            "  %idx = load i64, ptr %i\n  %c = icmp slt i64 %idx, %n\n  br i1 %c, label %body, label %done\nbody:\n",
+            "  %sp = getelementptr inbounds i8, ptr %src, i64 %idx\n  %v = load i8, ptr %sp\n",
+            "  %dp = getelementptr inbounds i8, ptr %dst, i64 %idx\n  store i8 %v, ptr %dp\n",
+            "  %ni = add i64 %idx, 1\n  store i64 %ni, ptr %i\n  br label %loop\ndone:\n  ret ptr %dst\n}\n",
+            "define internal i32 @memcmp(ptr %a, ptr %b, i64 %n) {\nentry:\n",
+            "  %i = alloca i64\n  store i64 0, ptr %i\n  br label %loop\nloop:\n",
+            "  %idx = load i64, ptr %i\n  %c = icmp slt i64 %idx, %n\n  br i1 %c, label %body, label %done\nbody:\n",
+            "  %ap = getelementptr inbounds i8, ptr %a, i64 %idx\n  %av = load i8, ptr %ap\n",
+            "  %bp = getelementptr inbounds i8, ptr %b, i64 %idx\n  %bv = load i8, ptr %bp\n",
+            "  %eq = icmp eq i8 %av, %bv\n  br i1 %eq, label %step, label %diff\ndiff:\n",
+            "  %a32 = zext i8 %av to i32\n  %b32 = zext i8 %bv to i32\n  %d = sub i32 %a32, %b32\n  ret i32 %d\nstep:\n",
+            "  %ni = add i64 %idx, 1\n  store i64 %ni, ptr %i\n  br label %loop\ndone:\n  ret i32 0\n}\n",
+            "define internal i64 @strlen(ptr %s) {\nentry:\n",
+            "  %i = alloca i64\n  store i64 0, ptr %i\n  br label %loop\nloop:\n",
+            "  %idx = load i64, ptr %i\n  %p = getelementptr inbounds i8, ptr %s, i64 %idx\n  %ch = load i8, ptr %p\n",
+            "  %z = icmp eq i8 %ch, 0\n  br i1 %z, label %done, label %step\nstep:\n",
+            "  %ni = add i64 %idx, 1\n  store i64 %ni, ptr %i\n  br label %loop\ndone:\n  ret i64 %idx\n}\n",
+            "define internal ptr @calloc(i64 %cnt, i64 %sz) {\nentry:\n",
+            "  %tot = mul i64 %cnt, %sz\n  %p = call ptr @malloc(i64 %tot)\n",
+            "  %r = call ptr @memset(ptr %p, i32 0, i64 %tot)\n  ret ptr %r\n}\n",
+            "define internal ptr @realloc(ptr %p, i64 %sz) {\nentry:\n",
+            "  %np = call ptr @malloc(i64 %sz)\n  %r = call ptr @memcpy(ptr %np, ptr %p, i64 %sz)\n  ret ptr %r\n}\n",
+        ));
+    } else {
+        for (name, sig) in [
+            ("printf", "declare i32 @printf(ptr, ...)"),
+            ("malloc", "declare ptr @malloc(i64)"),
+            ("free", "declare void @free(ptr)"),
+            ("abort", "declare void @abort()"),
+            ("strlen", "declare i64 @strlen(ptr)"),
+            ("memcmp", "declare i32 @memcmp(ptr, ptr, i64)"),
+            ("memcpy", "declare ptr @memcpy(ptr, ptr, i64)"),
+            ("memset", "declare ptr @memset(ptr, i32, i64)"),
+            ("calloc", "declare ptr @calloc(i64, i64)"),
+            ("realloc", "declare ptr @realloc(ptr, i64)"),
+        ] {
+            if !e.declared_externs.contains(name) {
+                rt_decls.push_str(sig);
+                rt_decls.push('\n');
+            }
         }
     }
     for (op_name, ty) in &e.overflow_intrinsics {

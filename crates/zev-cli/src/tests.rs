@@ -3039,3 +3039,35 @@ fn lockfile_checksum_and_add_update_workflow() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn builds_wasm32_target_with_runtime_shims() {
+    let src = r#"
+    fn compute(n: i32) -> i32 {
+        return n * n + 1
+    }
+
+    fn main() {
+        io.println(compute(5))
+    }
+    "#;
+    let prog = parse_ok(src);
+    let ir = zev_codegen::emit_llvm_ir_for_target(
+        &prog,
+        "wasm_test.zev",
+        false,
+        Some("wasm32-unknown-unknown"),
+    )
+    .expect("wasm32 IR failed");
+    assert!(ir.contains("target triple = \"wasm32-unknown-unknown\""));
+    assert!(ir.contains("@__zev_wasm_heap"));
+    assert!(ir.contains("define internal ptr @malloc("));
+
+    let out_wasm = std::env::temp_dir().join(format!("zev_test_{}.wasm", std::process::id()));
+    let mut opts = zev_codegen::BuildOptions::default();
+    opts.target = Some("wasm32-unknown-unknown".to_string());
+    zev_codegen::compile_with_options(&prog, &out_wasm, &opts).expect("wasm32 build failed");
+    let bytes = fs::read(&out_wasm).unwrap();
+    let _ = fs::remove_file(&out_wasm);
+    assert!(bytes.starts_with(b"\0asm"), "expected valid WASM magic header");
+}

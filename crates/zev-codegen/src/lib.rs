@@ -415,7 +415,7 @@ fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
         cmd.arg("-Wl,-s");
     } else if opts.release {
         cmd.arg("-O3").arg("-funroll-loops");
-        if cfg!(target_arch = "x86_64") {
+        if opts.target.is_none() && cfg!(target_arch = "x86_64") {
             cmd.arg("-march=x86-64-v3");
         }
     } else if opts.debug {
@@ -601,9 +601,34 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
     let cc = pick_cc();
     let use_thin_lto = opts.release && cc == "clang" && has_lld() && opts.target.is_none();
     let obj_path = compile_ir_to_object_impl(ll, cc, opts, false, use_thin_lto)?;
+    if opts.target.as_deref().is_some_and(|t| t.starts_with("wasm32")) {
+        let has_wasm_ld = Command::new("wasm-ld")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !has_wasm_ld {
+            if let Some(parent) = output_bin.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::copy(&obj_path, output_bin).map_err(|e| {
+                format!(
+                    "failed to copy wasm32 object `{}` -> `{}`: {e}",
+                    obj_path.display(),
+                    output_bin.display()
+                )
+            })?;
+            store_cached_bin(key, output_bin);
+            return Ok(());
+        }
+    }
     let mut cmd = Command::new(cc);
     if let Some(target) = &opts.target {
         cmd.arg("-target").arg(target);
+        if target.starts_with("wasm32") {
+            cmd.arg("-nostdlib").arg("-Wl,--no-entry").arg("-Wl,--export-all");
+        }
     } else if cc == "clang" && has_lld() {
         cmd.arg("-fuse-ld=lld");
         if use_thin_lto {
