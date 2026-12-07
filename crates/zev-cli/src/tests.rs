@@ -2978,3 +2978,64 @@ fn unchecked_fn_omits_slice_oob_traps_in_ir() {
         .expect("emit ir failed");
     assert!(!ir.contains("slice_oob"), "expected no slice_oob in @unchecked fn:\n{ir}");
 }
+
+#[test]
+fn lockfile_checksum_and_add_update_workflow() {
+    let base = std::env::temp_dir().join(format!("zev_lock_pkg_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let pkg_dir = base.join("my_lib");
+    let app_dir = base.join("my_app");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::create_dir_all(app_dir.join("src")).unwrap();
+
+    fs::write(
+        pkg_dir.join("zev.mod"),
+        "module my_lib\npackage {\n    name: \"my_lib\",\n    version: \"0.1.0\",\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("src/lib.zev"),
+        "module my_lib\npub fn answer() -> i32 { return 42 }\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("zev.mod"),
+        "module my_app\npackage {\n    name: \"my_app\",\n    version: \"0.1.0\",\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.zev"),
+        "module my_app\nuse my_lib\nfn main() { io.println(my_lib.answer()) }\n",
+    )
+    .unwrap();
+
+    let added = crate::manifest::add_dependency_to_manifest(&app_dir, "../my_lib")
+        .expect("add_dependency_to_manifest failed");
+    assert_eq!(added, "my_lib");
+    let lock_txt = fs::read_to_string(app_dir.join("zev.lock")).unwrap();
+    assert!(lock_txt.contains("hash: \""));
+
+    let m = crate::manifest::parse_manifest(&fs::read_to_string(app_dir.join("zev.mod")).unwrap())
+        .unwrap();
+    // Locked verification succeeds when unchanged
+    crate::manifest::resolve_dependencies_with_mode(&app_dir, &m, true, false)
+        .expect("locked resolve should pass");
+
+    // Mutate dependency -> locked verification must fail with checksum mismatch
+    fs::write(
+        pkg_dir.join("src/lib.zev"),
+        "module my_lib\npub fn answer() -> i32 { return 99 }\n",
+    )
+    .unwrap();
+    let err = crate::manifest::resolve_dependencies_with_mode(&app_dir, &m, true, false)
+        .expect_err("locked resolve should detect checksum mismatch");
+    assert!(err.contains("checksum mismatch"));
+
+    // Update refreshes zev.lock and locked mode passes again
+    crate::manifest::resolve_dependencies_with_mode(&app_dir, &m, false, true)
+        .expect("update should refresh zev.lock");
+    crate::manifest::resolve_dependencies_with_mode(&app_dir, &m, true, false)
+        .expect("locked resolve should pass after update");
+
+    let _ = fs::remove_dir_all(&base);
+}

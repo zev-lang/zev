@@ -1,14 +1,63 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::types::*;
 
+pub(crate) fn hash_package_dir(dir: &Path) -> String {
+    let mut files: Vec<PathBuf> = Vec::new();
+    fn collect(root: &Path, cur: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(cur) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name();
+            let n = name.to_string_lossy();
+            if n == "target" || n == ".git" || n == ".zev-cache" {
+                continue;
+            }
+            if p.is_dir() {
+                collect(root, &p, out);
+            } else if n == "zev.mod" || p.extension().is_some_and(|e| e == "zev") {
+                if let Ok(rel) = p.strip_prefix(root) {
+                    out.push(rel.to_path_buf());
+                }
+            }
+        }
+    }
+    collect(dir, dir, &mut files);
+    files.sort();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for rel in files {
+        for b in rel.to_string_lossy().as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Ok(bytes) = fs::read(dir.join(&rel)) {
+            for b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    format!("{h:016x}")
+}
+
 pub(super) fn read_lockfile_pins(lock_path: &Path) -> HashMap<String, String> {
-    let mut pins = HashMap::new();
+    read_lockfile_field(lock_path, "rev")
+}
+
+pub(super) fn read_lockfile_hashes(lock_path: &Path) -> HashMap<String, String> {
+    read_lockfile_field(lock_path, "hash")
+}
+
+fn read_lockfile_field(lock_path: &Path, field: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
     let Ok(text) = fs::read_to_string(lock_path) else {
-        return pins;
+        return out;
     };
+    let needle = format!("{field}: \"");
     let mut current_dep: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -18,9 +67,9 @@ pub(super) fn read_lockfile_pins(lock_path: &Path) -> HashMap<String, String> {
             }
         }
         if let Some(dep_name) = &current_dep {
-            if let Some(after_rev) = trimmed.split("rev: \"").nth(1) {
-                if let Some((sha, _)) = after_rev.split_once('"') {
-                    pins.insert(dep_name.clone(), sha.to_string());
+            if let Some(after_val) = trimmed.split(&needle).nth(1) {
+                if let Some((val, _)) = after_val.split_once('"') {
+                    out.insert(dep_name.clone(), val.to_string());
                 }
             }
             if trimmed.ends_with("},") || trimmed == "}" {
@@ -28,10 +77,14 @@ pub(super) fn read_lockfile_pins(lock_path: &Path) -> HashMap<String, String> {
             }
         }
     }
-    pins
+    out
 }
 
-fn format_lockfile(manifest: &ZevManifest, resolved_git_revs: &HashMap<String, String>) -> String {
+fn format_lockfile(
+    manifest: &ZevManifest,
+    resolved_git_revs: &HashMap<String, String>,
+    resolved_hashes: &HashMap<String, String>,
+) -> String {
     let pkg_name = manifest.effective_name();
     let mod_name = manifest.module.as_deref().unwrap_or(pkg_name);
     let version = manifest
@@ -46,7 +99,11 @@ fn format_lockfile(manifest: &ZevManifest, resolved_git_revs: &HashMap<String, S
     for dep in &manifest.deps {
         match &dep.source {
             DependencySource::Path(p) => {
-                out.push_str(&format!("    \"{}\": {{ path: \"{p}\" }},\n", dep.name));
+                let mut parts = vec![format!("path: \"{p}\"")];
+                if let Some(h) = resolved_hashes.get(&dep.name) {
+                    parts.push(format!("hash: \"{h}\""));
+                }
+                out.push_str(&format!("    \"{}\": {{ {} }},\n", dep.name, parts.join(", ")));
             }
             DependencySource::Git {
                 url,
@@ -64,6 +121,9 @@ fn format_lockfile(manifest: &ZevManifest, resolved_git_revs: &HashMap<String, S
                 if let Some(r) = resolved_git_revs.get(&dep.name).or(rev.as_ref()) {
                     parts.push(format!("rev: \"{r}\""));
                 }
+                if let Some(h) = resolved_hashes.get(&dep.name) {
+                    parts.push(format!("hash: \"{h}\""));
+                }
                 out.push_str(&format!("    \"{}\": {{ {} }},\n", dep.name, parts.join(", ")));
             }
             DependencySource::System { lib, header } => {
@@ -74,7 +134,11 @@ fn format_lockfile(manifest: &ZevManifest, resolved_git_revs: &HashMap<String, S
                 out.push_str(&format!("    \"{}\": {{ {} }},\n", dep.name, parts.join(", ")));
             }
             DependencySource::Workspace => {
-                out.push_str(&format!("    \"{}\": {{ workspace: true }},\n", dep.name));
+                let mut parts = vec!["workspace: true".to_string()];
+                if let Some(h) = resolved_hashes.get(&dep.name) {
+                    parts.push(format!("hash: \"{h}\""));
+                }
+                out.push_str(&format!("    \"{}\": {{ {} }},\n", dep.name, parts.join(", ")));
             }
         }
     }
@@ -86,9 +150,10 @@ pub(super) fn write_lockfile_if_changed(
     manifest_dir: &Path,
     manifest: &ZevManifest,
     resolved_git_revs: &HashMap<String, String>,
+    resolved_hashes: &HashMap<String, String>,
 ) -> Result<(), String> {
     let lock_path = manifest_dir.join("zev.lock");
-    let content = format_lockfile(manifest, resolved_git_revs);
+    let content = format_lockfile(manifest, resolved_git_revs, resolved_hashes);
     if fs::read_to_string(&lock_path).ok().as_deref() == Some(content.as_str()) {
         return Ok(());
     }

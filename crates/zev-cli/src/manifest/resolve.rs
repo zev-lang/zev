@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::lock::{read_lockfile_pins, write_lockfile_if_changed};
+use super::lock::{
+    hash_package_dir, read_lockfile_hashes, read_lockfile_pins, write_lockfile_if_changed,
+};
 use super::parser::parse_manifest;
 use super::types::*;
 
@@ -139,7 +141,7 @@ fn test_greet() {
     }
 
     if let Ok(parsed) = parse_manifest(&fs::read_to_string(&manifest_path).unwrap_or_default()) {
-        let _ = write_lockfile_if_changed(dir, &parsed, &HashMap::new());
+        let _ = write_lockfile_if_changed(dir, &parsed, &HashMap::new(), &HashMap::new());
     }
 
     Ok(())
@@ -150,9 +152,25 @@ pub fn resolve_dependencies(
     manifest_dir: &Path,
     manifest: &ZevManifest,
 ) -> Result<HashMap<String, PathBuf>, String> {
+    resolve_dependencies_with_mode(manifest_dir, manifest, false, false)
+}
+
+pub fn resolve_dependencies_with_mode(
+    manifest_dir: &Path,
+    manifest: &ZevManifest,
+    locked: bool,
+    update: bool,
+) -> Result<HashMap<String, PathBuf>, String> {
     let mut out = HashMap::new();
-    let pinned_revs = read_lockfile_pins(&manifest_dir.join("zev.lock"));
+    let lock_path = manifest_dir.join("zev.lock");
+    let pinned_revs = if update {
+        HashMap::new()
+    } else {
+        read_lockfile_pins(&lock_path)
+    };
+    let pinned_hashes = read_lockfile_hashes(&lock_path);
     let mut resolved_git_revs = HashMap::new();
+    let mut resolved_hashes = HashMap::new();
     let ws_root_manifest = manifest
         .workspace_root
         .as_ref()
@@ -165,10 +183,92 @@ pub fn resolve_dependencies(
         ws_root_manifest.as_ref(),
         &pinned_revs,
         &mut resolved_git_revs,
+        &mut resolved_hashes,
         &mut out,
     )?;
-    let _ = write_lockfile_if_changed(manifest_dir, manifest, &resolved_git_revs);
+    if locked {
+        for (name, actual) in &resolved_hashes {
+            if let Some(expected) = pinned_hashes.get(name) {
+                if expected != actual {
+                    return Err(format!(
+                        "zev.lock checksum mismatch for `{name}`: expected `{expected}`, got `{actual}` (run `zev update` to refresh)"
+                    ));
+                }
+            }
+        }
+    } else {
+        let _ = write_lockfile_if_changed(manifest_dir, manifest, &resolved_git_revs, &resolved_hashes);
+    }
     Ok(out)
+}
+
+pub fn add_dependency_to_manifest(manifest_dir: &Path, spec: &str) -> Result<String, String> {
+    let mod_path = manifest_dir.join("zev.mod");
+    let mut text = fs::read_to_string(&mod_path)
+        .map_err(|e| format!("failed to read `{}`: {e}", mod_path.display()))?;
+    let (dep_name, dep_entry) = if spec.starts_with("http://")
+        || spec.starts_with("https://")
+        || spec.starts_with("git@")
+        || spec.ends_with(".git")
+    {
+        let raw_name = spec
+            .rsplit('/')
+            .next()
+            .unwrap_or("dep")
+            .trim_end_matches(".git")
+            .to_string();
+        (raw_name.clone(), format!("    \"{raw_name}\": {{ git: \"{spec}\" }},"))
+    } else {
+        let (explicit_name, path_str) = if let Some((n, p)) = spec.split_once('=') {
+            (Some(n.trim().to_string()), p.trim())
+        } else {
+            (None, spec)
+        };
+        let target = if Path::new(path_str).is_absolute() {
+            PathBuf::from(path_str)
+        } else {
+            manifest_dir.join(path_str)
+        };
+        let dep_mod_path = target.join("zev.mod");
+        let name = if let Some(n) = explicit_name {
+            n
+        } else if let Ok(dep_txt) = fs::read_to_string(&dep_mod_path) {
+            parse_manifest(&dep_txt)?
+                .effective_name()
+                .to_string()
+        } else {
+            target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("dep")
+                .to_string()
+        };
+        (name.clone(), format!("    \"{name}\": {{ path: \"{path_str}\" }},"))
+    };
+
+    if text.contains(&format!("\"{dep_name}\":")) {
+        return Err(format!("dependency `{dep_name}` is already listed in `zev.mod`"));
+    }
+
+    if let Some(pos) = text.find("dependencies {") {
+        if let Some(rel_end) = text[pos..].find('}') {
+            let insert_at = pos + rel_end;
+            let prefix = if text[..insert_at].ends_with('\n') { "" } else { "\n" };
+            text.insert_str(insert_at, &format!("{prefix}{dep_entry}\n"));
+        } else {
+            text.push_str(&format!("\n{dep_entry}\n"));
+        }
+    } else {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("\ndependencies {{\n{dep_entry}\n}}\n"));
+    }
+    fs::write(&mod_path, &text)
+        .map_err(|e| format!("failed to write `{}`: {e}", mod_path.display()))?;
+    let parsed = parse_manifest(&text)?;
+    let _ = resolve_dependencies_with_mode(manifest_dir, &parsed, false, true)?;
+    Ok(dep_name)
 }
 
 fn resolve_deps_rec(
@@ -177,6 +277,7 @@ fn resolve_deps_rec(
     ws_root: Option<&(PathBuf, ZevManifest)>,
     pinned_revs: &HashMap<String, String>,
     resolved_git_revs: &mut HashMap<String, String>,
+    resolved_hashes: &mut HashMap<String, String>,
     out: &mut HashMap<String, PathBuf>,
 ) -> Result<(), String> {
     for dep in &manifest.deps {
@@ -317,11 +418,20 @@ fn resolve_deps_rec(
             continue;
         }
         out.insert(dep.name.clone(), dep_dir.clone());
+        resolved_hashes.insert(dep.name.clone(), hash_package_dir(&dep_dir));
         if let Some(nested_mod) = Some(dep_dir.join("zev.mod")).filter(|p| p.is_file()) {
             let text = fs::read_to_string(&nested_mod)
                 .map_err(|e| format!("failed to read `{}`: {e}", nested_mod.display()))?;
             let nested = parse_manifest(&text)?;
-            resolve_deps_rec(&dep_dir, &nested, ws_root, pinned_revs, resolved_git_revs, out)?;
+            resolve_deps_rec(
+                &dep_dir,
+                &nested,
+                ws_root,
+                pinned_revs,
+                resolved_git_revs,
+                resolved_hashes,
+                out,
+            )?;
         }
     }
     Ok(())

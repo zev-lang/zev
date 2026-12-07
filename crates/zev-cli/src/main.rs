@@ -17,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zev <init|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm] [-- <args...>]"
+        "Usage: zev <init|add|update|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [--locked] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm] [-- <args...>]"
     );
 }
 
@@ -69,7 +69,15 @@ fn split_cli_and_run_args(raw_args: &[String]) -> (Vec<String>, Vec<String>) {
         }
         if matches!(
             a.as_str(),
-            "--json" | "--stdout" | "--check" | "--emit-llvm" | "--llvm" | "--lib" | "--release" | "--debug"
+            "--json"
+                | "--stdout"
+                | "--check"
+                | "--emit-llvm"
+                | "--llvm"
+                | "--lib"
+                | "--release"
+                | "--debug"
+                | "--locked"
         ) || a.starts_with("--target=")
         {
             zev_args.push(a.clone());
@@ -118,6 +126,7 @@ fn main() {
     let mut is_lib = args.iter().any(|a| a == "--lib");
     let mut is_release = args.iter().any(|a| a == "--release");
     let is_debug = args.iter().any(|a| a == "--debug");
+    let locked = args.iter().any(|a| a == "--locked");
     let mut link_libs: Vec<String> = args
         .windows(2)
         .filter(|w| w[0] == "-l")
@@ -143,6 +152,59 @@ fn main() {
     let pos_arg = first_positional_arg(&args);
     if cmd == "init" {
         commands::run_init(pos_arg.as_deref(), is_lib);
+    }
+    if cmd == "add" {
+        let Some(spec) = pos_arg.as_deref() else {
+            eprintln!("zev add: expected `<path_or_git_url>`");
+            process::exit(2);
+        };
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        match manifest::discover_manifest(&cwd) {
+            Ok(Some((root, _))) => match manifest::add_dependency_to_manifest(&root, spec) {
+                Ok(dep_name) => {
+                    println!("added `{dep_name}` to `{}`", root.join("zev.mod").display());
+                    process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("zev add: {e}");
+                    process::exit(1);
+                }
+            },
+            Ok(None) => {
+                eprintln!("zev add: no `zev.mod` found in current or parent directories");
+                process::exit(2);
+            }
+            Err(e) => {
+                eprintln!("zev add: {e}");
+                process::exit(1);
+            }
+        }
+    }
+    if cmd == "update" {
+        let search = pos_arg
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        match manifest::discover_manifest(&search) {
+            Ok(Some((root, m))) => match manifest::resolve_dependencies_with_mode(&root, &m, false, true) {
+                Ok(deps) => {
+                    println!("updated `zev.lock` ({} dependencies)", deps.len());
+                    process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("zev update: {e}");
+                    process::exit(1);
+                }
+            },
+            Ok(None) => {
+                eprintln!("zev update: no `zev.mod` found");
+                process::exit(2);
+            }
+            Err(e) => {
+                eprintln!("zev update: {e}");
+                process::exit(1);
+            }
+        }
     }
 
     let search_start = match &pos_arg {
@@ -244,7 +306,7 @@ fn main() {
     }
 
     let dep_roots = if let Some((ref root, ref m)) = discovered_manifest {
-        match manifest::resolve_dependencies(root, m) {
+        match manifest::resolve_dependencies_with_mode(root, m, locked, false) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("zev: {e}");
