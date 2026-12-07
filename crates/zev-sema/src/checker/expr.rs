@@ -217,6 +217,47 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Match { scrutinee, arms } => self.check_match_arms(scrutinee, arms, span),
+            Expr::Block(b) => self.check_block_expr(b),
+            Expr::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                let cond_ty = self.check_expr(cond, span);
+                if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`if` condition must be `bool`, found `{cond_ty}`"),
+                    );
+                }
+                let pre = self.env.snapshot_moved();
+                let then_ty = self.check_block_expr(then_block);
+                if let Some(el) = else_expr {
+                    let after_then = self.env.snapshot_moved();
+                    self.env.restore_moved(&pre);
+                    let else_ty = self.check_expr(el, span);
+                    self.env.merge_moved_from(&after_then);
+                    if then_ty != Type::Unknown
+                        && else_ty != Type::Unknown
+                        && !then_ty.is_compatible_with(&else_ty)
+                        && !else_ty.is_compatible_with(&then_ty)
+                    {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`if` branches have incompatible types: `{then_ty}` vs `{else_ty}`"),
+                        );
+                    }
+                    if then_ty != Type::Unknown && then_ty != Type::Never {
+                        then_ty
+                    } else {
+                        else_ty
+                    }
+                } else {
+                    Type::Unit
+                }
+            }
             Expr::Unary { op, expr } => {
                 if op == "move" {
                     if let Some(root) = Self::place_root(expr) {

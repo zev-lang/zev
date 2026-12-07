@@ -538,6 +538,15 @@ impl LlvmEmitter {
                 let (val_opt, _) = self.emit_match(scrutinee, arms, "void", true)?;
                 Ok(val_opt.unwrap_or_else(|| ("0".to_string(), "i64".to_string())))
             }
+            Expr::Block(b) => {
+                let (val_opt, _) = self.emit_block_expr(b, "void")?;
+                Ok(val_opt.unwrap_or_else(|| ("0".to_string(), "i64".to_string())))
+            }
+            Expr::If {
+                cond,
+                then_block,
+                else_expr,
+            } => self.emit_if_expr(cond, then_block, else_expr.as_deref()),
             Expr::Try(inner) => {
                 let ok_ty = match inner.as_ref() {
                     Expr::Call { callee, type_args, .. } => match callee.as_ref() {
@@ -653,4 +662,128 @@ impl LlvmEmitter {
         }
     }
 
+    pub(super) fn emit_block_expr(
+        &mut self,
+        block: &Block,
+        ret_ty: &str,
+    ) -> Result<(Option<(String, String)>, bool), String> {
+        let fn_ret = if ret_ty == "void" {
+            self.current_ret_type_expr
+                .as_ref()
+                .map(|t| self.llvm_ty(t))
+                .unwrap_or_else(|| ret_ty.to_string())
+        } else {
+            ret_ty.to_string()
+        };
+        self.defer_stack.push(Vec::new());
+        self.region_frees.push(Vec::new());
+        self.drop_vars.push(Vec::new());
+        let mut terminated = false;
+        let mut tail_val = None;
+        let len = block.stmts.len();
+        for (idx, s) in block.stmts.iter().enumerate() {
+            if idx + 1 == len {
+                if let Stmt::Expr(tail, _) = s {
+                    self.mark_expr_moved(tail);
+                    tail_val = Some(self.emit_expr(tail)?);
+                    break;
+                }
+            }
+            if self.emit_stmt(s, &fn_ret)? {
+                terminated = true;
+                break;
+            }
+        }
+        let defers = self.defer_stack.pop().unwrap_or_default();
+        let rfrees = self.region_frees.pop().unwrap_or_default();
+        let drops = self.drop_vars.pop().unwrap_or_default();
+        if !terminated {
+            for d in defers.iter().rev() {
+                let _ = self.emit_stmt(d, &fn_ret)?;
+            }
+            for (_vname, vptr, dfn, df_ptr) in drops.iter().rev() {
+                self.emit_drop_if_alive(vptr, dfn, df_ptr);
+            }
+            for buf in rfrees.iter().rev() {
+                let _ = writeln!(self.out, "  call void @free(ptr {buf})");
+            }
+        }
+        Ok((tail_val, terminated))
+    }
+
+    pub(super) fn emit_if_expr(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_expr: Option<&Expr>,
+    ) -> Result<(String, String), String> {
+        let (cr, ct) = self.emit_expr(cond)?;
+        let cbool = self.coerce(&cr, &ct, "i1");
+        let then_lbl = self.next_lbl("if_then");
+        let else_lbl = self.next_lbl("if_else");
+        let merge_lbl = self.next_lbl("if_merge");
+        let target_else = if else_expr.is_some() {
+            &else_lbl
+        } else {
+            &merge_lbl
+        };
+        let _ = writeln!(
+            self.out,
+            "  br i1 {cbool}, label %{then_lbl}, label %{target_else}"
+        );
+
+        self.emit_lbl(&then_lbl);
+        let (then_val, then_term) = self.emit_block_expr(then_block, "void")?;
+        let then_end_lbl = self.current_lbl.clone();
+        if !then_term {
+            let _ = writeln!(self.out, "  br label %{merge_lbl}");
+        }
+
+        let mut else_val: Option<(String, String)> = None;
+        let mut else_term = false;
+        let mut else_end_lbl = String::new();
+        if let Some(el) = else_expr {
+            self.emit_lbl(&else_lbl);
+            match el {
+                Expr::Block(b) => {
+                    let (v, t) = self.emit_block_expr(b, "void")?;
+                    else_val = v;
+                    else_term = t;
+                }
+                _ => {
+                    else_val = Some(self.emit_expr(el)?);
+                }
+            }
+            if let (Some((tr, tt)), Some((er, et))) = (&then_val, &mut else_val) {
+                if !then_term && !else_term && et != tt {
+                    let coerced = self.coerce(er, et, tt);
+                    *er = coerced;
+                    *et = tt.clone();
+                }
+                let _ = tr;
+            }
+            else_end_lbl = self.current_lbl.clone();
+            if !else_term {
+                let _ = writeln!(self.out, "  br label %{merge_lbl}");
+            }
+        }
+
+        if then_term && else_term {
+            return Ok(("0".to_string(), "i64".to_string()));
+        }
+        self.emit_lbl(&merge_lbl);
+        match (then_term, then_val, else_term, else_val) {
+            (false, Some((tr, tt)), false, Some((er, _et))) if tt != "void" => {
+                let phi = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {phi} = phi {tt} [ {tr}, %{then_end_lbl} ], [ {er}, %{else_end_lbl} ]"
+                );
+                Ok((phi, tt))
+            }
+            (false, Some((tr, tt)), true, _) => Ok((tr, tt)),
+            (true, _, false, Some((er, et))) => Ok((er, et)),
+            _ => Ok(("0".to_string(), "i64".to_string())),
+        }
+    }
 }

@@ -22,6 +22,37 @@ impl<'a> Checker<'a> {
         self.env.pop_scope();
     }
 
+    pub(super) fn check_block_expr(&mut self, block: &Block) -> Type {
+        self.env.push_scope();
+        let mut defers: Vec<(&Expr, zev_diag::Span)> = Vec::new();
+        let mut result_ty = Type::Unit;
+        let len = block.stmts.len();
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            if let Stmt::Defer(expr, span) = stmt {
+                defers.push((expr, *span));
+            } else if idx + 1 == len {
+                if let Stmt::Expr(tail_expr, tail_span) = stmt {
+                    result_ty = self.check_expr(tail_expr, *tail_span);
+                } else {
+                    self.check_stmt(stmt);
+                    if matches!(
+                        stmt,
+                        Stmt::Return(_, _) | Stmt::Break(_) | Stmt::Continue(_)
+                    ) {
+                        result_ty = Type::Never;
+                    }
+                }
+            } else {
+                self.check_stmt(stmt);
+            }
+        }
+        for (expr, span) in defers.into_iter().rev() {
+            self.check_expr(expr, span);
+        }
+        self.env.pop_scope();
+        result_ty
+    }
+
     fn check_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Binding {

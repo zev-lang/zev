@@ -2638,3 +2638,63 @@ fn drop_move_elision_avoids_double_drop() {
     // Crucially, neither t1 (when flag=true), t2, nor t3 is double-dropped inside make_ok / make_wrapped.
     assert_eq!(lines, vec!["DROP1", "DONE", "DROP2", "DROP1"]);
 }
+
+#[test]
+fn builds_and_runs_if_and_block_expressions() {
+    let src = r#"
+    struct ErrVal {
+        code: i32
+    }
+
+    fn classify(n: i32) -> i32 {
+        let res = if n < 0 {
+            -1
+        } else if n == 0 {
+            0
+        } else {
+            let doubled = n * 2
+            doubled + 1
+        }
+        return res
+    }
+
+    fn check_early(flag: bool) -> i32 ! ErrVal {
+        let v = if flag {
+            return ok(99)
+        } else {
+            7
+        }
+        return ok(v + 1)
+    }
+
+    fn main() -> () ! ErrVal {
+        let a = classify(-5)
+        let b = classify(0)
+        let c = classify(4)
+        let d = {
+            let base = 10
+            base * 3 + 2
+        }
+        let e = check_early(true)?
+        let f = check_early(false)?
+        assert(a == -1)
+        assert(b == 0)
+        assert(c == 9)
+        assert(d == 32)
+        assert(e == 99)
+        assert(f == 8)
+        io.println("IF_BLOCK_OK")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let formatted = zev_syntax::fmt::format_program(&prog);
+    let _reparsed = parse_ok(&formatted);
+    let diags = zev_sema::check_program("if_block_expr_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_if_block_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("if/block expr build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "IF_BLOCK_OK");
+}

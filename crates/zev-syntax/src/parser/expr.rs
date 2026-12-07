@@ -455,6 +455,8 @@ impl<'a> Parser<'a> {
                     arms,
                 })
             }
+            TokenKind::Kw(Keyword::If) => self.parse_if_expr(),
+            TokenKind::LBrace => Ok(Expr::Block(self.parse_block()?)),
             TokenKind::Pipe => self.parse_closure(),
             TokenKind::LParen => {
                 self.advance();
@@ -591,5 +593,25 @@ impl<'a> Parser<'a> {
         };
 
         Ok(Expr::Closure { params, ret, body })
+    }
+
+    fn parse_if_expr(&mut self) -> Result<Expr, ()> {
+        self.expect_kw(Keyword::If)?;
+        let cond = self.parse_expr_no_struct()?;
+        let then_block = self.parse_block()?;
+        let else_expr = if self.eat_kw(Keyword::Else) {
+            if self.check_kw(Keyword::If) {
+                Some(Box::new(self.parse_if_expr()?))
+            } else {
+                Some(Box::new(Expr::Block(self.parse_block()?)))
+            }
+        } else {
+            None
+        };
+        Ok(Expr::If {
+            cond: Box::new(cond),
+            then_block,
+            else_expr,
+        })
     }
 }

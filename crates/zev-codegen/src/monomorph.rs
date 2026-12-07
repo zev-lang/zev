@@ -531,6 +531,18 @@ impl Monomorphizer {
                     }
                 }
             }
+            Expr::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                self.rewrite_expr(cond);
+                self.rewrite_block(then_block);
+                if let Some(el) = else_expr {
+                    self.rewrite_expr(el);
+                }
+            }
+            Expr::Block(b) => self.rewrite_block(b),
             Expr::Unary { expr: inner, .. } | Expr::Try(inner) => {
                 self.rewrite_expr(inner);
             }
@@ -1088,6 +1100,16 @@ fn subst_expr(e: &Expr, subst: &HashMap<String, TypeExpr>) -> Expr {
                 })
                 .collect(),
         },
+        Expr::If {
+            cond,
+            then_block,
+            else_expr,
+        } => Expr::If {
+            cond: Box::new(subst_expr(cond, subst)),
+            then_block: subst_block(then_block, subst),
+            else_expr: else_expr.as_ref().map(|el| Box::new(subst_expr(el, subst))),
+        },
+        Expr::Block(b) => Expr::Block(subst_block(b, subst)),
         Expr::Unary { op, expr } => Expr::Unary {
             op: op.clone(),
             expr: Box::new(subst_expr(expr, subst)),

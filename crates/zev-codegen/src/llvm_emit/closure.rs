@@ -158,6 +158,18 @@ impl LlvmEmitter {
                     }
                 }
             }
+            Expr::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                self.collect_captures_expr(cond, bound, seen, out);
+                self.collect_captures_block(then_block, bound, seen, out);
+                if let Some(el) = else_expr {
+                    self.collect_captures_expr(el, bound, seen, out);
+                }
+            }
+            Expr::Block(b) => self.collect_captures_block(b, bound, seen, out),
             _ => {}
         }
     }

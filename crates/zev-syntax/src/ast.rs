@@ -319,6 +319,12 @@ pub enum Expr {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_expr: Option<Box<Expr>>,
+    },
+    Block(Block),
     Unary {
         op: String,
         expr: Box<Expr>,

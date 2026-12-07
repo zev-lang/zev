@@ -817,6 +817,25 @@ impl<'a> Formatter<'a> {
                 }
             }
             Expr::Match { scrutinee, arms } => self.write_match(scrutinee, arms),
+            Expr::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                self.out.push_str("if ");
+                self.write_expr(cond);
+                self.out.push(' ');
+                self.write_block(then_block);
+                if let Some(el) = else_expr {
+                    self.out.push_str(" else ");
+                    match el.as_ref() {
+                        Expr::If { .. } => self.write_expr(el),
+                        Expr::Block(b) => self.write_block(b),
+                        other => self.write_expr(other),
+                    }
+                }
+            }
+            Expr::Block(b) => self.write_block(b),
             Expr::Unary { op, expr } => {
                 self.out.push_str(op);
                 if op == "not" || op == "mut" || op == "move" {
