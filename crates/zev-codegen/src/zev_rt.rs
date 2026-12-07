@@ -61,42 +61,6 @@ int32_t zev_tcp_connect(const char* host, uint16_t port) {
     return fd;
 }
 
-int64_t zev_tcp_read(int32_t fd, uint8_t* ptr, int64_t len) {
-    return (int64_t)read(fd, ptr, (size_t)len);
-}
-
-int64_t zev_tcp_write_all(int32_t fd, const char* data) {
-    return (int64_t)write(fd, data, strlen(data));
-}
-
-void zev_tcp_close(int32_t fd) {
-    close(fd);
-}
-
-void* zev_file_create(const char* path) {
-    FILE* fp = fopen(path, "wb");
-    if (!fp) { perror("zev_file_create"); abort(); }
-    return (void*)fp;
-}
-
-void* zev_file_open(const char* path) {
-    FILE* fp = fopen(path, "rb");
-    if (!fp) { perror("zev_file_open"); abort(); }
-    return (void*)fp;
-}
-
-void zev_file_write_str(void* fp, const char* s) {
-    fwrite(s, 1, strlen(s), (FILE*)fp);
-}
-
-int64_t zev_file_read(void* fp, uint8_t* ptr, int64_t len) {
-    return (int64_t)fread(ptr, 1, (size_t)len, (FILE*)fp);
-}
-
-void zev_file_close(void* fp) {
-    fclose((FILE*)fp);
-}
-
 typedef struct {
     void* buf;
     size_t elem_sz;

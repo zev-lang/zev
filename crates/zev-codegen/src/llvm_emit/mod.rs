@@ -305,6 +305,13 @@ fn emit_llvm_ir_opts(
             ("memset", "declare ptr @memset(ptr, i32, i64)"),
             ("calloc", "declare ptr @calloc(i64, i64)"),
             ("realloc", "declare ptr @realloc(ptr, i64)"),
+            ("fopen", "declare ptr @fopen(ptr, ptr)"),
+            ("fclose", "declare i32 @fclose(ptr)"),
+            ("fread", "declare i64 @fread(ptr, i64, i64, ptr)"),
+            ("fwrite", "declare i64 @fwrite(ptr, i64, i64, ptr)"),
+            ("read", "declare i64 @read(i32, ptr, i64)"),
+            ("write", "declare i64 @write(i32, ptr, i64)"),
+            ("close", "declare i32 @close(i32)"),
         ] {
             if !e.declared_externs.contains(name) {
                 rt_decls.push_str(sig);
@@ -324,14 +331,6 @@ fn emit_llvm_ir_opts(
             "declare i16 @zev_tcp_local_port(i32)\n",
             "declare i32 @zev_tcp_accept(i32)\n",
             "declare i32 @zev_tcp_connect(ptr, i16)\n",
-            "declare i64 @zev_tcp_read(i32, ptr, i64)\n",
-            "declare i64 @zev_tcp_write_all(i32, ptr)\n",
-            "declare void @zev_tcp_close(i32)\n",
-            "declare ptr @zev_file_create(ptr)\n",
-            "declare ptr @zev_file_open(ptr)\n",
-            "declare void @zev_file_write_str(ptr, ptr)\n",
-            "declare i64 @zev_file_read(ptr, ptr, i64)\n",
-            "declare void @zev_file_close(ptr)\n",
             "declare void @zev_contract_fail(ptr)\n",
             "declare void @zev_npu_matmul_f32(ptr, ptr, ptr)\n",
             "declare void @zev_npu_relu_f32(ptr, ptr)\n",
