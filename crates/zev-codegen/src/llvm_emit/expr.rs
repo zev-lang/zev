@@ -208,6 +208,14 @@ impl LlvmEmitter {
                     if let Some(c) = self.constants.get(n).cloned() {
                         return Ok(c);
                     }
+                    if self.fn_sigs.contains_key(n) {
+                        let ir = self
+                            .bare_fn_targets
+                            .get(n)
+                            .cloned()
+                            .unwrap_or_else(|| n.clone());
+                        return Ok((format!("@{ir}"), "ptr".to_string()));
+                    }
                 }
                 let (ptr, ty) = self
                     .vars
@@ -638,6 +646,14 @@ impl LlvmEmitter {
                     ">>" => {
                         let op_name = if is_unsigned { "lshr" } else { "ashr" };
                         let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "&" => {
+                        let _ = writeln!(self.out, "  {res} = and {common} {l}, {r}");
+                        Ok((res, common.to_string()))
+                    }
+                    "|" => {
+                        let _ = writeln!(self.out, "  {res} = or {common} {l}, {r}");
                         Ok((res, common.to_string()))
                     }
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {

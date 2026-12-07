@@ -391,7 +391,23 @@ impl LlvmEmitter {
                                         let _ = writeln!(tramp, "  %v{idx} = load {t}, ptr %p{idx}");
                                         call_args.push(format!("{t} %v{idx}"));
                                     }
-                                    let _ = writeln!(tramp, "  call void @{kernel_name}({})", call_args.join(", "));
+                                    let ir_kernel = if let Some(cm) = &self.current_module {
+                                        let m = format!("__zev_mod_{cm}__{kernel_name}");
+                                        if self.fn_sigs.contains_key(&m) {
+                                            m
+                                        } else {
+                                            self.bare_fn_targets
+                                                .get(&kernel_name)
+                                                .cloned()
+                                                .unwrap_or_else(|| kernel_name.clone())
+                                        }
+                                    } else {
+                                        self.bare_fn_targets
+                                            .get(&kernel_name)
+                                            .cloned()
+                                            .unwrap_or_else(|| kernel_name.clone())
+                                    };
+                                    let _ = writeln!(tramp, "  call void @{ir_kernel}({})", call_args.join(", "));
                                     tramp.push_str("  ret void\n}\n\n");
                                     self.extra_fns.push_str(&tramp);
 
