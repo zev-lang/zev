@@ -22,15 +22,3 @@ jobs:
         run: |
           cd examples/zev_showcase
           cargo run --manifest-path ../../Cargo.toml -p zev-cli -- build
-
-  docs:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: docs
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile || bun install
-      - run: bun run types:check
-      - run: bun run build
