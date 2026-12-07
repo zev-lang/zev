@@ -1,0 +1,162 @@
+module zev_window
+
+use std.ffi
+
+extern "c" {
+    fn XOpenDisplay(display_name: str) -> *mut u8
+    fn XCloseDisplay(display: *mut u8) -> i32
+    fn XDefaultScreen(display: *mut u8) -> i32
+    fn XRootWindow(display: *mut u8, screen: i32) -> u64
+    fn XBlackPixel(display: *mut u8, screen: i32) -> u64
+    fn XWhitePixel(display: *mut u8, screen: i32) -> u64
+    fn XCreateSimpleWindow(
+        display: *mut u8,
+        parent: u64,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        border_width: u32,
+        border: u64,
+        background: u64,
+    ) -> u64
+    fn XStoreName(display: *mut u8, window: u64, title: str) -> i32
+    fn XSelectInput(display: *mut u8, window: u64, event_mask: i64) -> i32
+    fn XMapWindow(display: *mut u8, window: u64) -> i32
+    fn XDestroyWindow(display: *mut u8, window: u64) -> i32
+    fn XDefaultGC(display: *mut u8, screen: i32) -> *mut u8
+    fn XSetForeground(display: *mut u8, gc: *mut u8, foreground: u64) -> i32
+    fn XFillRectangle(
+        display: *mut u8,
+        drawable: u64,
+        gc: *mut u8,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> i32
+    fn XDrawString(
+        display: *mut u8,
+        drawable: u64,
+        gc: *mut u8,
+        x: i32,
+        y: i32,
+        text: str,
+        length: i32,
+    ) -> i32
+    fn XFlush(display: *mut u8) -> i32
+    fn XPending(display: *mut u8) -> i32
+    fn XNextEvent(display: *mut u8, event_return: *mut u8) -> i32
+    fn strlen(s: str) -> usize
+}
+
+pub struct WindowError {
+    pub message: str
+}
+
+pub struct Window {
+    display: *mut u8
+    gc: *mut u8
+    handle: u64
+    screen: i32
+    width: u32
+    height: u32
+}
+
+impl Window {
+    pub fn open(title: str, width: u32, height: u32) -> Window ! WindowError {
+        unsafe {
+            let dpy = XOpenDisplay(0 as str)
+            if (dpy as usize) == 0 {
+                return err(WindowError { message: "failed to open X11 display (DISPLAY not set)" })
+            }
+            let scr = XDefaultScreen(dpy)
+            let root = XRootWindow(dpy, scr)
+            let bg = XBlackPixel(dpy, scr)
+            let fg = XWhitePixel(dpy, scr)
+            let win = XCreateSimpleWindow(dpy, root, 100, 100, width, height, 1_u32, fg, bg)
+            let _ = XStoreName(dpy, win, title)
+            let _ = XSelectInput(dpy, win, 32769) // ExposureMask | KeyPressMask
+            let _ = XMapWindow(dpy, win)
+            let gc = XDefaultGC(dpy, scr)
+            let _ = XFlush(dpy)
+            return ok(Window {
+                display: dpy,
+                gc: gc,
+                handle: win,
+                screen: scr,
+                width: width,
+                height: height,
+            })
+        }
+    }
+
+    pub fn set_color(self, rgb: u64) {
+        unsafe {
+            let _ = XSetForeground(self.display, self.gc, rgb)
+        }
+    }
+
+    pub fn fill_rect(self, x: i32, y: i32, w: u32, h: u32) {
+        unsafe {
+            let _ = XFillRectangle(self.display, self.handle, self.gc, x, y, w, h)
+        }
+    }
+
+    pub fn draw_text(self, x: i32, y: i32, text: str) {
+        unsafe {
+            let n = strlen(text) as i32
+            let _ = XDrawString(self.display, self.handle, self.gc, x, y, text, n)
+        }
+    }
+
+    pub fn flush(self) {
+        unsafe {
+            let _ = XFlush(self.display)
+        }
+    }
+
+    pub fn pending(self) -> i32 {
+        unsafe {
+            return XPending(self.display)
+        }
+    }
+
+    /// Blocks until the next X11 event and returns its event type (`2` = KeyPress, `12` = Expose).
+    pub fn next_event(self) -> i32 {
+        let buf = ffi.alloc(192)
+        unsafe {
+            let _ = XNextEvent(self.display, buf)
+            let ev_type = (buf as *i32)[0]
+            ffi.free_bytes(buf)
+            return ev_type
+        }
+    }
+
+    pub fn close(mut self) {
+        unsafe {
+            if (self.display as usize) != 0 {
+                let _ = XDestroyWindow(self.display, self.handle)
+                let _ = XCloseDisplay(self.display)
+                self.display = 0 as *mut u8
+            }
+        }
+    }
+}
+
+@test
+fn test_window_open_handles_display() {
+    match Window.open("zev_window_test", 320_u32, 200_u32) {
+        ok(win) => {
+            var w = win
+            w.set_color(0x2266CC_u64)
+            w.fill_rect(10, 10, 100_u32, 60_u32)
+            w.flush()
+            w.close()
+        }
+        err(_) => {
+            // Headless environment without DISPLAY returns WindowError cleanly.
+            assert(true)
+        }
+    }
+}

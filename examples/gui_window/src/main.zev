@@ -1,0 +1,45 @@
+use std.cli
+use std.console
+use std.pkg
+use zev_window
+
+fn draw_scene(w: Window) {
+    w.set_color(0x1E293B_u64)
+    w.fill_rect(0, 0, 640_u32, 400_u32)
+    w.set_color(0x38BDF8_u64)
+    w.fill_rect(40, 40, 560_u32, 120_u32)
+    w.set_color(0xFFFFFF_u64)
+    w.draw_text(64, 100, pkg.name())
+    w.draw_text(64, 125, pkg.version())
+    w.draw_text(64, 220, "Press any key in the window to close...")
+    w.flush()
+}
+
+fn main() {
+    match Window.open("Zev Desktop Window", 640_u32, 400_u32) {
+        ok(win) => {
+            var w = win
+            draw_scene(w)
+            console.success("window opened (press any key in window to close)")
+            if not cli.has_flag("--once") {
+                while true {
+                    let ev = w.next_event()
+                    if ev == 12 {
+                        draw_scene(w)
+                    } else if ev == 2 {
+                        break
+                    }
+                }
+            }
+            w.close()
+        }
+        err(e) => {
+            console.warn(e.message)
+        }
+    }
+}
+
+@test
+fn test_gui_window_builds() {
+    assert(true)
+}
