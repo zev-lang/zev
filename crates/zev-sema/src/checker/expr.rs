@@ -171,6 +171,7 @@ impl<'a> Checker<'a> {
                             is_mut: p.intent == Intent::Mut,
                             moved: false,
                             region_origin: None,
+                            borrow_source: None,
                             scope_depth: depth,
                         },
                     );
@@ -375,6 +376,13 @@ impl<'a> Checker<'a> {
                         "indexing a raw pointer requires an `unsafe` block",
                     );
                 }
+                if matches!(obj_ty, Type::DeviceSlice(_)) && self.current_target == Target::Cpu {
+                    self.error(
+                        codes::TARGET_ISOLATION,
+                        span,
+                        "`DeviceSlice` cannot be indexed directly on `@cpu`; download to host first",
+                    );
+                }
                 if matches!(index.as_ref(), Expr::Range { .. }) {
                     return match obj_ty {
                         Type::Slice(_) | Type::MutSlice(_) | Type::DeviceSlice(_) | Type::Array(_) => obj_ty,
@@ -456,6 +464,23 @@ impl<'a> Checker<'a> {
             }
             self.env.functions.get(fname).cloned()
         } else if let Expr::Field { obj, name } = callee {
+            if let Expr::Ident(m) = obj.as_ref() {
+                if m == "Arena" && name == "new" {
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    return Type::ErrorUnion {
+                        ok: Box::new(Type::Struct {
+                            name: "Arena".to_string(),
+                            region_bound: None,
+                        }),
+                        err: Box::new(Type::Struct {
+                            name: "AllocError".to_string(),
+                            region_bound: None,
+                        }),
+                    };
+                }
+            }
             if let Expr::GenericRef { name: tn, args: ta } = obj.as_ref() {
                 if tn == "Channel" && name == "new" {
                     if let Some(TypeArg::Type(t)) = ta.first() {
@@ -629,6 +654,13 @@ impl<'a> Checker<'a> {
                                 .with_patch("replace_keyword", format!("var {name}"));
                             self.diagnostics.push(diag);
                         }
+                        if let Some(borrower) = self.env.active_borrower(name) {
+                            self.error(
+                                codes::MUTATION_ERROR,
+                                span,
+                                format!("cannot pass `{name}` as `mut` while borrowed by `{borrower}`"),
+                            );
+                        }
                     }
                 }
             }
@@ -677,6 +709,23 @@ impl<'a> Checker<'a> {
             };
 
             if let Some(fn_sig) = &sig {
+                if fn_sig.target != Target::Cpu
+                    && matches!(
+                        arg_ty,
+                        Type::Slice(_)
+                            | Type::MutSlice(_)
+                            | Type::RawPtr { .. }
+                            | Type::View { .. }
+                    )
+                {
+                    self.error(
+                        codes::TARGET_ISOLATION,
+                        span,
+                        format!(
+                            "host type `{arg_ty}` cannot be passed to device kernel; use `DeviceSlice` or `Tensor`"
+                        ),
+                    );
+                }
                 let is_method = matches!(callee, Expr::Field { .. });
                 let param_idx = if is_method { i + 1 } else { i };
                 if let Some(param_sig) = fn_sig.params.get(param_idx) {
@@ -749,6 +798,13 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn consume_move(&mut self, name: &str, span: Span) -> Type {
+        if let Some(borrower) = self.env.active_borrower(name).map(str::to_string) {
+            self.error(
+                codes::MUTATION_ERROR,
+                span,
+                format!("cannot move `{name}` while borrowed by `{borrower}`"),
+            );
+        }
         let loop_depth = self.loop_entry_depth;
         if let Some(info) = self.env.lookup_var_mut(name) {
             let ty = info.ty.clone();

@@ -445,6 +445,7 @@ impl<'a> Checker<'a> {
                     is_mut: p.intent == Intent::Mut,
                     moved: false,
                     region_origin,
+                    borrow_source: None,
                     scope_depth: depth,
                 },
             );
@@ -461,6 +462,7 @@ impl<'a> Checker<'a> {
                         is_mut: false,
                         moved: false,
                         region_origin: None,
+                        borrow_source: None,
                         scope_depth: depth,
                     },
                 );

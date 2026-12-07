@@ -52,6 +52,16 @@ impl<'a> Checker<'a> {
 
                 let final_ty = decl_ty.unwrap_or(val_ty);
                 let region_origin = Self::infer_region_origin(value, &final_ty, &self.env);
+                if matches!(final_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
+                    if let Pattern::Ident(bname) = pattern {
+                        if let Some(owner) = Self::borrow_source_ident(value) {
+                            if owner != bname {
+                                let depth = self.env.scope_depth();
+                                self.env.add_borrow(owner.to_string(), bname.clone(), depth);
+                            }
+                        }
+                    }
+                }
                 self.bind_pattern(pattern, final_ty, *is_var, region_origin);
             }
             Stmt::Assign {
@@ -113,6 +123,13 @@ impl<'a> Checker<'a> {
                                     codes::USE_AFTER_MOVE,
                                     *span,
                                     format!("cannot assign through moved variable `{root_name}`"),
+                                );
+                            }
+                            if let Some(borrower) = self.env.active_borrower(root_name) {
+                                self.error(
+                                    codes::MUTATION_ERROR,
+                                    *span,
+                                    format!("cannot mutate `{root_name}` while borrowed by `{borrower}`"),
                                 );
                             }
                         }
@@ -229,6 +246,7 @@ impl<'a> Checker<'a> {
                         is_mut: false,
                         moved: false,
                         region_origin: None,
+                        borrow_source: None,
                         scope_depth: depth,
                     },
                 );
@@ -291,6 +309,7 @@ impl<'a> Checker<'a> {
                         is_mut: false,
                         moved: false,
                         region_origin: Some(name.clone()),
+                        borrow_source: None,
                         scope_depth: depth,
                     },
                 );
@@ -309,6 +328,16 @@ impl<'a> Checker<'a> {
             Stmt::Expr(expr, span) => {
                 self.check_expr(expr, *span);
             }
+        }
+    }
+
+    fn borrow_source_ident(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Index { obj, index } if matches!(index.as_ref(), Expr::Range { .. }) => {
+                Self::place_root_ident(obj)
+            }
+            Expr::Ident(n) => Some(n.as_str()),
+            _ => None,
         }
     }
 
@@ -419,6 +448,7 @@ impl<'a> Checker<'a> {
                         is_mut,
                         moved: false,
                         region_origin,
+                        borrow_source: None,
                         scope_depth: depth,
                     },
                 );

@@ -310,6 +310,9 @@ impl LlvmEmitter {
                 };
                 let buf = self.next_tmp();
                 let _ = writeln!(self.out, "  {buf} = call ptr @malloc(i64 {sz_reg})");
+                let is_null = self.next_tmp();
+                let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {buf}, null");
+                self.emit_trap_if(&is_null, true, "region_oom");
                 let off = self.next_tmp();
                 let _ = writeln!(self.out, "  {off} = alloca i64");
                 let _ = writeln!(self.out, "  store i64 0, ptr {off}");
