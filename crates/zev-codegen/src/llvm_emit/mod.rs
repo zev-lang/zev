@@ -609,8 +609,11 @@ impl LlvmEmitter {
             Expr::Index { obj, index } if matches!(index.as_ref(), Expr::Range { .. }) => {
                 self.infer_slice_elem_expr(obj)
             }
+            Expr::Try(inner) => self.infer_slice_elem_expr(inner),
             Expr::Call {
-                callee, type_args, ..
+                callee,
+                type_args,
+                args,
             } => {
                 if let Expr::Ident(fname) = callee.as_ref() {
                     if let Some(te) = self.fn_ret_type_exprs.get(fname) {
@@ -619,6 +622,14 @@ impl LlvmEmitter {
                 } else if let Expr::Field { obj, name } = callee.as_ref() {
                     if name == "as_bytes" {
                         return Some("i8".to_string());
+                    }
+                    if name == "upload" {
+                        if let Some(a) = args.first() {
+                            return self.infer_slice_elem_expr(&a.value);
+                        }
+                    }
+                    if name == "download" {
+                        return self.infer_slice_elem_expr(obj);
                     }
                     if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
                         if matches!(gname.as_str(), "Slice" | "MutSlice" | "DeviceSlice") && name == "from_raw" {

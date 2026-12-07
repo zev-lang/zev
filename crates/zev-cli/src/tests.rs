@@ -2769,3 +2769,50 @@ fn builds_and_runs_fstring_interpolation() {
         "hi Zev, v=2, u=42, ok=true, r=1.5, {raw}"
     );
 }
+
+#[test]
+fn builds_and_runs_gpu_upload_download_device_error() {
+    let src = r#"
+    struct DeviceError {
+        code: i32
+    }
+
+    @gpu
+    fn scale_i32(dst: MutSlice<i32>, src: Slice<i32>, factor: i32) {
+        let i = gpu.global_id()
+        if i < dst.len() {
+            dst[i] = src[i] * factor
+        }
+    }
+
+    fn run_gpu() -> i32 ! DeviceError {
+        let dev = gpu.default_device()
+        var out: i32 = 0
+        region r = Arena.new(4096) {
+            var h_in = r.alloc<i32>(4)
+            h_in[0] = 3
+            h_in[1] = 4
+            let d_in = dev.upload(h_in)?
+            let d_out = dev.alloc<i32>(4)
+            gpu.launch(scale_i32, 4, d_out, d_in, 3)?
+            let h_out = d_out.download(r)?
+            out = h_out[1]
+        }
+        return ok(out)
+    }
+
+    fn main() -> () ! DeviceError {
+        let v = run_gpu()?
+        io.println(v)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("gpu_err_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_gpu_err_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("gpu upload/download DeviceError build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12");
+}

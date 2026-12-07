@@ -720,6 +720,50 @@ impl<'a> Checker<'a> {
                     _ => Type::Unknown,
                 };
             }
+            if name == "upload" && args.len() == 1 {
+                let arg_ty = self.check_expr(&args[0].value, span);
+                let elem_ty = match arg_ty {
+                    Type::Slice(t) | Type::MutSlice(t) | Type::DeviceSlice(t) => *t,
+                    _ => Type::Unknown,
+                };
+                let ok_ty = Type::DeviceSlice(Box::new(elem_ty));
+                if matches!(
+                    &self.current_ret,
+                    Type::ErrorUnion { err, .. } if matches!(err.as_ref(), Type::Struct { name: en, .. } if en == "DeviceError")
+                ) {
+                    return Type::ErrorUnion {
+                        ok: Box::new(ok_ty),
+                        err: Box::new(Type::Struct {
+                            name: "DeviceError".to_string(),
+                            region_bound: None,
+                        }),
+                    };
+                }
+                return ok_ty;
+            }
+            if name == "download" {
+                for a in args {
+                    self.check_expr(&a.value, span);
+                }
+                let elem_ty = match &obj_ty {
+                    Type::DeviceSlice(t) | Type::Slice(t) | Type::MutSlice(t) => (**t).clone(),
+                    _ => Type::Unknown,
+                };
+                let ok_ty = Type::Slice(Box::new(elem_ty));
+                if matches!(
+                    &self.current_ret,
+                    Type::ErrorUnion { err, .. } if matches!(err.as_ref(), Type::Struct { name: en, .. } if en == "DeviceError")
+                ) {
+                    return Type::ErrorUnion {
+                        ok: Box::new(ok_ty),
+                        err: Box::new(Type::Struct {
+                            name: "DeviceError".to_string(),
+                            region_bound: None,
+                        }),
+                    };
+                }
+                return ok_ty;
+            }
             if name == "as_bytes" && args.is_empty() && matches!(obj_ty, Type::Str | Type::Unknown) {
                 return Type::Slice(Box::new(Type::Int(IntKind::U8)));
             }
