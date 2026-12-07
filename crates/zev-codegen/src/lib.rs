@@ -316,6 +316,7 @@ pub fn compile_tests_with_options(
     test_prog.items.push(Item::Fn(zev_syntax::ast::FnDecl {
         attrs: Vec::new(),
         is_pub: true,
+        module_name: None,
         name: "main".to_string(),
         generics: Vec::new(),
         params: Vec::new(),

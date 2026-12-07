@@ -33,6 +33,7 @@ impl<'a> Checker<'a> {
             "Drop".to_string(),
             vec![FnDecl {
                 is_pub: true,
+                module_name: None,
                 attrs: Vec::new(),
                 name: "drop".to_string(),
                 generics: Vec::new(),

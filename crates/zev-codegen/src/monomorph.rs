@@ -926,6 +926,7 @@ fn subst_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>) -> FnDecl {
     FnDecl {
         attrs: f.attrs.clone(),
         is_pub: f.is_pub,
+        module_name: f.module_name.clone(),
         name: f.name.clone(),
         generics: f.generics.clone(),
         params: f

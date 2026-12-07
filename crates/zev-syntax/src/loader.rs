@@ -37,6 +37,7 @@ pub fn load_program_from_source(
         entry_file,
         Some(entry_src),
         true,
+        None,
         deps,
         &mut visited,
         &mut entry_module,
@@ -62,6 +63,7 @@ fn load_recursive_with_src(
     file_path: &Path,
     override_src: Option<&str>,
     is_entry: bool,
+    import_name: Option<&str>,
     deps: &HashMap<String, PathBuf>,
     visited: &mut HashSet<PathBuf>,
     entry_module: &mut Option<Vec<String>>,
@@ -92,7 +94,7 @@ fn load_recursive_with_src(
     all_diags.extend(parse_diags);
 
     if is_entry {
-        *entry_module = prog.module;
+        *entry_module = prog.module.clone();
         *all_comments = prog.comments;
     }
 
@@ -107,6 +109,7 @@ fn load_recursive_with_src(
                     &std_file,
                     None,
                     false,
+                    u.path.last().map(|s| s.as_str()),
                     deps,
                     visited,
                     entry_module,
@@ -126,6 +129,7 @@ fn load_recursive_with_src(
                         &dep_file,
                         None,
                         false,
+                        u.path.last().map(|s| s.as_str()),
                         deps,
                         visited,
                         entry_module,
@@ -144,6 +148,7 @@ fn load_recursive_with_src(
                 &target_file,
                 None,
                 false,
+                u.path.last().map(|s| s.as_str()),
                 deps,
                 visited,
                 entry_module,
@@ -158,13 +163,27 @@ fn load_recursive_with_src(
     if is_entry {
         all_items.extend(prog.items);
     } else {
+        let mod_name = import_name
+            .map(|s| s.to_string())
+            .or_else(|| prog.module.as_ref().and_then(|m| m.last()).cloned());
         // Imported module: bring its items into scope, excluding its unit tests/benchmarks
-        all_items.extend(prog.items.into_iter().filter(|item| {
-            !matches!(
-                item,
-                Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test" || a.name == "bench")
-            )
-        }));
+        all_items.extend(
+            prog.items
+                .into_iter()
+                .filter(|item| {
+                    !matches!(
+                        item,
+                        Item::Fn(f) if f.attrs.iter().any(|a| a.name == "test" || a.name == "bench")
+                    )
+                })
+                .map(|item| match item {
+                    Item::Fn(mut f) => {
+                        f.module_name = mod_name.clone();
+                        Item::Fn(f)
+                    }
+                    other => other,
+                }),
+        );
     }
 
     Ok(())

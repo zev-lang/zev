@@ -278,6 +278,7 @@ impl<'a> Parser<'a> {
         Ok(FnDecl {
             attrs,
             is_pub,
+            module_name: None,
             name,
             generics,
             params,

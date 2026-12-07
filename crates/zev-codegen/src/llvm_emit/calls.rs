@@ -627,18 +627,24 @@ impl LlvmEmitter {
                             && !self.structs.contains_key(m)
                             && !self.enums.contains_key(m)
                         {
-                            let ret = self.fn_sigs.get(name).cloned().unwrap_or_else(|| "i64".to_string());
+                            let mangled = format!("__zev_mod_{m}__{name}");
+                            let target_fn = if self.fn_sigs.contains_key(&mangled) {
+                                mangled.as_str()
+                            } else {
+                                name.as_str()
+                            };
+                            let ret = self.fn_sigs.get(target_fn).cloned().unwrap_or_else(|| "i64".to_string());
                             let mut cargs = Vec::new();
                             for a in args {
                                 let (ar, at) = self.emit_expr(&a.value)?;
                                 cargs.push(format!("{at} {ar}"));
                             }
                             if ret == "void" {
-                                let _ = writeln!(self.out, "  call void @{name}({})", cargs.join(", "));
+                                let _ = writeln!(self.out, "  call void @{target_fn}({})", cargs.join(", "));
                                 return Ok(("0".to_string(), "void".to_string()));
                             } else {
                                 let res = self.next_tmp();
-                                let _ = writeln!(self.out, "  {res} = call {ret} @{name}({})", cargs.join(", "));
+                                let _ = writeln!(self.out, "  {res} = call {ret} @{target_fn}({})", cargs.join(", "));
                                 return Ok((res, ret));
                             }
                         }
@@ -1275,15 +1281,35 @@ impl LlvmEmitter {
                             return Ok((loaded, eu_ty));
                         }
                     }
+                    let resolved_name = if let Some(cm) = &self.current_module {
+                        let mangled = format!("__zev_mod_{cm}__{fname}");
+                        if self.fn_sigs.contains_key(&mangled) {
+                            mangled
+                        } else {
+                            self.bare_fn_targets
+                                .get(fname)
+                                .cloned()
+                                .unwrap_or_else(|| fname.clone())
+                        }
+                    } else {
+                        self.bare_fn_targets
+                            .get(fname)
+                            .cloned()
+                            .unwrap_or_else(|| fname.clone())
+                    };
                     let ret = self
                         .fn_sigs
-                        .get(fname)
+                        .get(&resolved_name)
                         .cloned()
                         .unwrap_or_else(|| "i64".to_string());
-                    if fname.starts_with("zev_") {
+                    if resolved_name.starts_with("zev_") {
                         self.uses_rt = true;
                     }
-                    let mut_flags = self.fn_mut_params.get(fname).cloned().unwrap_or_default();
+                    let mut_flags = self
+                        .fn_mut_params
+                        .get(&resolved_name)
+                        .cloned()
+                        .unwrap_or_default();
                     let mut cargs = Vec::new();
                     for (idx, a) in args.iter().enumerate() {
                         if a.intent == Intent::Move {
@@ -1306,7 +1332,7 @@ impl LlvmEmitter {
                         }
                         let (ar, at) = self.emit_expr(&a.value)?;
                         if self.c_abi_exports
-                            && self.pub_fns.contains(fname)
+                            && self.pub_fns.contains(&resolved_name)
                             && at.starts_with("%struct.")
                             && self
                                 .structs
@@ -1333,13 +1359,13 @@ impl LlvmEmitter {
                         }
                     }
                     if ret == "void" {
-                        let _ = writeln!(self.out, "  call void @{fname}({})", cargs.join(", "));
+                        let _ = writeln!(self.out, "  call void @{resolved_name}({})", cargs.join(", "));
                         return Ok(("0".to_string(), "void".to_string()));
                     } else {
                         let res = self.next_tmp();
                         let _ = writeln!(
                             self.out,
-                            "  {res} = call {ret} @{fname}({})",
+                            "  {res} = call {ret} @{resolved_name}({})",
                             cargs.join(", ")
                         );
                         return Ok((res, ret));

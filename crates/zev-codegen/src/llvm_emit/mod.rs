@@ -154,6 +154,7 @@ fn emit_llvm_ir_opts(
         mut_vars: HashSet::new(),
         mut_var_types: HashMap::new(),
         fn_sigs: HashMap::new(),
+        bare_fn_targets: HashMap::new(),
         pub_fns: HashSet::new(),
         fn_mut_params: HashMap::new(),
         fn_ret_type_exprs: HashMap::new(),
@@ -173,6 +174,7 @@ fn emit_llvm_ir_opts(
         drop_flags: HashMap::new(),
         moved_vars: HashSet::new(),
         current_impl_type: None,
+        current_module: None,
         current_ret_type_expr: None,
         current_ensures: Vec::new(),
         current_lbl: "entry".to_string(),
@@ -452,6 +454,7 @@ struct LlvmEmitter {
     mut_vars: HashSet<String>,
     mut_var_types: HashMap<String, String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
+    bare_fn_targets: HashMap<String, String>,  // bare_name -> ir_name
     pub_fns: HashSet<String>,
     fn_mut_params: HashMap<String, Vec<bool>>,
     fn_ret_type_exprs: HashMap<String, TypeExpr>,
@@ -471,6 +474,7 @@ struct LlvmEmitter {
     drop_flags: HashMap<String, String>,                  // var_name -> drop_flag_ptr (alloca i1)
     moved_vars: HashSet<String>,
     current_impl_type: Option<String>,
+    current_module: Option<String>,
     current_ret_type_expr: Option<TypeExpr>,
     current_ensures: Vec<Expr>,
     current_lbl: String,
@@ -990,6 +994,7 @@ impl LlvmEmitter {
         }
         for item in &prog.items {
             if let Item::Fn(f) = item {
+                let ir_name = Self::ir_fn_name(f);
                 let ret = if f.name == "main" && f.ret_type.is_none() {
                     "i32".to_string()
                 } else {
@@ -999,15 +1004,27 @@ impl LlvmEmitter {
                         .unwrap_or_else(|| "void".to_string())
                 };
                 if let Some(rt) = &f.ret_type {
-                    self.fn_ret_type_exprs.insert(f.name.clone(), rt.clone());
+                    self.fn_ret_type_exprs.insert(ir_name.clone(), rt.clone());
+                    self.fn_ret_type_exprs
+                        .entry(f.name.clone())
+                        .or_insert_with(|| rt.clone());
                 }
-                self.fn_mut_params.insert(
-                    f.name.clone(),
-                    f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
-                );
-                self.fn_sigs.insert(f.name.clone(), ret);
+                let mflags: Vec<bool> = f.params.iter().map(|p| p.intent == Intent::Mut).collect();
+                self.fn_mut_params.insert(ir_name.clone(), mflags.clone());
+                self.fn_mut_params
+                    .entry(f.name.clone())
+                    .or_insert(mflags);
+                self.fn_sigs.insert(ir_name.clone(), ret.clone());
+                self.fn_sigs.entry(f.name.clone()).or_insert(ret);
+                if f.module_name.is_none() {
+                    self.bare_fn_targets.insert(f.name.clone(), ir_name.clone());
+                } else {
+                    self.bare_fn_targets
+                        .entry(f.name.clone())
+                        .or_insert_with(|| ir_name.clone());
+                }
                 if f.is_pub && f.name != "main" {
-                    self.pub_fns.insert(f.name.clone());
+                    self.pub_fns.insert(ir_name);
                 }
                 if f.attrs.iter().any(|a| a.name == "gpu") {
                     if let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
@@ -1074,7 +1091,10 @@ impl LlvmEmitter {
 
         for item in &prog.items {
             if let Item::Fn(f) = item {
-                self.emit_fn(f, None)?;
+                let ir_name = Self::ir_fn_name(f);
+                self.current_module = f.module_name.clone();
+                self.emit_fn(f, Some(&ir_name))?;
+                self.current_module = None;
             } else if let Item::Impl(im) = item {
                 if let TypeExpr::Named { name: target_name, .. } = &im.target {
                     self.current_impl_type = Some(target_name.clone());
@@ -1087,6 +1107,16 @@ impl LlvmEmitter {
             }
         }
         Ok(())
+    }
+
+    fn ir_fn_name(f: &FnDecl) -> String {
+        if f.attrs.iter().any(|a| a.name == "c_export") {
+            f.name.clone()
+        } else if let Some(m) = &f.module_name {
+            format!("__zev_mod_{m}__{}", f.name)
+        } else {
+            f.name.clone()
+        }
     }
 
     fn emit_fn(&mut self, f: &FnDecl, override_name: Option<&str>) -> Result<(), String> {
