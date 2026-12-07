@@ -11,15 +11,64 @@ use zev_syntax::load_program_with_deps;
 use super::CliContext;
 
 pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
-    let (program, mut diags) = match load_program_with_deps(Path::new(&ctx.file), &ctx.dep_roots) {
+    if let Some((ref root, ref m)) = ctx.discovered_manifest {
+        if m.is_virtual_workspace() && matches!(cmd, "check" | "build") {
+            if let Some(ws) = &m.workspace {
+                let mut any_failed = false;
+                for rel in &ws.members {
+                    let mdir = root.join(rel);
+                    let Ok(Some((mroot, mm))) = crate::manifest::discover_manifest(&mdir) else {
+                        eprintln!("zev: missing `zev.mod` in workspace member `{rel}`");
+                        any_failed = true;
+                        continue;
+                    };
+                    let deps = match crate::manifest::resolve_dependencies(&mroot, &mm) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            eprintln!("zev: {e}");
+                            any_failed = true;
+                            continue;
+                        }
+                    };
+                    let entry = mroot.join(mm.effective_entry(None)).display().to_string();
+                    let ok = execute_single_target(ctx, &entry, &deps, Some((root, &mm)), cmd, start);
+                    if !ok {
+                        any_failed = true;
+                    }
+                }
+                process::exit(if any_failed { 1 } else { 0 });
+            }
+        }
+    }
+
+    let m_ref = ctx
+        .discovered_manifest
+        .as_ref()
+        .map(|(r, m)| (r.as_path(), m));
+    let ok = execute_single_target(ctx, &ctx.file, &ctx.dep_roots, m_ref, cmd, start);
+    if !ok {
+        process::exit(1);
+    }
+    process::exit(0);
+}
+
+fn execute_single_target(
+    ctx: &CliContext,
+    file: &str,
+    dep_roots: &std::collections::HashMap<String, PathBuf>,
+    manifest_info: Option<(&Path, &crate::manifest::ZevManifest)>,
+    cmd: &str,
+    start: Instant,
+) -> bool {
+    let (program, mut diags) = match load_program_with_deps(Path::new(file), dep_roots) {
         Ok(res) => res,
         Err(e) => {
             eprintln!("zev: {e}");
-            process::exit(1);
+            return false;
         }
     };
     let typed = if diags.is_empty() {
-        let t = check_program_typed(&ctx.file, &program);
+        let t = check_program_typed(file, &program);
         diags.extend(t.diagnostics.clone());
         Some(t)
     } else {
@@ -31,12 +80,12 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         if ctx.json {
             println!(
                 "{}",
-                format_diagnostics_json(&ctx.file, &diags, elapsed_ms, program.items.len())
+                format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
             );
         } else if diags.is_empty() {
             println!(
                 "ok: `{}` checked {} top-level item(s) in {:.2}ms",
-                ctx.file,
+                file,
                 program.items.len(),
                 elapsed_ms
             );
@@ -45,7 +94,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                 eprint!("{d}");
             }
         }
-        process::exit(if diags.is_empty() { 0 } else { 1 });
+        return diags.is_empty();
     }
 
     if !diags.is_empty() {
@@ -53,67 +102,88 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         if ctx.json {
             println!(
                 "{}",
-                format_diagnostics_json(&ctx.file, &diags, elapsed_ms, program.items.len())
+                format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
             );
         } else {
             for d in &diags {
                 eprint!("{d}");
             }
         }
-        process::exit(1);
+        return false;
     }
 
     let typed = typed.expect("typed program available when diagnostics are empty");
-    let (pkg_name, pkg_version, pkg_module) = if let Some((_, ref m)) = ctx.discovered_manifest {
-        let pname = m.effective_name().to_string();
-        let pver = m
-            .package
-            .as_ref()
-            .map(|p| p.version.clone())
-            .unwrap_or_else(|| "0.0.0".to_string());
-        let pmod = m.module.clone().unwrap_or_else(|| pname.clone());
-        (Some(pname), Some(pver), Some(pmod))
-    } else {
-        let stem = Path::new(&ctx.file)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("app")
-            .to_string();
-        (Some(stem.clone()), Some("0.0.0".to_string()), Some(stem))
-    };
+    let (pkg_name, pkg_version, pkg_module, is_lib, opt_level, mut link_libs) =
+        if let Some((_, m)) = manifest_info {
+            let pname = m.effective_name().to_string();
+            let pver = m
+                .package
+                .as_ref()
+                .map(|p| p.version.clone())
+                .unwrap_or_else(|| "0.0.0".to_string());
+            let pmod = m.module.clone().unwrap_or_else(|| pname.clone());
+            let mut libs = ctx.link_libs.clone();
+            for lib in m.system_libs() {
+                if !libs.contains(&lib) {
+                    libs.push(lib);
+                }
+            }
+            (
+                Some(pname),
+                Some(pver),
+                Some(pmod),
+                ctx.is_lib || m.effective_is_lib(None),
+                m.effective_opt(None),
+                libs,
+            )
+        } else {
+            let stem = Path::new(file)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("app")
+                .to_string();
+            (
+                Some(stem.clone()),
+                Some("0.0.0".to_string()),
+                Some(stem),
+                ctx.is_lib,
+                crate::manifest::OptLevel::Debug,
+                ctx.link_libs.clone(),
+            )
+        };
+    let _ = &mut link_libs;
 
-    let no_overflow_checks = ctx.is_release
-        || ctx
-            .discovered_manifest
-            .as_ref()
-            .is_some_and(|(_, m)| {
-                matches!(
-                    m.effective_opt(None),
-                    crate::manifest::OptLevel::Speed | crate::manifest::OptLevel::Size
-                )
-            });
-
-    let opt_size = ctx
-        .discovered_manifest
-        .as_ref()
-        .is_some_and(|(_, m)| m.effective_opt(None) == crate::manifest::OptLevel::Size);
+    let release = ctx.is_release
+        || (!ctx.is_debug
+            && matches!(
+                opt_level,
+                crate::manifest::OptLevel::Safe
+                    | crate::manifest::OptLevel::Speed
+                    | crate::manifest::OptLevel::Size
+            ));
+    let no_overflow_checks = release
+        || matches!(
+            opt_level,
+            crate::manifest::OptLevel::Speed | crate::manifest::OptLevel::Size
+        );
+    let opt_size = opt_level == crate::manifest::OptLevel::Size;
 
     let build_opts = BuildOptions {
-        release: ctx.is_release,
+        release,
         debug: ctx.is_debug,
         opt_size,
         no_overflow_checks,
         emit_llvm_only: ctx.emit_llvm_only,
         use_llvm: ctx.use_llvm,
-        link_libs: ctx.link_libs.clone(),
+        link_libs,
         target: ctx.target.clone(),
         pkg_name,
         pkg_version,
         pkg_module,
     };
 
-    if cmd == "build" && ctx.is_lib {
-        let stem = Path::new(&ctx.file)
+    if cmd == "build" && is_lib {
+        let stem = Path::new(file)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("zevlib");
@@ -130,11 +200,11 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                     .to_string(),
             ),
             None => {
-                if let Some((ref root, ref m)) = ctx.discovered_manifest {
+                if let Some((root, m)) = manifest_info {
                     (root.join("target"), m.effective_name().to_string())
                 } else {
                     (
-                        Path::new(&ctx.file)
+                        Path::new(file)
                             .parent()
                             .filter(|d| !d.as_os_str().is_empty())
                             .unwrap_or_else(|| Path::new("."))
@@ -150,7 +220,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                 if ctx.json {
                     println!(
                         "{{\"status\":\"ok\",\"file\":\"{}\",\"shared\":\"{}\",\"static\":\"{}\",\"header\":\"{}\",\"compile_time_ms\":{:.3}}}",
-                        escape_json(&ctx.file),
+                        escape_json(file),
                         escape_json(&art.shared_lib.display().to_string()),
                         escape_json(&art.static_lib.display().to_string()),
                         escape_json(&art.header.display().to_string()),
@@ -165,18 +235,18 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                         art.header.display()
                     );
                 }
-                process::exit(0);
+                return true;
             }
             Err(err) => {
                 eprintln!("zev: library build failed: {err}");
-                process::exit(1);
+                return false;
             }
         }
     }
 
     let default_out = if cmd == "run" {
         std::env::temp_dir().join(format!("zev_run_{}", std::process::id()))
-    } else if let Some((ref root, ref m)) = ctx.discovered_manifest {
+    } else if let Some((root, m)) = manifest_info {
         let target_dir = root.join("target");
         let _ = fs::create_dir_all(&target_dir);
         let name = m.effective_name();
@@ -186,7 +256,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             name.to_string()
         })
     } else {
-        let stem = Path::new(&ctx.file)
+        let stem = Path::new(file)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("a.out");
@@ -200,7 +270,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
 
     if let Err(err) = compile_typed_with_options(&typed, &out_path, &build_opts) {
         eprintln!("zev: codegen failed: {err}");
-        process::exit(1);
+        return false;
     }
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -208,14 +278,14 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         if ctx.json {
             println!(
                 "{{\"status\":\"ok\",\"file\":\"{}\",\"output\":\"{}\",\"compile_time_ms\":{:.3}}}",
-                escape_json(&ctx.file),
+                escape_json(file),
                 escape_json(&out_path.display().to_string()),
                 elapsed_ms
             );
         } else {
             println!("built `{}` in {:.2}ms", out_path.display(), elapsed_ms);
         }
-        process::exit(0);
+        return true;
     }
 
     let status = Command::new(&out_path).args(&ctx.run_args).status();
@@ -223,10 +293,15 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         let _ = fs::remove_file(&out_path);
     }
     match status {
-        Ok(s) => process::exit(s.code().unwrap_or(1)),
+        Ok(s) => {
+            if !s.success() {
+                process::exit(s.code().unwrap_or(1));
+            }
+            true
+        }
         Err(e) => {
             eprintln!("zev: failed to execute binary: {e}");
-            process::exit(1);
+            false
         }
     }
 }

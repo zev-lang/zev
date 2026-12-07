@@ -2466,3 +2466,64 @@ fn builds_and_runs_checked_saturating_try_cast_and_channel_iter() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ALL_OK");
 }
+
+#[test]
+fn workspace_check_and_build_all_members() {
+    let base = std::env::temp_dir().join(format!("zev_ws_build_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let lib_dir = base.join("core_lib");
+    let app_dir = base.join("app_bin");
+    manifest::init_project(&lib_dir, "core_lib", true).unwrap();
+    manifest::init_project(&app_dir, "app_bin", false).unwrap();
+
+    fs::write(
+        base.join("zev.mod"),
+        "workspace {\n    members: [\"core_lib\", \"app_bin\"],\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("zev.mod"),
+        "module app_bin\n\npackage {\n    name: \"app_bin\",\n    version: \"0.1.0\",\n}\n\nartifacts {\n    bin \"app_bin\" {\n        entry: \"src/main.zev\",\n        opt: debug,\n    },\n}\n\ndependencies {\n    \"core_lib\": { workspace: true },\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("src/main.zev"),
+        "use std.io\nuse core_lib\n\nfn main() {\n    let p = Pair { a: 10, b: 32 }\n    io.println(add_pair(p))\n}\n",
+    )
+    .unwrap();
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cargo_toml = manifest_dir.parent().unwrap().parent().unwrap().join("Cargo.toml");
+    let chk = Command::new("cargo")
+        .args(["run", "--quiet", "--manifest-path"])
+        .arg(&cargo_toml)
+        .args(["-p", "zev-cli", "--", "check"])
+        .current_dir(&base)
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "workspace check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let bld = Command::new("cargo")
+        .args(["run", "--quiet", "--manifest-path"])
+        .arg(&cargo_toml)
+        .args(["-p", "zev-cli", "--", "build"])
+        .current_dir(&base)
+        .output()
+        .unwrap();
+    assert!(
+        bld.status.success(),
+        "workspace build failed: {}",
+        String::from_utf8_lossy(&bld.stderr)
+    );
+    assert!(base.join("target/app_bin").is_file());
+    assert!(base.join("target/libcore_lib.a").is_file());
+
+    let run = Command::new(base.join("target/app_bin")).output().unwrap();
+    let _ = fs::remove_dir_all(&base);
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+}
