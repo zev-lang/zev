@@ -2935,3 +2935,28 @@ fn builds_and_runs_release_thinlto_mode() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "30");
 }
+
+#[test]
+fn zev_run_forwards_unknown_flags_without_double_dash() {
+    let raw: Vec<String> = vec![
+        "zev".into(),
+        "run".into(),
+        "--release".into(),
+        "--name".into(),
+        "aniket".into(),
+        "--count=3".into(),
+    ];
+    let (zev_args, run_args) = crate::split_cli_and_run_args(&raw);
+    assert_eq!(zev_args, vec!["zev", "run", "--release"]);
+    assert_eq!(run_args, vec!["--name", "aniket", "--count=3"]);
+
+    let with_dash: Vec<String> = vec![
+        "zev".into(),
+        "run".into(),
+        "--".into(),
+        "--release".into(),
+    ];
+    let (z2, r2) = crate::split_cli_and_run_args(&with_dash);
+    assert_eq!(z2, vec!["zev", "run"]);
+    assert_eq!(r2, vec!["--release"]);
+}

@@ -38,16 +38,64 @@ fn first_positional_arg(args: &[String]) -> Option<String> {
     None
 }
 
+fn split_cli_and_run_args(raw_args: &[String]) -> (Vec<String>, Vec<String>) {
+    if let Some(idx) = raw_args.iter().position(|a| a == "--") {
+        return (raw_args[..idx].to_vec(), raw_args[idx + 1..].to_vec());
+    }
+    if raw_args.get(1).map(|s| s.as_str()) != Some("run") {
+        return (raw_args.to_vec(), Vec::new());
+    }
+    let mut zev_args = raw_args[..2].to_vec();
+    let mut run_args = Vec::new();
+    let mut seen_pos = false;
+    let mut forwarding = false;
+    let mut i = 2;
+    while i < raw_args.len() {
+        let a = &raw_args[i];
+        if forwarding {
+            run_args.push(a.clone());
+            i += 1;
+            continue;
+        }
+        if matches!(a.as_str(), "-l" | "-o" | "--target" | "--bin") {
+            zev_args.push(a.clone());
+            if let Some(val) = raw_args.get(i + 1) {
+                zev_args.push(val.clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(
+            a.as_str(),
+            "--json" | "--stdout" | "--check" | "--emit-llvm" | "--llvm" | "--lib" | "--release" | "--debug"
+        ) || a.starts_with("--target=")
+        {
+            zev_args.push(a.clone());
+            i += 1;
+            continue;
+        }
+        if !seen_pos && !a.starts_with('-') && std::path::Path::new(a).exists() {
+            zev_args.push(a.clone());
+            seen_pos = true;
+            i += 1;
+            continue;
+        }
+        forwarding = true;
+        run_args.push(a.clone());
+        i += 1;
+    }
+    (zev_args, run_args)
+}
+
 fn main() {
     let raw_args: Vec<String> = env::args().collect();
     if raw_args.len() < 2 {
         print_usage();
         process::exit(2);
     }
-    let (args, run_args) = match raw_args.iter().position(|a| a == "--") {
-        Some(idx) => (raw_args[..idx].to_vec(), raw_args[idx + 1..].to_vec()),
-        None => (raw_args, Vec::new()),
-    };
+    let (args, run_args) = split_cli_and_run_args(&raw_args);
 
     let cmd = args[1].as_str();
     match cmd {
