@@ -52,6 +52,10 @@ impl LlvmEmitter {
                 "*" => "mul",
                 _ => unreachable!(),
             };
+            if !self.overflow_checks {
+                let _ = writeln!(self.out, "  {res} = {kind} {ty} {lhs}, {rhs}");
+                return Ok(res);
+            }
             let intr = format!("{prefix}{kind}");
             self.overflow_intrinsics
                 .insert((intr.clone(), ty.to_string()));

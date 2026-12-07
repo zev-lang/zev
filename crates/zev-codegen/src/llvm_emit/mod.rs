@@ -25,7 +25,7 @@ fn host_target_triple() -> &'static str {
 }
 
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, "main.zev", false, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(prog, false, None, "main.zev", false, true, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_with_debug(
@@ -33,11 +33,11 @@ pub fn emit_llvm_ir_with_debug(
     source_file: &str,
     debug_info: bool,
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, true, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, true, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_typed_opts(
@@ -52,6 +52,7 @@ pub fn emit_llvm_ir_typed_opts(
         Some(typed),
         source_file,
         debug_info,
+        true,
         target_triple,
         ("app", "0.0.0", "app"),
     )
@@ -61,6 +62,7 @@ pub fn emit_llvm_ir_typed_with_pkg(
     typed: &zev_sema::TypedProgram,
     source_file: &str,
     debug_info: bool,
+    overflow_checks: bool,
     target_triple: Option<&str>,
     pkg: (&str, &str, &str),
 ) -> Result<String, String> {
@@ -70,13 +72,14 @@ pub fn emit_llvm_ir_typed_with_pkg(
         Some(typed),
         source_file,
         debug_info,
+        overflow_checks,
         target_triple,
         pkg,
     )
 }
 
 pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true, None, "main.zev", false, None, ("app", "0.0.0", "app"))
+    emit_llvm_ir_opts(prog, true, None, "main.zev", false, true, None, ("app", "0.0.0", "app"))
 }
 
 pub fn emit_llvm_ir_for_target(
@@ -91,6 +94,26 @@ pub fn emit_llvm_ir_for_target(
         None,
         source_file,
         debug_info,
+        true,
+        target_triple,
+        ("app", "0.0.0", "app"),
+    )
+}
+
+pub fn emit_llvm_ir_for_target_opts(
+    prog: &Program,
+    source_file: &str,
+    debug_info: bool,
+    overflow_checks: bool,
+    target_triple: Option<&str>,
+) -> Result<String, String> {
+    emit_llvm_ir_opts(
+        prog,
+        false,
+        None,
+        source_file,
+        debug_info,
+        overflow_checks,
         target_triple,
         ("app", "0.0.0", "app"),
     )
@@ -102,6 +125,7 @@ fn emit_llvm_ir_opts(
     typed: Option<&zev_sema::TypedProgram>,
     source_file: &str,
     debug_info: bool,
+    overflow_checks: bool,
     target_triple: Option<&str>,
     pkg: (&str, &str, &str),
 ) -> Result<String, String> {
@@ -109,6 +133,7 @@ fn emit_llvm_ir_opts(
     let mut e = LlvmEmitter {
         c_abi_exports,
         debug_info,
+        overflow_checks,
         debug_meta: String::new(),
         debug_next_id: 5,
         overflow_intrinsics: HashSet::new(),
@@ -400,6 +425,7 @@ struct LlvmVariantInfo {
 struct LlvmEmitter {
     c_abi_exports: bool,
     debug_info: bool,
+    overflow_checks: bool,
     debug_meta: String,
     debug_next_id: usize,
     pub(super) overflow_intrinsics: HashSet<(String, String)>,

@@ -1,0 +1,23 @@
+use std.fs
+use std.io
+use std.str
+
+fn main() {
+    var payload = OwnedString.new()
+    var k: i64 = 0
+    while k < 32768 {
+        payload.push_str("0123456789abcdef0123456789abcdef")
+        k = k + 1
+    }
+    let path = "/tmp/zev_bench_io_zev.txt"
+    var total_bytes: u64 = 0_u64
+    var round: i64 = 0
+    while round < 30 {
+        assert(fs.write_string(path, payload.as_str()))
+        let read_back = fs.read_to_string(path)
+        total_bytes = total_bytes + (read_back.len() as u64)
+        round = round + 1
+    }
+    let _ = fs.remove_file(path)
+    io.println(total_bytes)
+}

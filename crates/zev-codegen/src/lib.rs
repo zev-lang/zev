@@ -83,10 +83,12 @@ pub fn compile_typed_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
+    let overflow_checks = !opts.release && !opts.no_overflow_checks;
     let ll = llvm_emit::emit_llvm_ir_typed_with_pkg(
         typed,
         "main.zev",
         opts.debug,
+        overflow_checks,
         opts.target.as_deref(),
         (
             opts.pkg_name.as_deref().unwrap_or("app"),
@@ -137,6 +139,9 @@ fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
     h ^= if opts.debug { 2 } else { 0 };
     for lib in &opts.link_libs {
         h ^= fnv1a_hash(lib.as_bytes());
+    }
+    if opts.no_overflow_checks {
+        h ^= 0x10;
     }
     if let Some(t) = &opts.target {
         h ^= fnv1a_hash(t.as_bytes());
@@ -198,6 +203,7 @@ fn store_cached_bin(key: u64, output_bin: &Path) {
 pub struct BuildOptions {
     pub release: bool,
     pub debug: bool,
+    pub no_overflow_checks: bool,
     pub emit_llvm_only: bool,
     pub use_llvm: bool,
     pub link_libs: Vec<String>,
@@ -406,7 +412,14 @@ pub fn compile_with_options(
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
-    let ll = emit_llvm_ir_for_target(program, "main.zev", opts.debug, opts.target.as_deref())?;
+    let overflow_checks = !opts.release && !opts.no_overflow_checks;
+    let ll = llvm_emit::emit_llvm_ir_for_target_opts(
+        program,
+        "main.zev",
+        opts.debug,
+        overflow_checks,
+        opts.target.as_deref(),
+    )?;
     if opts.emit_llvm_only {
         fs::write(output_bin, ll)
             .map_err(|e| format!("failed to write LLVM IR `{}`: {e}", output_bin.display()))?;

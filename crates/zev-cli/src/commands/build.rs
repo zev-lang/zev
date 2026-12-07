@@ -82,9 +82,21 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         (Some(stem.clone()), Some("0.0.0".to_string()), Some(stem))
     };
 
+    let no_overflow_checks = ctx.is_release
+        || ctx
+            .discovered_manifest
+            .as_ref()
+            .is_some_and(|(_, m)| {
+                matches!(
+                    m.effective_opt(None),
+                    crate::manifest::OptLevel::Speed | crate::manifest::OptLevel::Size
+                )
+            });
+
     let build_opts = BuildOptions {
         release: ctx.is_release,
         debug: ctx.is_debug,
+        no_overflow_checks,
         emit_llvm_only: ctx.emit_llvm_only,
         use_llvm: ctx.use_llvm,
         link_libs: ctx.link_libs.clone(),
