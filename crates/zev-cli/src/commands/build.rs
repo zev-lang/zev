@@ -218,7 +218,7 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
         process::exit(0);
     }
 
-    let status = Command::new(&out_path).status();
+    let status = Command::new(&out_path).args(&ctx.run_args).status();
     if ctx.out_flag.is_none() {
         let _ = fs::remove_file(&out_path);
     }

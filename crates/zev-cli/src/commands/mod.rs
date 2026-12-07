@@ -29,6 +29,7 @@ pub struct CliContext {
     pub out_flag: Option<PathBuf>,
     pub discovered_manifest: Option<(PathBuf, ZevManifest)>,
     pub dep_roots: HashMap<String, PathBuf>,
+    pub run_args: Vec<String>,
 }
 
 pub fn run_init(pos_arg: Option<&str>, is_lib: bool) -> ! {

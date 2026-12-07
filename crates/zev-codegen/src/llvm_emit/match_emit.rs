@@ -75,6 +75,21 @@ impl LlvmEmitter {
                             Expr::Ident(vn) => self.var_type_exprs.get(vn).cloned(),
                             Expr::Call { callee, .. } => match callee.as_ref() {
                                 Expr::Ident(fn_n) => self.fn_ret_type_exprs.get(fn_n).cloned(),
+                                Expr::Field { obj: fobj, name: mname } => {
+                                    let direct = if let Expr::Ident(tname) = fobj.as_ref() {
+                                        self.impl_methods.get(&(tname.clone(), mname.clone()))
+                                    } else {
+                                        None
+                                    };
+                                    direct
+                                        .or_else(|| {
+                                            self.impl_methods
+                                                .iter()
+                                                .find(|((_, mn), _)| mn == mname)
+                                                .map(|(_, info)| info)
+                                        })
+                                        .and_then(|info| info.ret_type_expr.clone())
+                                }
                                 _ => None,
                             },
                             _ => None,

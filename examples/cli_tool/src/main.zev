@@ -1,5 +1,6 @@
 use std.cli
 use std.console
+use std.fs
 use std.os
 use std.pkg
 use std.str
@@ -11,26 +12,112 @@ fn format_greeting(target: str) -> String {
     return msg
 }
 
+fn print_help() {
+    console.println("Usage: cli_tool <command> [options]")
+    console.println("")
+    console.println("Commands:")
+    console.println("  greet     Print a greeting (--name <name>)")
+    console.println("  inspect   Inspect a zev.mod manifest (--file <path>)")
+    console.println("  env       Show working directory and environment paths")
+    console.println("")
+    console.println("Flags:")
+    console.println("  -h, --help      Show this help message")
+    console.println("  -v, --version   Show package name and version")
+}
+
+fn first_subcommand() -> str {
+    let n = env.arg_count()
+    var i: i64 = 1
+    while i < n {
+        let a = env.arg(i)
+        if str.eq(a, "--name") or str.eq(a, "--file") {
+            i = i + 2
+            continue
+        }
+        let raw = a as *u8
+        unsafe {
+            if str.len(a) > 0 and raw[0] != 45_u8 {
+                return a
+            }
+        }
+        i = i + 1
+    }
+    return "greet"
+}
+
+fn cmd_greet() {
+    let name = cli.get_opt("--name", "zev")
+    let greeting = format_greeting(name)
+    console.info(greeting.as_str())
+    console.success("cli_tool finished")
+}
+
+fn cmd_inspect() {
+    let target = cli.get_opt("--file", "zev.mod")
+    if not fs.is_file(target) {
+        console.error("manifest file not found")
+        os.exit_process(1)
+        return
+    }
+    match ModFile.load(target) {
+        ok(mf) => {
+            console.info(mf.package_name())
+            console.info(mf.package_version())
+            console.info(mf.module_name())
+            console.info(mf.entry())
+            console.success("manifest parsed")
+        }
+        err(e) => {
+            console.error(e.message)
+            os.exit_process(1)
+        }
+    }
+}
+
+fn cmd_env() {
+    let cur = os.cwd()
+    console.info(cur.as_str())
+    console.info(os.home_dir())
+    console.info(os.temp_dir())
+    console.success("env ok")
+}
+
 fn main() {
-    if cli.has_flag("--version") {
-        console.println(pkg.name())
+    if cli.has_flag("--help") or cli.has_flag("-h") {
+        print_help()
+        return
+    }
+
+    if cli.has_flag("--version") or cli.has_flag("-v") {
+        console.print(pkg.name())
+        console.print(" ")
         console.println(pkg.version())
         return
     }
 
-    let name = cli.get_opt("--name", "zev")
-    let greeting = format_greeting(name)
-    console.info(greeting.as_str())
-
-    let cur = os.cwd()
-    console.info(cur.as_str())
-    console.success("cli_tool finished")
+    let cmd = first_subcommand()
+    if str.eq(cmd, "greet") {
+        cmd_greet()
+    } else if str.eq(cmd, "inspect") {
+        cmd_inspect()
+    } else if str.eq(cmd, "env") {
+        cmd_env()
+    } else {
+        console.error("unknown command")
+        print_help()
+        os.exit_process(1)
+    }
 }
 
 @test
-fn test_cli_tool_greeting() {
+fn test_cli_tool_greeting() -> () ! ModError {
     let g = format_greeting("world")
     assert(str.eq(g.as_str(), "hello, world!"))
     assert(os.pid() > 0)
     assert(not cli.has_flag("--missing-flag"))
+    assert(str.eq(cli.get_opt("--missing-opt", "fallback"), "fallback"))
+
+    let mf = ModFile.parse("module demo\npackage {\n    name: \"demo\",\n    version: \"1.0.0\",\n}\n")?
+    assert(str.eq(mf.package_name(), "demo"))
+    assert(str.eq(mf.package_version(), "1.0.0"))
 }

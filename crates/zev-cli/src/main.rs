@@ -17,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zev <init|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm]"
+        "Usage: zev <init|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm] [-- <args...>]"
     );
 }
 
@@ -39,11 +39,15 @@ fn first_positional_arg(args: &[String]) -> Option<String> {
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
+    let raw_args: Vec<String> = env::args().collect();
+    if raw_args.len() < 2 {
         print_usage();
         process::exit(2);
     }
+    let (args, run_args) = match raw_args.iter().position(|a| a == "--") {
+        Some(idx) => (raw_args[..idx].to_vec(), raw_args[idx + 1..].to_vec()),
+        None => (raw_args, Vec::new()),
+    };
 
     let cmd = args[1].as_str();
     match cmd {
@@ -218,6 +222,7 @@ fn main() {
         out_flag,
         discovered_manifest,
         dep_roots,
+        run_args,
     };
 
     let start = Instant::now();
