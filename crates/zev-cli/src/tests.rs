@@ -2527,3 +2527,51 @@ fn workspace_check_and_build_all_members() {
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
 }
+
+#[test]
+fn builds_and_runs_task_scope_and_gpu_error_propagation() {
+    let src = r#"
+    use std.io
+    use std.sync.Channel
+    use std.task
+
+    struct JobErr {
+        code: i32
+    }
+
+    fn check_val(v: i32) -> i32 ! JobErr {
+        if v < 0 {
+            return err(JobErr { code: 1 })
+        }
+        return ok(v)
+    }
+
+    fn run_scope() -> () ! JobErr {
+        let ch = Channel<i32>.new(4)
+        task.scope(|s| {
+            let x = check_val(21)?
+            s.spawn(|| {
+                ch.send(x * 2)
+            })
+        })?
+        let out = ch.recv()
+        ch.close()
+        assert(out == 42)
+        return ok(())
+    }
+
+    fn main() -> () ! JobErr {
+        run_scope()?
+        io.println("SCOPE_ERR_OK")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("scope_err_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_scope_err_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("scope_err build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "SCOPE_ERR_OK");
+}

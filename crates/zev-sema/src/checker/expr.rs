@@ -595,6 +595,36 @@ impl<'a> Checker<'a> {
                     }
                     return Type::Str;
                 }
+                if m == "gpu" && name == "launch" {
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    if matches!(
+                        &self.current_ret,
+                        Type::ErrorUnion { err, .. } if matches!(err.as_ref(), Type::Struct { name: en, .. } if en == "DeviceError")
+                    ) {
+                        return Type::ErrorUnion {
+                            ok: Box::new(Type::Unit),
+                            err: Box::new(Type::Struct {
+                                name: "DeviceError".to_string(),
+                                region_bound: None,
+                            }),
+                        };
+                    }
+                    return Type::Unit;
+                }
+                if m == "task" && name == "scope" {
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    if let Type::ErrorUnion { err, .. } = &self.current_ret {
+                        return Type::ErrorUnion {
+                            ok: Box::new(Type::Unit),
+                            err: err.clone(),
+                        };
+                    }
+                    return Type::Unit;
+                }
             }
             let obj_ty = self.check_expr(obj, span);
             if name == "as_bytes" && args.is_empty() && matches!(obj_ty, Type::Str | Type::Unknown) {

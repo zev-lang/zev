@@ -588,6 +588,9 @@ impl LlvmEmitter {
                     _ => "i64".to_string(),
                 };
                 let (res_reg, res_ty) = self.emit_expr(inner)?;
+                if !res_ty.starts_with("{ i1, [") {
+                    return Ok((res_reg, res_ty));
+                }
                 let tmp = self.next_tmp();
                 let _ = writeln!(self.out, "  {tmp} = alloca {res_ty}");
                 let _ = writeln!(self.out, "  store {res_ty} {res_reg}, ptr {tmp}");
@@ -634,6 +637,9 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  ret {fn_ret_eu} {r_val}");
                 }
                 self.emit_lbl(&ok_lbl);
+                if ok_ty == "void" {
+                    return Ok(("0".to_string(), "void".to_string()));
+                }
                 let pay_ptr = self.next_tmp();
                 let _ = writeln!(
                     self.out,

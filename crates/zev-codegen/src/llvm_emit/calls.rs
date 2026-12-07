@@ -238,7 +238,12 @@ impl LlvmEmitter {
                                 let _ = writeln!(self.out, "  store ptr {scope_ptr}, ptr {s_alloca}");
                                 let prev = self.vars.insert(s_name.clone(), (s_alloca, "ptr".to_string()));
                                 self.task_scope_vars.insert(s_name.clone());
-                                let _ = self.emit_block(body, "void")?;
+                                let scope_ret_ty = self
+                                    .current_ret_type_expr
+                                    .as_ref()
+                                    .map(|t| self.llvm_ty(t))
+                                    .unwrap_or_else(|| "void".to_string());
+                                let _ = self.emit_block(body, &scope_ret_ty)?;
                                 self.task_scope_vars.remove(&s_name);
                                 if let Some(p) = prev {
                                     self.vars.insert(s_name, p);
@@ -1237,12 +1242,14 @@ impl LlvmEmitter {
                             );
                             let tag_val = if fname == "ok" { "0" } else { "1" };
                             let _ = writeln!(self.out, "  store i1 {tag_val}, ptr {tag_ptr}");
-                            let pay_ptr = self.next_tmp();
-                            let _ = writeln!(
-                                self.out,
-                                "  {pay_ptr} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 1"
-                            );
-                            let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {pay_ptr}");
+                            if target_ty != "void" {
+                                let pay_ptr = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {pay_ptr} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 1"
+                                );
+                                let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {pay_ptr}");
+                            }
                             let loaded = self.next_tmp();
                             let _ = writeln!(self.out, "  {loaded} = load {eu_ty}, ptr {tmp}");
                             return Ok((loaded, eu_ty));
