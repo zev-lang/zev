@@ -83,7 +83,7 @@ fn region_view_cannot_escape_via_tuple_or_struct_return() {
 struct Wrapper { s: Slice<u8> }
 fn bad(buf: Slice<u8>) -> (Slice<u8>, i32) {
     region r = Arena.new(1024)? {
-        let v = buf[0..2]
+        let v = r.alloc<u8>(2)
         return (v, 1)
     }
 }

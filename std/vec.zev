@@ -12,10 +12,12 @@ pub struct Vec<T> {
 
 impl Vec<T> {
     pub fn new() -> Self {
-        return Vec<T> {
-            ptr: 0 as *mut T,
-            len: 0,
-            cap: 0,
+        unsafe {
+            return Vec<T> {
+                ptr: 0 as *mut T,
+                len: 0,
+                cap: 0,
+            }
         }
     }
 
@@ -43,32 +45,40 @@ impl Vec<T> {
             }
             self.cap = new_cap
         }
-        self.ptr[self.len] = value
+        unsafe {
+            self.ptr[self.len] = value
+        }
         self.len = self.len + 1
     }
 
     pub fn get(self, idx: usize) -> T {
         assert(idx < self.len)
-        return self.ptr[idx]
+        unsafe {
+            return self.ptr[idx]
+        }
     }
 
     pub fn set(mut self, idx: usize, value: T) {
         assert(idx < self.len)
-        self.ptr[idx] = value
+        unsafe {
+            self.ptr[idx] = value
+        }
     }
 
     pub fn pop(mut self) -> T {
         assert(self.len > 0)
         self.len = self.len - 1
-        return self.ptr[self.len]
+        unsafe {
+            return self.ptr[self.len]
+        }
     }
 
     pub fn free_buf(mut self) {
         if self.ptr != 0 {
             unsafe {
                 free(self.ptr as *mut u8)
+                self.ptr = 0 as *mut T
             }
-            self.ptr = 0 as *mut T
             self.len = 0
             self.cap = 0
         }

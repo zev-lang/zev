@@ -120,11 +120,17 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
             }
             (Vec::new(), false)
         }
+        "textDocument/didClose" => {
+            if let Some(uri) = crate::extract_json_str(msg, "uri") {
+                cache.remove(&uri);
+            }
+            (Vec::new(), false)
+        }
         "textDocument/hover" => {
             let rid = id.unwrap_or(0);
             let uri = crate::extract_json_str(msg, "uri").unwrap_or_default();
-            let line = crate::extract_json_int(msg, "line").unwrap_or(0) as usize + 1;
-            let col = crate::extract_json_int(msg, "character").unwrap_or(0) as usize + 1;
+            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
+            let col = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize + 1;
             let src = load_source(&uri, cache);
             let report = inspect_at(&uri_to_path(&uri), &src, line, col);
             let result = match report.symbol {
@@ -141,8 +147,8 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
         "textDocument/definition" => {
             let rid = id.unwrap_or(0);
             let uri = crate::extract_json_str(msg, "uri").unwrap_or_default();
-            let line = crate::extract_json_int(msg, "line").unwrap_or(0) as usize + 1;
-            let col = crate::extract_json_int(msg, "character").unwrap_or(0) as usize + 1;
+            let line = crate::extract_json_int(msg, "line").unwrap_or(0).max(0) as usize + 1;
+            let col = crate::extract_json_int(msg, "character").unwrap_or(0).max(0) as usize + 1;
             let src = load_source(&uri, cache);
             let def_json = crate::inspect::definition_json(&uri_to_path(&uri), &src, line, col);
             let result = if let Some(dline) = crate::extract_json_int(&def_json, "line") {

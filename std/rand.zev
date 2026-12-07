@@ -17,7 +17,7 @@ impl Rng {
         x = x ^ (x << 25)
         x = x ^ (x >> 27)
         self.state = x
-        return x * 0x2545f4914f6cdd1d
+        return x.wrapping_mul(0x2545f4914f6cdd1d)
     }
 
     pub fn range_u32(mut self, lo: u32, hi: u32) -> u32 {

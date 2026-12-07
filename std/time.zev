@@ -11,7 +11,7 @@ pub fn sleep_s(seconds: u32) {
 
 pub fn now_unix_s() -> i64 {
     unsafe {
-        return time(0)
+        return time(0 as *u8)
     }
 }
 

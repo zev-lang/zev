@@ -769,6 +769,23 @@ impl LlvmEmitter {
                     }
                     // Instance method call: obj.method(args...)
                     let (or, ot) = self.emit_expr(obj)?;
+                    if matches!(
+                        name.as_str(),
+                        "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                    ) && args.len() == 1
+                    {
+                        let (rr, rt) = self.emit_expr(&args[0].value)?;
+                        let rhs = self.coerce(&rr, &rt, &ot);
+                        let llvm_op = match name.as_str() {
+                            "wrapping_add" => "add",
+                            "wrapping_sub" => "sub",
+                            "wrapping_mul" => "mul",
+                            _ => unreachable!(),
+                        };
+                        let res = self.next_tmp();
+                        let _ = writeln!(self.out, "  {res} = {llvm_op} {ot} {or}, {rhs}");
+                        return Ok((res, ot));
+                    }
                     if ot == "i32" && matches!(name.as_str(), "local_port" | "accept" | "read" | "write_all" | "close") {
                         self.uses_rt = true;
                         match name.as_str() {

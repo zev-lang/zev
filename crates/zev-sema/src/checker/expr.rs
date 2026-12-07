@@ -453,6 +453,26 @@ impl<'a> Checker<'a> {
             if name == "as_bytes" && args.is_empty() && matches!(obj_ty, Type::Str | Type::Unknown) {
                 return Type::Slice(Box::new(Type::Int(IntKind::U8)));
             }
+            if matches!(
+                name.as_str(),
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+            ) && args.len() == 1
+                && (obj_ty.is_int() || obj_ty == Type::Unknown)
+            {
+                let rhs_ty = self.check_expr(&args[0].value, span);
+                if !rhs_ty.is_compatible_with(&obj_ty) {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`{name}` argument mismatch: expected `{obj_ty}`, found `{rhs_ty}`"),
+                    );
+                }
+                return if obj_ty == Type::IntLit && rhs_ty != Type::IntLit && rhs_ty != Type::Unknown {
+                    rhs_ty
+                } else {
+                    obj_ty
+                };
+            }
             if let Type::Struct { name: sname, .. } = &obj_ty {
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
                     Some(msig)
