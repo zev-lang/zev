@@ -2698,3 +2698,34 @@ fn builds_and_runs_if_and_block_expressions() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "IF_BLOCK_OK");
 }
+
+#[test]
+fn builds_and_runs_formal_impl_drop_for_type() {
+    let src = r#"
+    struct Guard {
+        tag: str
+    }
+
+    impl Drop for Guard {
+        pub fn drop(mut self) {
+            io.println(self.tag)
+        }
+    }
+
+    fn main() {
+        let g = Guard { tag: "GUARD_DROPPED" }
+        io.println("BODY")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("formal_drop_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_formal_drop_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("formal drop build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["BODY", "GUARD_DROPPED"]);
+}

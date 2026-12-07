@@ -28,6 +28,26 @@ pub struct Checker<'a> {
 
 impl<'a> Checker<'a> {
     pub fn new(file: &'a str) -> Self {
+        let mut traits = HashMap::new();
+        traits.insert(
+            "Drop".to_string(),
+            vec![FnDecl {
+                is_pub: true,
+                attrs: Vec::new(),
+                name: "drop".to_string(),
+                generics: Vec::new(),
+                params: vec![Param {
+                    intent: Intent::Mut,
+                    name: "self".to_string(),
+                    ty: None,
+                    span: Span::new(0, 0, 0, 0),
+                }],
+                ret_type: None,
+                contracts: Vec::new(),
+                body: None,
+                span: Span::new(0, 0, 0, 0),
+            }],
+        );
         Self {
             file,
             env: Env::new(),
@@ -39,7 +59,7 @@ impl<'a> Checker<'a> {
             loop_entry_depth: None,
             current_impl_type: None,
             current_fn_generics: HashMap::new(),
-            traits: HashMap::new(),
+            traits,
             impl_traits: HashSet::new(),
             fn_generic_bounds: HashMap::new(),
             fn_param_type_names: HashMap::new(),

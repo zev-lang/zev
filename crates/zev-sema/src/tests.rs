@@ -241,3 +241,29 @@ fn main() {
         "expected E0205 for defer using variable moved later in block: {diags:?}"
     );
 }
+
+#[test]
+fn formal_drop_trait_requires_drop_method() {
+    let bad = r#"
+struct Resource { id: i32 }
+impl Drop for Resource {}
+fn main() {}
+"#;
+    let diags = check_src(bad);
+    assert!(
+        diags.iter().any(|d| d.code == "E0402"),
+        "expected E0402 for missing drop method in impl Drop: {diags:?}"
+    );
+
+    let ok = r#"
+struct Resource { id: i32 }
+impl Drop for Resource {
+    pub fn drop(mut self) {}
+}
+fn main() {
+    let r = Resource { id: 1 }
+}
+"#;
+    let ok_diags = check_src(ok);
+    assert!(ok_diags.is_empty(), "expected no diags: {ok_diags:?}");
+}
