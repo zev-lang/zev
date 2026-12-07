@@ -5,6 +5,108 @@ use zev_syntax::ast::*;
 use super::{split_llvm_tuple_types, LlvmEmitter};
 
 impl LlvmEmitter {
+    pub(super) fn emit_ensures_checks(&mut self, ret_val: &str, ret_ty: &str) -> Result<(), String> {
+        if self.current_ensures.is_empty() {
+            return Ok(());
+        }
+        let rslot = self.next_tmp();
+        let _ = writeln!(self.out, "  {rslot} = alloca {ret_ty}");
+        let _ = writeln!(self.out, "  store {ret_ty} {ret_val}, ptr {rslot}");
+        let prev_res = self.vars.insert("result".to_string(), (rslot, ret_ty.to_string()));
+        let ensures = self.current_ensures.clone();
+        for cond in &ensures {
+            self.uses_rt = true;
+            let (cr, ct) = self.emit_expr(cond)?;
+            let cb = self.coerce(&cr, &ct, "i1");
+            let ok_lbl = self.next_lbl("ens_ok");
+            let fail_lbl = self.next_lbl("ens_fail");
+            let _ = writeln!(self.out, "  br i1 {cb}, label %{ok_lbl}, label %{fail_lbl}");
+            self.emit_lbl(&fail_lbl);
+            let (gmsg, _) = self.add_global_str("ensures");
+            let _ = writeln!(self.out, "  call void @zev_contract_fail(ptr {gmsg})");
+            self.out.push_str("  unreachable\n");
+            self.emit_lbl(&ok_lbl);
+        }
+        if let Some(p) = prev_res {
+            self.vars.insert("result".to_string(), p);
+        } else {
+            self.vars.remove("result");
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_checked_int_op(
+        &mut self,
+        op: &str,
+        ty: &str,
+        lhs: &str,
+        rhs: &str,
+        is_unsigned: bool,
+    ) -> Result<String, String> {
+        let res = self.next_tmp();
+        if matches!(op, "+" | "-" | "*") && matches!(ty, "i8" | "i16" | "i32" | "i64") {
+            let prefix = if is_unsigned { "u" } else { "s" };
+            let kind = match op {
+                "+" => "add",
+                "-" => "sub",
+                "*" => "mul",
+                _ => unreachable!(),
+            };
+            let intr = format!("{prefix}{kind}");
+            self.overflow_intrinsics
+                .insert((intr.clone(), ty.to_string()));
+            let pair = self.next_tmp();
+            let _ = writeln!(
+                self.out,
+                "  {pair} = call {{ {ty}, i1 }} @llvm.{intr}.with.overflow.{ty}({ty} {lhs}, {ty} {rhs})"
+            );
+            let ov = self.next_tmp();
+            let _ = writeln!(self.out, "  {ov} = extractvalue {{ {ty}, i1 }} {pair}, 1");
+            self.emit_trap_if(&ov, true, "ov");
+            let _ = writeln!(self.out, "  {res} = extractvalue {{ {ty}, i1 }} {pair}, 0");
+            return Ok(res);
+        }
+        if op == "/" || op == "%" {
+            let is_zero = self.next_tmp();
+            let _ = writeln!(self.out, "  {is_zero} = icmp eq {ty} {rhs}, 0");
+            self.emit_trap_if(&is_zero, true, "div0");
+            if !is_unsigned {
+                if let Some(min_lit) = match ty {
+                    "i8" => Some("-128"),
+                    "i16" => Some("-32768"),
+                    "i32" => Some("-2147483648"),
+                    "i64" => Some("-9223372036854775808"),
+                    _ => None,
+                } {
+                    let is_min = self.next_tmp();
+                    let _ = writeln!(self.out, "  {is_min} = icmp eq {ty} {lhs}, {min_lit}");
+                    let is_neg1 = self.next_tmp();
+                    let _ = writeln!(self.out, "  {is_neg1} = icmp eq {ty} {rhs}, -1");
+                    let both = self.next_tmp();
+                    let _ = writeln!(self.out, "  {both} = and i1 {is_min}, {is_neg1}");
+                    self.emit_trap_if(&both, true, "ov");
+                }
+            }
+            let llvm_op = match (op, is_unsigned) {
+                ("/", true) => "udiv",
+                ("/", false) => "sdiv",
+                ("%", true) => "urem",
+                ("%", false) => "srem",
+                _ => unreachable!(),
+            };
+            let _ = writeln!(self.out, "  {res} = {llvm_op} {ty} {lhs}, {rhs}");
+            return Ok(res);
+        }
+        let llvm_op = match op {
+            "+" => "add",
+            "-" => "sub",
+            "*" => "mul",
+            _ => return Err(format!("unsupported op `{op}` in LLVM IR")),
+        };
+        let _ = writeln!(self.out, "  {res} = {llvm_op} {ty} {lhs}, {rhs}");
+        Ok(res)
+    }
+
     pub(super) fn emit_block(&mut self, block: &Block, ret_ty: &str) -> Result<bool, String> {
         self.defer_stack.push(Vec::new());
         self.region_frees.push(Vec::new());
@@ -294,15 +396,8 @@ impl LlvmEmitter {
                                     } else {
                                         let cur = self.next_tmp();
                                         let _ = writeln!(self.out, "  {cur} = load {fty}, ptr {gep}");
-                                        let llvm_op = match op.as_str() {
-                                            "+=" => "add",
-                                            "-=" => "sub",
-                                            "*=" => "mul",
-                                            "/=" => "sdiv",
-                                            _ => return Err(format!("unsupported assign op `{op}` in LLVM IR")),
-                                        };
-                                        let res = self.next_tmp();
-                                        let _ = writeln!(self.out, "  {res} = {llvm_op} {fty} {cur}, {rhs}");
+                                        let base_op = op.trim_end_matches('=');
+                                        let res = self.emit_checked_int_op(base_op, fty, &cur, &rhs, false)?;
                                         let _ = writeln!(self.out, "  store {fty} {res}, ptr {gep}");
                                     }
                                     return Ok(false);
@@ -338,15 +433,9 @@ impl LlvmEmitter {
                 } else {
                     let cur = self.next_tmp();
                     let _ = writeln!(self.out, "  {cur} = load {var_ty}, ptr {ptr}");
-                    let llvm_op = match op.as_str() {
-                        "+=" => "add",
-                        "-=" => "sub",
-                        "*=" => "mul",
-                        "/=" => "sdiv",
-                        _ => return Err(format!("unsupported assign op `{op}` in LLVM IR")),
-                    };
-                    let res = self.next_tmp();
-                    let _ = writeln!(self.out, "  {res} = {llvm_op} {var_ty} {cur}, {rhs}");
+                    let base_op = op.trim_end_matches('=');
+                    let is_uns = self.unsigned_vars.contains(name);
+                    let res = self.emit_checked_int_op(base_op, &var_ty, &cur, &rhs, is_uns)?;
                     let _ = writeln!(self.out, "  store {var_ty} {res}, ptr {ptr}");
                 }
                 Ok(false)
@@ -382,31 +471,7 @@ impl LlvmEmitter {
                             c = lv;
                         }
                     }
-                    if !self.current_ensures.is_empty() {
-                        let rslot = self.next_tmp();
-                        let _ = writeln!(self.out, "  {rslot} = alloca {ret_ty}");
-                        let _ = writeln!(self.out, "  store {ret_ty} {c}, ptr {rslot}");
-                        let prev_res = self.vars.insert("result".to_string(), (rslot, ret_ty.to_string()));
-                        let ensures = self.current_ensures.clone();
-                        for cond in &ensures {
-                            self.uses_rt = true;
-                            let (cr, ct) = self.emit_expr(cond)?;
-                            let cb = self.coerce(&cr, &ct, "i1");
-                            let ok_lbl = self.next_lbl("ens_ok");
-                            let fail_lbl = self.next_lbl("ens_fail");
-                            let _ = writeln!(self.out, "  br i1 {cb}, label %{ok_lbl}, label %{fail_lbl}");
-                            self.emit_lbl(&fail_lbl);
-                            let (gmsg, _) = self.add_global_str("ensures");
-                            let _ = writeln!(self.out, "  call void @zev_contract_fail(ptr {gmsg})");
-                            self.out.push_str("  unreachable\n");
-                            self.emit_lbl(&ok_lbl);
-                        }
-                        if let Some(p) = prev_res {
-                            self.vars.insert("result".to_string(), p);
-                        } else {
-                            self.vars.remove("result");
-                        }
-                    }
+                    self.emit_ensures_checks(&c, ret_ty)?;
                     self.emit_all_defers(ret_ty)?;
                     let _ = writeln!(self.out, "  ret {ret_ty} {c}");
                 } else {

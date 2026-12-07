@@ -196,8 +196,12 @@ impl<'a> Checker<'a> {
             }
             Expr::Unary { op, expr } => {
                 if op == "move" {
-                    if let Expr::Ident(name) = expr.as_ref() {
-                        return self.consume_move(name, span);
+                    if let Some(root) = Self::place_root(expr) {
+                        let ty = self.check_expr(expr, span);
+                        if !self.is_type_copy(&ty) {
+                            self.consume_move(root, span);
+                        }
+                        return ty;
                     }
                 }
                 let ty = self.check_expr(expr, span);
@@ -572,47 +576,49 @@ impl<'a> Checker<'a> {
         let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (i, arg) in args.iter().enumerate() {
-            if let Expr::Ident(name) = &arg.value {
+            if let Some(pkey) = Self::place_key(&arg.value) {
                 if arg.intent == Intent::Mut {
-                    if mut_borrowed.contains(name) || borrowed.contains(name) {
+                    if mut_borrowed.contains(&pkey) || borrowed.contains(&pkey) {
                         self.error(
                             codes::MUTATION_ERROR,
                             span,
                             format!(
-                                "cannot pass `{name}` as `mut` while it is already borrowed in this call"
+                                "cannot pass `{pkey}` as `mut` while it is already borrowed in this call"
                             ),
                         );
                     }
-                    mut_borrowed.insert(name.clone());
+                    mut_borrowed.insert(pkey);
                 } else if arg.intent == Intent::Move {
-                    if mut_borrowed.contains(name) || borrowed.contains(name) {
+                    if mut_borrowed.contains(&pkey) || borrowed.contains(&pkey) {
                         self.error(
                             codes::USE_AFTER_MOVE,
                             span,
                             format!(
-                                "cannot `move {name}` while it is borrowed in the same call"
+                                "cannot `move {pkey}` while it is borrowed in the same call"
                             ),
                         );
                     }
-                    mut_borrowed.insert(name.clone());
+                    mut_borrowed.insert(pkey);
                 } else {
-                    if mut_borrowed.contains(name) {
+                    if mut_borrowed.contains(&pkey) {
                         self.error(
                             codes::MUTATION_ERROR,
                             span,
                             format!(
-                                "cannot borrow `{name}` while it is mutably borrowed in this call"
+                                "cannot borrow `{pkey}` while it is mutably borrowed in this call"
                             ),
                         );
                     }
-                    borrowed.insert(name.clone());
+                    borrowed.insert(pkey);
                 }
             }
-            // Check mutability if passing `mut x`
+            // Check mutability if passing `mut <place>`
             if arg.intent == Intent::Mut {
-                if let Expr::Ident(name) = &arg.value {
+                if let Some(name) = Self::place_root(&arg.value) {
                     if let Some(info) = self.env.lookup_var(name) {
-                        if !info.is_mut {
+                        let allow_mut_slice = matches!(arg.value, Expr::Index { .. })
+                            && matches!(info.ty, Type::MutSlice(_) | Type::DeviceSlice(_));
+                        if !info.is_mut && !allow_mut_slice {
                             let diag = self
                                 .diag(
                                     codes::MUTATION_ERROR,
@@ -657,8 +663,12 @@ impl<'a> Checker<'a> {
             }
 
             let arg_ty = if arg.intent == Intent::Move {
-                if let Expr::Ident(name) = &arg.value {
-                    self.consume_move(name, span)
+                if let Some(root) = Self::place_root(&arg.value) {
+                    let ty = self.check_expr(&arg.value, span);
+                    if !self.is_type_copy(&ty) {
+                        self.consume_move(root, span);
+                    }
+                    ty
                 } else {
                     self.check_expr(&arg.value, span)
                 }
@@ -719,6 +729,23 @@ impl<'a> Checker<'a> {
         }
 
         sig.map(|s| s.ret).unwrap_or(Type::Unknown)
+    }
+
+    fn place_root(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Ident(n) => Some(n.as_str()),
+            Expr::Field { obj, .. } | Expr::Index { obj, .. } => Self::place_root(obj),
+            _ => None,
+        }
+    }
+
+    fn place_key(expr: &Expr) -> Option<String> {
+        match expr {
+            Expr::Ident(n) => Some(n.clone()),
+            Expr::Field { obj, name } => Self::place_key(obj).map(|p| format!("{p}.{name}")),
+            Expr::Index { obj, .. } => Self::place_key(obj).map(|p| format!("{p}[]")),
+            _ => None,
+        }
     }
 
     pub(super) fn consume_move(&mut self, name: &str, span: Span) -> Type {

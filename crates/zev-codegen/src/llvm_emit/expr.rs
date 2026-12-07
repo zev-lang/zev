@@ -307,6 +307,17 @@ impl LlvmEmitter {
                 let (r, ty) = self.emit_expr(inner)?;
                 let res = self.next_tmp();
                 if op == "-" {
+                    if let Some(min_lit) = match ty.as_str() {
+                        "i8" => Some("-128"),
+                        "i16" => Some("-32768"),
+                        "i32" => Some("-2147483648"),
+                        "i64" => Some("-9223372036854775808"),
+                        _ => None,
+                    } {
+                        let is_min = self.next_tmp();
+                        let _ = writeln!(self.out, "  {is_min} = icmp eq {ty} {r}, {min_lit}");
+                        self.emit_trap_if(&is_min, true, "ov");
+                    }
                     let _ = writeln!(self.out, "  {res} = sub {ty} 0, {r}");
                     Ok((res, ty))
                 } else if op == "not" || op == "!" {
@@ -451,53 +462,9 @@ impl LlvmEmitter {
                     }
                 }
                 match op.as_str() {
-                    "+" | "-" | "*" => {
-                        if matches!(common, "i8" | "i16" | "i32" | "i64") {
-                            let prefix = if is_unsigned { "u" } else { "s" };
-                            let kind = match op.as_str() {
-                                "+" => "add",
-                                "-" => "sub",
-                                "*" => "mul",
-                                _ => unreachable!(),
-                            };
-                            let intr = format!("{prefix}{kind}");
-                            self.overflow_intrinsics
-                                .insert((intr.clone(), common.to_string()));
-                            let pair = self.next_tmp();
-                            let _ = writeln!(
-                                self.out,
-                                "  {pair} = call {{ {common}, i1 }} @llvm.{intr}.with.overflow.{common}({common} {l}, {common} {r})"
-                            );
-                            let ov = self.next_tmp();
-                            let _ = writeln!(self.out, "  {ov} = extractvalue {{ {common}, i1 }} {pair}, 1");
-                            self.emit_trap_if(&ov, true, "ov");
-                            let _ = writeln!(self.out, "  {res} = extractvalue {{ {common}, i1 }} {pair}, 0");
-                            return Ok((res, common.to_string()));
-                        }
-                        let llvm_op = match op.as_str() {
-                            "+" => "add",
-                            "-" => "sub",
-                            "*" => "mul",
-                            _ => unreachable!(),
-                        };
-                        let _ = writeln!(self.out, "  {res} = {llvm_op} {common} {l}, {r}");
-                        Ok((res, common.to_string()))
-                    }
-                    "/" => {
-                        let is_zero = self.next_tmp();
-                        let _ = writeln!(self.out, "  {is_zero} = icmp eq {common} {r}, 0");
-                        self.emit_trap_if(&is_zero, true, "div0");
-                        let op_name = if is_unsigned { "udiv" } else { "sdiv" };
-                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
-                        Ok((res, common.to_string()))
-                    }
-                    "%" => {
-                        let is_zero = self.next_tmp();
-                        let _ = writeln!(self.out, "  {is_zero} = icmp eq {common} {r}, 0");
-                        self.emit_trap_if(&is_zero, true, "div0");
-                        let op_name = if is_unsigned { "urem" } else { "srem" };
-                        let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
-                        Ok((res, common.to_string()))
+                    "+" | "-" | "*" | "/" | "%" => {
+                        let out_reg = self.emit_checked_int_op(op, common, &l, &r, is_unsigned)?;
+                        Ok((out_reg, common.to_string()))
                     }
                     "^" => {
                         let _ = writeln!(self.out, "  {res} = xor {common} {l}, {r}");
@@ -585,8 +552,9 @@ impl LlvmEmitter {
                     .as_ref()
                     .map(|t| self.llvm_ty(t))
                     .unwrap_or_else(|| res_ty.clone());
-                self.emit_all_defers(&fn_ret_eu)?;
                 if fn_ret_eu == res_ty {
+                    self.emit_ensures_checks(&res_reg, &fn_ret_eu)?;
+                    self.emit_all_defers(&fn_ret_eu)?;
                     let _ = writeln!(self.out, "  ret {res_ty} {res_reg}");
                 } else {
                     let err_ty = match &self.current_ret_type_expr {
@@ -608,6 +576,8 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  store {err_ty} {ev}, ptr {rt_pay}");
                     let r_val = self.next_tmp();
                     let _ = writeln!(self.out, "  {r_val} = load {fn_ret_eu}, ptr {ret_tmp}");
+                    self.emit_ensures_checks(&r_val, &fn_ret_eu)?;
+                    self.emit_all_defers(&fn_ret_eu)?;
                     let _ = writeln!(self.out, "  ret {fn_ret_eu} {r_val}");
                 }
                 self.emit_lbl(&ok_lbl);

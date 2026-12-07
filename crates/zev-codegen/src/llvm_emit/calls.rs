@@ -199,6 +199,16 @@ impl LlvmEmitter {
                         if m == "env" && name == "arg" && !args.is_empty() {
                             let (ir, it) = self.emit_expr(&args[0].value)?;
                             let i64_r = self.coerce(&ir, &it, "i64");
+                            let argc32 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {argc32} = load i32, ptr @__zev_argc");
+                            let argc64 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {argc64} = sext i32 {argc32} to i64");
+                            let neg = self.next_tmp();
+                            let _ = writeln!(self.out, "  {neg} = icmp slt i64 {i64_r}, 0");
+                            self.emit_trap_if(&neg, true, "arg_oob");
+                            let oob = self.next_tmp();
+                            let _ = writeln!(self.out, "  {oob} = icmp sge i64 {i64_r}, {argc64}");
+                            self.emit_trap_if(&oob, true, "arg_oob");
                             let argv_p = self.next_tmp();
                             let _ = writeln!(self.out, "  {argv_p} = load ptr, ptr @__zev_argv");
                             let gep = self.next_tmp();
