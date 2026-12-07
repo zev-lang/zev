@@ -1171,8 +1171,14 @@ impl LlvmEmitter {
                 "define i32 @main(i32 %__argc, ptr %__argv){dbg_attr} {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv"
             );
         } else {
-            let inline_attr = if !self.debug_info && !is_main && body.stmts.len() <= 4 {
-                " inlinehint"
+            let inline_attr = if !self.debug_info && !is_main {
+                if body.stmts.len() <= 2 {
+                    " alwaysinline"
+                } else if body.stmts.len() <= 5 {
+                    " inlinehint"
+                } else {
+                    ""
+                }
             } else {
                 ""
             };

@@ -412,7 +412,7 @@ fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
         #[cfg(target_os = "linux")]
         cmd.arg("-Wl,-s");
     } else if opts.release {
-        cmd.arg("-O3");
+        cmd.arg("-O3").arg("-funroll-loops");
         if cfg!(target_arch = "x86_64") {
             cmd.arg("-march=x86-64-v3");
         }
