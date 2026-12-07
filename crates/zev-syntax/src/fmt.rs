@@ -225,6 +225,9 @@ impl<'a> Formatter<'a> {
         if f.is_pub {
             self.out.push_str("pub ");
         }
+        if f.is_const {
+            self.out.push_str("const ");
+        }
         self.out.push_str("fn ");
         self.out.push_str(&f.name);
         self.write_generic_params(&f.generics);

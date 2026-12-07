@@ -161,6 +161,8 @@ fn emit_llvm_ir_opts(
         declared_externs: HashSet::new(),
         imported_modules: HashSet::new(),
         constants: HashMap::new(),
+        ctfe_consts: HashMap::new(),
+        ctfe_fns: HashMap::new(),
         structs: HashMap::new(),
         struct_field_type_exprs: HashMap::new(),
         enums: HashMap::new(),
@@ -461,6 +463,8 @@ struct LlvmEmitter {
     declared_externs: HashSet<String>,
     imported_modules: HashSet<String>,
     constants: HashMap<String, (String, String)>,
+    ctfe_consts: HashMap<String, zev_syntax::ctfe::CtfeVal>,
+    ctfe_fns: HashMap<String, FnDecl>,
     structs: HashMap<String, Vec<(String, String)>>, // struct_name -> [(field_name, llvm_ty)]
     struct_field_type_exprs: HashMap<(String, String), TypeExpr>,
     enums: HashMap<String, Vec<LlvmVariantInfo>>,
@@ -943,11 +947,55 @@ impl LlvmEmitter {
             }
             TypeExpr::RawPtr { .. } | TypeExpr::View { .. } => "ptr".to_string(),
             TypeExpr::Fn { .. } => "{ ptr, ptr }".to_string(),
+            TypeExpr::Array { elem, len } => {
+                let n = self.eval_ctfe_int(len).unwrap_or(1).max(0);
+                let et = self.llvm_ty(elem);
+                format!("[{n} x {et}]")
+            }
             _ => "i64".to_string(),
         }
     }
 
+    fn eval_ctfe_int(&self, expr: &Expr) -> Option<i64> {
+        let env = zev_syntax::ctfe::CtfeEnv {
+            const_fns: self.ctfe_fns.iter().map(|(k, v)| (k.clone(), v)).collect(),
+            consts: self.ctfe_consts.clone(),
+        };
+        env.eval_int(expr)
+    }
+
     fn emit_program(&mut self, prog: &Program) -> Result<(), String> {
+        let ctfe = zev_syntax::ctfe::CtfeEnv::from_program(prog);
+        self.ctfe_consts = ctfe.consts.clone();
+        self.ctfe_fns = ctfe
+            .const_fns
+            .iter()
+            .map(|(k, v)| (k.clone(), (*v).clone()))
+            .collect();
+        for item in &prog.items {
+            if let Item::Const { name, ty, value, .. } = item {
+                if let Some(val) = ctfe.eval(value) {
+                    let pair = match val {
+                        zev_syntax::ctfe::CtfeVal::Int(n) => {
+                            let lt = ty
+                                .as_ref()
+                                .map(|t| self.llvm_ty(t))
+                                .unwrap_or_else(|| "i64".to_string());
+                            (n.to_string(), lt)
+                        }
+                        zev_syntax::ctfe::CtfeVal::Bool(b) => (
+                            if b { "1" } else { "0" }.to_string(),
+                            "i1".to_string(),
+                        ),
+                        zev_syntax::ctfe::CtfeVal::Str(s) => {
+                            let (g, _) = self.add_global_str(&s);
+                            (g, "ptr".to_string())
+                        }
+                    };
+                    self.constants.insert(name.clone(), pair);
+                }
+            }
+        }
         for u in &prog.uses {
             if let Some(last) = u.path.last() {
                 self.imported_modules.insert(last.clone());
@@ -1379,6 +1427,26 @@ impl LlvmEmitter {
     fn coerce(&mut self, reg: &str, from: &str, to: &str) -> String {
         if from == to || to == "void" {
             return reg.to_string();
+        }
+        if from.starts_with('[') && from.ends_with(']') && to.starts_with('[') && to.ends_with(']') {
+            if let (Some((fn_s, fe)), Some((tn_s, te))) = (
+                from[1..from.len() - 1].split_once(" x "),
+                to[1..to.len() - 1].split_once(" x "),
+            ) {
+                if fn_s.trim() == tn_s.trim() {
+                    let count: usize = fn_s.trim().parse().unwrap_or(0);
+                    let mut cur = "undef".to_string();
+                    for idx in 0..count {
+                        let ex = self.next_tmp();
+                        let _ = writeln!(self.out, "  {ex} = extractvalue {from} {reg}, {idx}");
+                        let ce = self.coerce(&ex, fe.trim(), te.trim());
+                        let ins = self.next_tmp();
+                        let _ = writeln!(self.out, "  {ins} = insertvalue {to} {cur}, {} {ce}, {idx}", te.trim());
+                        cur = ins;
+                    }
+                    return cur;
+                }
+            }
         }
         let res = self.next_tmp();
         match (from, to) {

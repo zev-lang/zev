@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod ast;
+pub mod ctfe;
 pub mod fmt;
 pub mod lexer;
 pub mod loader;

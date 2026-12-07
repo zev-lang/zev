@@ -176,6 +176,11 @@ impl<'a> Parser<'a> {
                 span,
             })
         } else if self.eat_kw(Keyword::Const) {
+            if self.check_kw(Keyword::Fn) {
+                let mut f = self.parse_fn_decl(attrs, is_pub, true)?;
+                f.is_const = true;
+                return Ok(Item::Fn(f));
+            }
             let name = self.expect_ident()?;
             let ty = if self.eat(TokenKind::Colon) {
                 Some(self.parse_type()?)
@@ -278,6 +283,7 @@ impl<'a> Parser<'a> {
         Ok(FnDecl {
             attrs,
             is_pub,
+            is_const: false,
             module_name: None,
             name,
             generics,

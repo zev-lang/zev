@@ -73,6 +73,30 @@ impl LlvmEmitter {
                 }
                 Ok((cur, tup_ty))
             }
+            Expr::Array(items) => {
+                if items.is_empty() {
+                    return Ok(("zeroinitializer".to_string(), "[0 x i64]".to_string()));
+                }
+                let mut vals = Vec::with_capacity(items.len());
+                let mut elem_ty = String::new();
+                for (i, it) in items.iter().enumerate() {
+                    let (r, t) = self.emit_expr(it)?;
+                    if i == 0 {
+                        elem_ty = t;
+                        vals.push(r);
+                    } else {
+                        vals.push(self.coerce(&r, &t, &elem_ty));
+                    }
+                }
+                let arr_ty = format!("[{} x {elem_ty}]", items.len());
+                let mut cur = "undef".to_string();
+                for (idx, r) in vals.iter().enumerate() {
+                    let nxt = self.next_tmp();
+                    let _ = writeln!(self.out, "  {nxt} = insertvalue {arr_ty} {cur}, {elem_ty} {r}, {idx}");
+                    cur = nxt;
+                }
+                Ok((cur, arr_ty))
+            }
             Expr::String(s) => {
                 let (gname, _) = self.add_global_str(s);
                 Ok((gname, "ptr".to_string()))
@@ -177,6 +201,11 @@ impl LlvmEmitter {
                 Ok((r, ty))
             }
             Expr::Ident(n) => {
+                if !self.vars.contains_key(n) {
+                    if let Some(c) = self.constants.get(n).cloned() {
+                        return Ok(c);
+                    }
+                }
                 let (ptr, ty) = self
                     .vars
                     .get(n)
@@ -233,6 +262,29 @@ impl LlvmEmitter {
                 let (sr, st) = self.emit_expr(obj)?;
                 let (ir, it) = self.emit_expr(index)?;
                 let i64_reg = self.coerce(&ir, &it, "i64");
+                if st.starts_with('[') && st.ends_with(']') {
+                    let inner_a = &st[1..st.len() - 1];
+                    let (n_str, elem_part) = inner_a.split_once(" x ").unwrap_or(("1", "i64"));
+                    let arr_len: i64 = n_str.trim().parse().unwrap_or(1);
+                    let elem_ty = elem_part.trim().to_string();
+                    let neg = self.next_tmp();
+                    let _ = writeln!(self.out, "  {neg} = icmp slt i64 {i64_reg}, 0");
+                    self.emit_trap_if(&neg, true, "arr_oob");
+                    let oob = self.next_tmp();
+                    let _ = writeln!(self.out, "  {oob} = icmp sge i64 {i64_reg}, {arr_len}");
+                    self.emit_trap_if(&oob, true, "arr_oob");
+                    let tmp = self.next_tmp();
+                    let _ = writeln!(self.out, "  {tmp} = alloca {st}");
+                    let _ = writeln!(self.out, "  store {st} {sr}, ptr {tmp}");
+                    let gep = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {gep} = getelementptr inbounds {st}, ptr {tmp}, i64 0, i64 {i64_reg}"
+                    );
+                    let val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
+                    return Ok((val, elem_ty));
+                }
                 if st.starts_with('<') && st.ends_with('>') {
                     let inner_v = st.trim_start_matches('<').trim_end_matches('>');
                     let (lanes_str, elem_part) = inner_v.split_once(" x ").unwrap_or(("4", "float"));

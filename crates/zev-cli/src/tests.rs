@@ -2816,3 +2816,45 @@ fn builds_and_runs_gpu_upload_download_device_error() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12");
 }
+
+#[test]
+fn builds_and_runs_const_fn_ctfe() {
+    let src = r#"
+    const fn factorial(n: i64) -> i64 {
+        var acc: i64 = 1
+        var i: i64 = 2
+        while i <= n {
+            acc *= i
+            i += 1
+        }
+        return acc
+    }
+
+    const fn double(x: i64) -> i64 {
+        return x * 2
+    }
+
+    const FACT5: i64 = factorial(5)
+    const SIZE = double(2)
+
+    fn main() {
+        let arr: [i64; double(2)] = [10, 20, 30, 40]
+        assert(FACT5 == 120)
+        assert(SIZE == 4)
+        assert(arr[3] == 40)
+        io.println(FACT5 + arr[2])
+    }
+    "#;
+    let prog = parse_ok(src);
+    let formatted = zev_syntax::fmt::format_program(&prog);
+    assert!(formatted.contains("const fn factorial"));
+    let _reparsed = parse_ok(&formatted);
+    let diags = zev_sema::check_program("ctfe_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_ctfe_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("ctfe build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "150");
+}

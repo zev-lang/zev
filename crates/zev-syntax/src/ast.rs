@@ -99,6 +99,7 @@ pub struct Contract {
 pub struct FnDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
+    pub is_const: bool,
     pub module_name: Option<String>,
     pub name: String,
     pub generics: Vec<GenericParam>,
