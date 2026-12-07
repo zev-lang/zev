@@ -167,6 +167,20 @@ impl<'a> Checker<'a> {
         let Some(trait_name) = &im.trait_name else {
             return;
         };
+        if let TypeExpr::Named { name: tname, .. } = &im.target {
+            let is_local_trait = self.traits.contains_key(trait_name);
+            let is_local_type =
+                self.env.structs.contains_key(tname) || self.env.enums.contains_key(tname);
+            if !is_local_trait && !is_local_type {
+                self.error(
+                    codes::TRAIT_SIGNATURE_MISMATCH,
+                    im.span,
+                    format!(
+                        "orphan `impl {trait_name} for {tname}`: neither trait nor type is defined in this package"
+                    ),
+                );
+            }
+        }
         let Some(req_methods) = self.traits.get(trait_name).cloned() else {
             self.error(
                 codes::UNKNOWN_TRAIT,

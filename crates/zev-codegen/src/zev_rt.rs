@@ -155,6 +155,56 @@ void zev_chan_close(void* raw) {
     pthread_mutex_unlock(&ch->mu);
 }
 
+bool zev_chan_try_send(void* raw, const void* val) {
+    ZevRtChannel* ch = (ZevRtChannel*)raw;
+    pthread_mutex_lock(&ch->mu);
+    if (ch->closed || ch->count == ch->cap) {
+        pthread_mutex_unlock(&ch->mu);
+        return false;
+    }
+    memcpy((uint8_t*)ch->buf + ch->tail * ch->elem_sz, val, ch->elem_sz);
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->count++;
+    pthread_cond_signal(&ch->not_empty);
+    pthread_mutex_unlock(&ch->mu);
+    return true;
+}
+
+bool zev_chan_recv_opt(void* raw, void* out) {
+    ZevRtChannel* ch = (ZevRtChannel*)raw;
+    pthread_mutex_lock(&ch->mu);
+    while (ch->count == 0 && !ch->closed) {
+        pthread_cond_wait(&ch->not_empty, &ch->mu);
+    }
+    if (ch->count > 0) {
+        memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+        ch->head = (ch->head + 1) % ch->cap;
+        ch->count--;
+        pthread_cond_signal(&ch->not_full);
+        pthread_mutex_unlock(&ch->mu);
+        return true;
+    }
+    memset(out, 0, ch->elem_sz);
+    pthread_mutex_unlock(&ch->mu);
+    return false;
+}
+
+bool zev_chan_try_recv(void* raw, void* out) {
+    ZevRtChannel* ch = (ZevRtChannel*)raw;
+    pthread_mutex_lock(&ch->mu);
+    if (ch->count == 0) {
+        memset(out, 0, ch->elem_sz);
+        pthread_mutex_unlock(&ch->mu);
+        return false;
+    }
+    memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->count--;
+    pthread_cond_signal(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    return true;
+}
+
 typedef struct {
     pthread_t* threads;
     size_t count;

@@ -8,7 +8,29 @@ impl LlvmEmitter {
     pub(super) fn emit_expr(&mut self, expr: &Expr) -> Result<(String, String), String> {
         match expr {
             Expr::Int(n) => {
-                let clean: String = n.chars().filter(|&c| c != '_').collect();
+                let suffixes: &[(&str, &str)] = &[
+                    ("usize", "i64"),
+                    ("isize", "i64"),
+                    ("u64", "i64"),
+                    ("i64", "i64"),
+                    ("u32", "i32"),
+                    ("i32", "i32"),
+                    ("u16", "i16"),
+                    ("i16", "i16"),
+                    ("u8", "i8"),
+                    ("i8", "i8"),
+                ];
+                let mut clean: String = n.chars().filter(|&c| c != '_').collect();
+                let mut explicit_ty: Option<&str> = None;
+                for &(suf, lty) in suffixes {
+                    if let Some(stripped) = clean.strip_suffix(suf) {
+                        if !stripped.is_empty() {
+                            clean = stripped.to_string();
+                            explicit_ty = Some(lty);
+                            break;
+                        }
+                    }
+                }
                 let (val, is_wide) = if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
                     let v = u64::from_str_radix(hex, 16).unwrap_or(0);
                     (v.to_string(), v > i32::MAX as u64)
@@ -19,7 +41,10 @@ impl LlvmEmitter {
                     let v = clean.parse::<i64>().unwrap_or(0);
                     (v.to_string(), v > i32::MAX as i64 || v < i32::MIN as i64)
                 };
-                Ok((val, if is_wide { "i64" } else { "i32" }.to_string()))
+                let ty = explicit_ty
+                    .unwrap_or(if is_wide { "i64" } else { "i32" })
+                    .to_string();
+                Ok((val, ty))
             }
             Expr::Float(f) => {
                 let norm = if f.contains('.') {
@@ -515,7 +540,21 @@ impl LlvmEmitter {
             }
             Expr::Try(inner) => {
                 let ok_ty = match inner.as_ref() {
-                    Expr::Call { callee, .. } => match callee.as_ref() {
+                    Expr::Call { callee, type_args, .. } => match callee.as_ref() {
+                        Expr::Ident(fname) if fname == "try_cast" => type_args
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "i64".to_string()),
+                        Expr::GenericRef { name, args: gargs } if name == "try_cast" => gargs
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "i64".to_string()),
                         Expr::Ident(fname) => match self.fn_ret_type_exprs.get(fname) {
                             Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
                             _ => "i64".to_string(),

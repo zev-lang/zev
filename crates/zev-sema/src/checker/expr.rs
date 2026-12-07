@@ -485,6 +485,46 @@ impl<'a> Checker<'a> {
                 return Type::Unit;
             }
             self.env.functions.get(fname).cloned()
+        } else if let Expr::GenericRef { name: fname, args: gargs } = callee {
+            if fname == "bitcast" {
+                if !self.in_unsafe {
+                    self.error(
+                        codes::UNSAFE_REQUIRED,
+                        span,
+                        "`bitcast` requires an `unsafe` block",
+                    );
+                }
+                for a in args {
+                    self.check_expr(&a.value, span);
+                }
+                return gargs
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.resolve_type(t)),
+                        _ => None,
+                    })
+                    .unwrap_or(Type::Unknown);
+            }
+            if fname == "try_cast" {
+                for a in args {
+                    self.check_expr(&a.value, span);
+                }
+                let ok_ty = gargs
+                    .first()
+                    .and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.resolve_type(t)),
+                        _ => None,
+                    })
+                    .unwrap_or(Type::Unknown);
+                return Type::ErrorUnion {
+                    ok: Box::new(ok_ty),
+                    err: Box::new(Type::Struct {
+                        name: "CastError".to_string(),
+                        region_bound: None,
+                    }),
+                };
+            }
+            self.env.functions.get(fname).cloned()
         } else if let Expr::Field { obj, name } = callee {
             if let Expr::Ident(m) = obj.as_ref() {
                 if m == "Arena" && name == "new" {
@@ -544,7 +584,15 @@ impl<'a> Checker<'a> {
             }
             if matches!(
                 name.as_str(),
-                "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                "wrapping_add"
+                    | "wrapping_sub"
+                    | "wrapping_mul"
+                    | "saturating_add"
+                    | "saturating_sub"
+                    | "saturating_mul"
+                    | "checked_add"
+                    | "checked_sub"
+                    | "checked_mul"
             ) && args.len() == 1
                 && (obj_ty.is_int() || obj_ty == Type::Unknown)
             {
@@ -556,11 +604,15 @@ impl<'a> Checker<'a> {
                         format!("`{name}` argument mismatch: expected `{obj_ty}`, found `{rhs_ty}`"),
                     );
                 }
-                return if obj_ty == Type::IntLit && rhs_ty != Type::IntLit && rhs_ty != Type::Unknown {
+                let base_ty = if obj_ty == Type::IntLit && rhs_ty != Type::IntLit && rhs_ty != Type::Unknown {
                     rhs_ty
                 } else {
                     obj_ty
                 };
+                if name.starts_with("checked_") {
+                    return Type::Option(Box::new(base_ty));
+                }
+                return base_ty;
             }
             if let Type::Struct { name: sname, .. } = &obj_ty {
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {

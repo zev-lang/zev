@@ -2362,3 +2362,45 @@ fn llvm_logical_and_or_short_circuits() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "OK");
 }
+
+#[test]
+fn builds_and_runs_checked_saturating_try_cast_and_channel_iter() {
+    let src = r#"
+    use std.io
+    use std.sync.Channel
+
+    fn main() -> () ! CastError {
+        let big: u8 = 250_u8
+        assert(big.saturating_add(20_u8) == 255_u8)
+        match big.checked_add(20_u8) {
+            Some(_) => assert(false)
+            None => {}
+        }
+        match big.checked_add(1_u8) {
+            Some(v) => assert(v == 251)
+            None => assert(false)
+        }
+        let ok_u8 = try_cast<u8>(42)?
+        assert(ok_u8 == 42_u8)
+        let ch = Channel<i32>.new(4)
+        assert(ch.try_send(10))
+        assert(ch.try_send(20))
+        ch.close()
+        var sum: i32 = 0
+        for msg in ch {
+            sum += msg
+        }
+        assert(sum == 30)
+        io.println("ALL_OK")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = zev_sema::check_program("checked_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {:?}", diags);
+    let bin = std::env::temp_dir().join(format!("zev_checked_test_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("checked_test build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ALL_OK");
+}

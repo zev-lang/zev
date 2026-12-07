@@ -785,19 +785,78 @@ impl LlvmEmitter {
                     let (or, ot) = self.emit_expr(obj)?;
                     if matches!(
                         name.as_str(),
-                        "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+                        "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                            | "saturating_add"
+                            | "saturating_sub"
+                            | "saturating_mul"
+                            | "checked_add"
+                            | "checked_sub"
+                            | "checked_mul"
                     ) && args.len() == 1
                     {
                         let (rr, rt) = self.emit_expr(&args[0].value)?;
                         let rhs = self.coerce(&rr, &rt, &ot);
-                        let llvm_op = match name.as_str() {
-                            "wrapping_add" => "add",
-                            "wrapping_sub" => "sub",
-                            "wrapping_mul" => "mul",
-                            _ => unreachable!(),
+                        let is_uns = matches!(obj.as_ref(), Expr::Ident(vn) if self.unsigned_vars.contains(vn));
+                        if name.starts_with("wrapping_") {
+                            let llvm_op = match name.as_str() {
+                                "wrapping_add" => "add",
+                                "wrapping_sub" => "sub",
+                                "wrapping_mul" => "mul",
+                                _ => unreachable!(),
+                            };
+                            let res = self.next_tmp();
+                            let _ = writeln!(self.out, "  {res} = {llvm_op} {ot} {or}, {rhs}");
+                            return Ok((res, ot));
+                        }
+                        let kind = if name.ends_with("add") {
+                            "add"
+                        } else if name.ends_with("sub") {
+                            "sub"
+                        } else {
+                            "mul"
+                        };
+                        let prefix = if is_uns { "u" } else { "s" };
+                        let intr = format!("{prefix}{kind}");
+                        self.overflow_intrinsics.insert((intr.clone(), ot.clone()));
+                        let pair = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {pair} = call {{ {ot}, i1 }} @llvm.{intr}.with.overflow.{ot}({ot} {or}, {ot} {rhs})"
+                        );
+                        let val = self.next_tmp();
+                        let _ = writeln!(self.out, "  {val} = extractvalue {{ {ot}, i1 }} {pair}, 0");
+                        let ov = self.next_tmp();
+                        let _ = writeln!(self.out, "  {ov} = extractvalue {{ {ot}, i1 }} {pair}, 1");
+                        if name.starts_with("checked_") {
+                            let is_some = self.next_tmp();
+                            let _ = writeln!(self.out, "  {is_some} = xor i1 {ov}, true");
+                            return Ok(self.pack_option_enum(&is_some, &val, &ot, is_uns));
+                        }
+                        let clamp_val = if is_uns {
+                            if kind == "sub" { "0".to_string() } else { "-1".to_string() }
+                        } else {
+                            let is_neg = self.next_tmp();
+                            let _ = writeln!(self.out, "  {is_neg} = icmp slt {ot} {or}, 0");
+                            let min_v = match ot.as_str() {
+                                "i8" => "-128",
+                                "i16" => "-32768",
+                                "i32" => "-2147483648",
+                                _ => "-9223372036854775808",
+                            };
+                            let max_v = match ot.as_str() {
+                                "i8" => "127",
+                                "i16" => "32767",
+                                "i32" => "2147483647",
+                                _ => "9223372036854775807",
+                            };
+                            let cv = self.next_tmp();
+                            let _ = writeln!(self.out, "  {cv} = select i1 {is_neg}, {ot} {min_v}, {ot} {max_v}");
+                            cv
                         };
                         let res = self.next_tmp();
-                        let _ = writeln!(self.out, "  {res} = {llvm_op} {ot} {or}, {rhs}");
+                        let _ = writeln!(self.out, "  {res} = select i1 {ov}, {ot} {clamp_val}, {ot} {val}");
                         return Ok((res, ot));
                     }
                     if ot == "i32" && matches!(name.as_str(), "local_port" | "accept" | "read" | "write_all" | "close") {
@@ -836,7 +895,7 @@ impl LlvmEmitter {
                             _ => {}
                         }
                     }
-                    if ot == "ptr" && matches!(name.as_str(), "send" | "recv" | "close") {
+                    if ot == "ptr" && matches!(name.as_str(), "send" | "try_send" | "recv" | "close") {
                         let ch_elem = match obj.as_ref() {
                             Expr::Ident(vn) => self.var_type_exprs.get(vn).and_then(|te| match te {
                                 TypeExpr::Named { name: tn, args: ta } if tn == "Channel" => {
@@ -861,6 +920,16 @@ impl LlvmEmitter {
                                     let _ = writeln!(self.out, "  call void @zev_chan_send(ptr {or}, ptr {tmp})");
                                     return Ok(("0".to_string(), "void".to_string()));
                                 }
+                                "try_send" if !args.is_empty() => {
+                                    let (vr, vt) = self.emit_expr(&args[0].value)?;
+                                    let cv = self.coerce(&vr, &vt, &elem_ty);
+                                    let tmp = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {tmp} = alloca {elem_ty}");
+                                    let _ = writeln!(self.out, "  store {elem_ty} {cv}, ptr {tmp}");
+                                    let res = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {res} = call zeroext i1 @zev_chan_try_send(ptr {or}, ptr {tmp})");
+                                    return Ok((res, "i1".to_string()));
+                                }
                                 "recv" => {
                                     let tmp = self.next_tmp();
                                     let _ = writeln!(self.out, "  {tmp} = alloca {elem_ty}");
@@ -868,6 +937,15 @@ impl LlvmEmitter {
                                     let val = self.next_tmp();
                                     let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {tmp}");
                                     return Ok((val, elem_ty));
+                                }
+                                "try_recv" => {
+                                    let tmp = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {tmp} = alloca {elem_ty}");
+                                    let ok = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {ok} = call zeroext i1 @zev_chan_try_recv(ptr {or}, ptr {tmp})");
+                                    let val = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {tmp}");
+                                    return Ok(self.pack_option_enum(&ok, &val, &elem_ty, false));
                                 }
                                 "close" => {
                                     let _ = writeln!(self.out, "  call void @zev_chan_close(ptr {or})");
@@ -1031,6 +1109,34 @@ impl LlvmEmitter {
                     }
                 }
                 if let Expr::GenericRef { name: fname, args: gargs } = callee.as_ref() {
+                    if fname == "bitcast" && !args.is_empty() {
+                        let dst_ty = gargs
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "i64".to_string());
+                        let (sr, st) = self.emit_expr(&args[0].value)?;
+                        if st == dst_ty {
+                            return Ok((sr, dst_ty));
+                        }
+                        let res = self.next_tmp();
+                        let cast_op = if st == "ptr" && dst_ty != "ptr" {
+                            "ptrtoint"
+                        } else if st != "ptr" && dst_ty == "ptr" {
+                            "inttoptr"
+                        } else {
+                            "bitcast"
+                        };
+                        let _ = writeln!(self.out, "  {res} = {cast_op} {st} {sr} to {dst_ty}");
+                        return Ok((res, dst_ty));
+                    }
+                    if fname == "try_cast" && !args.is_empty() {
+                        if let Some(TypeArg::Type(dst_te)) = gargs.first() {
+                            return self.emit_try_cast(dst_te, &args[0].value);
+                        }
+                    }
                     if fname == "sizeof" {
                         let sz = gargs
                             .first()
@@ -1043,6 +1149,11 @@ impl LlvmEmitter {
                     }
                 }
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if fname == "try_cast" && !args.is_empty() {
+                        if let Some(TypeArg::Type(dst_te)) = type_args.first() {
+                            return self.emit_try_cast(dst_te, &args[0].value);
+                        }
+                    }
                     if fname == "sizeof" {
                         let sz = type_args
                             .first()
@@ -1226,6 +1337,172 @@ impl LlvmEmitter {
             .unwrap_or(t.clone());
         let c = self.coerce(&r, &t, &expected);
         Ok(Some((c, expected)))
+    }
+
+    /// Packs a value and `is_some` (`i1`) flag into `%enum.Option`.
+    fn pack_option_enum(
+        &mut self,
+        is_some_i1: &str,
+        val: &str,
+        val_ty: &str,
+        is_unsigned: bool,
+    ) -> (String, String) {
+        let opt_ty = self.ensure_option_enum();
+        let opt_ptr = self.next_tmp();
+        let _ = writeln!(self.out, "  {opt_ptr} = alloca {opt_ty}");
+        let _ = writeln!(self.out, "  store {opt_ty} zeroinitializer, ptr {opt_ptr}");
+        let tag_val = self.next_tmp();
+        let _ = writeln!(self.out, "  {tag_val} = select i1 {is_some_i1}, i32 0, i32 1");
+        let tp = self.next_tmp();
+        let _ = writeln!(self.out, "  {tp} = getelementptr inbounds {opt_ty}, ptr {opt_ptr}, i32 0, i32 0");
+        let _ = writeln!(self.out, "  store i32 {tag_val}, ptr {tp}");
+        let pp = self.next_tmp();
+        let _ = writeln!(self.out, "  {pp} = getelementptr inbounds {opt_ty}, ptr {opt_ptr}, i32 0, i32 1");
+        let val64 = if val_ty == "i64" {
+            val.to_string()
+        } else if matches!(val_ty, "i8" | "i16" | "i32") {
+            let ext_op = if is_unsigned { "zext" } else { "sext" };
+            let v64 = self.next_tmp();
+            let _ = writeln!(self.out, "  {v64} = {ext_op} {val_ty} {val} to i64");
+            v64
+        } else {
+            self.coerce(val, val_ty, "i64")
+        };
+        let _ = writeln!(self.out, "  store i64 {val64}, ptr {pp}");
+        let res = self.next_tmp();
+        let _ = writeln!(self.out, "  {res} = load {opt_ty}, ptr {opt_ptr}");
+        (res, opt_ty)
+    }
+
+    /// Lazily defines `%enum.Option = type { i32, [1 x i64] }` if `std/option` was not imported.
+    fn ensure_option_enum(&mut self) -> String {
+        if !self.enums.contains_key("Option") {
+            let _ = writeln!(self.globals, "%enum.Option = type {{ i32, [1 x i64] }}");
+            self.enums.insert(
+                "Option".to_string(),
+                vec![
+                    super::LlvmVariantInfo {
+                        name: "Some".to_string(),
+                        tag: 0,
+                        payload_tys: vec!["i64".to_string()],
+                    },
+                    super::LlvmVariantInfo {
+                        name: "None".to_string(),
+                        tag: 1,
+                        payload_tys: Vec::new(),
+                    },
+                ],
+            );
+        }
+        "%enum.Option".to_string()
+    }
+
+    /// Emits runtime range-checked integer conversion `try_cast<T>(x)` returning `{ i1, [1 x i64] }`.
+    fn emit_try_cast(
+        &mut self,
+        dst_te: &TypeExpr,
+        src_expr: &Expr,
+    ) -> Result<(String, String), String> {
+        let (sr, st) = self.emit_expr(src_expr)?;
+        let src_uns = self.expr_is_unsigned(src_expr);
+        let dst_name = match dst_te {
+            TypeExpr::Named { name, .. } => name.as_str(),
+            _ => "i64",
+        };
+        let dst_ty = self.llvm_ty(dst_te);
+        let (dst_uns, dst_bits): (bool, u32) = match dst_name {
+            "u8" => (true, 8),
+            "u16" => (true, 16),
+            "u32" => (true, 32),
+            "u64" | "usize" => (true, 64),
+            "i8" => (false, 8),
+            "i16" => (false, 16),
+            "i32" => (false, 32),
+            _ => (false, 64),
+        };
+        let s64 = if st == "i64" {
+            sr.clone()
+        } else if st == "float" || st == "double" {
+            let op = if dst_uns { "fptoui" } else { "fptosi" };
+            let r = self.next_tmp();
+            let _ = writeln!(self.out, "  {r} = {op} {st} {sr} to i64");
+            r
+        } else {
+            let op = if src_uns { "zext" } else { "sext" };
+            let r = self.next_tmp();
+            let _ = writeln!(self.out, "  {r} = {op} {st} {sr} to i64");
+            r
+        };
+
+        let fits = if st == "float" || st == "double" {
+            "true".to_string()
+        } else if dst_uns {
+            let max_u: u64 = if dst_bits == 64 {
+                u64::MAX
+            } else {
+                (1u64 << dst_bits) - 1
+            };
+            if src_uns {
+                if dst_bits == 64 {
+                    "true".to_string()
+                } else {
+                    let c = self.next_tmp();
+                    let _ = writeln!(self.out, "  {c} = icmp ule i64 {s64}, {max_u}");
+                    c
+                }
+            } else {
+                let non_neg = self.next_tmp();
+                let _ = writeln!(self.out, "  {non_neg} = icmp sge i64 {s64}, 0");
+                if dst_bits == 64 {
+                    non_neg
+                } else {
+                    let le_max = self.next_tmp();
+                    let _ = writeln!(self.out, "  {le_max} = icmp sle i64 {s64}, {max_u}");
+                    let both = self.next_tmp();
+                    let _ = writeln!(self.out, "  {both} = and i1 {non_neg}, {le_max}");
+                    both
+                }
+            }
+        } else {
+            let (min_s, max_s): (i64, i64) = match dst_bits {
+                8 => (i8::MIN as i64, i8::MAX as i64),
+                16 => (i16::MIN as i64, i16::MAX as i64),
+                32 => (i32::MIN as i64, i32::MAX as i64),
+                _ => (i64::MIN, i64::MAX),
+            };
+            if src_uns {
+                let le_max = self.next_tmp();
+                let _ = writeln!(self.out, "  {le_max} = icmp ule i64 {s64}, {max_s}");
+                le_max
+            } else if dst_bits == 64 {
+                "true".to_string()
+            } else {
+                let ge_min = self.next_tmp();
+                let _ = writeln!(self.out, "  {ge_min} = icmp sge i64 {s64}, {min_s}");
+                let le_max = self.next_tmp();
+                let _ = writeln!(self.out, "  {le_max} = icmp sle i64 {s64}, {max_s}");
+                let both = self.next_tmp();
+                let _ = writeln!(self.out, "  {both} = and i1 {ge_min}, {le_max}");
+                both
+            }
+        };
+
+        let is_err = self.next_tmp();
+        let _ = writeln!(self.out, "  {is_err} = xor i1 {fits}, true");
+        let eu_ty = "{ i1, [1 x i64] }".to_string();
+        let tmp = self.next_tmp();
+        let _ = writeln!(self.out, "  {tmp} = alloca {eu_ty}");
+        let _ = writeln!(self.out, "  store {eu_ty} zeroinitializer, ptr {tmp}");
+        let tp = self.next_tmp();
+        let _ = writeln!(self.out, "  {tp} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 0");
+        let _ = writeln!(self.out, "  store i1 {is_err}, ptr {tp}");
+        let dst_val = self.coerce(&sr, &st, &dst_ty);
+        let pp = self.next_tmp();
+        let _ = writeln!(self.out, "  {pp} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 1");
+        let _ = writeln!(self.out, "  store {dst_ty} {dst_val}, ptr {pp}");
+        let res = self.next_tmp();
+        let _ = writeln!(self.out, "  {res} = load {eu_ty}, ptr {tmp}");
+        Ok((res, eu_ty))
     }
 
 }

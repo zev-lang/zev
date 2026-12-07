@@ -34,20 +34,15 @@ pub struct Env {
 impl Env {
     pub fn new() -> Self {
         let mut structs = HashMap::new();
-        structs.insert(
-            "Arena".to_string(),
-            StructInfo {
-                has_region_param: false,
-                fields: HashMap::new(),
-            },
-        );
-        structs.insert(
-            "AllocError".to_string(),
-            StructInfo {
-                has_region_param: false,
-                fields: HashMap::new(),
-            },
-        );
+        for builtin in ["Arena", "AllocError", "CastError", "DeviceError"] {
+            structs.insert(
+                builtin.to_string(),
+                StructInfo {
+                    has_region_param: false,
+                    fields: HashMap::new(),
+                },
+            );
+        }
         Self {
             functions: HashMap::new(),
             methods: HashMap::new(),

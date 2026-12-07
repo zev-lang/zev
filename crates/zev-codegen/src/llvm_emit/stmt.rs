@@ -642,6 +642,47 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  br label %{cond_lbl}");
                     self.emit_lbl(&end_lbl);
                     Ok(false)
+                } else if let Some(elem_ty) = match iter {
+                    Expr::Ident(vn) => self.var_type_exprs.get(vn).and_then(|te| match te {
+                        TypeExpr::Named { name: tn, args: ta } if tn == "Channel" => {
+                            ta.first().and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    }),
+                    _ => None,
+                } {
+                    self.uses_rt = true;
+                    let (ch_ptr, _) = self.emit_expr(iter)?;
+                    let elem_ptr = self.next_tmp();
+                    let _ = writeln!(self.out, "  {elem_ptr} = alloca {elem_ty}");
+                    self.vars.insert(var_name.clone(), (elem_ptr.clone(), elem_ty.clone()));
+
+                    let cond_lbl = self.next_lbl("for_ch_cond");
+                    let body_lbl = self.next_lbl("for_ch_body");
+                    let end_lbl = self.next_lbl("for_ch_end");
+                    let _ = writeln!(self.out, "  br label %{cond_lbl}");
+                    self.emit_lbl(&cond_lbl);
+                    let ok = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {ok} = call zeroext i1 @zev_chan_recv_opt(ptr {ch_ptr}, ptr {elem_ptr})"
+                    );
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {ok}, label %{body_lbl}, label %{end_lbl}"
+                    );
+                    self.emit_lbl(&body_lbl);
+                    self.loop_stack.push((cond_lbl.clone(), end_lbl.clone()));
+                    let term = self.emit_block(body, ret_ty)?;
+                    self.loop_stack.pop();
+                    if !term {
+                        let _ = writeln!(self.out, "  br label %{cond_lbl}");
+                    }
+                    self.emit_lbl(&end_lbl);
+                    Ok(false)
                 } else {
                     let elem_ty = self
                         .infer_slice_elem_expr(iter)

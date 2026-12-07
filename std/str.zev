@@ -3,6 +3,10 @@ extern "c" {
     fn strcmp(a: str, b: str) -> i32
     fn strncmp(a: str, b: str, n: usize) -> i32
     fn strstr(haystack: str, needle: str) -> str
+    fn malloc(size: usize) -> *mut u8
+    fn realloc(ptr: *mut u8, size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+    fn memcpy(dst: *mut u8, src: *u8, n: usize) -> *mut u8
 }
 
 pub fn len(s: str) -> usize {
@@ -118,6 +122,72 @@ impl StrView {
     }
 }
 
+pub struct OwnedString {
+    ptr: *mut u8
+    len: usize
+    cap: usize
+}
+
+impl OwnedString {
+    pub fn from_str(s: str) -> Self {
+        let n = len(s)
+        let cap = n + 1
+        unsafe {
+            let p = malloc(cap)
+            memcpy(p, s as *u8, n)
+            p[n] = 0_u8
+            return OwnedString {
+                ptr: p,
+                len: n,
+                cap: cap,
+            }
+        }
+    }
+
+    pub fn len(self) -> usize {
+        return self.len
+    }
+
+    pub fn as_str(self) -> str {
+        unsafe {
+            return self.ptr as str
+        }
+    }
+
+    pub fn push_byte(mut self, b: u8) {
+        if self.len + 2 > self.cap {
+            var new_cap: usize = 16
+            if self.cap > 0 {
+                new_cap = self.cap * 2
+            }
+            unsafe {
+                self.ptr = realloc(self.ptr, new_cap)
+            }
+            self.cap = new_cap
+        }
+        unsafe {
+            self.ptr[self.len] = b
+            self.ptr[self.len + 1] = 0_u8
+        }
+        self.len = self.len + 1
+    }
+
+    pub fn free_buf(mut self) {
+        if self.cap > 0 {
+            unsafe {
+                free(self.ptr)
+                self.ptr = 0 as *mut u8
+            }
+            self.len = 0
+            self.cap = 0
+        }
+    }
+
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
+}
+
 @test
 fn test_str_helpers() {
     assert(len("hello") == 5)
@@ -152,4 +222,10 @@ fn test_str_helpers() {
         assert(trimmed.has_prefix(pv))
         assert(trimmed.slice(0, 3).eq_view(pv))
     }
+
+    var owned = OwnedString.from_str("zev")
+    assert(owned.len() == 3)
+    owned.push_byte(33_u8)
+    assert(owned.len() == 4)
+    assert(eq(owned.as_str(), "zev!"))
 }

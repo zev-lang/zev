@@ -210,15 +210,56 @@ pub fn compile_tests_to_native(
 
     let mut stmts = Vec::new();
     let span = zev_diag::Span::new(1, 1, 0, 0);
+    let mut test_has_err = std::collections::HashSet::new();
+    for item in &test_prog.items {
+        if let Item::Fn(f) = item {
+            if f.attrs.iter().any(|a| a.name == "test")
+                && matches!(f.ret_type, Some(zev_syntax::ast::TypeExpr::ErrorUnion { .. }))
+            {
+                test_has_err.insert(f.name.clone());
+            }
+        }
+    }
     for t in &tests {
-        stmts.push(zev_syntax::ast::Stmt::Expr(
-            zev_syntax::ast::Expr::Call {
-                callee: Box::new(zev_syntax::ast::Expr::Ident(t.clone())),
-                type_args: Vec::new(),
-                args: Vec::new(),
-            },
-            span,
-        ));
+        let call_expr = zev_syntax::ast::Expr::Call {
+            callee: Box::new(zev_syntax::ast::Expr::Ident(t.clone())),
+            type_args: Vec::new(),
+            args: Vec::new(),
+        };
+        if test_has_err.contains(t) {
+            stmts.push(zev_syntax::ast::Stmt::Match {
+                scrutinee: call_expr,
+                arms: vec![
+                    zev_syntax::ast::MatchArm {
+                        pattern: zev_syntax::ast::Pattern::Variant {
+                            path: vec!["ok".to_string()],
+                            args: vec![zev_syntax::ast::Pattern::Wildcard],
+                        },
+                        body: zev_syntax::ast::MatchBody::Expr(zev_syntax::ast::Expr::Tuple(Vec::new())),
+                        span,
+                    },
+                    zev_syntax::ast::MatchArm {
+                        pattern: zev_syntax::ast::Pattern::Variant {
+                            path: vec!["err".to_string()],
+                            args: vec![zev_syntax::ast::Pattern::Wildcard],
+                        },
+                        body: zev_syntax::ast::MatchBody::Expr(zev_syntax::ast::Expr::Call {
+                            callee: Box::new(zev_syntax::ast::Expr::Ident("assert".to_string())),
+                            type_args: Vec::new(),
+                            args: vec![zev_syntax::ast::CallArg {
+                                intent: zev_syntax::ast::Intent::Borrow,
+                                label: None,
+                                value: zev_syntax::ast::Expr::Bool(false),
+                            }],
+                        }),
+                        span,
+                    },
+                ],
+                span,
+            });
+        } else {
+            stmts.push(zev_syntax::ast::Stmt::Expr(call_expr, span));
+        }
     }
     test_prog.items.push(Item::Fn(zev_syntax::ast::FnDecl {
         attrs: Vec::new(),

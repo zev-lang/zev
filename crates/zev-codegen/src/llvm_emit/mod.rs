@@ -188,7 +188,10 @@ fn emit_llvm_ir_opts(
             "declare ptr @zev_chan_new(i64, i64)\n",
             "declare void @zev_chan_send(ptr, ptr)\n",
             "declare void @zev_chan_recv(ptr, ptr)\n",
+            "declare zeroext i1 @zev_chan_recv_opt(ptr, ptr)\n",
+            "declare zeroext i1 @zev_chan_try_recv(ptr, ptr)\n",
             "declare void @zev_chan_close(ptr)\n",
+            "declare zeroext i1 @zev_chan_try_send(ptr, ptr)\n",
             "declare ptr @zev_scope_new()\n",
             "declare void @zev_scope_spawn(ptr, ptr, ptr)\n",
             "declare void @zev_scope_join(ptr)\n",
@@ -1001,7 +1004,14 @@ impl LlvmEmitter {
             .map(|c| c.expr.clone())
             .collect();
 
-        let ir_name = override_name.unwrap_or(&f.name);
+        let raw_name = override_name.unwrap_or(&f.name);
+        let is_err_main = raw_name == "main"
+            && matches!(f.ret_type, Some(TypeExpr::ErrorUnion { .. }));
+        let ir_name = if is_err_main {
+            "__zev_user_main"
+        } else {
+            raw_name
+        };
         let is_main = ir_name == "main" && f.ret_type.is_none();
         let ret_ty = if is_main {
             "i32".to_string()
@@ -1181,6 +1191,12 @@ impl LlvmEmitter {
             }
         }
         self.out.push_str("}\n\n");
+        if is_err_main {
+            let _ = writeln!(
+                self.out,
+                "define i32 @main(i32 %__argc, ptr %__argv) {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv\n  %res = call {ret_ty} @__zev_user_main()\n  %tag = extractvalue {ret_ty} %res, 0\n  %code = zext i1 %tag to i32\n  ret i32 %code\n}}\n"
+            );
+        }
         if let Some(loc_id) = dbg_loc {
             let fn_ir = self.out.split_off(fn_body_start);
             for line in fn_ir.split_inclusive('\n') {
