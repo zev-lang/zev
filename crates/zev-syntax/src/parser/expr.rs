@@ -14,7 +14,55 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_expr(&mut self) -> Result<Expr, ()> {
-        self.parse_range()
+        self.parse_pipeline()
+    }
+
+    fn parse_pipeline(&mut self) -> Result<Expr, ()> {
+        let mut left = self.parse_range()?;
+        loop {
+            let mut offset = 0usize;
+            while matches!(self.peek_nth(offset).kind, TokenKind::Newline) {
+                offset += 1;
+            }
+            if self.peek_nth(offset).kind != TokenKind::PipeGt {
+                break;
+            }
+            for _ in 0..=offset {
+                self.advance();
+            }
+            self.skip_newlines();
+            let rhs = self.parse_range()?;
+            left = Self::desugar_pipeline(left, rhs);
+        }
+        Ok(left)
+    }
+
+    fn desugar_pipeline(lhs: Expr, rhs: Expr) -> Expr {
+        let arg = CallArg {
+            intent: Intent::Borrow,
+            label: None,
+            value: lhs,
+        };
+        match rhs {
+            Expr::Call {
+                callee,
+                type_args,
+                mut args,
+            } => {
+                args.insert(0, arg);
+                Expr::Call {
+                    callee,
+                    type_args,
+                    args,
+                }
+            }
+            Expr::Try(inner) => Expr::Try(Box::new(Self::desugar_pipeline(arg.value, *inner))),
+            other => Expr::Call {
+                callee: Box::new(other),
+                type_args: Vec::new(),
+                args: vec![arg],
+            },
+        }
     }
 
     fn parse_range(&mut self) -> Result<Expr, ()> {
@@ -222,6 +270,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, ()> {
+        while matches!(self.peek().kind, TokenKind::LineComment(_)) {
+            self.advance();
+        }
         if self.eat(TokenKind::Minus) {
             return Ok(Expr::Unary {
                 op: "-".to_string(),

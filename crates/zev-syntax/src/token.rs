@@ -94,6 +94,7 @@ pub enum TokenKind {
     PercentEq,
     Amp,
     Pipe,
+    PipeGt,
     Caret,
     Tilde,
     Shl,

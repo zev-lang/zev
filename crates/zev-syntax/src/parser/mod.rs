@@ -531,15 +531,35 @@ impl<'a> Parser<'a> {
     }
 
     fn peek(&self) -> &Token {
+        static EOF_TOKEN: Token = Token {
+            kind: TokenKind::Eof,
+            span: Span {
+                line: 1,
+                col: 1,
+                start: 0,
+                end: 0,
+            },
+        };
         self.tokens
             .get(self.pos)
-            .unwrap_or_else(|| self.tokens.last().unwrap())
+            .or_else(|| self.tokens.last())
+            .unwrap_or(&EOF_TOKEN)
     }
 
     fn peek_nth(&self, n: usize) -> &Token {
+        static EOF_TOKEN: Token = Token {
+            kind: TokenKind::Eof,
+            span: Span {
+                line: 1,
+                col: 1,
+                start: 0,
+                end: 0,
+            },
+        };
         self.tokens
             .get(self.pos + n)
-            .unwrap_or_else(|| self.tokens.last().unwrap())
+            .or_else(|| self.tokens.last())
+            .unwrap_or(&EOF_TOKEN)
     }
 
     fn advance(&mut self) {

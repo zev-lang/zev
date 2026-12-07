@@ -439,6 +439,9 @@ impl<'a> Formatter<'a> {
                     }
                     self.write_type(it);
                 }
+                if items.len() == 1 {
+                    self.out.push(',');
+                }
                 self.out.push(')');
             }
             TypeExpr::Fn { params, ret } => {
@@ -758,6 +761,9 @@ impl<'a> Formatter<'a> {
                     }
                     self.write_expr(it);
                 }
+                if items.len() == 1 {
+                    self.out.push(',');
+                }
                 self.out.push(')');
             }
             Expr::Array(items) => {
@@ -800,7 +806,15 @@ impl<'a> Formatter<'a> {
                     self.write_type(r);
                 }
                 self.out.push(' ');
-                self.write_block(body);
+                if body.stmts.len() == 1 {
+                    if let Stmt::Return(Some(e), _) = &body.stmts[0] {
+                        self.write_expr(e);
+                    } else {
+                        self.write_block(body);
+                    }
+                } else {
+                    self.write_block(body);
+                }
             }
             Expr::Match { scrutinee, arms } => self.write_match(scrutinee, arms),
             Expr::Unary { op, expr } => {
@@ -808,28 +822,18 @@ impl<'a> Formatter<'a> {
                 if op == "not" || op == "mut" || op == "move" {
                     self.out.push(' ');
                 }
-                self.write_expr(expr);
+                let needs_parens = matches!(
+                    expr.as_ref(),
+                    Expr::Binary { .. } | Expr::Range { .. } | Expr::Cast { .. } | Expr::Closure { .. } | Expr::Match { .. }
+                );
+                self.write_sub_expr(expr, needs_parens);
             }
             Expr::Binary { left, op, right } => {
-                let need_left_parens = matches!(left.as_ref(), Expr::Binary { .. });
-                let need_right_parens = matches!(right.as_ref(), Expr::Binary { .. });
-                if need_left_parens {
-                    self.out.push('(');
-                }
-                self.write_expr(left);
-                if need_left_parens {
-                    self.out.push(')');
-                }
+                self.write_sub_expr(left, matches!(left.as_ref(), Expr::Binary { .. }));
                 self.out.push(' ');
                 self.out.push_str(op);
                 self.out.push(' ');
-                if need_right_parens {
-                    self.out.push('(');
-                }
-                self.write_expr(right);
-                if need_right_parens {
-                    self.out.push(')');
-                }
+                self.write_sub_expr(right, matches!(right.as_ref(), Expr::Binary { .. }));
             }
             Expr::Range {
                 start,
@@ -841,31 +845,52 @@ impl<'a> Formatter<'a> {
                 self.write_expr(end);
             }
             Expr::Cast { expr, ty } => {
-                self.write_expr(expr);
+                let needs_parens = matches!(
+                    expr.as_ref(),
+                    Expr::Binary { .. } | Expr::Range { .. } | Expr::Cast { .. } | Expr::Closure { .. } | Expr::Match { .. }
+                );
+                self.write_sub_expr(expr, needs_parens);
                 self.out.push_str(" as ");
                 self.write_type(ty);
             }
             Expr::Try(inner) => {
-                self.write_expr(inner);
+                let needs_parens = matches!(
+                    inner.as_ref(),
+                    Expr::Binary { .. }
+                        | Expr::Unary { .. }
+                        | Expr::Cast { .. }
+                        | Expr::Range { .. }
+                        | Expr::Closure { .. }
+                        | Expr::Match { .. }
+                );
+                self.write_sub_expr(inner, needs_parens);
                 self.out.push('?');
             }
             Expr::Field { obj, name } => {
                 let needs_parens = matches!(
                     obj.as_ref(),
-                    Expr::Binary { .. } | Expr::Unary { .. } | Expr::Cast { .. } | Expr::Range { .. }
+                    Expr::Binary { .. }
+                        | Expr::Unary { .. }
+                        | Expr::Cast { .. }
+                        | Expr::Range { .. }
+                        | Expr::Closure { .. }
+                        | Expr::Match { .. }
                 );
-                if needs_parens {
-                    self.out.push('(');
-                }
-                self.write_expr(obj);
-                if needs_parens {
-                    self.out.push(')');
-                }
+                self.write_sub_expr(obj, needs_parens);
                 self.out.push('.');
                 self.out.push_str(name);
             }
             Expr::Index { obj, index } => {
-                self.write_expr(obj);
+                let needs_parens = matches!(
+                    obj.as_ref(),
+                    Expr::Binary { .. }
+                        | Expr::Unary { .. }
+                        | Expr::Cast { .. }
+                        | Expr::Range { .. }
+                        | Expr::Closure { .. }
+                        | Expr::Match { .. }
+                );
+                self.write_sub_expr(obj, needs_parens);
                 self.out.push('[');
                 self.write_expr(index);
                 self.out.push(']');
@@ -875,7 +900,16 @@ impl<'a> Formatter<'a> {
                 type_args,
                 args,
             } => {
-                self.write_expr(callee);
+                let needs_parens = matches!(
+                    callee.as_ref(),
+                    Expr::Binary { .. }
+                        | Expr::Unary { .. }
+                        | Expr::Cast { .. }
+                        | Expr::Range { .. }
+                        | Expr::Closure { .. }
+                        | Expr::Match { .. }
+                );
+                self.write_sub_expr(callee, needs_parens);
                 self.write_type_args(type_args);
                 self.out.push('(');
                 for (i, arg) in args.iter().enumerate() {
@@ -899,6 +933,16 @@ impl<'a> Formatter<'a> {
                 self.out.push_str(name);
                 self.write_type_args(args);
             }
+        }
+    }
+
+    fn write_sub_expr(&mut self, expr: &Expr, needs_parens: bool) {
+        if needs_parens {
+            self.out.push('(');
+        }
+        self.write_expr(expr);
+        if needs_parens {
+            self.out.push(')');
         }
     }
 }

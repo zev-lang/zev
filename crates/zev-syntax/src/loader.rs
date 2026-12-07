@@ -191,6 +191,12 @@ fn resolve_dep_path(dep_root: &Path, rel: &[String]) -> Option<PathBuf> {
             return Some(cand);
         }
     }
+    for cand in ["src/lib.zev", "src/main.zev", "lib.zev"] {
+        let p = dep_root.join(cand);
+        if p.exists() {
+            return Some(p);
+        }
+    }
     None
 }
 

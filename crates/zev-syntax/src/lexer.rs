@@ -8,8 +8,7 @@ pub struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
-    paren_depth: usize,
-    bracket_depth: usize,
+    delim_stack: Vec<char>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -21,8 +20,7 @@ impl<'a> Lexer<'a> {
             pos: 0,
             line: 1,
             col: 1,
-            paren_depth: 0,
-            bracket_depth: 0,
+            delim_stack: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -41,10 +39,13 @@ impl<'a> Lexer<'a> {
             if ch == '\n' {
                 let span = Span::new(self.line, self.col, self.pos, self.pos + 1);
                 self.advance();
-                if self.paren_depth == 0
-                    && self.bracket_depth == 0
-                    && !tokens.is_empty()
-                    && !Self::suppresses_newline(&tokens.last().unwrap().kind)
+                let in_paren_or_bracket = matches!(self.delim_stack.last(), Some('(' | '['));
+                let last_non_comment = tokens
+                    .iter()
+                    .rev()
+                    .find(|t| !matches!(t.kind, TokenKind::LineComment(_) | TokenKind::DocComment(_)));
+                if !in_paren_or_bracket
+                    && last_non_comment.is_some_and(|t| !Self::suppresses_newline(&t.kind))
                 {
                     tokens.push(Token {
                         kind: TokenKind::Newline,
@@ -112,7 +113,10 @@ impl<'a> Lexer<'a> {
             }
 
             if ch.is_ascii_digit() {
-                tokens.push(self.lex_number());
+                let after_dot = tokens
+                    .last()
+                    .is_some_and(|t| t.kind == TokenKind::Dot);
+                tokens.push(self.lex_number(after_dot));
                 continue;
             }
 
@@ -128,11 +132,23 @@ impl<'a> Lexer<'a> {
 
             if let Some(tok) = self.lex_punct() {
                 match tok.kind {
-                    TokenKind::LParen => self.paren_depth += 1,
-                    TokenKind::RParen => self.paren_depth = self.paren_depth.saturating_sub(1),
-                    TokenKind::LBracket => self.bracket_depth += 1,
+                    TokenKind::LParen => self.delim_stack.push('('),
+                    TokenKind::LBracket => self.delim_stack.push('['),
+                    TokenKind::LBrace => self.delim_stack.push('{'),
+                    TokenKind::RParen => {
+                        if self.delim_stack.last() == Some(&'(') {
+                            self.delim_stack.pop();
+                        }
+                    }
                     TokenKind::RBracket => {
-                        self.bracket_depth = self.bracket_depth.saturating_sub(1)
+                        if self.delim_stack.last() == Some(&'[') {
+                            self.delim_stack.pop();
+                        }
+                    }
+                    TokenKind::RBrace => {
+                        if self.delim_stack.last() == Some(&'{') {
+                            self.delim_stack.pop();
+                        }
                     }
                     _ => {}
                 }
@@ -192,6 +208,7 @@ impl<'a> Lexer<'a> {
                 | TokenKind::PercentEq
                 | TokenKind::Amp
                 | TokenKind::Pipe
+                | TokenKind::PipeGt
                 | TokenKind::Caret
                 | TokenKind::Shl
                 | TokenKind::Shr
@@ -257,23 +274,54 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_number(&mut self) -> Token {
+    fn lex_number(&mut self, after_dot: bool) -> Token {
         let line = self.line;
         let col = self.col;
         let start = self.pos;
         let mut is_float = false;
+        let mut is_radix = false;
 
         if self.peek() == Some('0')
             && matches!(self.peek_nth(1), Some('x' | 'X' | 'b' | 'B' | 'o' | 'O'))
         {
+            is_radix = true;
+            let base = self.peek_nth(1).unwrap().to_ascii_lowercase();
             self.advance();
             self.advance();
+            let mut digit_count = 0usize;
             while let Some(c) = self.peek() {
-                if c.is_ascii_hexdigit() || c == '_' {
+                let valid = match base {
+                    'x' => c.is_ascii_hexdigit(),
+                    'b' => c == '0' || c == '1',
+                    'o' => ('0'..='7').contains(&c),
+                    _ => false,
+                };
+                if valid {
+                    digit_count += 1;
                     self.advance();
+                } else if c == '_' {
+                    if self.peek_nth(1).is_some_and(|n| n.is_ascii_alphabetic()) {
+                        break;
+                    }
+                    self.advance();
+                } else if c.is_ascii_alphanumeric() {
+                    digit_count += 1;
+                    self.advance();
+                    self.error(
+                        codes::UNEXPECTED_CHAR,
+                        Span::new(line, col, start, self.pos),
+                        format!("invalid digit '{c}' in base-{base} integer literal"),
+                    );
                 } else {
                     break;
                 }
+            }
+            if digit_count == 0 {
+                self.error(
+                    codes::UNEXPECTED_CHAR,
+                    Span::new(line, col, start, self.pos),
+                    format!("expected digits after `0{base}`"),
+                );
             }
         } else {
             while let Some(c) = self.peek() {
@@ -285,7 +333,10 @@ impl<'a> Lexer<'a> {
                     break;
                 }
             }
-            if self.peek() == Some('.') && self.peek_nth(1).is_some_and(|c| c.is_ascii_digit()) {
+            if !after_dot
+                && self.peek() == Some('.')
+                && self.peek_nth(1).is_some_and(|c| c.is_ascii_digit())
+            {
                 is_float = true;
                 self.advance();
                 while let Some(c) = self.peek() {
@@ -299,21 +350,31 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
-            if matches!(self.peek(), Some('e' | 'E')) {
+            if !after_dot && matches!(self.peek(), Some('e' | 'E')) {
                 is_float = true;
                 self.advance();
                 if matches!(self.peek(), Some('+' | '-')) {
                     self.advance();
                 }
+                let mut exp_digits = 0usize;
                 while let Some(c) = self.peek() {
-                    if c.is_ascii_digit()
-                        || (c == '_'
-                            && self.peek_nth(1).is_some_and(|n| n.is_ascii_digit() || n == '_'))
+                    if c.is_ascii_digit() {
+                        exp_digits += 1;
+                        self.advance();
+                    } else if c == '_'
+                        && self.peek_nth(1).is_some_and(|n| n.is_ascii_digit() || n == '_')
                     {
                         self.advance();
                     } else {
                         break;
                     }
+                }
+                if exp_digits == 0 {
+                    self.error(
+                        codes::UNEXPECTED_CHAR,
+                        Span::new(line, col, start, self.pos),
+                        "expected exponent digits in float literal",
+                    );
                 }
             }
         }
@@ -330,12 +391,20 @@ impl<'a> Lexer<'a> {
         }
 
         let text = self.src[start..self.pos].to_string();
-        if text.contains("_f16")
-            || text.contains("_bf16")
-            || text.contains("_f32")
-            || text.contains("_f64")
+        if text.ends_with("_f16")
+            || text.ends_with("_bf16")
+            || text.ends_with("_f32")
+            || text.ends_with("_f64")
         {
-            is_float = true;
+            if is_radix {
+                self.error(
+                    codes::UNEXPECTED_CHAR,
+                    Span::new(line, col, start, self.pos),
+                    "radix integer literal cannot have a float type suffix",
+                );
+            } else {
+                is_float = true;
+            }
         }
         Token {
             kind: if is_float {
@@ -511,6 +580,7 @@ impl<'a> Lexer<'a> {
             ('/', _, _) => (TokenKind::Slash, 1),
             ('%', _, _) => (TokenKind::Percent, 1),
             ('&', _, _) => (TokenKind::Amp, 1),
+            ('|', Some('>'), _) => (TokenKind::PipeGt, 2),
             ('|', _, _) => (TokenKind::Pipe, 1),
             ('^', _, _) => (TokenKind::Caret, 1),
             ('~', _, _) => (TokenKind::Tilde, 1),

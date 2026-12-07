@@ -149,3 +149,22 @@ fn main() {
     let prog = parse_ok(src);
     assert_eq!(prog.items.len(), 1);
 }
+
+#[test]
+fn pipeline_operator_desugars_to_calls() {
+    let src = r#"
+fn main() -> i32 {
+    let x = 10
+        |> add(5)
+        |> double
+        |> check?
+    return x
+}
+"#;
+    let prog = parse_ok(src);
+    let formatted = format_program(&prog);
+    assert!(
+        formatted.contains("check(double(add(10, 5)))?"),
+        "unexpected pipeline desugar:\n{formatted}"
+    );
+}
