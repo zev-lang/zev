@@ -1,0 +1,48 @@
+use std.console
+use std.fs
+use std.os
+use std.path
+use std.str
+
+fn run_file_roundtrip(base_dir: str) -> bool {
+    let work_dir = path.join(base_dir, "zev_fs_example")
+    if not fs.mkdir_all(work_dir.as_str()) {
+        return false
+    }
+
+    let src_file = path.join(work_dir.as_str(), "notes.txt")
+    let dst_file = path.join(work_dir.as_str(), "notes_copy.txt")
+
+    if not fs.write_string(src_file.as_str(), "zev fs + path") {
+        return false
+    }
+    if not fs.copy_file(src_file.as_str(), dst_file.as_str()) {
+        return false
+    }
+
+    let content = fs.read_to_string(dst_file.as_str())
+    let ok_content = str.eq(content.as_str(), "zev fs + path")
+
+    let ext = path.extension(src_file.as_str())
+    let stem = path.stem(src_file.as_str())
+    let ok_path = str.eq(ext.as_str(), "txt") and str.eq(stem.as_str(), "notes")
+
+    let _ = fs.remove_file(src_file.as_str())
+    let _ = fs.remove_file(dst_file.as_str())
+    let _ = fs.rmdir_dir(work_dir.as_str())
+    return ok_content and ok_path
+}
+
+fn main() {
+    let tmp = os.temp_dir()
+    if run_file_roundtrip(tmp) {
+        console.success("fs_file_manager roundtrip passed")
+    } else {
+        console.error("fs_file_manager roundtrip failed")
+    }
+}
+
+@test
+fn test_fs_file_manager() {
+    assert(run_file_roundtrip("/tmp"))
+}

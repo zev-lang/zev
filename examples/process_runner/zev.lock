@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `process_runner`
+lock_version: "1"
+
+package {
+    name: "process_runner",
+    module: "examples.process_runner",
+    version: "0.1.0",
+}
+
+dependencies {
+}

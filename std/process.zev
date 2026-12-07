@@ -1,0 +1,43 @@
+module std.process
+
+use std.str
+
+extern "c" {
+    fn system(cmd: str) -> i32
+    fn popen(cmd: str, mode: str) -> *mut FILE
+    fn pclose(fp: *mut FILE) -> i32
+    fn fgetc(fp: *mut FILE) -> i32
+}
+
+pub fn run(cmd: str) -> i32 {
+    unsafe {
+        return system(cmd)
+    }
+}
+
+pub fn output(cmd: str) -> OwnedString {
+    var out = OwnedString.new()
+    unsafe {
+        let fp = popen(cmd, "r")
+        if (fp as usize) == 0 {
+            return out
+        }
+        while true {
+            let ch = fgetc(fp)
+            if ch < 0 {
+                break
+            }
+            out.push_byte(ch as u8)
+        }
+        let _ = pclose(fp)
+    }
+    return out
+}
+
+@test
+fn test_process_helpers() {
+    let rc = run("true")
+    assert(rc == 0)
+    let out = output("printf zev_proc")
+    assert(str.eq(out.as_str(), "zev_proc"))
+}

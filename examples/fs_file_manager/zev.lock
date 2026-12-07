@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `fs_file_manager`
+lock_version: "1"
+
+package {
+    name: "fs_file_manager",
+    module: "examples.fs_file_manager",
+    version: "0.1.0",
+}
+
+dependencies {
+}

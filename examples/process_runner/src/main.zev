@@ -1,0 +1,30 @@
+use std.console
+use std.pkg
+use std.process
+use std.str
+
+fn main() -> () ! ModError {
+    console.info(pkg.name())
+    console.info(pkg.version())
+
+    let rc = process.run("true")
+    assert(rc == 0)
+
+    let out = process.output("printf zev_process_ok")
+    console.success(out.as_str())
+
+    let mf = ModFile.parse("module demo\npackage {\n    name: \"demo\",\n    version: \"0.2.0\",\n}\n")?
+    console.info(mf.package_name())
+    console.info(mf.package_version())
+}
+
+@test
+fn test_process_runner() -> () ! ModError {
+    assert(process.run("true") == 0)
+    let out = process.output("printf hello")
+    assert(str.eq(out.as_str(), "hello"))
+
+    let mf = ModFile.parse("module demo\npackage {\n    name: \"demo\",\n    version: \"0.2.0\",\n}\n")?
+    assert(str.eq(mf.package_name(), "demo"))
+    assert(str.eq(mf.package_version(), "0.2.0"))
+}

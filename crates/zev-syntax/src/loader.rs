@@ -98,7 +98,7 @@ fn load_recursive_with_src(
 
     let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
     for u in &prog.uses {
-        if is_entry {
+        if !all_uses.iter().any(|existing| existing.path == u.path) {
             all_uses.push(u.clone());
         }
         if u.path.first().map(|s| s.as_str()) == Some("std") {

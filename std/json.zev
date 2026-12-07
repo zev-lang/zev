@@ -1,12 +1,10 @@
 module std.json
 
-extern "c" {
-    fn strlen(s: str) -> usize
-}
+use std.str
 
 fn find_value_pos(json: Slice<u8>, key: str) -> isize {
     unsafe {
-        let klen = strlen(key)
+        let klen = str.len(key)
         let jlen = json.len()
         var i: usize = 0
         while i + klen + 2 < jlen {

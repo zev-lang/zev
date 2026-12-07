@@ -129,6 +129,26 @@ pub struct OwnedString {
 }
 
 impl OwnedString {
+    pub fn new() -> Self {
+        unsafe {
+            let p = malloc(16)
+            p[0] = 0_u8
+            return OwnedString {
+                ptr: p,
+                len: 0,
+                cap: 16,
+            }
+        }
+    }
+
+    pub fn from_raw(p: *mut u8, n: usize, cap: usize) -> Self {
+        return OwnedString {
+            ptr: p,
+            len: n,
+            cap: cap,
+        }
+    }
+
     pub fn from_str(s: str) -> Self {
         let n = len(s)
         let cap = n + 1
@@ -172,6 +192,18 @@ impl OwnedString {
         self.len = self.len + 1
     }
 
+    pub fn push_str(mut self, s: str) {
+        let n = len(s)
+        var i: usize = 0
+        unsafe {
+            let raw = s as *u8
+            while i < n {
+                self.push_byte(raw[i])
+                i = i + 1
+            }
+        }
+    }
+
     pub fn free_buf(mut self) {
         if self.cap > 0 {
             unsafe {
@@ -185,6 +217,38 @@ impl OwnedString {
 
     pub fn drop(mut self) {
         self.free_buf()
+    }
+}
+
+pub fn dup_cstr(s: str) -> *mut u8 {
+    unsafe {
+        let n = strlen(s)
+        let p = malloc(n + 1)
+        memcpy(p, s as *u8, n)
+        p[n] = 0_u8
+        return p
+    }
+}
+
+pub fn dup_range(src: *u8, start: usize, end: usize) -> *mut u8 {
+    unsafe {
+        let n = end - start
+        let p = malloc(n + 1)
+        var i: usize = 0
+        while i < n {
+            p[i] = src[start + i]
+            i = i + 1
+        }
+        p[n] = 0_u8
+        return p
+    }
+}
+
+pub fn free_cstr(p: *mut u8) {
+    if (p as usize) != 0 {
+        unsafe {
+            free(p)
+        }
     }
 }
 

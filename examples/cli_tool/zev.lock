@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `cli_tool`
+lock_version: "1"
+
+package {
+    name: "cli_tool",
+    module: "examples.cli_tool",
+    version: "0.1.0",
+}
+
+dependencies {
+}

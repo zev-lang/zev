@@ -1,0 +1,36 @@
+use std.cli
+use std.console
+use std.os
+use std.pkg
+use std.str
+
+fn format_greeting(target: str) -> OwnedString {
+    var msg = OwnedString.from_str("hello, ")
+    msg.push_str(target)
+    msg.push_byte(33_u8)
+    return msg
+}
+
+fn main() {
+    if cli.has_flag("--version") {
+        console.println(pkg.name())
+        console.println(pkg.version())
+        return
+    }
+
+    let name = cli.get_opt("--name", "zev")
+    let greeting = format_greeting(name)
+    console.info(greeting.as_str())
+
+    let cur = os.cwd()
+    console.info(cur.as_str())
+    console.success("cli_tool finished")
+}
+
+@test
+fn test_cli_tool_greeting() {
+    let g = format_greeting("world")
+    assert(str.eq(g.as_str(), "hello, world!"))
+    assert(os.pid() > 0)
+    assert(not cli.has_flag("--missing-flag"))
+}

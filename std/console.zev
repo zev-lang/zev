@@ -1,0 +1,78 @@
+module std.console
+
+use std.str
+
+extern "c" {
+    fn write(fd: i32, buf: *u8, count: usize) -> isize
+    fn getchar() -> i32
+}
+
+pub fn print(s: str) {
+    unsafe {
+        let _ = write(1, s as *u8, str.len(s))
+    }
+}
+
+pub fn println(s: str) {
+    print(s)
+    unsafe {
+        let nl = "\n"
+        let _ = write(1, nl as *u8, 1)
+    }
+}
+
+pub fn eprint(s: str) {
+    unsafe {
+        let _ = write(2, s as *u8, str.len(s))
+    }
+}
+
+pub fn eprintln(s: str) {
+    eprint(s)
+    unsafe {
+        let nl = "\n"
+        let _ = write(2, nl as *u8, 1)
+    }
+}
+
+pub fn info(msg: str) {
+    print("[info] ")
+    println(msg)
+}
+
+pub fn success(msg: str) {
+    print("[ok] ")
+    println(msg)
+}
+
+pub fn warn(msg: str) {
+    eprint("[warn] ")
+    eprintln(msg)
+}
+
+pub fn error(msg: str) {
+    eprint("[error] ")
+    eprintln(msg)
+}
+
+pub fn read_line() -> OwnedString {
+    var out = OwnedString.new()
+    unsafe {
+        while true {
+            let ch = getchar()
+            if ch < 0 or ch == 10 {
+                break
+            }
+            if ch != 13 {
+                out.push_byte(ch as u8)
+            }
+        }
+    }
+    return out
+}
+
+@test
+fn test_console_helpers() {
+    info("console ready")
+    success("checks passed")
+}
