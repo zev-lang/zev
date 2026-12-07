@@ -156,8 +156,9 @@ void zev_chan_close(void* raw) {
 }
 
 typedef struct {
-    pthread_t threads[1024];
+    pthread_t* threads;
     size_t count;
+    size_t cap;
 } ZevRtScope;
 
 typedef struct {
@@ -179,6 +180,11 @@ void* zev_scope_new(void) {
 
 void zev_scope_spawn(void* raw, void* fn_ptr, void* env_ptr) {
     ZevRtScope* s = (ZevRtScope*)raw;
+    if (s->count == s->cap) {
+        size_t next_cap = s->cap > 0 ? s->cap * 2 : 16;
+        s->threads = (pthread_t*)realloc(s->threads, next_cap * sizeof(pthread_t));
+        s->cap = next_cap;
+    }
     ZevRtClosureCall* c = (ZevRtClosureCall*)malloc(sizeof(ZevRtClosureCall));
     c->fn = (void* (*)(void*))fn_ptr;
     c->env = env_ptr;
@@ -190,6 +196,7 @@ void zev_scope_join(void* raw) {
     for (size_t i = 0; i < s->count; i++) {
         pthread_join(s->threads[i], NULL);
     }
+    free(s->threads);
     free(s);
 }
 
@@ -344,6 +351,8 @@ static void zev_pool_init(void) {
     }
 }
 
+static pthread_mutex_t g_zev_pool_call_mu = PTHREAD_MUTEX_INITIALIZER;
+
 void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
     void (*fn)(int64_t, void*) = (void (*)(int64_t, void*))fn_ptr;
     if (total < 256) {
@@ -352,6 +361,7 @@ void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
         }
         return;
     }
+    pthread_mutex_lock(&g_zev_pool_call_mu);
     pthread_once(&g_zev_pool.once, zev_pool_init);
     pthread_mutex_lock(&g_zev_pool.mu);
     size_t parts = g_zev_pool.num_workers;
@@ -367,6 +377,7 @@ void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
         pthread_cond_wait(&g_zev_pool.done_cv, &g_zev_pool.mu);
     }
     pthread_mutex_unlock(&g_zev_pool.mu);
+    pthread_mutex_unlock(&g_zev_pool_call_mu);
 }
 "#;
 
@@ -378,8 +389,13 @@ pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {
         return Ok(obj_path);
     }
     let _ = fs::create_dir_all(&dir);
-    let tmp_c = std::env::temp_dir().join(format!("zev_rt_{}_{hash:016x}.c", std::process::id()));
-    let tmp_o = dir.join(format!("zev_rt_{hash:016x}.tmp.{}.o", std::process::id()));
+    static ZEV_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = ZEV_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_c = std::env::temp_dir().join(format!(
+        "zev_rt_{}_{seq}_{hash:016x}.c",
+        std::process::id()
+    ));
+    let tmp_o = dir.join(format!("zev_rt_{hash:016x}.tmp.{}.{seq}.o", std::process::id()));
     fs::write(&tmp_c, ZEV_RT_C).map_err(|e| format!("failed to write zev_rt.c: {e}"))?;
     let status = Command::new(cc)
         .arg("-std=c11")

@@ -7,6 +7,7 @@ use super::{split_llvm_tuple_types, LlvmEmitter};
 impl LlvmEmitter {
     pub(super) fn emit_block(&mut self, block: &Block, ret_ty: &str) -> Result<bool, String> {
         self.defer_stack.push(Vec::new());
+        self.region_frees.push(Vec::new());
         let mut terminated = false;
         for s in &block.stmts {
             if self.emit_stmt(s, ret_ty)? {
@@ -15,19 +16,27 @@ impl LlvmEmitter {
             }
         }
         let defers = self.defer_stack.pop().unwrap_or_default();
+        let rfrees = self.region_frees.pop().unwrap_or_default();
         if !terminated {
             for d in defers.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
+            }
+            for buf in rfrees.iter().rev() {
+                let _ = writeln!(self.out, "  call void @free(ptr {buf})");
             }
         }
         Ok(terminated)
     }
 
-    fn emit_all_defers(&mut self, ret_ty: &str) -> Result<(), String> {
+    pub(super) fn emit_all_defers(&mut self, ret_ty: &str) -> Result<(), String> {
         let all = self.defer_stack.clone();
-        for scope in all.iter().rev() {
+        let all_rfrees = self.region_frees.clone();
+        for (scope, rfrees) in all.iter().rev().zip(all_rfrees.iter().rev()) {
             for d in scope.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
+            }
+            for buf in rfrees.iter().rev() {
+                let _ = writeln!(self.out, "  call void @free(ptr {buf})");
             }
         }
         Ok(())
@@ -170,12 +179,12 @@ impl LlvmEmitter {
                 let off = self.next_tmp();
                 let _ = writeln!(self.out, "  {off} = alloca i64");
                 let _ = writeln!(self.out, "  store i64 0, ptr {off}");
-                self.regions.insert(name.clone(), (buf.clone(), off));
+                self.regions.insert(name.clone(), (buf.clone(), off, sz_reg));
+                if let Some(top_r) = self.region_frees.last_mut() {
+                    top_r.push(buf);
+                }
                 let term = self.emit_block(body, ret_ty)?;
                 self.regions.remove(name);
-                if !term {
-                    let _ = writeln!(self.out, "  call void @free(ptr {buf})");
-                }
                 Ok(term)
             }
             Stmt::Assign {
@@ -370,7 +379,8 @@ impl LlvmEmitter {
                     if ret_ty == "void" {
                         self.out.push_str("  ret void\n");
                     } else {
-                        let _ = writeln!(self.out, "  ret {ret_ty} 0");
+                        let z = Self::zero_val_for(ret_ty);
+                        let _ = writeln!(self.out, "  ret {ret_ty} {z}");
                     }
                 }
                 Ok(true)
@@ -438,12 +448,32 @@ impl LlvmEmitter {
                 Ok(false)
             }
             Stmt::Break(_) => {
+                if let Some(top) = self.defer_stack.last().cloned() {
+                    for d in top.iter().rev() {
+                        let _ = self.emit_stmt(d, ret_ty)?;
+                    }
+                }
+                if let Some(rfrees) = self.region_frees.last().cloned() {
+                    for buf in rfrees.iter().rev() {
+                        let _ = writeln!(self.out, "  call void @free(ptr {buf})");
+                    }
+                }
                 if let Some((_, end_lbl)) = self.loop_stack.last().cloned() {
                     let _ = writeln!(self.out, "  br label %{end_lbl}");
                 }
                 Ok(true)
             }
             Stmt::Continue(_) => {
+                if let Some(top) = self.defer_stack.last().cloned() {
+                    for d in top.iter().rev() {
+                        let _ = self.emit_stmt(d, ret_ty)?;
+                    }
+                }
+                if let Some(rfrees) = self.region_frees.last().cloned() {
+                    for buf in rfrees.iter().rev() {
+                        let _ = writeln!(self.out, "  call void @free(ptr {buf})");
+                    }
+                }
                 if let Some((cond_lbl, _)) = self.loop_stack.last().cloned() {
                     let _ = writeln!(self.out, "  br label %{cond_lbl}");
                 }

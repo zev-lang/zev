@@ -106,6 +106,7 @@ fn emit_llvm_ir_opts(
         gpu_fn_params: HashMap::new(),
         vk_kernels: HashMap::new(),
         regions: HashMap::new(),
+        region_frees: Vec::new(),
         current_impl_type: None,
         current_ret_type_expr: None,
         current_ensures: Vec::new(),
@@ -384,7 +385,8 @@ struct LlvmEmitter {
     task_scope_vars: HashSet<String>,
     gpu_fn_params: HashMap<String, Vec<(String, String)>>,
     vk_kernels: HashMap<String, crate::gpu_vk::VkKernelArtifact>,
-    regions: HashMap<String, (String, String)>, // region_name -> (buf_ptr_reg, off_alloca)
+    regions: HashMap<String, (String, String, String)>, // region_name -> (buf_ptr_reg, off_alloca, cap_reg)
+    region_frees: Vec<Vec<String>>,
     current_impl_type: Option<String>,
     current_ret_type_expr: Option<TypeExpr>,
     current_ensures: Vec<Expr>,
@@ -558,14 +560,156 @@ impl LlvmEmitter {
         None
     }
 
-    fn llvm_sizeof(ty: &str) -> i64 {
-        match ty {
-            "i8" | "i1" => 1,
-            "i16" => 2,
+    fn llvm_alignof(&self, ty: &str) -> i64 {
+        let t = ty.trim();
+        match t {
+            "i1" | "i8" => 1,
+            "i16" | "half" => 2,
             "i32" | "float" => 4,
             "i64" | "double" | "ptr" => 8,
-            "{ ptr, i64 }" => 16,
+            "i128" => 16,
+            _ if t.starts_with('<') && t.ends_with('>') => {
+                if let Some((_, elem)) = t[1..t.len() - 1].split_once(" x ") {
+                    let lanes: i64 = t[1..t.len() - 1]
+                        .split_once(" x ")
+                        .and_then(|(n, _)| n.trim().parse().ok())
+                        .unwrap_or(4);
+                    (lanes * self.llvm_sizeof(elem.trim())).min(64).max(4)
+                } else {
+                    16
+                }
+            }
+            _ if t.starts_with('[') && t.ends_with(']') => {
+                if let Some((_, elem)) = t[1..t.len() - 1].split_once(" x ") {
+                    self.llvm_alignof(elem.trim())
+                } else {
+                    8
+                }
+            }
+            _ if t.starts_with('{') && t.ends_with('}') => {
+                split_llvm_tuple_types(t)
+                    .iter()
+                    .map(|f| self.llvm_alignof(f))
+                    .max()
+                    .unwrap_or(1)
+            }
+            _ if t.starts_with("%struct.") => {
+                let sname = &t["%struct.".len()..];
+                self.structs
+                    .get(sname)
+                    .map(|fs| {
+                        fs.iter()
+                            .map(|(_, ft)| self.llvm_alignof(ft))
+                            .max()
+                            .unwrap_or(1)
+                    })
+                    .unwrap_or(8)
+            }
+            _ if t.starts_with("%enum.") => 8,
             _ => 8,
+        }
+    }
+
+    fn llvm_sizeof(&self, ty: &str) -> i64 {
+        let t = ty.trim();
+        match t {
+            "void" => 0,
+            "i8" | "i1" => 1,
+            "i16" | "half" => 2,
+            "i32" | "float" => 4,
+            "i64" | "double" | "ptr" => 8,
+            "i128" => 16,
+            _ if t.starts_with('<') && t.ends_with('>') => {
+                if let Some((n_str, elem)) = t[1..t.len() - 1].split_once(" x ") {
+                    let lanes: i64 = n_str.trim().parse().unwrap_or(4);
+                    lanes * self.llvm_sizeof(elem.trim())
+                } else {
+                    16
+                }
+            }
+            _ if t.starts_with('[') && t.ends_with(']') => {
+                if let Some((n_str, elem)) = t[1..t.len() - 1].split_once(" x ") {
+                    let count: i64 = n_str.trim().parse().unwrap_or(1);
+                    let esz = self.llvm_sizeof(elem.trim());
+                    let ealign = self.llvm_alignof(elem.trim()).max(1);
+                    let stride = (esz + ealign - 1) & !(ealign - 1);
+                    count * stride
+                } else {
+                    8
+                }
+            }
+            _ if t.starts_with('{') && t.ends_with('}') => {
+                let fields = split_llvm_tuple_types(t);
+                let mut off = 0i64;
+                let mut max_align = 1i64;
+                for f in &fields {
+                    let a = self.llvm_alignof(f).max(1);
+                    let s = self.llvm_sizeof(f);
+                    max_align = max_align.max(a);
+                    off = (off + a - 1) & !(a - 1);
+                    off += s;
+                }
+                (off + max_align - 1) & !(max_align - 1)
+            }
+            _ if t.starts_with("%struct.") => {
+                let sname = &t["%struct.".len()..];
+                if let Some(fs) = self.structs.get(sname) {
+                    let mut off = 0i64;
+                    let mut max_align = 1i64;
+                    for (_, ft) in fs {
+                        let a = self.llvm_alignof(ft).max(1);
+                        let s = self.llvm_sizeof(ft);
+                        max_align = max_align.max(a);
+                        off = (off + a - 1) & !(a - 1);
+                        off += s;
+                    }
+                    ((off + max_align - 1) & !(max_align - 1)).max(1)
+                } else {
+                    8
+                }
+            }
+            _ if t.starts_with("%enum.") => {
+                let ename = &t["%enum.".len()..];
+                if let Some(vs) = self.enums.get(ename) {
+                    let max_pay: i64 = vs
+                        .iter()
+                        .map(|v| {
+                            v.payload_tys
+                                .iter()
+                                .map(|pt| self.llvm_sizeof(pt))
+                                .sum::<i64>()
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    if max_pay == 0 {
+                        4
+                    } else {
+                        let words = (max_pay + 7) / 8;
+                        8 + words * 8
+                    }
+                } else {
+                    16
+                }
+            }
+            _ => 8,
+        }
+    }
+
+    fn zero_val_for(ty: &str) -> &'static str {
+        let t = ty.trim();
+        if t == "ptr" {
+            "null"
+        } else if t == "float" || t == "double" || t == "half" {
+            "0.0"
+        } else if t.starts_with('{')
+            || t.starts_with('<')
+            || t.starts_with('[')
+            || t.starts_with("%struct.")
+            || t.starts_with("%enum.")
+        {
+            "zeroinitializer"
+        } else {
+            "0"
         }
     }
 
@@ -626,9 +770,9 @@ impl LlvmEmitter {
         match ty {
             TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
             TypeExpr::Named { name, args } => match name.as_str() {
-                "i8" | "u8" | "char" => "i8".to_string(),
+                "i8" | "u8" => "i8".to_string(),
                 "i16" | "u16" => "i16".to_string(),
-                "i32" | "u32" => "i32".to_string(),
+                "i32" | "u32" | "char" => "i32".to_string(),
                 "i64" | "u64" | "isize" | "usize" => "i64".to_string(),
                 "bool" => "i1".to_string(),
                 "f16" => "half".to_string(),
@@ -656,8 +800,8 @@ impl LlvmEmitter {
                 _ => "i64".to_string(),
             },
             TypeExpr::ErrorUnion { ok, err } => {
-                let ok_sz = Self::llvm_sizeof(&self.llvm_ty(ok)) as usize;
-                let err_sz = Self::llvm_sizeof(&self.llvm_ty(err)) as usize;
+                let ok_sz = self.llvm_sizeof(&self.llvm_ty(ok)) as usize;
+                let err_sz = self.llvm_sizeof(&self.llvm_ty(err)) as usize;
                 let words = ok_sz.max(err_sz).div_ceil(8).max(1);
                 format!("{{ i1, [{words} x i64] }}")
             }
@@ -703,7 +847,7 @@ impl LlvmEmitter {
                         v.payload.iter().map(|(_, t)| self.llvm_ty(t)).collect();
                     let bytes: usize = payload_tys
                         .iter()
-                        .map(|t| Self::llvm_sizeof(t) as usize)
+                        .map(|t| self.llvm_sizeof(t) as usize)
                         .sum();
                     if bytes > max_bytes {
                         max_bytes = bytes;
@@ -832,6 +976,7 @@ impl LlvmEmitter {
         self.var_ptr_elems.clear();
         self.fn_var_sigs.clear();
         self.defer_stack.clear();
+        self.region_frees.clear();
         self.unsigned_vars.clear();
         self.mut_vars.clear();
         self.mut_var_types.clear();
@@ -1020,7 +1165,8 @@ impl LlvmEmitter {
             } else if ret_ty == "void" {
                 self.out.push_str("  ret void\n");
             } else {
-                let _ = writeln!(self.out, "  ret {ret_ty} 0");
+                let z = Self::zero_val_for(&ret_ty);
+                let _ = writeln!(self.out, "  ret {ret_ty} {z}");
             }
         }
         self.out.push_str("}\n\n");

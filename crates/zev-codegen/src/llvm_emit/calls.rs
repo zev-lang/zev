@@ -65,7 +65,7 @@ impl LlvmEmitter {
                                     _ => None,
                                 })
                                 .unwrap_or_else(|| "i32".to_string());
-                            let elem_sz = Self::llvm_sizeof(&elem_ty);
+                            let elem_sz = self.llvm_sizeof(&elem_ty);
                             let (cr, ct) = if let Some(a) = args.first() {
                                 self.emit_expr(&a.value)?
                             } else {
@@ -90,7 +90,7 @@ impl LlvmEmitter {
                                     _ => None,
                                 })
                                 .unwrap_or_else(|| "float".to_string());
-                            let esz = Self::llvm_sizeof(&elem_ty);
+                            let esz = self.llvm_sizeof(&elem_ty);
                             let data_ptr = self.next_tmp();
                             let _ = writeln!(
                                 self.out,
@@ -391,7 +391,7 @@ impl LlvmEmitter {
                                                         let elem_sz = args
                                                             .get(arg_start + p_idx)
                                                             .and_then(|a| self.infer_slice_elem_expr(&a.value))
-                                                            .map(|et| Self::llvm_sizeof(&et))
+                                                            .map(|et| self.llvm_sizeof(&et))
                                                             .unwrap_or(4);
                                                         let bytes = self.next_tmp();
                                                         let _ = writeln!(self.out, "  {bytes} = mul i64 {blen}, {elem_sz}");
@@ -433,7 +433,7 @@ impl LlvmEmitter {
                                                 let _ = writeln!(self.out, "  {fp} = getelementptr inbounds {pc_struct}, ptr {pv}, i32 0, i32 {idx}");
                                                 let _ = writeln!(self.out, "  store {pt} {pv_r}, ptr {fp}");
                                             }
-                                            let bsz: usize = push_tys.iter().map(|t| Self::llvm_sizeof(t) as usize).sum();
+                                            let bsz: usize = push_tys.iter().map(|t| self.llvm_sizeof(t) as usize).sum();
                                             (pv, bsz)
                                         };
                                         let tot32 = self.coerce(&total_r, "i64", "i32");
@@ -487,8 +487,7 @@ impl LlvmEmitter {
                             let (pr, _) = if let Some(a) = args.first() {
                                 self.emit_expr(&a.value)?
                             } else {
-                                self.add_global_str("").0;
-                                ("".to_string(), "ptr".to_string())
+                                (self.add_global_str("").0, "ptr".to_string())
                             };
                             let res = self.next_tmp();
                             let _ = writeln!(self.out, "  {res} = call ptr @zev_file_{name}(ptr {pr})");
@@ -548,7 +547,7 @@ impl LlvmEmitter {
                                         _ => None,
                                     })
                                     .unwrap_or_else(|| "i8".to_string());
-                                let esz = Self::llvm_sizeof(&elem_ty);
+                                let esz = self.llvm_sizeof(&elem_ty);
                                 let (cr, ct) = if let Some(a) = args.first() {
                                     self.emit_expr(&a.value)?
                                 } else {
@@ -596,7 +595,7 @@ impl LlvmEmitter {
                             }
                         }
                         if name == "alloc" && self.regions.contains_key(m) {
-                            let (buf_reg, off_ptr) = self.regions.get(m).cloned().unwrap();
+                            let (buf_reg, off_ptr, cap_reg) = self.regions.get(m).cloned().unwrap();
                             let elem_ty = type_args
                                 .first()
                                 .and_then(|a| match a {
@@ -604,7 +603,8 @@ impl LlvmEmitter {
                                     _ => None,
                                 })
                                 .unwrap_or_else(|| "i8".to_string());
-                            let elem_sz = Self::llvm_sizeof(&elem_ty);
+                            let elem_sz = self.llvm_sizeof(&elem_ty);
+                            let elem_align = self.llvm_alignof(&elem_ty).max(1);
                             let (cnt_r, cnt_t) = if let Some(a) = args.first() {
                                 self.emit_expr(&a.value)?
                             } else {
@@ -615,13 +615,33 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {bytes} = mul i64 {cnt_i64}, {elem_sz}");
                             let cur_off = self.next_tmp();
                             let _ = writeln!(self.out, "  {cur_off} = load i64, ptr {off_ptr}");
+                            let aligned_off = if elem_align > 1 {
+                                let a_add = self.next_tmp();
+                                let _ = writeln!(self.out, "  {a_add} = add i64 {cur_off}, {}", elem_align - 1);
+                                let a_masked = self.next_tmp();
+                                let _ = writeln!(self.out, "  {a_masked} = and i64 {a_add}, {}", !(elem_align - 1));
+                                a_masked
+                            } else {
+                                cur_off
+                            };
                             let next_off = self.next_tmp();
-                            let _ = writeln!(self.out, "  {next_off} = add i64 {cur_off}, {bytes}");
+                            let _ = writeln!(self.out, "  {next_off} = add i64 {aligned_off}, {bytes}");
+                            let oom_cmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {oom_cmp} = icmp ugt i64 {next_off}, {cap_reg}");
+                            let ok_lbl = self.next_lbl("reg_ok");
+                            let oom_lbl = self.next_lbl("reg_oom");
+                            let _ = writeln!(self.out, "  br i1 {oom_cmp}, label %{oom_lbl}, label %{ok_lbl}");
+                            self.emit_lbl(&oom_lbl);
+                            self.uses_rt = true;
+                            let (gmsg, _) = self.add_global_str("region_oom");
+                            let _ = writeln!(self.out, "  call void @zev_contract_fail(ptr {gmsg})");
+                            self.out.push_str("  unreachable\n");
+                            self.emit_lbl(&ok_lbl);
                             let _ = writeln!(self.out, "  store i64 {next_off}, ptr {off_ptr}");
                             let slice_ptr = self.next_tmp();
                             let _ = writeln!(
                                 self.out,
-                                "  {slice_ptr} = getelementptr inbounds i8, ptr {buf_reg}, i64 {cur_off}"
+                                "  {slice_ptr} = getelementptr inbounds i8, ptr {buf_reg}, i64 {aligned_off}"
                             );
                             let s0 = self.next_tmp();
                             let _ = writeln!(
@@ -984,7 +1004,7 @@ impl LlvmEmitter {
                         let sz = gargs
                             .first()
                             .and_then(|a| match a {
-                                TypeArg::Type(t) => Some(Self::llvm_sizeof(&self.llvm_ty(t))),
+                                TypeArg::Type(t) => Some(self.llvm_sizeof(&self.llvm_ty(t))),
                                 _ => None,
                             })
                             .unwrap_or(8);
@@ -996,7 +1016,7 @@ impl LlvmEmitter {
                         let sz = type_args
                             .first()
                             .and_then(|a| match a {
-                                TypeArg::Type(t) => Some(Self::llvm_sizeof(&self.llvm_ty(t))),
+                                TypeArg::Type(t) => Some(self.llvm_sizeof(&self.llvm_ty(t))),
                                 _ => None,
                             })
                             .unwrap_or(8);

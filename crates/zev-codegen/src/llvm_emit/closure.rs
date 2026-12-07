@@ -55,8 +55,28 @@ impl LlvmEmitter {
                 self.collect_captures_expr(cond, bound, seen, out);
                 self.collect_captures_block(body, bound, seen, out);
             }
-            Stmt::Unsafe { body: b, .. } | Stmt::Region { body: b, .. } => {
+            Stmt::For {
+                var_name,
+                iter,
+                body,
+                ..
+            } => {
+                self.collect_captures_expr(iter, bound, seen, out);
+                bound.insert(var_name.clone());
+                self.collect_captures_block(body, bound, seen, out);
+            }
+            Stmt::Loop { body: b, .. } | Stmt::Unsafe { body: b, .. } => {
                 self.collect_captures_block(b, bound, seen, out);
+            }
+            Stmt::Region {
+                name, init, body, ..
+            } => {
+                self.collect_captures_expr(init, bound, seen, out);
+                bound.insert(name.clone());
+                self.collect_captures_block(body, bound, seen, out);
+            }
+            Stmt::Defer(e, _) => {
+                self.collect_captures_expr(e, bound, seen, out);
             }
             Stmt::Match {
                 scrutinee, arms, ..
@@ -113,6 +133,22 @@ impl LlvmEmitter {
                     self.collect_captures_expr(v, bound, seen, out);
                 }
             }
+            Expr::Tuple(items) | Expr::Array(items) => {
+                for it in items {
+                    self.collect_captures_expr(it, bound, seen, out);
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                self.collect_captures_expr(start, bound, seen, out);
+                self.collect_captures_expr(end, bound, seen, out);
+            }
+            Expr::Closure { params, body, .. } => {
+                let mut inner_bound = bound.clone();
+                for p in params {
+                    inner_bound.insert(p.name.clone());
+                }
+                self.collect_captures_block(body, &mut inner_bound, seen, out);
+            }
             Expr::Match { scrutinee, arms } => {
                 self.collect_captures_expr(scrutinee, bound, seen, out);
                 for arm in arms {
@@ -147,8 +183,9 @@ impl LlvmEmitter {
             "null".to_string()
         } else {
             let cap_tys: Vec<String> = captures.iter().map(|(_, t)| t.clone()).collect();
-            let _ = writeln!(self.globals, "{env_struct} = type {{ {} }}", cap_tys.join(", "));
-            let alloc_sz = captures.len() * 16;
+            let env_struct_ty = format!("{{ {} }}", cap_tys.join(", "));
+            let _ = writeln!(self.globals, "{env_struct} = type {env_struct_ty}");
+            let alloc_sz = self.llvm_sizeof(&env_struct_ty).max(1);
             let ep = self.next_tmp();
             let _ = writeln!(self.out, "  {ep} = call ptr @malloc(i64 {alloc_sz})");
             for (idx, (cname, cty)) in captures.iter().enumerate() {
@@ -191,12 +228,19 @@ impl LlvmEmitter {
         let saved_fn_sigs = std::mem::take(&mut self.fn_var_sigs);
         let saved_unsigned = std::mem::take(&mut self.unsigned_vars);
         let saved_mut = std::mem::take(&mut self.mut_vars);
+        for (cname, _) in &captures {
+            if saved_mut.contains(cname) {
+                self.mut_vars.insert(cname.clone());
+            }
+        }
         let saved_tmp = self.tmp_id;
         let saved_lbl = std::mem::replace(&mut self.current_lbl, "entry".to_string());
         let saved_ret_te = self.current_ret_type_expr.take();
         let saved_loops = std::mem::take(&mut self.loop_stack);
         let saved_defers = std::mem::take(&mut self.defer_stack);
+        let saved_rfrees = std::mem::take(&mut self.region_frees);
         self.defer_stack.push(Vec::new());
+        self.region_frees.push(Vec::new());
         self.tmp_id = 0;
         self.current_ret_type_expr = ret.cloned();
 
@@ -246,6 +290,7 @@ impl LlvmEmitter {
                 if let Stmt::Expr(e, _) = s {
                     let (vr, vt) = self.emit_expr(e)?;
                     let c = self.coerce(&vr, &vt, &ret_ty);
+                    self.emit_all_defers(&ret_ty)?;
                     let _ = writeln!(self.out, "  ret {ret_ty} {c}");
                     terminated = true;
                     break;
@@ -258,13 +303,18 @@ impl LlvmEmitter {
         }
         if !terminated {
             let defers = self.defer_stack.pop().unwrap_or_default();
+            let rfrees = self.region_frees.pop().unwrap_or_default();
             for d in defers.iter().rev() {
                 let _ = self.emit_stmt(d, &ret_ty)?;
+            }
+            for buf in rfrees.iter().rev() {
+                let _ = writeln!(self.out, "  call void @free(ptr {buf})");
             }
             if ret_ty == "void" {
                 self.out.push_str("  ret void\n");
             } else {
-                let _ = writeln!(self.out, "  ret {ret_ty} 0");
+                let z = Self::zero_val_for(&ret_ty);
+                let _ = writeln!(self.out, "  ret {ret_ty} {z}");
             }
         }
         self.out.push_str("}\n\n");
@@ -283,6 +333,7 @@ impl LlvmEmitter {
         self.current_ret_type_expr = saved_ret_te;
         self.loop_stack = saved_loops;
         self.defer_stack = saved_defers;
+        self.region_frees = saved_rfrees;
 
         let c0 = self.next_tmp();
         let _ = writeln!(

@@ -2,7 +2,7 @@ use zev_diag::{codes, Span};
 use zev_syntax::ast::*;
 
 use crate::checker::Checker;
-use crate::types::{FloatKind, IntKind, Target, Type};
+use crate::types::{FloatKind, FnParamSig, FnSig, IntKind, Target, Type};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_expr(&mut self, expr: &Expr, span: Span) -> Type {
@@ -65,6 +65,29 @@ impl<'a> Checker<'a> {
                     || self.env.structs.contains_key(name)
                     || self.env.enums.contains(name)
                     || self.env.imported_modules.contains(name)
+                    || matches!(
+                        name.as_str(),
+                        "Arena"
+                            | "gpu"
+                            | "npu"
+                            | "io"
+                            | "fs"
+                            | "net"
+                            | "task"
+                            | "env"
+                            | "File"
+                            | "Channel"
+                            | "TcpListener"
+                            | "TcpStream"
+                            | "Simd"
+                            | "Tensor"
+                            | "GpuDevice"
+                            | "Option"
+                            | "ok"
+                            | "err"
+                            | "some"
+                            | "none"
+                    )
                 {
                     Type::Unknown
                 } else {
@@ -220,7 +243,15 @@ impl<'a> Checker<'a> {
                         Type::Bool
                     }
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                        if !lt.is_compatible_with(&rt) {
+                        let slice_str_eq = matches!(op.as_str(), "==" | "!=")
+                            && matches!(
+                                (&lt, &rt),
+                                (Type::Slice(_), Type::Str)
+                                    | (Type::Str, Type::Slice(_))
+                                    | (Type::MutSlice(_), Type::Str)
+                                    | (Type::Str, Type::MutSlice(_))
+                            );
+                        if !slice_str_eq && !lt.is_compatible_with(&rt) {
                             self.error(
                                 codes::TYPE_MISMATCH,
                                 span,
@@ -425,6 +456,25 @@ impl<'a> Checker<'a> {
             if let Type::Struct { name: sname, .. } = &obj_ty {
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
                     Some(msig)
+                } else if let Some(Type::Fn { params, ret }) = self
+                    .env
+                    .structs
+                    .get(sname)
+                    .and_then(|s| s.fields.get(name))
+                    .cloned()
+                {
+                    Some(FnSig {
+                        target: Target::Cpu,
+                        is_extern: false,
+                        params: params
+                            .into_iter()
+                            .map(|ty| FnParamSig {
+                                intent: Intent::Borrow,
+                                ty,
+                            })
+                            .collect(),
+                        ret: *ret,
+                    })
                 } else {
                     self.error(
                         codes::UNDEFINED_IDENT,
@@ -493,7 +543,7 @@ impl<'a> Checker<'a> {
                             codes::MUTATION_ERROR,
                             span,
                             format!(
-                                "cannot borrow `{name}` while it is mutably/exclusively used in this call"
+                                "cannot borrow `{name}` while it is mutably borrowed in this call"
                             ),
                         );
                     }

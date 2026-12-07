@@ -61,18 +61,23 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 let val_ty = self.check_expr(value, *span);
-                if let Some(val_region) = Self::infer_region_origin(value, &val_ty, &self.env) {
-                    if let Some(root_name) = Self::place_root_ident(target) {
-                        if let Some(info) = self.env.lookup_var(root_name) {
-                            if let Some(r_depth) = self.env.region_depth(&val_region) {
-                                if info.scope_depth < r_depth {
-                                    self.error(
-                                        codes::MEMORY_ESCAPE,
-                                        *span,
-                                        format!(
-                                            "cannot assign value from region `{val_region}` into outer variable `{root_name}`"
-                                        ),
-                                    );
+                let val_can_borrow_region = val_ty.is_view()
+                    || matches!(val_ty, Type::Slice(_) | Type::MutSlice(_) | Type::Struct { .. })
+                    || !self.is_type_copy(&val_ty);
+                if val_can_borrow_region {
+                    if let Some(val_region) = Self::infer_region_origin(value, &val_ty, &self.env) {
+                        if let Some(root_name) = Self::place_root_ident(target) {
+                            if let Some(info) = self.env.lookup_var(root_name) {
+                                if let Some(r_depth) = self.env.region_depth(&val_region) {
+                                    if info.scope_depth < r_depth {
+                                        self.error(
+                                            codes::MEMORY_ESCAPE,
+                                            *span,
+                                            format!(
+                                                "cannot assign value from region `{val_region}` into outer variable `{root_name}`"
+                                            ),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -83,7 +88,13 @@ impl<'a> Checker<'a> {
                     if root_name != "_" {
                         if let Some(info) = self.env.lookup_var(root_name).cloned() {
                             let allow_mut_slice_elem = matches!(target, Expr::Index { .. })
-                                && matches!(info.ty, Type::MutSlice(_) | Type::RawPtr { is_mut: true, .. });
+                                && matches!(
+                                    info.ty,
+                                    Type::MutSlice(_)
+                                        | Type::DeviceSlice(_)
+                                        | Type::Unknown
+                                        | Type::RawPtr { is_mut: true, .. }
+                                );
                             if !info.is_mut && !allow_mut_slice_elem {
                                 let diag = self
                                     .diag(

@@ -106,6 +106,9 @@ impl LlvmEmitter {
                     let (en_r, en_t) = self.emit_expr(end)?;
                     let mut en_64 = self.coerce(&en_r, &en_t, "i64");
                     if *inclusive {
+                        let is_max = self.next_tmp();
+                        let _ = writeln!(self.out, "  {is_max} = icmp eq i64 {en_64}, 9223372036854775807");
+                        self.emit_trap_if(&is_max, true, "rng_ov");
                         let inc = self.next_tmp();
                         let _ = writeln!(self.out, "  {inc} = add i64 {en_64}, 1");
                         en_64 = inc;
@@ -125,14 +128,16 @@ impl LlvmEmitter {
                 let (ir, it) = self.emit_expr(index)?;
                 let i64_reg = self.coerce(&ir, &it, "i64");
                 if st.starts_with('<') && st.ends_with('>') {
-                    let elem_ty = st
-                        .trim_start_matches('<')
-                        .trim_end_matches('>')
-                        .split(" x ")
-                        .nth(1)
-                        .unwrap_or("float")
-                        .trim()
-                        .to_string();
+                    let inner_v = st.trim_start_matches('<').trim_end_matches('>');
+                    let (lanes_str, elem_part) = inner_v.split_once(" x ").unwrap_or(("4", "float"));
+                    let lanes: i64 = lanes_str.trim().parse().unwrap_or(4);
+                    let elem_ty = elem_part.trim().to_string();
+                    let neg = self.next_tmp();
+                    let _ = writeln!(self.out, "  {neg} = icmp slt i64 {i64_reg}, 0");
+                    self.emit_trap_if(&neg, true, "simd_oob");
+                    let oob = self.next_tmp();
+                    let _ = writeln!(self.out, "  {oob} = icmp sge i64 {i64_reg}, {lanes}");
+                    self.emit_trap_if(&oob, true, "simd_oob");
                     let ext = self.next_tmp();
                     let _ = writeln!(self.out, "  {ext} = extractelement {st} {sr}, {it} {ir}");
                     return Ok((ext, elem_ty));
@@ -152,6 +157,14 @@ impl LlvmEmitter {
                             .unwrap_or_else(|| "i32".to_string()),
                         _ => "i32".to_string(),
                     };
+                    let tlen = self.next_tmp();
+                    let _ = writeln!(self.out, "  {tlen} = extractvalue {{ ptr, i64, i64, i64 }} {sr}, 3");
+                    let neg = self.next_tmp();
+                    let _ = writeln!(self.out, "  {neg} = icmp slt i64 {i64_reg}, 0");
+                    self.emit_trap_if(&neg, true, "tensor_oob");
+                    let oob = self.next_tmp();
+                    let _ = writeln!(self.out, "  {oob} = icmp sge i64 {i64_reg}, {tlen}");
+                    self.emit_trap_if(&oob, true, "tensor_oob");
                     let sptr = self.next_tmp();
                     let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64, i64, i64 }} {sr}, 0");
                     let gep = self.next_tmp();
@@ -305,6 +318,31 @@ impl LlvmEmitter {
                 }
             }
             Expr::Binary { left, op, right } => {
+                if op == "and" || op == "or" {
+                    let (lr, lt) = self.emit_expr(left)?;
+                    let lb = self.coerce(&lr, &lt, "i1");
+                    let lhs_lbl = self.current_lbl.clone();
+                    let rhs_lbl = self.next_lbl("sc_rhs");
+                    let done_lbl = self.next_lbl("sc_done");
+                    if op == "and" {
+                        let _ = writeln!(self.out, "  br i1 {lb}, label %{rhs_lbl}, label %{done_lbl}");
+                    } else {
+                        let _ = writeln!(self.out, "  br i1 {lb}, label %{done_lbl}, label %{rhs_lbl}");
+                    }
+                    self.emit_lbl(&rhs_lbl);
+                    let (rr, rt) = self.emit_expr(right)?;
+                    let rb = self.coerce(&rr, &rt, "i1");
+                    let rhs_end = self.current_lbl.clone();
+                    let _ = writeln!(self.out, "  br label %{done_lbl}");
+                    self.emit_lbl(&done_lbl);
+                    let res = self.next_tmp();
+                    let short_val = if op == "and" { "false" } else { "true" };
+                    let _ = writeln!(
+                        self.out,
+                        "  {res} = phi i1 [ {short_val}, %{lhs_lbl} ], [ {rb}, %{rhs_end} ]"
+                    );
+                    return Ok((res, "i1".to_string()));
+                }
                 let (lr, lt) = self.emit_expr(left)?;
                 let (rr, rt) = self.emit_expr(right)?;
                 if (op == "==" || op == "!=") && lt == "{ ptr, i64 }" && rt == "ptr" {
@@ -414,7 +452,7 @@ impl LlvmEmitter {
                 }
                 match op.as_str() {
                     "+" | "-" | "*" => {
-                        if self.debug_info && (common == "i32" || common == "i64") {
+                        if matches!(common, "i8" | "i16" | "i32" | "i64") {
                             let prefix = if is_unsigned { "u" } else { "s" };
                             let kind = match op.as_str() {
                                 "+" => "add",
@@ -446,11 +484,17 @@ impl LlvmEmitter {
                         Ok((res, common.to_string()))
                     }
                     "/" => {
+                        let is_zero = self.next_tmp();
+                        let _ = writeln!(self.out, "  {is_zero} = icmp eq {common} {r}, 0");
+                        self.emit_trap_if(&is_zero, true, "div0");
                         let op_name = if is_unsigned { "udiv" } else { "sdiv" };
                         let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
                         Ok((res, common.to_string()))
                     }
                     "%" => {
+                        let is_zero = self.next_tmp();
+                        let _ = writeln!(self.out, "  {is_zero} = icmp eq {common} {r}, 0");
+                        self.emit_trap_if(&is_zero, true, "div0");
                         let op_name = if is_unsigned { "urem" } else { "srem" };
                         let _ = writeln!(self.out, "  {res} = {op_name} {common} {l}, {r}");
                         Ok((res, common.to_string()))
@@ -503,17 +547,25 @@ impl LlvmEmitter {
                 Ok(val_opt.unwrap_or_else(|| ("0".to_string(), "i64".to_string())))
             }
             Expr::Try(inner) => {
-                let ok_ty = if let Expr::Call { callee, .. } = inner.as_ref() {
-                    if let Expr::Ident(fname) = callee.as_ref() {
-                        match self.fn_ret_type_exprs.get(fname) {
+                let ok_ty = match inner.as_ref() {
+                    Expr::Call { callee, .. } => match callee.as_ref() {
+                        Expr::Ident(fname) => match self.fn_ret_type_exprs.get(fname) {
                             Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
                             _ => "i64".to_string(),
-                        }
-                    } else {
-                        "i64".to_string()
-                    }
-                } else {
-                    "i64".to_string()
+                        },
+                        Expr::Field { name: mname, .. } => self
+                            .impl_methods
+                            .iter()
+                            .find(|((_, mn), _)| mn == mname)
+                            .map(|(_, info)| info.ret_ty.clone())
+                            .unwrap_or_else(|| "i64".to_string()),
+                        _ => "i64".to_string(),
+                    },
+                    Expr::Ident(vname) => match self.var_type_exprs.get(vname) {
+                        Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
+                        _ => "i64".to_string(),
+                    },
+                    _ => "i64".to_string(),
                 };
                 let (res_reg, res_ty) = self.emit_expr(inner)?;
                 let tmp = self.next_tmp();
@@ -533,6 +585,7 @@ impl LlvmEmitter {
                     .as_ref()
                     .map(|t| self.llvm_ty(t))
                     .unwrap_or_else(|| res_ty.clone());
+                self.emit_all_defers(&fn_ret_eu)?;
                 if fn_ret_eu == res_ty {
                     let _ = writeln!(self.out, "  ret {res_ty} {res_reg}");
                 } else {
