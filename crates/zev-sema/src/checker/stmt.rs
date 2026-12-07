@@ -403,19 +403,60 @@ impl<'a> Checker<'a> {
         scrutinee: &Expr,
         arms: &[MatchArm],
         span: zev_diag::Span,
-    ) {
-        self.check_expr(scrutinee, span);
+    ) -> Type {
+        let scrut_ty = self.check_expr(scrutinee, span);
         let pre = self.env.snapshot_moved();
         let mut merged = pre.clone();
+        let mut arm_ty: Option<Type> = None;
+        let mut has_wildcard = false;
+        let mut covered_variants: std::collections::HashSet<String> = std::collections::HashSet::new();
+
         for arm in arms {
+            match &arm.pattern {
+                Pattern::Wildcard | Pattern::Ident(_) => has_wildcard = true,
+                Pattern::Variant { path, .. } => {
+                    if let Some(last) = path.last() {
+                        covered_variants.insert(last.clone());
+                    }
+                }
+                _ => {}
+            }
             self.env.restore_moved(&pre);
             self.env.push_scope();
-            self.bind_pattern(&arm.pattern, Type::Unknown, false, None);
-            match &arm.body {
-                MatchBody::Expr(e) => {
-                    self.check_expr(e, arm.span);
+            let pat_ty = match (&arm.pattern, &scrut_ty) {
+                (Pattern::Variant { path, .. }, Type::ErrorUnion { ok, err }) => {
+                    match path.last().map(String::as_str) {
+                        Some("ok") => (**ok).clone(),
+                        Some("err") => (**err).clone(),
+                        _ => Type::Unknown,
+                    }
                 }
-                MatchBody::Block(b) => self.check_block(b),
+                (Pattern::Variant { path, .. }, Type::Option(inner)) => {
+                    match path.last().map(String::as_str) {
+                        Some("Some") | Some("some") => (**inner).clone(),
+                        _ => Type::Unknown,
+                    }
+                }
+                _ => scrut_ty.clone(),
+            };
+            self.bind_pattern(&arm.pattern, pat_ty, false, None);
+            let cur_arm_ty = match &arm.body {
+                MatchBody::Expr(e) => self.check_expr(e, arm.span),
+                MatchBody::Block(b) => {
+                    self.check_block(b);
+                    Type::Unit
+                }
+            };
+            if let Some(prev_ty) = &arm_ty {
+                if !cur_arm_ty.is_compatible_with(prev_ty) {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        arm.span,
+                        format!("match arm type mismatch: expected `{prev_ty}`, found `{cur_arm_ty}`"),
+                    );
+                }
+            } else if cur_arm_ty != Type::Never {
+                arm_ty = Some(cur_arm_ty);
             }
             self.env.pop_scope();
             let arm_moved = self.env.snapshot_moved();
@@ -428,6 +469,47 @@ impl<'a> Checker<'a> {
             }
         }
         self.env.restore_moved(&merged);
+
+        if !has_wildcard {
+            match &scrut_ty {
+                Type::ErrorUnion { .. } => {
+                    if !covered_variants.contains("ok") || !covered_variants.contains("err") {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            "non-exhaustive `match` on error union: missing `ok` or `err` arm",
+                        );
+                    }
+                }
+                Type::Option(_) => {
+                    let has_some = covered_variants.contains("Some") || covered_variants.contains("some");
+                    let has_none = covered_variants.contains("None") || covered_variants.contains("none");
+                    if !has_some || !has_none {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            "non-exhaustive `match` on `Option`: missing `Some` or `None` arm",
+                        );
+                    }
+                }
+                Type::Enum(ename) => {
+                    if let Some(variants) = self.env.enums.get(ename).cloned() {
+                        for v in &variants {
+                            if !covered_variants.contains(v) {
+                                self.error(
+                                    codes::TYPE_MISMATCH,
+                                    span,
+                                    format!("non-exhaustive `match` on `{ename}`: missing variant `{v}`"),
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        arm_ty.unwrap_or(Type::Unit)
     }
 
     pub(super) fn bind_pattern(

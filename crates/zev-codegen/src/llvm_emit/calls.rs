@@ -398,9 +398,13 @@ impl LlvmEmitter {
                                                         let _ = writeln!(self.out, "  {bptr} = extractvalue {{ ptr, i64 }} {vr}, 0");
                                                         let blen = self.next_tmp();
                                                         let _ = writeln!(self.out, "  {blen} = extractvalue {{ ptr, i64 }} {vr}, 1");
-                                                        let elem_sz = args
-                                                            .get(arg_start + p_idx)
-                                                            .and_then(|a| self.infer_slice_elem_expr(&a.value))
+                                                        let arg_expr = if let Some(Expr::Tuple(items)) = args.get(arg_start).map(|a| &a.value) {
+                                                            items.get(p_idx)
+                                                        } else {
+                                                            args.get(arg_start + p_idx).map(|a| &a.value)
+                                                        };
+                                                        let elem_sz = arg_expr
+                                                            .and_then(|e| self.infer_slice_elem_expr(e))
                                                             .map(|et| self.llvm_sizeof(&et))
                                                             .unwrap_or(4);
                                                         let bytes = self.next_tmp();
@@ -443,7 +447,7 @@ impl LlvmEmitter {
                                                 let _ = writeln!(self.out, "  {fp} = getelementptr inbounds {pc_struct}, ptr {pv}, i32 0, i32 {idx}");
                                                 let _ = writeln!(self.out, "  store {pt} {pv_r}, ptr {fp}");
                                             }
-                                            let bsz: usize = push_tys.iter().map(|t| self.llvm_sizeof(t) as usize).sum();
+                                            let bsz = self.llvm_sizeof(&pc_struct) as usize;
                                             (pv, bsz)
                                         };
                                         let tot32 = self.coerce(&total_r, "i64", "i32");
@@ -529,7 +533,7 @@ impl LlvmEmitter {
                             self.uses_rt = true;
                             let is_i32 = match &args[0].value {
                                 Expr::Ident(vn) => self.var_type_exprs.get(vn).is_some_and(|te| matches!(te, TypeExpr::Named { args, .. } if matches!(args.first(), Some(TypeArg::Type(TypeExpr::Named { name, .. })) if name == "i32"))),
-                                _ => true,
+                                _ => false,
                             };
                             let fn_sym = if is_i32 { "zev_npu_relu_i32" } else { "zev_npu_relu_f32" };
                             let (ar, _) = self.emit_expr(&args[0].value)?;
@@ -1152,7 +1156,32 @@ impl LlvmEmitter {
                             }
                         }
                         let (ar, at) = self.emit_expr(&a.value)?;
-                        cargs.push(format!("{at} {ar}"));
+                        if self.c_abi_exports
+                            && self.pub_fns.contains(fname)
+                            && at.starts_with("%struct.")
+                            && self
+                                .structs
+                                .get(at.strip_prefix("%struct.").unwrap_or(""))
+                                .is_some_and(|fs| {
+                                    fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32")
+                                })
+                        {
+                            let f0 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {f0} = extractvalue {at} {ar}, 0");
+                            let f1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {f1} = extractvalue {at} {ar}, 1");
+                            let z0 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {z0} = zext i32 {f0} to i64");
+                            let z1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {z1} = zext i32 {f1} to i64");
+                            let s1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {s1} = shl i64 {z1}, 32");
+                            let packed = self.next_tmp();
+                            let _ = writeln!(self.out, "  {packed} = or i64 {z0}, {s1}");
+                            cargs.push(format!("i64 {packed}"));
+                        } else {
+                            cargs.push(format!("{at} {ar}"));
+                        }
                     }
                     if ret == "void" {
                         let _ = writeln!(self.out, "  call void @{fname}({})", cargs.join(", "));

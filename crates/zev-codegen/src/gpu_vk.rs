@@ -524,7 +524,8 @@ static bool zev_vk_dispatch(
     const void* push_data,
     uint32_t push_bytes
 ) {
-    if (total_threads == 0 || num_bufs == 0) return true;
+    if (total_threads == 0) return true;
+    if (num_bufs == 0) return false;
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "zev", .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
     VkInstance inst = VK_NULL_HANDLE;
@@ -612,14 +613,41 @@ static bool zev_vk_dispatch(
         VkMemoryRequirements mr;
         vkGetBufferMemoryRequirements(dev, vk_bufs[i], &mr);
         uint32_t mtype = zev_vk_find_mem(phys, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (mtype == UINT32_MAX) {
+            for (uint32_t j = 0; j <= i; j++) {
+                if (vk_bufs[j]) vkDestroyBuffer(dev, vk_bufs[j], NULL);
+                if (vk_mems[j]) vkFreeMemory(dev, vk_mems[j], NULL);
+            }
+            free(vk_bufs); free(vk_mems); free(dbis);
+            vkDestroyPipeline(dev, pipe, NULL);
+            vkDestroyPipelineLayout(dev, pl, NULL);
+            vkDestroyDescriptorSetLayout(dev, dsl, NULL);
+            vkDestroyShaderModule(dev, sm, NULL);
+            vkDestroyDevice(dev, NULL);
+            vkDestroyInstance(inst, NULL);
+            return false;
+        }
         VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mtype };
-        vkAllocateMemory(dev, &mai, NULL, &vk_mems[i]);
-        vkBindBufferMemory(dev, vk_bufs[i], vk_mems[i], 0);
+        if (vkAllocateMemory(dev, &mai, NULL, &vk_mems[i]) != VK_SUCCESS || vkBindBufferMemory(dev, vk_bufs[i], vk_mems[i], 0) != VK_SUCCESS) {
+            for (uint32_t j = 0; j <= i; j++) {
+                if (vk_bufs[j]) vkDestroyBuffer(dev, vk_bufs[j], NULL);
+                if (vk_mems[j]) vkFreeMemory(dev, vk_mems[j], NULL);
+            }
+            free(vk_bufs); free(vk_mems); free(dbis);
+            vkDestroyPipeline(dev, pipe, NULL);
+            vkDestroyPipelineLayout(dev, pl, NULL);
+            vkDestroyDescriptorSetLayout(dev, dsl, NULL);
+            vkDestroyShaderModule(dev, sm, NULL);
+            vkDestroyDevice(dev, NULL);
+            vkDestroyInstance(inst, NULL);
+            return false;
+        }
         if (bufs[i].ptr && bufs[i].byte_len > 0) {
             void* mapped = NULL;
-            vkMapMemory(dev, vk_mems[i], 0, sz, 0, &mapped);
-            memcpy(mapped, bufs[i].ptr, bufs[i].byte_len);
-            vkUnmapMemory(dev, vk_mems[i]);
+            if (vkMapMemory(dev, vk_mems[i], 0, sz, 0, &mapped) == VK_SUCCESS && mapped != NULL) {
+                memcpy(mapped, bufs[i].ptr, bufs[i].byte_len);
+                vkUnmapMemory(dev, vk_mems[i]);
+            }
         }
         dbis[i].buffer = vk_bufs[i];
         dbis[i].offset = 0;
@@ -673,9 +701,10 @@ static bool zev_vk_dispatch(
     for (uint32_t i = 0; i < num_bufs; i++) {
         if (bufs[i].writeback && bufs[i].ptr && bufs[i].byte_len > 0) {
             void* mapped = NULL;
-            vkMapMemory(dev, vk_mems[i], 0, (VkDeviceSize)bufs[i].byte_len, 0, &mapped);
-            memcpy(bufs[i].ptr, mapped, bufs[i].byte_len);
-            vkUnmapMemory(dev, vk_mems[i]);
+            if (vkMapMemory(dev, vk_mems[i], 0, (VkDeviceSize)bufs[i].byte_len, 0, &mapped) == VK_SUCCESS && mapped != NULL) {
+                memcpy(bufs[i].ptr, mapped, bufs[i].byte_len);
+                vkUnmapMemory(dev, vk_mems[i]);
+            }
         }
         vkDestroyBuffer(dev, vk_bufs[i], NULL);
         vkFreeMemory(dev, vk_mems[i], NULL);

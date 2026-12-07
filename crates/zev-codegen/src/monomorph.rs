@@ -119,7 +119,13 @@ impl Monomorphizer {
             }
         }
 
+        const MAX_INSTANTIATIONS: usize = 256;
+        let mut count = 0usize;
         while let Some(work) = self.queue.pop_front() {
+            if count >= MAX_INSTANTIATIONS {
+                break;
+            }
+            count += 1;
             match work {
                 WorkItem::Fn(name, concrete_args) => {
                     self.instantiate_fn(&name, &concrete_args);
@@ -838,9 +844,17 @@ fn mangle_type(ty: &TypeExpr) -> String {
 }
 
 fn sanitize_ident(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == '_' {
+            out.push_str("_u");
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    out
 }
 
 fn subst_type(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> TypeExpr {

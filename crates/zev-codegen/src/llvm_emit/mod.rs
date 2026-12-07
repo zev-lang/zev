@@ -93,6 +93,7 @@ fn emit_llvm_ir_opts(
         mut_vars: HashSet::new(),
         mut_var_types: HashMap::new(),
         fn_sigs: HashMap::new(),
+        pub_fns: HashSet::new(),
         fn_mut_params: HashMap::new(),
         fn_ret_type_exprs: HashMap::new(),
         declared_externs: HashSet::new(),
@@ -375,6 +376,7 @@ struct LlvmEmitter {
     mut_vars: HashSet<String>,
     mut_var_types: HashMap<String, String>,
     fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
+    pub_fns: HashSet<String>,
     fn_mut_params: HashMap<String, Vec<bool>>,
     fn_ret_type_exprs: HashMap<String, TypeExpr>,
     declared_externs: HashSet<String>,
@@ -893,6 +895,9 @@ impl LlvmEmitter {
                     f.params.iter().map(|p| p.intent == Intent::Mut).collect(),
                 );
                 self.fn_sigs.insert(f.name.clone(), ret);
+                if f.is_pub && f.name != "main" {
+                    self.pub_fns.insert(f.name.clone());
+                }
                 if f.attrs.iter().any(|a| a.name == "gpu") {
                     if let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
                         let words: Vec<String> =

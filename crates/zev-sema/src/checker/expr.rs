@@ -63,7 +63,7 @@ impl<'a> Checker<'a> {
                     cty.clone()
                 } else if self.env.functions.contains_key(name)
                     || self.env.structs.contains_key(name)
-                    || self.env.enums.contains(name)
+                    || self.env.enums.contains_key(name)
                     || self.env.imported_modules.contains(name)
                     || matches!(
                         name.as_str(),
@@ -128,7 +128,9 @@ impl<'a> Checker<'a> {
             }
             Expr::StructLit { name, fields, .. } => {
                 let s_info = self.env.structs.get(name).cloned();
+                let mut seen_fields = std::collections::HashSet::new();
                 for (fname, fval) in fields {
+                    seen_fields.insert(fname.as_str());
                     let vty = self.check_expr(fval, span);
                     if let Some(info) = &s_info {
                         if let Some(fty) = info.fields.get(fname) {
@@ -141,6 +143,23 @@ impl<'a> Checker<'a> {
                                     ),
                                 );
                             }
+                        } else {
+                            self.error(
+                                codes::UNDEFINED_IDENT,
+                                span,
+                                format!("struct `{name}` has no field `{fname}`"),
+                            );
+                        }
+                    }
+                }
+                if let Some(info) = &s_info {
+                    for req_field in info.fields.keys() {
+                        if !seen_fields.contains(req_field.as_str()) {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                span,
+                                format!("missing field `{req_field}` in struct literal `{name}`"),
+                            );
                         }
                     }
                 }
@@ -191,10 +210,7 @@ impl<'a> Checker<'a> {
                     ret: Box::new(closure_ret),
                 }
             }
-            Expr::Match { scrutinee, arms } => {
-                self.check_match_arms(scrutinee, arms, span);
-                Type::Unknown
-            }
+            Expr::Match { scrutinee, arms } => self.check_match_arms(scrutinee, arms, span),
             Expr::Unary { op, expr } => {
                 if op == "move" {
                     if let Some(root) = Self::place_root(expr) {
@@ -357,10 +373,16 @@ impl<'a> Checker<'a> {
             }
             Expr::Field { obj, name } => {
                 let obj_ty = self.check_expr(obj, span);
-                if let Type::Struct { name: sname, .. } = obj_ty {
-                    if let Some(info) = self.env.structs.get(&sname) {
+                if let Type::Struct { name: sname, .. } = &obj_ty {
+                    if let Some(info) = self.env.structs.get(sname) {
                         if let Some(fty) = info.fields.get(name) {
                             return fty.clone();
+                        } else if !self.env.methods.contains_key(&(sname.clone(), name.clone())) {
+                            self.error(
+                                codes::UNDEFINED_IDENT,
+                                span,
+                                format!("no field `{name}` on struct `{sname}`"),
+                            );
                         }
                     }
                 }

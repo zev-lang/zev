@@ -77,7 +77,8 @@ impl<'a> Checker<'a> {
                     self.traits.insert(t.name.clone(), t.methods.clone());
                 }
                 Item::Enum(e) => {
-                    self.env.enums.insert(e.name.clone());
+                    let vnames: Vec<String> = e.variants.iter().map(|v| v.name.clone()).collect();
+                    self.env.enums.insert(e.name.clone(), vnames);
                 }
                 Item::Fn(f) => {
                     let sig = self.build_fn_sig(f, false);
@@ -606,7 +607,7 @@ impl<'a> Checker<'a> {
                             name: other.to_string(),
                             region_bound,
                         }
-                    } else if self.env.enums.contains(other) {
+                    } else if self.env.enums.contains_key(other) {
                         Type::Enum(other.to_string())
                     } else {
                         Type::Unknown
