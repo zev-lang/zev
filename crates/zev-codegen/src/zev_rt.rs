@@ -9,6 +9,7 @@ pub const ZEV_RT_C: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -428,6 +429,45 @@ void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
     }
     pthread_mutex_unlock(&g_zev_pool.mu);
     pthread_mutex_unlock(&g_zev_pool_call_mu);
+}
+
+char* zev_fs_list_dir(const char* path) {
+    if (!path) return NULL;
+    DIR* d = opendir(path);
+    if (!d) return NULL;
+    size_t cap = 256;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) {
+        closedir(d);
+        return NULL;
+    }
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char* name = ent->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        size_t nlen = strlen(name);
+        if (len + nlen + 2 > cap) {
+            while (len + nlen + 2 > cap) cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                closedir(d);
+                return NULL;
+            }
+            buf = nb;
+        }
+        memcpy(buf + len, name, nlen);
+        len += nlen;
+        buf[len++] = '\n';
+    }
+    closedir(d);
+    if (len == 0) {
+        free(buf);
+        return NULL;
+    }
+    buf[len] = '\0';
+    return buf;
 }
 "#;
 

@@ -1279,6 +1279,9 @@ impl LlvmEmitter {
                         .get(fname)
                         .cloned()
                         .unwrap_or_else(|| "i64".to_string());
+                    if fname.starts_with("zev_") {
+                        self.uses_rt = true;
+                    }
                     let mut_flags = self.fn_mut_params.get(fname).cloned().unwrap_or_default();
                     let mut cargs = Vec::new();
                     for (idx, a) in args.iter().enumerate() {
