@@ -1,5 +1,8 @@
 module std.str
 
+use std.bytes
+use std.vec.Vec
+
 extern "c" {
     fn strlen(s: str) -> usize
     fn strcmp(a: str, b: str) -> i32
@@ -66,6 +69,22 @@ pub fn contains(haystack: str, needle: str) -> bool {
     }
 }
 
+pub fn ends_with(s: str, suffix: str) -> bool {
+    unsafe {
+        if (suffix as usize) == 0 {
+            return true
+        }
+        if (s as usize) == 0 {
+            return false
+        }
+    }
+    return bytes.ends_with(s.as_bytes(), suffix.as_bytes())
+}
+
+pub fn split(s: str, delim: str) -> Vec<StrView> {
+    return StrView.from_str(s).split(delim)
+}
+
 pub struct StrView {
     data: Slice<u8>
 }
@@ -73,6 +92,15 @@ pub struct StrView {
 impl StrView {
     pub fn from_slice(s: Slice<u8>) -> Self {
         return StrView { data: s }
+    }
+
+    pub fn from_str(s: str) -> Self {
+        unsafe {
+            if (s as usize) == 0 {
+                return StrView { data: "".as_bytes() }
+            }
+        }
+        return StrView { data: s.as_bytes() }
     }
 
     pub fn len(self) -> usize {
@@ -187,6 +215,34 @@ impl StrView {
             }
         }
         return StrView { data: self.data[s..e] }
+    }
+
+    pub fn starts_with(self, prefix: str) -> bool {
+        return bytes.starts_with(self.data, prefix.as_bytes())
+    }
+
+    pub fn ends_with(self, suffix: str) -> bool {
+        return bytes.ends_with(self.data, suffix.as_bytes())
+    }
+
+    pub fn contains(self, needle: str) -> bool {
+        return bytes.contains(self.data, needle.as_bytes())
+    }
+
+    pub fn split_once(self, delim: str) -> (StrView, StrView) {
+        let (a, b) = bytes.split_once(self.data, delim)
+        return (StrView.from_slice(a), StrView.from_slice(b))
+    }
+
+    pub fn split(self, delim: str) -> Vec<StrView> {
+        var raw = bytes.split(self.data, delim.as_bytes())
+        var out = Vec<StrView>.with_capacity(raw.len())
+        var i: usize = 0
+        while i < raw.len() {
+            out.push(StrView.from_slice(raw.get(i)))
+            i += 1
+        }
+        return out
     }
 }
 
@@ -417,8 +473,23 @@ fn test_str_helpers() {
     assert(not eq("zev", "rust"))
     assert(starts_with("zev-lang", "zev"))
     assert(not starts_with("zev", "zev-lang"))
+    assert(ends_with("zev-lang", "lang"))
+    assert(not ends_with("zev", "zev-lang"))
     assert(contains("hello zev world", "zev"))
     assert(not contains("hello world", "zev"))
+
+    let sv = StrView.from_str("alpha/beta/gamma")
+    assert(sv.starts_with("alpha"))
+    assert(sv.ends_with("gamma"))
+    assert(sv.contains("beta"))
+    let (sv_l, sv_r) = sv.split_once("/")
+    assert(sv_l.eq_view(StrView.from_str("alpha")))
+    assert(sv_r.eq_view(StrView.from_str("beta/gamma")))
+    var sv_parts = split("one:two:three", ":")
+    assert(sv_parts.len() == 3)
+    assert(sv_parts.get(0).eq_view(StrView.from_str("one")))
+    assert(sv_parts.get(1).eq_view(StrView.from_str("two")))
+    assert(sv_parts.get(2).eq_view(StrView.from_str("three")))
 
     region r = Arena.new(256) {
         var buf = r.alloc<u8>(7)

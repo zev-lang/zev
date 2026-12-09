@@ -196,16 +196,6 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {res} = load ptr, ptr {gep}");
                             return Ok((res, "ptr".to_string()));
                         }
-                        if m == "bytes" && name == "split_once" && args.len() >= 2 {
-                            let (sr, _) = self.emit_expr(&args[0].value)?;
-                            let (dr, _) = self.emit_expr(&args[1].value)?;
-                            let res = self.next_tmp();
-                            let _ = writeln!(
-                                self.out,
-                                "  {res} = call {{ {{ ptr, i64 }}, {{ ptr, i64 }} }} @__zev_bytes_split_once({{ ptr, i64 }} {sr}, ptr {dr})"
-                            );
-                            return Ok((res, "{ { ptr, i64 }, { ptr, i64 } }".to_string()));
-                        }
                         if m == "task" && name == "scope" && !args.is_empty() {
                             self.uses_rt = true;
                             let scope_ptr = self.next_tmp();
@@ -608,7 +598,6 @@ impl LlvmEmitter {
                                 m.as_str(),
                                 "io" | "env" | "gpu" | "task" | "pkg" | "TcpListener" | "TcpStream" | "File"
                             )
-                            && !(m == "bytes" && name == "split_once")
                             && !self.vars.contains_key(m)
                             && !self.structs.contains_key(m)
                             && !self.enums.contains_key(m)

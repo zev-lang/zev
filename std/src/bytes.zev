@@ -1,5 +1,7 @@
 module std.bytes
 
+use std.vec.Vec
+
 pub fn eq(a: Slice<u8>, b: Slice<u8>) -> bool {
     if a.len() != b.len() {
         return false
@@ -56,13 +58,13 @@ pub fn find_byte(haystack: Slice<u8>, target: u8) -> i64 {
     return -1
 }
 
-pub fn contains(haystack: Slice<u8>, needle: Slice<u8>) -> bool {
+pub fn find(haystack: Slice<u8>, needle: Slice<u8>) -> i64 {
     let n = needle.len()
     if n == 0 {
-        return true
+        return 0
     }
     if n > haystack.len() {
-        return false
+        return -1
     }
     let limit = haystack.len() - n + 1
     for i in 0..limit {
@@ -74,10 +76,48 @@ pub fn contains(haystack: Slice<u8>, needle: Slice<u8>) -> bool {
             }
         }
         if matched {
-            return true
+            return i as i64
         }
     }
-    return false
+    return -1
+}
+
+pub fn contains(haystack: Slice<u8>, needle: Slice<u8>) -> bool {
+    return find(haystack, needle) >= 0
+}
+
+pub fn split_once_bytes(s: Slice<u8>, delim: Slice<u8>) -> (Slice<u8>, Slice<u8>) {
+    let idx = find(s, delim)
+    if idx < 0 {
+        let end = s.len()
+        return (s, s[end..end])
+    }
+    let pos = idx as usize
+    return (s[0..pos], s[(pos + delim.len())..s.len()])
+}
+
+pub fn split_once(s: Slice<u8>, delim: str) -> (Slice<u8>, Slice<u8>) {
+    return split_once_bytes(s, delim.as_bytes())
+}
+
+pub fn split(s: Slice<u8>, delim: Slice<u8>) -> Vec<Slice<u8>> {
+    var parts = Vec<Slice<u8>>.new()
+    if delim.len() == 0 {
+        parts.push(s)
+        return parts
+    }
+    var rest = s
+    while true {
+        let idx = find(rest, delim)
+        if idx < 0 {
+            parts.push(rest)
+            break
+        }
+        let pos = idx as usize
+        parts.push(rest[0..pos])
+        rest = rest[(pos + delim.len())..rest.len()]
+    }
+    return parts
 }
 
 @test
@@ -105,4 +145,18 @@ fn test_bytes_helpers() {
         assert(find_byte(buf, 90) == -1)
         assert(contains(buf, suffix))
     }
+
+    let (head, tail) = split_once("GET /health HTTP/1.1".as_bytes(), " ")
+    assert(eq(head, "GET".as_bytes()))
+    assert(eq(tail, "/health HTTP/1.1".as_bytes()))
+
+    let (whole, empty) = split_once("abc".as_bytes(), "::")
+    assert(eq(whole, "abc".as_bytes()))
+    assert(empty.len() == 0)
+
+    var parts = split("a,b,c".as_bytes(), ",".as_bytes())
+    assert(parts.len() == 3)
+    assert(eq(parts.get(0), "a".as_bytes()))
+    assert(eq(parts.get(1), "b".as_bytes()))
+    assert(eq(parts.get(2), "c".as_bytes()))
 }

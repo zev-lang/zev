@@ -381,9 +381,6 @@ fn emit_llvm_ir_opts(
     if e.uses_vk {
         rt_decls.push_str("declare zeroext i1 @zev_vk_dispatch(ptr, i64, i32, ptr, i32, ptr, i32)\n");
     }
-    rt_decls.push_str(
-        "define internal { { ptr, i64 }, { ptr, i64 } } @__zev_bytes_split_once({ ptr, i64 } %s, ptr %delim) {\nentry:\n  %sptr = extractvalue { ptr, i64 } %s, 0\n  %slen = extractvalue { ptr, i64 } %s, 1\n  %dlen = call i64 @strlen(ptr %delim)\n  %i_ptr = alloca i64\n  store i64 0, ptr %i_ptr\n  br label %loop\nloop:\n  %i = load i64, ptr %i_ptr\n  %end = add i64 %i, %dlen\n  %ok = icmp ule i64 %end, %slen\n  br i1 %ok, label %body, label %not_found\nbody:\n  %p = getelementptr inbounds i8, ptr %sptr, i64 %i\n  %c = call i32 @memcmp(ptr %p, ptr %delim, i64 %dlen)\n  %eq = icmp eq i32 %c, 0\n  br i1 %eq, label %found, label %step\nstep:\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_ptr\n  br label %loop\nfound:\n  %l0 = insertvalue { ptr, i64 } undef, ptr %sptr, 0\n  %l1 = insertvalue { ptr, i64 } %l0, i64 %i, 1\n  %rp = getelementptr inbounds i8, ptr %sptr, i64 %end\n  %rl = sub i64 %slen, %end\n  %r0 = insertvalue { ptr, i64 } undef, ptr %rp, 0\n  %r1 = insertvalue { ptr, i64 } %r0, i64 %rl, 1\n  %p0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %l1, 0\n  %p1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %p0, { ptr, i64 } %r1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %p1\nnot_found:\n  %ep = getelementptr inbounds i8, ptr %sptr, i64 %slen\n  %e0 = insertvalue { ptr, i64 } undef, ptr %ep, 0\n  %e1 = insertvalue { ptr, i64 } %e0, i64 0, 1\n  %np0 = insertvalue { { ptr, i64 }, { ptr, i64 } } undef, { ptr, i64 } %s, 0\n  %np1 = insertvalue { { ptr, i64 }, { ptr, i64 } } %np0, { ptr, i64 } %e1, 1\n  ret { { ptr, i64 }, { ptr, i64 } } %np1\n}\n\n",
-    );
     let triple = target_triple.unwrap_or_else(|| host_target_triple());
     let dbg_section = if e.debug_info {
         let p = std::path::Path::new(source_file);

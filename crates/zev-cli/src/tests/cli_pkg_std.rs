@@ -118,14 +118,19 @@ fn builds_and_runs_live_http_server() {
         listener.close()
     }
     "#;
-    let prog = parse_ok(src);
+    let dir = std::env::temp_dir().join(format!("zev_http_live_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("http_live.zev");
+    fs::write(&entry, src).unwrap();
+    let (prog, load_diags) = load_program_with_imports(&entry).unwrap();
+    assert!(load_diags.is_empty(), "load errors: {load_diags:?}");
     let diags = check_program("http_live.zev", &prog);
     assert!(diags.is_empty(), "sema errors: {diags:?}");
 
-    let out_bin = std::env::temp_dir().join(format!("zev_http_bin_{}", std::process::id()));
+    let out_bin = dir.join("http_bin");
     compile_to_native(&prog, &out_bin, false).expect("http build failed");
     let output = Command::new(&out_bin).output().unwrap();
-    let _ = fs::remove_file(&out_bin);
+    let _ = fs::remove_dir_all(&dir);
 
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "http_ok");
