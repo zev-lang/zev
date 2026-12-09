@@ -652,3 +652,80 @@ fn add_multiple_dependencies_and_strict_locked_mode() {
     let _ = fs::remove_dir_all(&base);
 }
 
+#[test]
+fn project_new_init_scaffolding_and_validation() {
+    let base = std::env::temp_dir().join(format!("zev_new_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+
+    // Name validation
+    assert_eq!(
+        crate::manifest::validate_package_name("my-app").unwrap(),
+        "my_app"
+    );
+    assert!(crate::manifest::validate_package_name("").is_err());
+    assert!(crate::manifest::validate_package_name("123bad").is_err());
+    assert!(crate::manifest::validate_package_name("bad name").is_err());
+    assert!(crate::manifest::validate_package_name("struct").is_err());
+
+    // `new` binary project creates zev.mod, src/main.zev, .gitignore, README.md
+    let app_dir = base.join("my-app");
+    let created_name = crate::manifest::new_project(
+        &app_dir,
+        None,
+        crate::manifest::ProjectTemplate::Bin,
+    )
+    .unwrap();
+    assert_eq!(created_name, "my-app");
+    assert!(app_dir.join("zev.mod").is_file());
+    assert!(app_dir.join("src/main.zev").is_file());
+    assert!(app_dir.join(".gitignore").is_file());
+    assert!(app_dir.join("README.md").is_file());
+
+    // `new` into non-empty dir fails
+    assert!(
+        crate::manifest::new_project(&app_dir, None, crate::manifest::ProjectTemplate::Bin)
+            .is_err()
+    );
+
+    // `new --workspace` creates workspace + packages/core
+    let ws_dir = base.join("my_ws");
+    crate::manifest::new_project(&ws_dir, None, crate::manifest::ProjectTemplate::Workspace)
+        .unwrap();
+    assert!(ws_dir.join("zev.mod").is_file());
+    assert!(ws_dir.join("packages/core/zev.mod").is_file());
+    assert!(ws_dir.join("packages/core/src/lib.zev").is_file());
+    assert!(crate::manifest::discover_manifest(&ws_dir).unwrap().is_some());
+
+    // `init` preserves existing src/main.zev
+    let existing_dir = base.join("existing_app");
+    fs::create_dir_all(existing_dir.join("src")).unwrap();
+    fs::write(existing_dir.join("src/main.zev"), "fn main() {}\n").unwrap();
+    crate::manifest::init_project(&existing_dir, "existing_app", false).unwrap();
+    assert_eq!(
+        fs::read_to_string(existing_dir.join("src/main.zev")).unwrap(),
+        "fn main() {}\n"
+    );
+
+    // Strict manifest validation: bad semver, duplicate artifacts, missing entry/member
+    assert!(crate::manifest::parse_manifest(
+        "package {\n name: \"bad\",\n version: \"1.2\",\n}\n"
+    )
+    .is_err());
+    assert!(crate::manifest::parse_manifest(
+        "package {\n name: \"dup\",\n version: \"0.1.0\",\n}\nartifacts {\n bin \"a\" { entry: \"src/a.zev\" },\n bin \"a\" { entry: \"src/b.zev\" },\n}\n"
+    )
+    .is_err());
+
+    let bad_entry_dir = base.join("bad_entry");
+    fs::create_dir_all(&bad_entry_dir).unwrap();
+    fs::write(
+        bad_entry_dir.join("zev.mod"),
+        "package {\n name: \"bad_entry\",\n version: \"0.1.0\",\n}\nartifacts {\n bin \"app\" { entry: \"src/missing.zev\" },\n}\n",
+    )
+    .unwrap();
+    assert!(crate::manifest::discover_manifest(&bad_entry_dir).is_err());
+
+    let _ = fs::remove_dir_all(&base);
+}
+

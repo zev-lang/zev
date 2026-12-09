@@ -33,11 +33,8 @@ pub struct CliContext {
     pub run_args: Vec<String>,
 }
 
-pub fn run_init(pos_arg: Option<&str>, is_lib: bool) -> ! {
-    let target_dir = pos_arg
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let pkg_name = target_dir
+fn infer_pkg_name(target_dir: &std::path::Path) -> String {
+    target_dir
         .file_name()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty() && *s != ".")
@@ -47,18 +44,56 @@ pub fn run_init(pos_arg: Option<&str>, is_lib: bool) -> ! {
                 .ok()
                 .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
                 .unwrap_or_else(|| "zev_app".to_string())
-        });
-    if let Err(e) = manifest::init_project(&target_dir, &pkg_name, is_lib) {
+        })
+}
+
+fn template_label(template: manifest::ProjectTemplate) -> &'static str {
+    match template {
+        manifest::ProjectTemplate::Bin => "binary",
+        manifest::ProjectTemplate::Lib => "library",
+        manifest::ProjectTemplate::Workspace => "workspace",
+    }
+}
+
+pub fn run_init(pos_arg: Option<&str>, template: manifest::ProjectTemplate) -> ! {
+    let target_dir = pos_arg
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let pkg_name = infer_pkg_name(&target_dir);
+    if let Err(e) = manifest::init_project_with_template(&target_dir, &pkg_name, template) {
         eprintln!("zev init: {e}");
         process::exit(1);
     }
     println!(
         "initialized Zev {} project `{}` in `{}`",
-        if is_lib { "library" } else { "binary" },
+        template_label(template),
         pkg_name,
         target_dir.display()
     );
     process::exit(0);
+}
+
+pub fn run_new(pos_arg: Option<&str>, template: manifest::ProjectTemplate) -> ! {
+    let Some(dir_arg) = pos_arg else {
+        eprintln!("zev new: expected `<path>`");
+        process::exit(2);
+    };
+    let target_dir = PathBuf::from(dir_arg);
+    match manifest::new_project(&target_dir, None, template) {
+        Ok(pkg_name) => {
+            println!(
+                "created Zev {} project `{}` in `{}`",
+                template_label(template),
+                pkg_name,
+                target_dir.display()
+            );
+            process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("zev new: {e}");
+            process::exit(1);
+        }
+    }
 }
 
 pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {

@@ -618,7 +618,52 @@ impl Parser {
 
 pub fn parse_manifest(src: &str) -> Result<ZevManifest, String> {
     let toks = Lexer::new(src).tokenize()?;
-    Parser::new(toks).parse_manifest()
+    let manifest = Parser::new(toks).parse_manifest()?;
+    validate_manifest_structure(&manifest)?;
+    Ok(manifest)
+}
+
+fn is_valid_semver(ver: &str) -> bool {
+    let core = ver.split('+').next().unwrap_or("");
+    let core = core.split('-').next().unwrap_or("");
+    let mut parts = core.split('.');
+    let (Some(maj), Some(min), Some(pat), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [maj, min, pat].into_iter().all(|p| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'))
+    })
+}
+
+fn validate_manifest_structure(m: &ZevManifest) -> Result<(), String> {
+    if let Some(pkg) = &m.package {
+        if pkg.name.trim().is_empty() {
+            return Err("zev.mod: `package.name` must not be empty".to_string());
+        }
+        if !is_valid_semver(&pkg.version) {
+            return Err(format!(
+                "zev.mod: invalid semver `package.version` `{}` (expected `MAJOR.MINOR.PATCH`)",
+                pkg.version
+            ));
+        }
+    }
+    let mut seen_artifacts = std::collections::HashSet::new();
+    for art in &m.artifacts {
+        if art.name.trim().is_empty() {
+            return Err("zev.mod: artifact name must not be empty".to_string());
+        }
+        if !seen_artifacts.insert((art.kind, art.name.as_str())) {
+            return Err(format!(
+                "zev.mod: duplicate artifact `{}`",
+                art.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn format_manifest(m: &ZevManifest) -> String {

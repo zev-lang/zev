@@ -155,7 +155,7 @@ pub struct TargetsConfig {
     pub gpu: GpuTarget,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArtifactKind {
     Bin,
     Lib,

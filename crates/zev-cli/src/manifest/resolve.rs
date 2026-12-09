@@ -17,6 +17,7 @@ pub fn discover_manifest(start_dir: &Path) -> Result<Option<(PathBuf, ZevManifes
             let text = fs::read_to_string(&candidate)
                 .map_err(|e| format!("failed to read `{}`: {e}", candidate.display()))?;
             let mut manifest = parse_manifest(&text)?;
+            validate_manifest_fs(dir, &manifest)?;
             if manifest.workspace.is_none() {
                 manifest.workspace_root = find_workspace_root(dir);
             }
@@ -67,7 +68,187 @@ pub fn collect_zev_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectTemplate {
+    Bin,
+    Lib,
+    Workspace,
+}
+
+const ZEV_RESERVED_KEYWORDS: &[&str] = &[
+    "fn", "let", "var", "mut", "move", "if", "else", "match", "for", "while", "loop",
+    "return", "break", "continue", "struct", "enum", "trait", "impl", "pub", "use",
+    "module", "extern", "unsafe", "region", "defer", "as", "and", "or", "not", "in",
+    "true", "false", "self", "Self", "const", "type", "requires", "ensures", "assert",
+    "panic", "sizeof", "alignof", "comptime", "union", "where", "std", "None", "Some",
+    "ok", "err",
+];
+
+/// Validates a Zev package name and returns its normalized `module` identifier.
+pub fn validate_package_name(name: &str) -> Result<String, String> {
+    if name.is_empty() {
+        return Err("package name must not be empty".to_string());
+    }
+    if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err(format!("invalid package name `{name}`: must not be a path"));
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "invalid package name `{name}`: only ASCII letters, digits, `-`, and `_` are allowed"
+        ));
+    }
+    let mod_id = name.replace('-', "_");
+    let first = mod_id.as_bytes()[0];
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return Err(format!(
+            "invalid package name `{name}`: must start with an ASCII letter or `_`"
+        ));
+    }
+    if ZEV_RESERVED_KEYWORDS.contains(&name) || ZEV_RESERVED_KEYWORDS.contains(&mod_id.as_str()) {
+        return Err(format!(
+            "invalid package name `{name}`: `{mod_id}` is a reserved Zev keyword"
+        ));
+    }
+    Ok(mod_id)
+}
+
+pub fn validate_manifest_fs(dir: &Path, m: &ZevManifest) -> Result<(), String> {
+    if let Some(ws) = &m.workspace {
+        if ws.members.is_empty() {
+            return Err("zev.mod: `workspace.members` must not be empty".to_string());
+        }
+        for rel in &ws.members {
+            let member_dir = dir.join(rel);
+            if !member_dir.is_dir() {
+                return Err(format!(
+                    "zev.mod: workspace member `{rel}` directory does not exist (`{}`)",
+                    member_dir.display()
+                ));
+            }
+            if !member_dir.join("zev.mod").is_file() {
+                return Err(format!(
+                    "zev.mod: workspace member `{rel}` is missing `zev.mod`"
+                ));
+            }
+        }
+    }
+    for art in &m.artifacts {
+        if let Some(entry) = &art.entry {
+            let entry_path = dir.join(entry);
+            if !entry_path.is_file() {
+                return Err(format!(
+                    "zev.mod: artifact `{}` entry `{entry}` does not exist (`{}`)",
+                    art.name,
+                    entry_path.display()
+                ));
+            }
+        }
+        if let Some(art_dir) = &art.dir {
+            let d = dir.join(art_dir);
+            if !d.is_dir() {
+                return Err(format!(
+                    "zev.mod: artifact `{}` dir `{art_dir}` does not exist (`{}`)",
+                    art.name,
+                    d.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_git_repo_in_ancestors(dir: &Path) -> bool {
+    let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut cur = Some(abs.as_path());
+    while let Some(d) = cur {
+        if d.join(".git").exists() {
+            return true;
+        }
+        cur = d.parent();
+    }
+    false
+}
+
+fn maybe_git_init(dir: &Path) {
+    if !has_git_repo_in_ancestors(dir) {
+        let _ = Command::new("git").arg("init").arg("-q").current_dir(dir).status();
+    }
+}
+
+fn write_common_project_files(dir: &Path, pkg_name: &str, is_workspace: bool) -> Result<(), String> {
+    let gitignore_path = dir.join(".gitignore");
+    if !gitignore_path.exists() {
+        fs::write(&gitignore_path, "/target/\n*.ll\n*.o\n")
+            .map_err(|e| format!("failed to write `{}`: {e}", gitignore_path.display()))?;
+    }
+    let readme_path = dir.join("README.md");
+    if !readme_path.exists() {
+        let body = if is_workspace {
+            format!(
+                "# {pkg_name}\n\nZev workspace.\n\n```bash\nzev build\nzev test\n```\n"
+            )
+        } else {
+            format!(
+                "# {pkg_name}\n\nA Zev project.\n\n```bash\nzev build\nzev run\nzev test\n```\n"
+            )
+        };
+        fs::write(&readme_path, body)
+            .map_err(|e| format!("failed to write `{}`: {e}", readme_path.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn init_project(dir: &Path, pkg_name: &str, is_lib: bool) -> Result<(), String> {
+    let template = if is_lib {
+        ProjectTemplate::Lib
+    } else {
+        ProjectTemplate::Bin
+    };
+    init_project_with_template(dir, pkg_name, template)
+}
+
+pub fn new_project(
+    dir: &Path,
+    pkg_name: Option<&str>,
+    template: ProjectTemplate,
+) -> Result<String, String> {
+    if dir.exists() {
+        let is_non_empty = fs::read_dir(dir)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(true);
+        if is_non_empty {
+            return Err(format!(
+                "destination `{}` already exists and is not empty",
+                dir.display()
+            ));
+        }
+    }
+    let derived_name = match pkg_name {
+        Some(n) => n.to_string(),
+        None => dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != ".")
+            .ok_or_else(|| format!("cannot infer package name from `{}`", dir.display()))?
+            .to_string(),
+    };
+    let _ = validate_package_name(&derived_name)?;
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("failed to create `{}`: {e}", dir.display()))?;
+    init_project_with_template(dir, &derived_name, template)?;
+    Ok(derived_name)
+}
+
+pub fn init_project_with_template(
+    dir: &Path,
+    pkg_name: &str,
+    template: ProjectTemplate,
+) -> Result<(), String> {
+    let mod_id = validate_package_name(pkg_name)?;
     let manifest_path = dir.join("zev.mod");
     if manifest_path.exists() {
         return Err(format!(
@@ -76,6 +257,22 @@ pub fn init_project(dir: &Path, pkg_name: &str, is_lib: bool) -> Result<(), Stri
         ));
     }
 
+    if template == ProjectTemplate::Workspace {
+        let core_dir = dir.join("packages/core");
+        fs::create_dir_all(&core_dir)
+            .map_err(|e| format!("failed to create `{}`: {e}", core_dir.display()))?;
+        let ws_mod = "workspace {\n    members: [\"packages/core\"],\n}\n";
+        fs::write(&manifest_path, ws_mod)
+            .map_err(|e| format!("failed to write `{}`: {e}", manifest_path.display()))?;
+        if !core_dir.join("zev.mod").exists() {
+            init_project_with_template(&core_dir, "core", ProjectTemplate::Lib)?;
+        }
+        write_common_project_files(dir, pkg_name, true)?;
+        maybe_git_init(dir);
+        return Ok(());
+    }
+
+    let is_lib = template == ProjectTemplate::Lib;
     let src_dir = dir.join("src");
     fs::create_dir_all(&src_dir)
         .map_err(|e| format!("failed to create `{}`: {e}", src_dir.display()))?;
@@ -127,18 +324,20 @@ fn test_greet() {
         )
     };
 
-    let mod_id = pkg_name.replace('-', "_");
     let zev_mod = format!(
         "module {mod_id}\n\npackage {{\n    name: \"{pkg_name}\",\n    version: \"0.1.0\",\n}}\n\ntargets {{\n    default: native,\n}}\n\nartifacts {{\n{art_block}\n}}\n"
     );
     fs::write(&manifest_path, zev_mod)
         .map_err(|e| format!("failed to write `{}`: {e}", manifest_path.display()))?;
 
+    // Guard against overwriting existing source or test files in `zev init`
     let entry_path = dir.join(entry_rel);
     if !entry_path.exists() {
         fs::write(&entry_path, starter)
             .map_err(|e| format!("failed to write `{}`: {e}", entry_path.display()))?;
     }
+    write_common_project_files(dir, pkg_name, false)?;
+    maybe_git_init(dir);
 
     if let Ok(parsed) = parse_manifest(&fs::read_to_string(&manifest_path).unwrap_or_default()) {
         let _ = write_lockfile_if_changed(dir, &parsed, &HashMap::new(), &HashMap::new());

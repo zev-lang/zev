@@ -17,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zev <init|add|update|clean|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [--locked] [--all] [-l <lib>] [-o <out>] [--target <triple>] [--march <arch>] [--emit-llvm] [-- <args...>]"
+        "Usage: zev <new|init|add|update|clean|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib|--workspace] [--release|--debug] [--locked] [--all] [-l <lib>] [-o <out>] [--target <triple>] [--march <arch>] [--emit-llvm] [-- <args...>]"
     );
 }
 
@@ -157,9 +157,20 @@ fn main() {
         .find(|w| w[0] == "--bin")
         .map(|w| w[1].clone());
 
+    let is_workspace = args.iter().any(|a| a == "--workspace");
+    let template = if is_workspace {
+        manifest::ProjectTemplate::Workspace
+    } else if is_lib {
+        manifest::ProjectTemplate::Lib
+    } else {
+        manifest::ProjectTemplate::Bin
+    };
     let pos_arg = first_positional_arg(&args);
+    if cmd == "new" {
+        commands::run_new(pos_arg.as_deref(), template);
+    }
     if cmd == "init" {
-        commands::run_init(pos_arg.as_deref(), is_lib);
+        commands::run_init(pos_arg.as_deref(), template);
     }
     if cmd == "add" {
         let Some(spec) = pos_arg.as_deref() else {
