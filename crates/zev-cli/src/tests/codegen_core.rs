@@ -1667,3 +1667,82 @@ fn loop_break_continue_region_defer_drop_reassign_and_shadowing() {
     );
 }
 
+#[test]
+fn forward_struct_type_alias_call_coercion_compound_mut_receiver_and_monomorph_self() {
+    let src = r#"
+    use std.io
+
+    type BigInt = i64
+
+    struct Outer {
+        inner: Inner
+    }
+    struct Inner {
+        val: BigInt
+    }
+
+    struct Counter {
+        n: i32
+    }
+    impl Counter {
+        fn bump(mut self, delta: i64) {
+            self.n = self.n + (delta as i32)
+        }
+    }
+    struct Holder {
+        c: Counter
+    }
+    impl Holder {
+        fn bump_inner(mut self) {
+            self.c.bump(5)
+        }
+    }
+
+    struct PairBox<T> {
+        a: T,
+        b: T
+    }
+    impl PairBox<T> {
+        fn clone_first(self) -> Self {
+            return PairBox<T> { a: self.a, b: self.a }
+        }
+    }
+
+    fn take_i64_and_f32(x: i64, y: f32) -> i64 {
+        return x + (y as i64)
+    }
+
+    fn main() {
+        let o = Outer { inner: Inner { val: 40 } }
+        io.println(o.inner.val)
+
+        var h = Holder { c: Counter { n: 10 } }
+        h.bump_inner()
+        io.println(h.c.n)
+
+        var arr = [Counter { n: 1 }, Counter { n: 2 }]
+        arr[1].bump(8)
+        io.println(arr[1].n)
+
+        io.println(take_i64_and_f32(30, 2.5))
+
+        let p = PairBox<i32> { a: 7, b: 9 }
+        let p2 = p.clone_first()
+        io.println(p2.b)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_layout_mono_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("layout/monomorph build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines, vec!["40", "15", "10", "32", "7"]);
+}
+

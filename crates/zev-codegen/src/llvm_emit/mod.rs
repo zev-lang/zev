@@ -194,6 +194,7 @@ fn emit_llvm_ir_opts(
         bare_fn_targets: HashMap::new(),
         pub_fns: HashSet::new(),
         fn_mut_params: HashMap::new(),
+        fn_param_types: HashMap::new(),
         fn_ret_type_exprs: HashMap::new(),
         declared_externs: HashSet::new(),
         imported_modules: HashSet::new(),
@@ -203,6 +204,7 @@ fn emit_llvm_ir_opts(
         structs: HashMap::new(),
         struct_field_type_exprs: HashMap::new(),
         enums: HashMap::new(),
+        type_aliases: HashMap::new(),
         impl_methods: HashMap::new(),
         task_scope_vars: HashSet::new(),
         gpu_fn_params: HashMap::new(),
@@ -504,6 +506,7 @@ struct LlvmEmitter {
     bare_fn_targets: HashMap<String, String>,  // bare_name -> ir_name
     pub_fns: HashSet<String>,
     fn_mut_params: HashMap<String, Vec<bool>>,
+    fn_param_types: HashMap<String, Vec<String>>,
     fn_ret_type_exprs: HashMap<String, TypeExpr>,
     declared_externs: HashSet<String>,
     imported_modules: HashSet<String>,
@@ -513,6 +516,7 @@ struct LlvmEmitter {
     structs: HashMap<String, Vec<(String, String)>>, // struct_name -> [(field_name, llvm_ty)]
     struct_field_type_exprs: HashMap<(String, String), TypeExpr>,
     enums: HashMap<String, Vec<LlvmVariantInfo>>,
+    type_aliases: HashMap<String, TypeExpr>,
     impl_methods: HashMap<(String, String), LlvmImplInfo>,
     task_scope_vars: HashSet<String>,
     gpu_fn_params: HashMap<String, Vec<(String, String)>>,
@@ -785,7 +789,7 @@ impl LlvmEmitter {
         let t = ty.trim();
         match t {
             "i1" | "i8" => 1,
-            "i16" | "half" => 2,
+            "i16" | "half" | "bfloat" => 2,
             "i32" | "float" => 4,
             "i64" | "double" | "ptr" => 8,
             "i128" => 16,
@@ -836,7 +840,7 @@ impl LlvmEmitter {
         match t {
             "void" => 0,
             "i8" | "i1" => 1,
-            "i16" | "half" => 2,
+            "i16" | "half" | "bfloat" => 2,
             "i32" | "float" => 4,
             "i64" | "double" | "ptr" => 8,
             "i128" => 16,
@@ -892,21 +896,25 @@ impl LlvmEmitter {
             _ if t.starts_with("%enum.") => {
                 let ename = &t["%enum.".len()..];
                 if let Some(vs) = self.enums.get(ename) {
-                    let max_pay: i64 = vs
-                        .iter()
-                        .map(|v| {
-                            v.payload_tys
-                                .iter()
-                                .map(|pt| self.llvm_sizeof(pt))
-                                .sum::<i64>()
-                        })
-                        .max()
-                        .unwrap_or(0);
+                    let mut max_pay = 0i64;
+                    let mut max_align = 8i64;
+                    for v in vs {
+                        let mut off = 0i64;
+                        for pt in &v.payload_tys {
+                            let a = self.llvm_alignof(pt).max(1);
+                            max_align = max_align.max(a);
+                            off = (off + a - 1) & !(a - 1);
+                            off += self.llvm_sizeof(pt);
+                        }
+                        if off > max_pay {
+                            max_pay = off;
+                        }
+                    }
                     if max_pay == 0 {
                         4
                     } else {
-                        let words = (max_pay + 7) / 8;
-                        8 + words * 8
+                        let storage = Self::payload_storage_ty(max_pay as usize, max_align);
+                        self.llvm_sizeof(&format!("{{ i32, {storage} }}"))
                     }
                 } else {
                     16
@@ -1016,7 +1024,27 @@ impl LlvmEmitter {
         }
     }
 
+    fn payload_storage_ty(max_bytes: usize, max_align: i64) -> String {
+        if max_align >= 32 {
+            let units = max_bytes.div_ceil(32).max(1);
+            format!("[{units} x <4 x i64>]")
+        } else if max_align >= 16 {
+            let units = max_bytes.div_ceil(16).max(1);
+            format!("[{units} x i128]")
+        } else {
+            let words = max_bytes.div_ceil(8).max(1);
+            format!("[{words} x i64]")
+        }
+    }
+
     fn llvm_ty(&self, ty: &TypeExpr) -> String {
+        self.llvm_ty_depth(ty, 0)
+    }
+
+    fn llvm_ty_depth(&self, ty: &TypeExpr, depth: usize) -> String {
+        if depth > 32 {
+            return "i64".to_string();
+        }
         match ty {
             TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
             TypeExpr::SelfType => self
@@ -1029,8 +1057,10 @@ impl LlvmEmitter {
                 "i16" | "u16" => "i16".to_string(),
                 "i32" | "u32" | "char" => "i32".to_string(),
                 "i64" | "u64" | "isize" | "usize" => "i64".to_string(),
+                "i128" | "u128" => "i128".to_string(),
                 "bool" => "i1".to_string(),
                 "f16" => "half".to_string(),
+                "bf16" => "bfloat".to_string(),
                 "f32" => "float".to_string(),
                 "f64" => "double".to_string(),
                 "str" => "ptr".to_string(),
@@ -1040,7 +1070,7 @@ impl LlvmEmitter {
                     let elem = args
                         .get(1)
                         .and_then(|a| match a {
-                            TypeArg::Type(t) => Some(self.llvm_ty(t)),
+                            TypeArg::Type(t) => Some(self.llvm_ty_depth(t, depth + 1)),
                             _ => None,
                         })
                         .unwrap_or_else(|| "float".to_string());
@@ -1050,39 +1080,48 @@ impl LlvmEmitter {
                 "File" | "Channel" => "ptr".to_string(),
                 "GpuDevice" => "i64".to_string(),
                 "Option" => {
-                    let inner_sz = args
+                    let inner_lt = args
                         .first()
                         .and_then(|a| match a {
-                            TypeArg::Type(t) => Some(self.llvm_sizeof(&self.llvm_ty(t))),
+                            TypeArg::Type(t) => Some(self.llvm_ty_depth(t, depth + 1)),
                             _ => None,
                         })
-                        .unwrap_or(8);
-                    if inner_sz <= 8 {
+                        .unwrap_or_else(|| "i64".to_string());
+                    let inner_sz = self.llvm_sizeof(&inner_lt);
+                    let inner_align = self.llvm_alignof(&inner_lt);
+                    if inner_sz <= 8 && inner_align <= 8 {
                         "%enum.Option".to_string()
                     } else {
-                        let words = (inner_sz as usize).div_ceil(8);
-                        format!("{{ i32, [{words} x i64] }}")
+                        let storage = Self::payload_storage_ty(inner_sz as usize, inner_align);
+                        format!("{{ i32, {storage} }}")
                     }
+                }
+                other if self.type_aliases.contains_key(other) => {
+                    let aliased = self.type_aliases.get(other).unwrap().clone();
+                    self.llvm_ty_depth(&aliased, depth + 1)
                 }
                 other if self.structs.contains_key(other) => format!("%struct.{other}"),
                 other if self.enums.contains_key(other) => format!("%enum.{other}"),
                 _ => "i64".to_string(),
             },
             TypeExpr::ErrorUnion { ok, err } => {
-                let ok_sz = self.llvm_sizeof(&self.llvm_ty(ok)) as usize;
-                let err_sz = self.llvm_sizeof(&self.llvm_ty(err)) as usize;
-                let words = ok_sz.max(err_sz).div_ceil(8).max(1);
-                format!("{{ i1, [{words} x i64] }}")
+                let ok_lt = self.llvm_ty_depth(ok, depth + 1);
+                let err_lt = self.llvm_ty_depth(err, depth + 1);
+                let ok_sz = self.llvm_sizeof(&ok_lt) as usize;
+                let err_sz = self.llvm_sizeof(&err_lt) as usize;
+                let max_align = self.llvm_alignof(&ok_lt).max(self.llvm_alignof(&err_lt)).max(8);
+                let storage = Self::payload_storage_ty(ok_sz.max(err_sz), max_align);
+                format!("{{ i1, {storage} }}")
             }
             TypeExpr::Tuple(ts) => {
-                let parts: Vec<String> = ts.iter().map(|t| self.llvm_ty(t)).collect();
+                let parts: Vec<String> = ts.iter().map(|t| self.llvm_ty_depth(t, depth + 1)).collect();
                 format!("{{ {} }}", parts.join(", "))
             }
             TypeExpr::RawPtr { .. } | TypeExpr::View { .. } => "ptr".to_string(),
             TypeExpr::Fn { .. } => "{ ptr, ptr }".to_string(),
             TypeExpr::Array { elem, len } => {
                 let n = self.eval_ctfe_int(len).unwrap_or(1).max(0);
-                let et = self.llvm_ty(elem);
+                let et = self.llvm_ty_depth(elem, depth + 1);
                 format!("[{n} x {et}]")
             }
         }
@@ -1134,6 +1173,20 @@ impl LlvmEmitter {
             }
         }
         for item in &prog.items {
+            match item {
+                Item::TypeAlias { name, ty, .. } => {
+                    self.type_aliases.insert(name.clone(), ty.clone());
+                }
+                Item::Struct(s) => {
+                    self.structs.entry(s.name.clone()).or_default();
+                }
+                Item::Enum(e) => {
+                    self.enums.entry(e.name.clone()).or_default();
+                }
+                _ => {}
+            }
+        }
+        for item in &prog.items {
             if let Item::Struct(s) = item {
                 let mut fields = Vec::with_capacity(s.fields.len());
                 let mut field_tys = Vec::with_capacity(s.fields.len());
@@ -1154,13 +1207,18 @@ impl LlvmEmitter {
             } else if let Item::Enum(e) = item {
                 let mut variants = Vec::with_capacity(e.variants.len());
                 let mut max_bytes = 0usize;
+                let mut max_align = 8i64;
                 for (tag, v) in e.variants.iter().enumerate() {
                     let payload_tys: Vec<String> =
                         v.payload.iter().map(|(_, t)| self.llvm_ty(t)).collect();
-                    let bytes: usize = payload_tys
-                        .iter()
-                        .map(|t| self.llvm_sizeof(t) as usize)
-                        .sum();
+                    let mut off = 0i64;
+                    for pt in &payload_tys {
+                        let a = self.llvm_alignof(pt).max(1);
+                        max_align = max_align.max(a);
+                        off = (off + a - 1) & !(a - 1);
+                        off += self.llvm_sizeof(pt);
+                    }
+                    let bytes = off as usize;
                     if bytes > max_bytes {
                         max_bytes = bytes;
                     }
@@ -1173,10 +1231,10 @@ impl LlvmEmitter {
                 if max_bytes == 0 {
                     let _ = writeln!(self.globals, "%enum.{} = type {{ i32 }}", e.name);
                 } else {
-                    let words = max_bytes.div_ceil(8);
+                    let storage = Self::payload_storage_ty(max_bytes, max_align);
                     let _ = writeln!(
                         self.globals,
-                        "%enum.{} = type {{ i32, [{words} x i64] }}",
+                        "%enum.{} = type {{ i32, {storage} }}",
                         e.name
                     );
                 }
@@ -1202,10 +1260,27 @@ impl LlvmEmitter {
                         .or_insert_with(|| rt.clone());
                 }
                 let mflags: Vec<bool> = f.params.iter().map(|p| p.intent == Intent::Mut).collect();
+                let ptys: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| {
+                        if p.intent == Intent::Mut {
+                            "ptr".to_string()
+                        } else {
+                            p.ty.as_ref()
+                                .map(|t| self.llvm_ty(t))
+                                .unwrap_or_else(|| "i64".to_string())
+                        }
+                    })
+                    .collect();
                 self.fn_mut_params.insert(ir_name.clone(), mflags.clone());
                 self.fn_mut_params
                     .entry(f.name.clone())
                     .or_insert(mflags);
+                self.fn_param_types.insert(ir_name.clone(), ptys.clone());
+                self.fn_param_types
+                    .entry(f.name.clone())
+                    .or_insert(ptys);
                 self.fn_sigs.insert(ir_name.clone(), ret.clone());
                 self.fn_sigs.entry(f.name.clone()).or_insert(ret);
                 if f.module_name.is_none() {
@@ -1245,6 +1320,7 @@ impl LlvmEmitter {
                         .iter()
                         .map(|p| p.ty.as_ref().map(|t| self.llvm_ty(t)).unwrap_or_else(|| "i64".to_string()))
                         .collect();
+                    self.fn_param_types.insert(f.name.clone(), params.clone());
                     if self.declared_externs.insert(f.name.clone()) {
                         let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
                     }
@@ -1266,6 +1342,28 @@ impl LlvmEmitter {
                                 other => self.llvm_ty(other),
                             })
                             .unwrap_or_else(|| "void".to_string());
+                        let non_self_params = if has_self { &m.params[1..] } else { &m.params[..] };
+                        let mflags: Vec<bool> = non_self_params
+                            .iter()
+                            .map(|p| p.intent == Intent::Mut)
+                            .collect();
+                        let ptys: Vec<String> = non_self_params
+                            .iter()
+                            .map(|p| {
+                                if p.intent == Intent::Mut {
+                                    "ptr".to_string()
+                                } else {
+                                    p.ty.as_ref()
+                                        .map(|t| match t {
+                                            TypeExpr::SelfType => self.self_llvm_ty(target_name),
+                                            other => self.llvm_ty(other),
+                                        })
+                                        .unwrap_or_else(|| "i64".to_string())
+                                }
+                            })
+                            .collect();
+                        self.fn_mut_params.insert(ir_name.clone(), mflags);
+                        self.fn_param_types.insert(ir_name.clone(), ptys);
                         self.impl_methods.insert(
                             (target_name.clone(), m.name.clone()),
                             LlvmImplInfo {
@@ -1593,26 +1691,44 @@ impl LlvmEmitter {
             }
         }
         self.out.push_str("}\n\n");
-        let fn_ir = self.out.split_off(fn_body_start);
-        self.out.push_str(&Self::hoist_entry_allocas(&fn_ir));
-        if is_err_main {
-            let _ = writeln!(
-                self.out,
-                "define i32 @main(i32 %__argc, ptr %__argv) {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv\n  %res = call {ret_ty} @__zev_user_main()\n  %tag = extractvalue {ret_ty} %res, 0\n  %code = zext i1 %tag to i32\n  ret i32 %code\n}}\n"
-            );
-        }
+        let mut fn_ir = Self::hoist_entry_allocas(&self.out.split_off(fn_body_start));
         if let Some(loc_id) = dbg_loc {
-            let fn_ir = self.out.split_off(fn_body_start);
+            let mut with_dbg = String::with_capacity(fn_ir.len());
             for line in fn_ir.split_inclusive('\n') {
                 let trimmed = line.trim_end_matches('\n');
                 if (trimmed.starts_with("  call ") || trimmed.contains(" = call "))
                     && !trimmed.contains("!dbg !")
                 {
-                    let _ = writeln!(self.out, "{trimmed}, !dbg !{loc_id}");
+                    let _ = writeln!(with_dbg, "{trimmed}, !dbg !{loc_id}");
                 } else {
-                    self.out.push_str(line);
+                    with_dbg.push_str(line);
                 }
             }
+            fn_ir = with_dbg;
+        }
+        self.out.push_str(&fn_ir);
+        if is_err_main {
+            let (main_dbg_attr, call_dbg) = if self.debug_info {
+                let msp = self.debug_next_id;
+                let mloc = msp + 1;
+                self.debug_next_id += 2;
+                let line = f.span.line.max(1);
+                let _ = writeln!(
+                    self.debug_meta,
+                    "!{msp} = distinct !DISubprogram(name: \"main\", scope: !1, file: !1, line: {line}, type: !2, scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)"
+                );
+                let _ = writeln!(
+                    self.debug_meta,
+                    "!{mloc} = !DILocation(line: {line}, column: 1, scope: !{msp})"
+                );
+                (format!(" !dbg !{msp}"), format!(", !dbg !{mloc}"))
+            } else {
+                (String::new(), String::new())
+            };
+            let _ = writeln!(
+                self.out,
+                "define i32 @main(i32 %__argc, ptr %__argv){main_dbg_attr} {{\nentry:\n  store i32 %__argc, ptr @__zev_argc\n  store ptr %__argv, ptr @__zev_argv\n  %res = call {ret_ty} @__zev_user_main(){call_dbg}\n  %tag = extractvalue {ret_ty} %res, 0\n  %code = zext i1 %tag to i32\n  ret i32 %code\n}}\n"
+            );
         }
         self.in_unchecked = prev_unchecked;
         Ok(())

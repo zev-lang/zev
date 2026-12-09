@@ -119,13 +119,7 @@ impl Monomorphizer {
             }
         }
 
-        const MAX_INSTANTIATIONS: usize = 256;
-        let mut count = 0usize;
         while let Some(work) = self.queue.pop_front() {
-            if count >= MAX_INSTANTIATIONS {
-                break;
-            }
-            count += 1;
             match work {
                 WorkItem::Fn(name, concrete_args) => {
                     self.instantiate_fn(&name, &concrete_args);
@@ -327,9 +321,14 @@ impl Monomorphizer {
             }
             Item::Impl(im) => {
                 self.rewrite_type(&mut im.target);
+                let prev_impl = self.current_impl_type.take();
+                if let TypeExpr::Named { name, .. } = &im.target {
+                    self.current_impl_type = Some(name.clone());
+                }
                 for m in &mut im.methods {
                     self.rewrite_fn(m);
                 }
+                self.current_impl_type = prev_impl;
             }
             Item::Const { ty, value, .. } => {
                 if let Some(t) = ty {
@@ -410,7 +409,15 @@ impl Monomorphizer {
                 }
                 self.rewrite_type(ret);
             }
-            TypeExpr::Unit | TypeExpr::Never | TypeExpr::SelfType => {}
+            TypeExpr::Unit | TypeExpr::Never => {}
+            TypeExpr::SelfType => {
+                if let Some(tname) = &self.current_impl_type {
+                    *ty = TypeExpr::Named {
+                        name: tname.clone(),
+                        args: Vec::new(),
+                    };
+                }
+            }
         }
     }
 
@@ -653,6 +660,8 @@ impl Monomorphizer {
                 if !concrete_args.is_empty() && concrete_args.len() == args.len() {
                     if let Some(mangled) = self.enqueue_type(name, &concrete_args) {
                         *expr = Expr::Ident(mangled);
+                    } else if let Some(mangled) = self.enqueue_fn(name, &concrete_args) {
+                        *expr = Expr::Ident(mangled);
                     }
                 }
             }
@@ -847,7 +856,13 @@ fn mangle_type(ty: &TypeExpr) -> String {
                 format!("ptr_{}", mangle_type(inner))
             }
         }
-        TypeExpr::Array { elem, .. } => format!("arr_{}", mangle_type(elem)),
+        TypeExpr::Array { elem, len } => {
+            let lstr = match len.as_ref() {
+                Expr::Int(n) => sanitize_ident(n),
+                _ => "dyn".to_string(),
+            };
+            format!("arr_{lstr}_{}", mangle_type(elem))
+        }
         TypeExpr::ErrorUnion { ok, err } => {
             format!("res_{}_{}", mangle_type(ok), mangle_type(err))
         }

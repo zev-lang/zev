@@ -585,7 +585,19 @@ impl LlvmEmitter {
                         if let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
                             let ok_llvm = self.llvm_ty(&ok);
                             let err_llvm = self.llvm_ty(&err);
-                            let (tag_val, pay_ty) = if t == err_llvm && t != ok_llvm {
+                            let is_explicit_err = matches!(
+                                e,
+                                Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Ident(n) if n == "err")
+                            );
+                            let is_explicit_ok = matches!(
+                                e,
+                                Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Ident(n) if n == "ok")
+                            );
+                            let (tag_val, pay_ty) = if is_explicit_err {
+                                ("1", err_llvm)
+                            } else if is_explicit_ok {
+                                ("0", ok_llvm)
+                            } else if t == err_llvm && t != ok_llvm {
                                 ("1", err_llvm)
                             } else {
                                 ("0", ok_llvm)

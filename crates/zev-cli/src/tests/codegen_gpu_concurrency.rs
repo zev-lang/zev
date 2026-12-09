@@ -485,3 +485,37 @@ fn task_scope_early_return_joins_cleanly() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "99");
 }
 
+#[test]
+fn debug_dwarf_compiles_err_main() {
+    let src = r#"
+    use std.io
+
+    enum AppErr {
+        Failed,
+    }
+
+    fn might_fail(ok_flag: bool) -> i32 ! AppErr {
+        if not ok_flag {
+            return err(AppErr.Failed)
+        }
+        return ok(42)
+    }
+
+    fn main() -> () ! AppErr {
+        let v = might_fail(true)?
+        io.println(v)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_dbg_errmain_{}", std::process::id()));
+    let opts = BuildOptions {
+        debug: true,
+        ..Default::default()
+    };
+    compile_with_options(&prog, &bin, &opts).expect("-g DWARF build on main() ! E failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+}
+

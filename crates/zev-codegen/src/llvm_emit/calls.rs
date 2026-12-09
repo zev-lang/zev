@@ -612,11 +612,9 @@ impl LlvmEmitter {
                                 name.as_str()
                             };
                             let ret = self.fn_sigs.get(target_fn).cloned().unwrap_or_else(|| "i64".to_string());
-                            let mut cargs = Vec::new();
-                            for a in args {
-                                let (ar, at) = self.emit_expr(&a.value)?;
-                                cargs.push(format!("{at} {ar}"));
-                            }
+                            let mut_flags = self.fn_mut_params.get(target_fn).cloned().unwrap_or_default();
+                            let param_tys = self.fn_param_types.get(target_fn).cloned().unwrap_or_default();
+                            let cargs = self.emit_call_args(args, &mut_flags, &param_tys, false)?;
                             if ret == "void" {
                                 let _ = writeln!(self.out, "  call void @{target_fn}({})", cargs.join(", "));
                                 return Ok(("0".to_string(), "void".to_string()));
@@ -740,25 +738,9 @@ impl LlvmEmitter {
                         }
                         if self.structs.contains_key(m) || self.enums.contains_key(m) {
                             if let Some(minfo) = self.impl_methods.get(&(m.clone(), name.clone())).cloned() {
-                                let mut cargs = Vec::new();
-                                for a in args {
-                                    if a.intent == Intent::Mut {
-                                        if let Expr::Ident(vn) = &a.value {
-                                            if let Some((slot, _)) = self.vars.get(vn).cloned() {
-                                                if self.mut_vars.contains(vn) {
-                                                    let p = self.next_tmp();
-                                                    let _ = writeln!(self.out, "  {p} = load ptr, ptr {slot}");
-                                                    cargs.push(format!("ptr {p}"));
-                                                } else {
-                                                    cargs.push(format!("ptr {slot}"));
-                                                }
-                                                continue;
-                                            }
-                                        }
-                                    }
-                                    let (ar, at) = self.emit_expr(&a.value)?;
-                                    cargs.push(format!("{at} {ar}"));
-                                }
+                                let mut_flags = self.fn_mut_params.get(&minfo.ir_name).cloned().unwrap_or_default();
+                                let param_tys = self.fn_param_types.get(&minfo.ir_name).cloned().unwrap_or_default();
+                                let cargs = self.emit_call_args(args, &mut_flags, &param_tys, false)?;
                                 if minfo.ret_ty == "void" {
                                     let _ = writeln!(self.out, "  call void @{}({})", minfo.ir_name, cargs.join(", "));
                                     return Ok(("0".to_string(), "void".to_string()));
@@ -1121,52 +1103,16 @@ impl LlvmEmitter {
                             if minfo.has_self {
                                 let mut cargs = Vec::new();
                                 if minfo.mut_self {
-                                    match obj.as_ref() {
-                                        Expr::SelfVal => {
-                                            if let Some((ptr, _)) = self.vars.get("self").cloned() {
-                                                if self.mut_vars.contains("self") {
-                                                    let p = self.next_tmp();
-                                                    let _ = writeln!(self.out, "  {p} = load ptr, ptr {ptr}");
-                                                    cargs.push(format!("ptr {p}"));
-                                                } else {
-                                                    cargs.push(format!("ptr {ptr}"));
-                                                }
-                                            }
-                                        }
-                                        Expr::Ident(vname) => {
-                                            if let Some((ptr, _)) = self.vars.get(vname).cloned() {
-                                                if self.mut_vars.contains(vname) {
-                                                    let p = self.next_tmp();
-                                                    let _ = writeln!(self.out, "  {p} = load ptr, ptr {ptr}");
-                                                    cargs.push(format!("ptr {p}"));
-                                                } else {
-                                                    cargs.push(format!("ptr {ptr}"));
-                                                }
-                                            }
-                                        }
-                                        _ => {}
+                                    if let Some((lptr, _)) = self.emit_lvalue_ptr(obj.as_ref())? {
+                                        cargs.push(format!("ptr {lptr}"));
                                     }
                                 } else {
                                     cargs.push(format!("{ot} {or}"));
                                 }
-                                for a in args {
-                                    if a.intent == Intent::Mut {
-                                        if let Expr::Ident(vn) = &a.value {
-                                            if let Some((slot, _)) = self.vars.get(vn).cloned() {
-                                                if self.mut_vars.contains(vn) {
-                                                    let p = self.next_tmp();
-                                                    let _ = writeln!(self.out, "  {p} = load ptr, ptr {slot}");
-                                                    cargs.push(format!("ptr {p}"));
-                                                } else {
-                                                    cargs.push(format!("ptr {slot}"));
-                                                }
-                                                continue;
-                                            }
-                                        }
-                                    }
-                                    let (ar, at) = self.emit_expr(&a.value)?;
-                                    cargs.push(format!("{at} {ar}"));
-                                }
+                                let mut_flags = self.fn_mut_params.get(&minfo.ir_name).cloned().unwrap_or_default();
+                                let param_tys = self.fn_param_types.get(&minfo.ir_name).cloned().unwrap_or_default();
+                                let rest_args = self.emit_call_args(args, &mut_flags, &param_tys, false)?;
+                                cargs.extend(rest_args);
                                 if minfo.ret_ty == "void" {
                                     let _ = writeln!(self.out, "  call void @{}({})", minfo.ir_name, cargs.join(", "));
                                     return Ok(("0".to_string(), "void".to_string()));
@@ -1368,54 +1314,13 @@ impl LlvmEmitter {
                         .get(&resolved_name)
                         .cloned()
                         .unwrap_or_default();
-                    let mut cargs = Vec::new();
-                    for (idx, a) in args.iter().enumerate() {
-                        if a.intent == Intent::Move {
-                            self.mark_expr_moved(&a.value);
-                        }
-                        let is_mut = mut_flags.get(idx).copied().unwrap_or(false) || a.intent == Intent::Mut;
-                        if is_mut {
-                            if let Expr::Ident(vn) = &a.value {
-                                if let Some((slot, _)) = self.vars.get(vn).cloned() {
-                                    if self.mut_vars.contains(vn) {
-                                        let p = self.next_tmp();
-                                        let _ = writeln!(self.out, "  {p} = load ptr, ptr {slot}");
-                                        cargs.push(format!("ptr {p}"));
-                                    } else {
-                                        cargs.push(format!("ptr {slot}"));
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-                        let (ar, at) = self.emit_expr(&a.value)?;
-                        if self.c_abi_exports
-                            && self.pub_fns.contains(&resolved_name)
-                            && at.starts_with("%struct.")
-                            && self
-                                .structs
-                                .get(at.strip_prefix("%struct.").unwrap_or(""))
-                                .is_some_and(|fs| {
-                                    fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32")
-                                })
-                        {
-                            let f0 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {f0} = extractvalue {at} {ar}, 0");
-                            let f1 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {f1} = extractvalue {at} {ar}, 1");
-                            let z0 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {z0} = zext i32 {f0} to i64");
-                            let z1 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {z1} = zext i32 {f1} to i64");
-                            let s1 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {s1} = shl i64 {z1}, 32");
-                            let packed = self.next_tmp();
-                            let _ = writeln!(self.out, "  {packed} = or i64 {z0}, {s1}");
-                            cargs.push(format!("i64 {packed}"));
-                        } else {
-                            cargs.push(format!("{at} {ar}"));
-                        }
-                    }
+                    let param_tys = self
+                        .fn_param_types
+                        .get(&resolved_name)
+                        .cloned()
+                        .unwrap_or_default();
+                    let pack_c_abi = self.c_abi_exports && self.pub_fns.contains(&resolved_name);
+                    let cargs = self.emit_call_args(args, &mut_flags, &param_tys, pack_c_abi)?;
                     if ret == "void" {
                         let _ = writeln!(self.out, "  call void @{resolved_name}({})", cargs.join(", "));
                         return Ok(("0".to_string(), "void".to_string()));
@@ -1676,6 +1581,156 @@ impl LlvmEmitter {
         let res = self.next_tmp();
         let _ = writeln!(self.out, "  {res} = load {eu_ty}, ptr {tmp}");
         Ok((res, eu_ty))
+    }
+
+    fn emit_lvalue_ptr(&mut self, expr: &Expr) -> Result<Option<(String, String)>, String> {
+        match expr {
+            Expr::SelfVal => {
+                if let Some((ptr, ty)) = self.vars.get("self").cloned() {
+                    if self.mut_vars.contains("self") {
+                        let p = self.next_tmp();
+                        let _ = writeln!(self.out, "  {p} = load ptr, ptr {ptr}");
+                        let pointee = self
+                            .current_impl_type
+                            .as_ref()
+                            .map(|s| format!("%struct.{s}"))
+                            .unwrap_or(ty);
+                        Ok(Some((p, pointee)))
+                    } else {
+                        Ok(Some((ptr, ty)))
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+            Expr::Ident(vn) => {
+                if let Some((slot, ty)) = self.vars.get(vn).cloned() {
+                    if self.mut_vars.contains(vn) && ty == "ptr" {
+                        let p = self.next_tmp();
+                        let _ = writeln!(self.out, "  {p} = load ptr, ptr {slot}");
+                        let pointee = self.mut_var_types.get(vn).cloned().unwrap_or(ty);
+                        Ok(Some((p, pointee)))
+                    } else {
+                        Ok(Some((slot, ty)))
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+            Expr::Field { obj, name } => {
+                if let Some((base_ptr, base_ty)) = self.emit_lvalue_ptr(obj)? {
+                    if let Some(sname) = base_ty.strip_prefix("%struct.") {
+                        if let Some(fdefs) = self.structs.get(sname).cloned() {
+                            if let Some((idx, (_, fty))) =
+                                fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
+                            {
+                                let gep = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {gep} = getelementptr inbounds {base_ty}, ptr {base_ptr}, i32 0, i32 {idx}"
+                                );
+                                return Ok(Some((gep, fty.clone())));
+                            }
+                        }
+                    }
+                }
+                Ok(None)
+            }
+            Expr::Index { obj, index } => {
+                let (ir, it) = self.emit_expr(index)?;
+                let i64_reg = self.coerce(&ir, &it, "i64");
+                if let Some((arr_ptr, arr_ty)) = self.emit_lvalue_ptr(obj)? {
+                    if arr_ty.starts_with('[') && arr_ty.ends_with(']') {
+                        if let Some((n_str, elem_ty)) = arr_ty[1..arr_ty.len() - 1].split_once(" x ") {
+                            let len_val: i64 = n_str.trim().parse().unwrap_or(1);
+                            let oob = self.next_tmp();
+                            let _ = writeln!(self.out, "  {oob} = icmp uge i64 {i64_reg}, {len_val}");
+                            self.emit_trap_if(&oob, true, "oob");
+                            let gep = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {gep} = getelementptr inbounds {arr_ty}, ptr {arr_ptr}, i64 0, i64 {i64_reg}"
+                            );
+                            return Ok(Some((gep, elem_ty.trim().to_string())));
+                        }
+                    }
+                }
+                let (sr, st) = self.emit_expr(obj)?;
+                let (elem_ty, sptr) = if st == "ptr" {
+                    (self.infer_ptr_elem(obj), sr)
+                } else {
+                    let et = self
+                        .infer_slice_elem_expr(obj)
+                        .unwrap_or_else(|| "i32".to_string());
+                    self.emit_slice_bounds_check(&sr, &i64_reg);
+                    let p = self.next_tmp();
+                    let _ = writeln!(self.out, "  {p} = extractvalue {{ ptr, i64 }} {sr}, 0");
+                    (et, p)
+                };
+                let gep = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {gep} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {i64_reg}"
+                );
+                Ok(Some((gep, elem_ty)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn emit_call_args(
+        &mut self,
+        args: &[CallArg],
+        mut_flags: &[bool],
+        param_tys: &[String],
+        pack_c_abi: bool,
+    ) -> Result<Vec<String>, String> {
+        let mut cargs = Vec::with_capacity(args.len());
+        for (idx, a) in args.iter().enumerate() {
+            if a.intent == Intent::Move {
+                self.mark_expr_moved(&a.value);
+            }
+            let is_mut = mut_flags.get(idx).copied().unwrap_or(false) || a.intent == Intent::Mut;
+            if is_mut {
+                if let Some((lptr, _)) = self.emit_lvalue_ptr(&a.value)? {
+                    cargs.push(format!("ptr {lptr}"));
+                    continue;
+                }
+            }
+            let (ar, at) = self.emit_expr(&a.value)?;
+            if pack_c_abi
+                && at.starts_with("%struct.")
+                && self
+                    .structs
+                    .get(at.strip_prefix("%struct.").unwrap_or(""))
+                    .is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32"))
+            {
+                let f0 = self.next_tmp();
+                let _ = writeln!(self.out, "  {f0} = extractvalue {at} {ar}, 0");
+                let f1 = self.next_tmp();
+                let _ = writeln!(self.out, "  {f1} = extractvalue {at} {ar}, 1");
+                let z0 = self.next_tmp();
+                let _ = writeln!(self.out, "  {z0} = zext i32 {f0} to i64");
+                let z1 = self.next_tmp();
+                let _ = writeln!(self.out, "  {z1} = zext i32 {f1} to i64");
+                let s1 = self.next_tmp();
+                let _ = writeln!(self.out, "  {s1} = shl i64 {z1}, 32");
+                let packed = self.next_tmp();
+                let _ = writeln!(self.out, "  {packed} = or i64 {z0}, {s1}");
+                cargs.push(format!("i64 {packed}"));
+            } else if let Some(expected_ty) = param_tys.get(idx) {
+                if expected_ty != &at && expected_ty != "void" {
+                    let is_uns = self.expr_is_unsigned(&a.value);
+                    let coerced = self.coerce_signedness(&ar, &at, expected_ty, is_uns);
+                    cargs.push(format!("{expected_ty} {coerced}"));
+                } else {
+                    cargs.push(format!("{at} {ar}"));
+                }
+            } else {
+                cargs.push(format!("{at} {ar}"));
+            }
+        }
+        Ok(cargs)
     }
 
 }
