@@ -14,6 +14,20 @@ impl HashSet<T> {
         }
     }
 
+    pub fn with_capacity(min_cap: usize) -> Self {
+        return HashSet<T> {
+            inner: HashMap<T, u8>.with_capacity(min_cap),
+        }
+    }
+
+    pub fn reserve(mut self, additional: usize) {
+        self.inner.reserve(additional)
+    }
+
+    pub fn clear(mut self) {
+        self.inner.clear()
+    }
+
     pub fn len(self) -> usize {
         return self.inner.len()
     }

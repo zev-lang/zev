@@ -45,6 +45,25 @@ pub fn copy_u8(mut dst: MutSlice<u8>, src: Slice<u8>) -> usize {
     return count
 }
 
+pub fn fill_u8(mut buf: MutSlice<u8>, val: u8) {
+    for i in 0..buf.len() {
+        buf[i] = val
+    }
+}
+
+pub fn swap_at<T>(mut s: MutSlice<T>, i: usize, j: usize) {
+    assert(i < s.len() and j < s.len())
+    if i == j {
+        return
+    }
+    unsafe {
+        let p = s.ptr
+        let tmp = p[i]
+        p[i] = p[j]
+        p[j] = tmp
+    }
+}
+
 @test
 fn test_mem_helpers() {
     assert(kb(4) == 4096)
@@ -69,5 +88,9 @@ fn test_mem_helpers() {
         assert(dst[0] == 10_u8)
         assert(dst[2] == 30_u8)
         assert(dst[3] == 0_u8)
+
+        swap_at<u8>(mut dst, 0, 2)
+        assert(dst[0] == 30_u8)
+        assert(dst[2] == 10_u8)
     }
 }

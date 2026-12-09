@@ -1,0 +1,160 @@
+module std.encoding
+
+use std.str
+use std.vec
+
+pub enum EncodingError {
+    InvalidLength,
+    InvalidChar,
+}
+
+fn hex_nibble(b: u8) -> i32 {
+    if b >= 48_u8 and b <= 57_u8 {
+        return (b - 48_u8) as i32
+    }
+    if b >= 97_u8 and b <= 102_u8 {
+        return (b - 97_u8 + 10_u8) as i32
+    }
+    if b >= 65_u8 and b <= 70_u8 {
+        return (b - 65_u8 + 10_u8) as i32
+    }
+    return -1
+}
+
+/// Encode bytes as lowercase hexadecimal.
+pub fn hex_encode(data: Slice<u8>) -> String {
+    let digits = "0123456789abcdef".as_bytes()
+    var out = String.with_capacity(data.len() * 2)
+    for i in 0..data.len() {
+        let b = data[i]
+        out.push_byte(digits[((b >> 4) & 0x0f_u8) as usize])
+        out.push_byte(digits[(b & 0x0f_u8) as usize])
+    }
+    return out
+}
+
+/// Decode a hexadecimal byte slice into owned bytes.
+pub fn hex_decode(hex: Slice<u8>) -> Vec<u8> ! EncodingError {
+    if (hex.len() % 2) != 0 {
+        return err(EncodingError.InvalidLength)
+    }
+    var out = Vec<u8>.with_capacity(hex.len() / 2)
+    var i: usize = 0
+    while i < hex.len() {
+        let hi = hex_nibble(hex[i])
+        let lo = hex_nibble(hex[i + 1])
+        if hi < 0 or lo < 0 {
+            return err(EncodingError.InvalidChar)
+        }
+        out.push((((hi << 4) | lo) & 0xff) as u8)
+        i = i + 2
+    }
+    return ok(out)
+}
+
+fn b64_val(b: u8) -> i32 {
+    if b >= 65_u8 and b <= 90_u8 {
+        return (b - 65_u8) as i32
+    }
+    if b >= 97_u8 and b <= 122_u8 {
+        return (b - 97_u8 + 26_u8) as i32
+    }
+    if b >= 48_u8 and b <= 57_u8 {
+        return (b - 48_u8 + 52_u8) as i32
+    }
+    if b == 43_u8 {
+        return 62
+    }
+    if b == 47_u8 {
+        return 63
+    }
+    return -1
+}
+
+/// Encode bytes using standard Base64 with `=` padding.
+pub fn base64_encode(data: Slice<u8>) -> String {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".as_bytes()
+    let n = data.len()
+    var out = String.with_capacity(((n + 2) / 3) * 4)
+    var i: usize = 0
+    while i < n {
+        let b0 = data[i] as u32
+        let has1 = i + 1 < n
+        let has2 = i + 2 < n
+        let b1 = if has1 { data[i + 1] as u32 } else { 0_u32 }
+        let b2 = if has2 { data[i + 2] as u32 } else { 0_u32 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(alpha[((triple >> 18) & 63_u32) as usize])
+        out.push_byte(alpha[((triple >> 12) & 63_u32) as usize])
+        if has1 {
+            out.push_byte(alpha[((triple >> 6) & 63_u32) as usize])
+        } else {
+            out.push_byte(61_u8)
+        }
+        if has2 {
+            out.push_byte(alpha[(triple & 63_u32) as usize])
+        } else {
+            out.push_byte(61_u8)
+        }
+        i = i + 3
+    }
+    return out
+}
+
+/// Decode standard Base64 bytes (with `=` padding).
+pub fn base64_decode(b64: Slice<u8>) -> Vec<u8> ! EncodingError {
+    let n = b64.len()
+    if (n % 4) != 0 {
+        return err(EncodingError.InvalidLength)
+    }
+    var out = Vec<u8>.with_capacity((n / 4) * 3)
+    var i: usize = 0
+    while i < n {
+        let c0 = b64[i]
+        let c1 = b64[i + 1]
+        let c2 = b64[i + 2]
+        let c3 = b64[i + 3]
+        let v0 = b64_val(c0)
+        let v1 = b64_val(c1)
+        if v0 < 0 or v1 < 0 {
+            return err(EncodingError.InvalidChar)
+        }
+        let pad2 = c2 == 61_u8
+        let pad3 = c3 == 61_u8
+        if pad2 and not pad3 {
+            return err(EncodingError.InvalidChar)
+        }
+        let v2 = if pad2 { 0 } else { b64_val(c2) }
+        let v3 = if pad3 { 0 } else { b64_val(c3) }
+        if v2 < 0 or v3 < 0 {
+            return err(EncodingError.InvalidChar)
+        }
+        let triple = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32)
+        out.push(((triple >> 16) & 0xff_u32) as u8)
+        if not pad2 {
+            out.push(((triple >> 8) & 0xff_u32) as u8)
+        }
+        if not pad3 {
+            out.push((triple & 0xff_u32) as u8)
+        }
+        i = i + 4
+    }
+    return ok(out)
+}
+
+@test
+fn test_encoding_hex_and_base64() -> () ! EncodingError {
+    let msg = "zev!".as_bytes()
+    let hx = hex_encode(msg)
+    assert(str.eq(hx.as_str(), "7a657621"))
+    let dec_h = hex_decode(hx.as_bytes())?
+    assert(dec_h.len() == 4)
+    assert(dec_h.get(0) == 122_u8)
+
+    let b64 = base64_encode(msg)
+    assert(str.eq(b64.as_str(), "emV2IQ=="))
+    let dec_b = base64_decode(b64.as_bytes())?
+    assert(dec_b.len() == 4)
+    assert(dec_b.get(3) == 33_u8)
+    return ok(())
+}

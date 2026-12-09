@@ -1,5 +1,23 @@
 module std.math
 
+pub fn pi() -> f64 { return 3.14159265358979323846 }
+
+extern "c" {
+    fn sqrt(x: f64) -> f64
+    fn pow(base: f64, exp: f64) -> f64
+    fn sin(x: f64) -> f64
+    fn cos(x: f64) -> f64
+    fn floor(x: f64) -> f64
+    fn ceil(x: f64) -> f64
+}
+
+pub fn sqrt_f64(x: f64) -> f64 { unsafe { return sqrt(x) } }
+pub fn pow_f64(base: f64, exp: f64) -> f64 { unsafe { return pow(base, exp) } }
+pub fn sin_f64(x: f64) -> f64 { unsafe { return sin(x) } }
+pub fn cos_f64(x: f64) -> f64 { unsafe { return cos(x) } }
+pub fn floor_f64(x: f64) -> f64 { unsafe { return floor(x) } }
+pub fn ceil_f64(x: f64) -> f64 { unsafe { return ceil(x) } }
+
 pub fn abs_i32(x: i32) -> i32 {
     if x == -2147483647 - 1 {
         return 2147483647
@@ -56,4 +74,10 @@ fn test_math_helpers() {
     assert(clamp_i32(150, 0, 100) == 100)
     assert(clamp_i32(-5, 0, 100) == 0)
     assert(gcd_u64(48, 18) == 6)
+    assert(sqrt_f64(9.0) == 3.0)
+    assert(pow_f64(2.0, 4.0) == 16.0)
+    assert(floor_f64(3.9) == 3.0)
+    assert(ceil_f64(3.1) == 4.0)
+    assert(cos_f64(0.0) == 1.0)
+    assert(pi() > 3.14 and pi() < 3.15)
 }

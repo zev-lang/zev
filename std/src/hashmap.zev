@@ -22,7 +22,14 @@ pub struct HashMap<K, V> {
 
 impl HashMap<K, V> {
     pub fn new() -> Self {
-        let init_cap: usize = INITIAL_CAP
+        return HashMap<K, V>.with_capacity(INITIAL_CAP)
+    }
+
+    pub fn with_capacity(min_cap: usize) -> Self {
+        var init_cap: usize = INITIAL_CAP
+        while init_cap < min_cap {
+            init_cap = init_cap * 2
+        }
         unsafe {
             let k: *mut K = calloc(init_cap, sizeof<K>()) as *mut K
             let v: *mut V = if sizeof<V>() > 0 { calloc(init_cap, sizeof<V>()) as *mut V } else { 0 as *mut V }
@@ -205,6 +212,42 @@ impl HashMap<K, V> {
             }
         }
         return false
+    }
+
+    pub fn reserve(mut self, additional: usize) {
+        if additional == 0 {
+            return
+        }
+        let target_count = self.count + additional
+        if self.cap > 0 and (target_count + self.tombs) * 10 < self.cap * 7 {
+            return
+        }
+        var new_cap: usize = if self.cap > 0 { self.cap } else { INITIAL_CAP }
+        while target_count * 10 >= new_cap * 7 {
+            new_cap = new_cap * 2
+        }
+        self.rehash(new_cap)
+    }
+
+    pub fn clear(mut self) {
+        if self.cap == 0 {
+            return
+        }
+        unsafe {
+            var i: usize = 0
+            while i < self.cap {
+                if self.used[i] == 1 {
+                    let _old_k = self.keys[i]
+                    if sizeof<V>() > 0 {
+                        let _old_v = self.vals[i]
+                    }
+                }
+                self.used[i] = 0_u8
+                i = i + 1
+            }
+        }
+        self.count = 0
+        self.tombs = 0
     }
 
     pub fn free_buf(mut self) {

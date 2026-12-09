@@ -154,8 +154,13 @@ pub struct String {
 
 impl String {
     pub fn new() -> Self {
+        return String.with_capacity(16)
+    }
+
+    pub fn with_capacity(min_cap: usize) -> Self {
+        let alloc_cap: usize = if min_cap < 16 { 16 } else { min_cap + 1 }
         unsafe {
-            let p = malloc(16)
+            let p = malloc(alloc_cap)
             if (p as usize) == 0 {
                 panic("String out of memory")
             }
@@ -163,7 +168,7 @@ impl String {
             return String {
                 ptr: p,
                 len: 0,
-                cap: 16,
+                cap: alloc_cap,
             }
         }
     }
@@ -207,6 +212,29 @@ impl String {
             }
             return self.ptr as str
         }
+    }
+
+    pub fn as_bytes(self) -> Slice<u8> {
+        unsafe {
+            return Slice<u8>.from_raw(self.ptr as *u8, self.len)
+        }
+    }
+
+    pub fn as_view(self) -> StrView {
+        return StrView.from_slice(self.as_bytes())
+    }
+
+    pub fn clear(mut self) {
+        self.len = 0
+        if (self.ptr as usize) != 0 {
+            unsafe {
+                self.ptr[0] = 0_u8
+            }
+        }
+    }
+
+    pub fn reserve(mut self, additional: usize) {
+        self.reserve_extra(additional)
     }
 
     fn reserve_extra(mut self, extra: usize) {

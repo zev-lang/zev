@@ -227,7 +227,8 @@ pub fn compile_benches_to_native(
         .arg(&ll_path)
         .arg("-o")
         .arg(output_bin)
-        .arg("-pthread");
+        .arg("-pthread")
+        .arg("-lm");
     let status = cmd
         .status()
         .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
@@ -366,6 +367,10 @@ pub fn compile_with_options(
                 }
             }
             cmd.arg("-o").arg(output_bin);
+            #[cfg(target_os = "linux")]
+            if !opts.link_libs.iter().any(|l| l == "m") {
+                cmd.arg("-lm");
+            }
             for lib in &opts.link_libs {
                 cmd.arg(format!("-l{lib}"));
             }
@@ -520,6 +525,12 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
         }
     }
     cmd.arg("-o").arg(output_bin);
+    #[cfg(target_os = "linux")]
+    if opts.target.as_deref().is_none_or(|t| !t.starts_with("wasm32"))
+        && !opts.link_libs.iter().any(|l| l == "m")
+    {
+        cmd.arg("-lm");
+    }
     for lib in &opts.link_libs {
         cmd.arg(format!("-l{lib}"));
     }
