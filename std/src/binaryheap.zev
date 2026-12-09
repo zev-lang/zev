@@ -29,12 +29,10 @@ impl BinaryHeap<T> {
         var idx = self.data.len() - 1
         while idx > 0 {
             let parent = (idx - 1) / 2
-            let cur = self.data.get(idx)
-            let par = self.data.get(parent)
-            match par.cmp(cur) {
+            let s: Slice<T> = self.data.as_slice()
+            match s[parent].cmp(s[idx]) {
                 Ordering.Less => {
-                    self.data.set(idx, par)
-                    self.data.set(parent, cur)
+                    self.data.swap(idx, parent)
                     idx = parent
                 }
                 _ => break,
@@ -47,12 +45,10 @@ impl BinaryHeap<T> {
         if n == 0 {
             return None
         }
-        if n == 1 {
-            return self.data.pop()
+        if n > 1 {
+            self.data.swap(0, n - 1)
         }
-        let top = self.data.get(0)
-        let last = self.data.pop().unwrap()
-        self.data.set(0, last)
+        let top = self.data.pop()
         let new_n = self.data.len()
         var idx: usize = 0
         loop {
@@ -62,28 +58,24 @@ impl BinaryHeap<T> {
             }
             var best = left
             let right = left + 1
+            let s: Slice<T> = self.data.as_slice()
             if right < new_n {
-                let l_val = self.data.get(left)
-                let r_val = self.data.get(right)
-                match l_val.cmp(r_val) {
+                match s[left].cmp(s[right]) {
                     Ordering.Less => {
                         best = right
                     }
                     _ => {}
                 }
             }
-            let cur_val = self.data.get(idx)
-            let best_val = self.data.get(best)
-            match cur_val.cmp(best_val) {
+            match s[idx].cmp(s[best]) {
                 Ordering.Less => {
-                    self.data.set(idx, best_val)
-                    self.data.set(best, cur_val)
+                    self.data.swap(idx, best)
                     idx = best
                 }
                 _ => break,
             }
         }
-        return Some(top)
+        return top
     }
 
     pub fn clear(mut self) {
@@ -123,4 +115,46 @@ fn test_binary_heap() {
     h.push(9)
     h.clear()
     assert(h.is_empty())
+}
+
+struct DropItem {
+    prio: i32
+    label: str
+    dropped: *mut i32
+}
+
+impl Ord for DropItem {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self.prio < other.prio { return Ordering.Less }
+        if self.prio > other.prio { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Drop for DropItem {
+    pub fn drop(mut self) {
+        unsafe {
+            self.dropped[0] = self.dropped[0] + 1
+        }
+    }
+}
+
+@test
+fn test_binary_heap_drop_no_double_free() {
+    var drops = Vec<i32>.new()
+    drops.push(0)
+    unsafe {
+        let dp = drops.as_mut_slice().ptr
+        var h = BinaryHeap<DropItem>.new()
+        h.push(DropItem { prio: 10, label: "a", dropped: dp })
+        h.push(DropItem { prio: 30, label: "b", dropped: dp })
+        h.push(DropItem { prio: 20, label: "c", dropped: dp })
+        assert(drops.get(0) == 0)
+
+        let top = h.pop().unwrap()
+        assert(top.prio == 30)
+        assert(drops.get(0) == 0)
+    }
+    // 1 popped item + 2 remaining items in heap = 3 drops total
+    assert(drops.get(0) == 3)
 }

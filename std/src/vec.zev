@@ -126,6 +126,29 @@ impl Vec<T> {
         }
     }
 
+    pub fn swap(mut self, i: usize, j: usize) {
+        assert(i < self.len and j < self.len)
+        if i == j {
+            return
+        }
+        let sz = sizeof<T>()
+        if sz == 0 {
+            return
+        }
+        unsafe {
+            let base = self.ptr as usize
+            let pi = (base + i * sz) as *mut u8
+            let pj = (base + j * sz) as *mut u8
+            var k: usize = 0
+            while k < sz {
+                let b = pi[k]
+                pi[k] = pj[k]
+                pj[k] = b
+                k = k + 1
+            }
+        }
+    }
+
     pub fn pop(mut self) -> Option<T> {
         if self.len == 0 {
             return None

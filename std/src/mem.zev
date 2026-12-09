@@ -56,11 +56,21 @@ pub fn swap_at<T>(mut s: MutSlice<T>, i: usize, j: usize) {
     if i == j {
         return
     }
+    let sz = sizeof<T>()
+    if sz == 0 {
+        return
+    }
     unsafe {
-        let p = s.ptr
-        let tmp = p[i]
-        p[i] = p[j]
-        p[j] = tmp
+        let base = s.ptr as usize
+        let pi = (base + i * sz) as *mut u8
+        let pj = (base + j * sz) as *mut u8
+        var k: usize = 0
+        while k < sz {
+            let b = pi[k]
+            pi[k] = pj[k]
+            pj[k] = b
+            k = k + 1
+        }
     }
 }
 
@@ -104,5 +114,36 @@ fn test_mem_helpers() {
         assert(dst[2] == 10_u8)
         assert(replace_at<u8>(mut dst, 1, 99_u8) == 20_u8)
         assert(dst[1] == 99_u8)
+    }
+}
+
+struct MemDropItem {
+    val: i32
+    dropped: *mut i32
+}
+
+impl Drop for MemDropItem {
+    pub fn drop(mut self) {
+        unsafe {
+            self.dropped[0] = self.dropped[0] + 1
+        }
+    }
+}
+
+@test
+fn test_swap_at_drop_no_double_free() {
+    region r = Arena.new(kb(1)) {
+        var cnt = r.alloc<i32>(1)
+        cnt[0] = 0
+        var items = r.alloc<MemDropItem>(2)
+        unsafe {
+            let dp = cnt.ptr
+            items[0] = MemDropItem { val: 11, dropped: dp }
+            items[1] = MemDropItem { val: 22, dropped: dp }
+        }
+        swap_at<MemDropItem>(mut items, 0, 1)
+        assert(items[0].val == 22)
+        assert(items[1].val == 11)
+        assert(cnt[0] == 0)
     }
 }

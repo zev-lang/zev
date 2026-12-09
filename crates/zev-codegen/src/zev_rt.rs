@@ -344,12 +344,14 @@ void zev_scope_join(void* raw) {
         pthread_join(th, NULL);
         if (env) {
             bool dup = false;
+            pthread_mutex_lock(&s->mu);
             for (size_t j = 0; j < s->count; j++) {
                 if (s->envs[j] == env) {
                     dup = true;
                     break;
                 }
             }
+            pthread_mutex_unlock(&s->mu);
             if (!dup) free(env);
         }
     }
