@@ -275,6 +275,9 @@ impl LlvmEmitter {
             let mut arm_term = false;
             match &arm.body {
                 MatchBody::Expr(e) => {
+                    if expect_value {
+                        self.mark_expr_moved(e);
+                    }
                     let (vr, vt) = self.emit_expr(e)?;
                     if expect_value {
                         incoming.push((vr, vt, self.current_lbl.clone()));

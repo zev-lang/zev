@@ -112,6 +112,12 @@ impl LlvmEmitter {
     }
 
     pub(super) fn emit_block(&mut self, block: &Block, ret_ty: &str) -> Result<bool, String> {
+        let saved_vars = self.vars.clone();
+        let saved_unsigned = self.unsigned_vars.clone();
+        let saved_mut = self.mut_vars.clone();
+        let saved_mut_tys = self.mut_var_types.clone();
+        let saved_slice_elems = self.var_slice_elems.clone();
+        let saved_drop_flags = self.drop_flags.clone();
         self.defer_stack.push(Vec::new());
         self.region_frees.push(Vec::new());
         self.drop_vars.push(Vec::new());
@@ -136,19 +142,33 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
             }
         }
+        // Restore lexical variable bindings; keep outer drop_flags updates unless shadowed.
+        let current_vars = std::mem::replace(&mut self.vars, saved_vars);
+        let current_drop_flags = std::mem::replace(&mut self.drop_flags, saved_drop_flags);
+        for (k, old_binding) in &self.vars {
+            if current_vars.get(k) == Some(old_binding) {
+                if let Some(df) = current_drop_flags.get(k) {
+                    self.drop_flags.insert(k.clone(), df.clone());
+                }
+            }
+        }
+        self.unsigned_vars = saved_unsigned;
+        self.mut_vars = saved_mut;
+        self.mut_var_types = saved_mut_tys;
+        self.var_slice_elems = saved_slice_elems;
         Ok(terminated)
     }
 
-    pub(super) fn emit_all_defers(&mut self, ret_ty: &str) -> Result<(), String> {
-        let all = self.defer_stack.clone();
-        let all_rfrees = self.region_frees.clone();
-        let all_drops = self.drop_vars.clone();
-        for ((scope, rfrees), drops) in all
-            .iter()
-            .rev()
-            .zip(all_rfrees.iter().rev())
-            .zip(all_drops.iter().rev())
-        {
+    pub(super) fn emit_unwind_to_depth(
+        &mut self,
+        target_depth: usize,
+        ret_ty: &str,
+    ) -> Result<(), String> {
+        let len = self.defer_stack.len();
+        for idx in (target_depth..len).rev() {
+            let scope = self.defer_stack[idx].clone();
+            let drops = self.drop_vars.get(idx).cloned().unwrap_or_default();
+            let rfrees = self.region_frees.get(idx).cloned().unwrap_or_default();
             for d in scope.iter().rev() {
                 let _ = self.emit_stmt(d, ret_ty)?;
             }
@@ -162,6 +182,10 @@ impl LlvmEmitter {
         Ok(())
     }
 
+    pub(super) fn emit_all_defers(&mut self, ret_ty: &str) -> Result<(), String> {
+        self.emit_unwind_to_depth(0, ret_ty)
+    }
+
     pub(super) fn mark_var_moved(&mut self, name: &str) {
         if let Some(df) = self.drop_flags.get(name).cloned() {
             let _ = writeln!(self.out, "  store i1 0, ptr {df}");
@@ -171,6 +195,7 @@ impl LlvmEmitter {
 
     pub(super) fn mark_expr_moved(&mut self, expr: &Expr) {
         match expr {
+            Expr::Try(inner) => self.mark_expr_moved(inner),
             Expr::Ident(name) => self.mark_var_moved(name),
             Expr::StructLit { fields, .. } => {
                 for (_, val) in fields {
@@ -197,14 +222,65 @@ impl LlvmEmitter {
         }
     }
 
-    pub(super) fn emit_drop_if_alive(&mut self, vptr: &str, dfn: &str, df_ptr: &str) {
+    fn struct_needs_drop_inner(&self, sname: &str, visited: &mut std::collections::HashSet<String>) -> bool {
+        if !visited.insert(sname.to_string()) {
+            return false;
+        }
+        if self
+            .impl_methods
+            .contains_key(&(sname.to_string(), "drop".to_string()))
+        {
+            return true;
+        }
+        if let Some(fields) = self.structs.get(sname) {
+            for (_, fty) in fields {
+                if let Some(fsname) = fty.strip_prefix("%struct.") {
+                    if self.struct_needs_drop_inner(fsname, visited) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn struct_needs_drop(&self, sname: &str) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.struct_needs_drop_inner(sname, &mut visited)
+    }
+
+    fn emit_drop_value(&mut self, vptr: &str, sname: &str) {
+        if let Some(dinfo) = self
+            .impl_methods
+            .get(&(sname.to_string(), "drop".to_string()))
+            .cloned()
+        {
+            let _ = writeln!(self.out, "  call void @{}(ptr {vptr})", dinfo.ir_name);
+        }
+        if let Some(fields) = self.structs.get(sname).cloned() {
+            for (idx, (_, fty)) in fields.iter().enumerate() {
+                if let Some(fsname) = fty.strip_prefix("%struct.") {
+                    if self.struct_needs_drop(fsname) {
+                        let gep = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {gep} = getelementptr inbounds %struct.{sname}, ptr {vptr}, i32 0, i32 {idx}"
+                        );
+                        self.emit_drop_value(&gep, fsname);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn emit_drop_if_alive(&mut self, vptr: &str, sname: &str, df_ptr: &str) {
         let alive = self.next_tmp();
         let drop_lbl = self.next_lbl("drop_ok");
         let skip_lbl = self.next_lbl("drop_skip");
         let _ = writeln!(self.out, "  {alive} = load i1, ptr {df_ptr}");
         let _ = writeln!(self.out, "  br i1 {alive}, label %{drop_lbl}, label %{skip_lbl}");
         self.emit_lbl(&drop_lbl);
-        let _ = writeln!(self.out, "  call void @{dfn}(ptr {vptr})");
+        self.emit_drop_value(vptr, sname);
         let _ = writeln!(self.out, "  br label %{skip_lbl}");
         self.emit_lbl(&skip_lbl);
     }
@@ -259,17 +335,13 @@ impl LlvmEmitter {
                 self.vars.insert(name.clone(), (ptr.clone(), target_ty.clone()));
                 self.mark_expr_moved(value);
                 if let Some(sname) = target_ty.strip_prefix("%struct.") {
-                    if let Some(dinfo) = self
-                        .impl_methods
-                        .get(&(sname.to_string(), "drop".to_string()))
-                        .cloned()
-                    {
+                    if self.struct_needs_drop(sname) {
                         let df = self.next_tmp();
                         let _ = writeln!(self.out, "  {df} = alloca i1");
                         let _ = writeln!(self.out, "  store i1 1, ptr {df}");
                         self.drop_flags.insert(name.clone(), df.clone());
                         if let Some(top_d) = self.drop_vars.last_mut() {
-                            top_d.push((name.clone(), ptr, dinfo.ir_name, df));
+                            top_d.push((name.clone(), ptr, sname.to_string(), df));
                         }
                     }
                 }
@@ -361,10 +433,18 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  {off} = alloca i64");
                 let _ = writeln!(self.out, "  store i64 0, ptr {off}");
                 self.regions.insert(name.clone(), (buf.clone(), off, sz_reg));
-                if let Some(top_r) = self.region_frees.last_mut() {
-                    top_r.push(buf);
-                }
+                self.defer_stack.push(Vec::new());
+                self.region_frees.push(vec![buf]);
+                self.drop_vars.push(Vec::new());
                 let term = self.emit_block(body, ret_ty)?;
+                let _ = self.defer_stack.pop();
+                let rfrees = self.region_frees.pop().unwrap_or_default();
+                let _ = self.drop_vars.pop();
+                if !term {
+                    for rbuf in rfrees.iter().rev() {
+                        let _ = writeln!(self.out, "  call void @free(ptr {rbuf})");
+                    }
+                }
                 self.regions.remove(name);
                 Ok(term)
             }
@@ -476,6 +556,15 @@ impl LlvmEmitter {
                 let (rhs_reg, rhs_ty) = self.emit_expr(value)?;
                 let rhs = self.coerce(&rhs_reg, &rhs_ty, &var_ty);
                 if op == "=" {
+                    self.mark_expr_moved(value);
+                    if let Some(df_ptr) = self.drop_flags.get(name).cloned() {
+                        if let Some(sname) = var_ty.strip_prefix("%struct.") {
+                            if self.struct_needs_drop(sname) {
+                                self.emit_drop_if_alive(&ptr, sname, &df_ptr);
+                            }
+                        }
+                        let _ = writeln!(self.out, "  store i1 1, ptr {df_ptr}");
+                    }
                     let _ = writeln!(self.out, "  store {var_ty} {rhs}, ptr {ptr}");
                 } else {
                     let cur = self.next_tmp();
@@ -583,7 +672,8 @@ impl LlvmEmitter {
                     "  br i1 {cbool}, label %{body_lbl}, label %{end_lbl}"
                 );
                 self.emit_lbl(&body_lbl);
-                self.loop_stack.push((cond_lbl.clone(), end_lbl.clone()));
+                let loop_depth = self.defer_stack.len();
+                self.loop_stack.push((cond_lbl.clone(), end_lbl.clone(), loop_depth));
                 let term = self.emit_block(body, ret_ty)?;
                 self.loop_stack.pop();
                 if !term {
@@ -592,34 +682,31 @@ impl LlvmEmitter {
                 self.emit_lbl(&end_lbl);
                 Ok(false)
             }
+            Stmt::Loop { body, .. } => {
+                let body_lbl = self.next_lbl("loop_body");
+                let end_lbl = self.next_lbl("loop_end");
+                let _ = writeln!(self.out, "  br label %{body_lbl}");
+                self.emit_lbl(&body_lbl);
+                let loop_depth = self.defer_stack.len();
+                self.loop_stack.push((body_lbl.clone(), end_lbl.clone(), loop_depth));
+                let term = self.emit_block(body, ret_ty)?;
+                self.loop_stack.pop();
+                if !term {
+                    let _ = writeln!(self.out, "  br label %{body_lbl}");
+                }
+                self.emit_lbl(&end_lbl);
+                Ok(false)
+            }
             Stmt::Break(_) => {
-                if let Some(top) = self.defer_stack.last().cloned() {
-                    for d in top.iter().rev() {
-                        let _ = self.emit_stmt(d, ret_ty)?;
-                    }
-                }
-                if let Some(rfrees) = self.region_frees.last().cloned() {
-                    for buf in rfrees.iter().rev() {
-                        let _ = writeln!(self.out, "  call void @free(ptr {buf})");
-                    }
-                }
-                if let Some((_, end_lbl)) = self.loop_stack.last().cloned() {
+                if let Some((_, end_lbl, loop_depth)) = self.loop_stack.last().cloned() {
+                    self.emit_unwind_to_depth(loop_depth, ret_ty)?;
                     let _ = writeln!(self.out, "  br label %{end_lbl}");
                 }
                 Ok(true)
             }
             Stmt::Continue(_) => {
-                if let Some(top) = self.defer_stack.last().cloned() {
-                    for d in top.iter().rev() {
-                        let _ = self.emit_stmt(d, ret_ty)?;
-                    }
-                }
-                if let Some(rfrees) = self.region_frees.last().cloned() {
-                    for buf in rfrees.iter().rev() {
-                        let _ = writeln!(self.out, "  call void @free(ptr {buf})");
-                    }
-                }
-                if let Some((cond_lbl, _)) = self.loop_stack.last().cloned() {
+                if let Some((cond_lbl, _, loop_depth)) = self.loop_stack.last().cloned() {
+                    self.emit_unwind_to_depth(loop_depth, ret_ty)?;
                     let _ = writeln!(self.out, "  br label %{cond_lbl}");
                 }
                 Ok(true)
@@ -651,6 +738,7 @@ impl LlvmEmitter {
                     let iv_ptr = self.next_tmp();
                     let _ = writeln!(self.out, "  {iv_ptr} = alloca {idx_ty}");
                     let _ = writeln!(self.out, "  store {idx_ty} {s_val}, ptr {iv_ptr}");
+                    let saved_vars = self.vars.clone();
                     self.vars.insert(var_name.clone(), (iv_ptr.clone(), idx_ty.to_string()));
 
                     let cond_lbl = self.next_lbl("for_cond");
@@ -670,9 +758,11 @@ impl LlvmEmitter {
                         "  br i1 {cmp}, label %{body_lbl}, label %{end_lbl}"
                     );
                     self.emit_lbl(&body_lbl);
-                    self.loop_stack.push((step_lbl.clone(), end_lbl.clone()));
+                    let loop_depth = self.defer_stack.len();
+                    self.loop_stack.push((step_lbl.clone(), end_lbl.clone(), loop_depth));
                     let term = self.emit_block(body, ret_ty)?;
                     self.loop_stack.pop();
+                    self.vars = saved_vars;
                     if !term {
                         let _ = writeln!(self.out, "  br label %{step_lbl}");
                     }
@@ -710,6 +800,7 @@ impl LlvmEmitter {
                     let (ch_ptr, _) = self.emit_expr(iter)?;
                     let elem_ptr = self.next_tmp();
                     let _ = writeln!(self.out, "  {elem_ptr} = alloca {elem_ty}");
+                    let saved_vars = self.vars.clone();
                     self.vars.insert(var_name.clone(), (elem_ptr.clone(), elem_ty.clone()));
 
                     let cond_lbl = self.next_lbl("for_ch_cond");
@@ -727,9 +818,11 @@ impl LlvmEmitter {
                         "  br i1 {ok}, label %{body_lbl}, label %{end_lbl}"
                     );
                     self.emit_lbl(&body_lbl);
-                    self.loop_stack.push((cond_lbl.clone(), end_lbl.clone()));
+                    let loop_depth = self.defer_stack.len();
+                    self.loop_stack.push((cond_lbl.clone(), end_lbl.clone(), loop_depth));
                     let term = self.emit_block(body, ret_ty)?;
                     self.loop_stack.pop();
+                    self.vars = saved_vars;
                     if !term {
                         let _ = writeln!(self.out, "  br label %{cond_lbl}");
                     }
@@ -749,6 +842,7 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  store i64 0, ptr {idx_ptr}");
                     let elem_ptr = self.next_tmp();
                     let _ = writeln!(self.out, "  {elem_ptr} = alloca {elem_ty}");
+                    let saved_vars = self.vars.clone();
                     self.vars.insert(var_name.clone(), (elem_ptr.clone(), elem_ty.clone()));
 
                     let cond_lbl = self.next_lbl("for_cond");
@@ -774,9 +868,11 @@ impl LlvmEmitter {
                     let item = self.next_tmp();
                     let _ = writeln!(self.out, "  {item} = load {elem_ty}, ptr {gep}");
                     let _ = writeln!(self.out, "  store {elem_ty} {item}, ptr {elem_ptr}");
-                    self.loop_stack.push((step_lbl.clone(), end_lbl.clone()));
+                    let loop_depth = self.defer_stack.len();
+                    self.loop_stack.push((step_lbl.clone(), end_lbl.clone(), loop_depth));
                     let term = self.emit_block(body, ret_ty)?;
                     self.loop_stack.pop();
+                    self.vars = saved_vars;
                     if !term {
                         let _ = writeln!(self.out, "  br label %{step_lbl}");
                     }
@@ -801,7 +897,6 @@ impl LlvmEmitter {
                 let _ = self.emit_expr(e)?;
                 Ok(false)
             }
-            _ => Ok(false),
         }
     }
 

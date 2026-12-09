@@ -348,7 +348,7 @@ impl LlvmEmitter {
         self.out.push_str("}\n\n");
 
         let fn_code = std::mem::replace(&mut self.out, saved_out);
-        self.extra_fns.push_str(&fn_code);
+        self.extra_fns.push_str(&Self::hoist_entry_allocas(&fn_code));
 
         self.vars = saved_vars;
         self.var_type_exprs = saved_var_te;

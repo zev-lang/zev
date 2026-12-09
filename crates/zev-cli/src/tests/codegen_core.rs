@@ -1283,9 +1283,9 @@ fn drop_move_elision_avoids_double_drop() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    // make_ok(false) drops t1 (DROP1) before returning t2; then DONE; then b (DROP2) and a (DROP1) in reverse order.
+    // make_ok(false) drops t1 (DROP1) before returning t2; then DONE; then w (DROP3), b (DROP2), and a (DROP1) in reverse order.
     // Crucially, neither t1 (when flag=true), t2, nor t3 is double-dropped inside make_ok / make_wrapped.
-    assert_eq!(lines, vec!["DROP1", "DONE", "DROP2", "DROP1"]);
+    assert_eq!(lines, vec!["DROP1", "DONE", "DROP3", "DROP2", "DROP1"]);
 }
 
 #[test]
@@ -1598,6 +1598,71 @@ fn release_wrapping_float_neg_u32_zext_u64_lit_try_cast_and_inclusive_max_loop()
             "-3",
             "-4",
             "1",
+        ]
+    );
+}
+
+#[test]
+fn loop_break_continue_region_defer_drop_reassign_and_shadowing() {
+    let src = r#"
+    use std.io
+
+    struct Tag { id: i32 }
+    impl Drop for Tag {
+        fn drop(mut self) {
+            io.println(f"drop:{self.id}")
+        }
+    }
+
+    fn main() {
+        let outer = Tag { id: 100 }
+        var step: i32 = 0
+        loop {
+            step += 1
+            defer io.println(f"loop_defer:{step}")
+            let inner = Tag { id: step }
+            if step == 1 {
+                let outer = Tag { id: 200 }
+                region r = Arena.new(1024) {
+                    let buf = r.alloc<i32>(4)
+                    buf[0] = 7
+                    continue
+                }
+            }
+            if step == 2 {
+                break
+            }
+        }
+
+        var reassigned = Tag { id: 10 }
+        reassigned = Tag { id: 20 }
+        io.println(f"after:{outer.id}")
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_cf_cleanup_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("control-flow cleanup build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "drop:200",
+            "loop_defer:1",
+            "drop:1",
+            "loop_defer:2",
+            "drop:2",
+            "drop:10",
+            "after:100",
+            "drop:20",
+            "drop:100",
         ]
     );
 }

@@ -529,7 +529,7 @@ struct LlvmEmitter {
     current_ret_type_expr: Option<TypeExpr>,
     current_ensures: Vec<Expr>,
     current_lbl: String,
-    loop_stack: Vec<(String, String)>,         // (cond_lbl, end_lbl)
+    loop_stack: Vec<(String, String, usize)>,  // (cond_lbl, end_lbl, defer_depth)
     defer_stack: Vec<Vec<Stmt>>,
     uses_rt: bool,
     uses_vk: bool,
@@ -540,6 +540,36 @@ struct LlvmEmitter {
 }
 
 impl LlvmEmitter {
+    pub(super) fn hoist_entry_allocas(fn_ir: &str) -> String {
+        let Some(entry_pos) = fn_ir.find("entry:\n") else {
+            return fn_ir.to_string();
+        };
+        let insert_at = entry_pos + "entry:\n".len();
+        let (head, tail) = fn_ir.split_at(insert_at);
+        let mut allocas = String::new();
+        let mut rest = String::with_capacity(tail.len());
+        for line in tail.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            let is_static_alloca = trimmed.starts_with('%')
+                && trimmed.contains(" = alloca ")
+                && !trimmed.contains(", i64 %")
+                && !trimmed.contains(", i32 %");
+            if is_static_alloca {
+                allocas.push_str(line);
+            } else {
+                rest.push_str(line);
+            }
+        }
+        if allocas.is_empty() {
+            return fn_ir.to_string();
+        }
+        let mut out = String::with_capacity(fn_ir.len());
+        out.push_str(head);
+        out.push_str(&allocas);
+        out.push_str(&rest);
+        out
+    }
+
     fn next_tmp(&mut self) -> String {
         let id = self.tmp_id;
         self.tmp_id += 1;
@@ -1563,6 +1593,8 @@ impl LlvmEmitter {
             }
         }
         self.out.push_str("}\n\n");
+        let fn_ir = self.out.split_off(fn_body_start);
+        self.out.push_str(&Self::hoist_entry_allocas(&fn_ir));
         if is_err_main {
             let _ = writeln!(
                 self.out,

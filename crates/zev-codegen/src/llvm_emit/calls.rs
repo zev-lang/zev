@@ -215,22 +215,61 @@ impl LlvmEmitter {
                                 let s_alloca = self.next_tmp();
                                 let _ = writeln!(self.out, "  {s_alloca} = alloca ptr");
                                 let _ = writeln!(self.out, "  store ptr {scope_ptr}, ptr {s_alloca}");
-                                let prev = self.vars.insert(s_name.clone(), (s_alloca, "ptr".to_string()));
+                                let slot_var = format!("__zev_scope_slot_{}", self.next_tmp().trim_start_matches('%'));
+                                let prev = self.vars.insert(s_name.clone(), (s_alloca.clone(), "ptr".to_string()));
+                                let prev_slot = self.vars.insert(slot_var.clone(), (s_alloca, "ptr".to_string()));
                                 self.task_scope_vars.insert(s_name.clone());
                                 let scope_ret_ty = self
                                     .current_ret_type_expr
                                     .as_ref()
                                     .map(|t| self.llvm_ty(t))
                                     .unwrap_or_else(|| "void".to_string());
-                                let _ = self.emit_block(body, &scope_ret_ty)?;
+                                self.defer_stack.push(vec![Stmt::Expr(
+                                    Expr::Call {
+                                        callee: Box::new(Expr::Ident("__zev_scope_join_slot".to_string())),
+                                        type_args: Vec::new(),
+                                        args: vec![CallArg {
+                                            label: None,
+                                            intent: Intent::Borrow,
+                                            value: Expr::Ident(slot_var.clone()),
+                                        }],
+                                    },
+                                    body.span,
+                                )]);
+                                self.region_frees.push(Vec::new());
+                                self.drop_vars.push(Vec::new());
+                                let term = self.emit_block(body, &scope_ret_ty)?;
+                                let defers = self.defer_stack.pop().unwrap_or_default();
+                                let rfrees = self.region_frees.pop().unwrap_or_default();
+                                let drops = self.drop_vars.pop().unwrap_or_default();
+                                if !term {
+                                    for d in defers.iter().rev() {
+                                        let _ = self.emit_stmt(d, &scope_ret_ty)?;
+                                    }
+                                    for (_vname, vptr, dfn, df_ptr) in drops.iter().rev() {
+                                        self.emit_drop_if_alive(vptr, dfn, df_ptr);
+                                    }
+                                    for buf in rfrees.iter().rev() {
+                                        let _ = writeln!(self.out, "  call void @free(ptr {buf})");
+                                    }
+                                } else {
+                                    let dead_lbl = self.next_lbl("scope_after_term");
+                                    self.emit_lbl(&dead_lbl);
+                                }
                                 self.task_scope_vars.remove(&s_name);
                                 if let Some(p) = prev {
                                     self.vars.insert(s_name, p);
                                 } else {
                                     self.vars.remove(&s_name);
                                 }
+                                if let Some(ps) = prev_slot {
+                                    self.vars.insert(slot_var, ps);
+                                } else {
+                                    self.vars.remove(&slot_var);
+                                }
+                            } else {
+                                let _ = writeln!(self.out, "  call void @zev_scope_join(ptr {scope_ptr})");
                             }
-                            let _ = writeln!(self.out, "  call void @zev_scope_join(ptr {scope_ptr})");
                             return Ok(("0".to_string(), "void".to_string()));
                         }
                         if self.task_scope_vars.contains(m) && name == "spawn" && !args.is_empty() {
@@ -1187,6 +1226,12 @@ impl LlvmEmitter {
                     }
                 }
                 if let Expr::Ident(fname) = callee.as_ref() {
+                    if fname == "__zev_scope_join_slot" && !args.is_empty() {
+                        self.uses_rt = true;
+                        let (sp, _) = self.emit_expr(&args[0].value)?;
+                        let _ = writeln!(self.out, "  call void @zev_scope_join(ptr {sp})");
+                        return Ok(("0".to_string(), "void".to_string()));
+                    }
                     if fname == "try_cast" && !args.is_empty() {
                         if let Some(TypeArg::Type(dst_te)) = type_args.first() {
                             return self.emit_try_cast(dst_te, &args[0].value);

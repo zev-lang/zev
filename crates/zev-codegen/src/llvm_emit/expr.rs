@@ -848,6 +848,12 @@ impl LlvmEmitter {
         } else {
             ret_ty.to_string()
         };
+        let saved_vars = self.vars.clone();
+        let saved_unsigned = self.unsigned_vars.clone();
+        let saved_mut = self.mut_vars.clone();
+        let saved_mut_tys = self.mut_var_types.clone();
+        let saved_slice_elems = self.var_slice_elems.clone();
+        let saved_drop_flags = self.drop_flags.clone();
         self.defer_stack.push(Vec::new());
         self.region_frees.push(Vec::new());
         self.drop_vars.push(Vec::new());
@@ -881,6 +887,19 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  call void @free(ptr {buf})");
             }
         }
+        let current_vars = std::mem::replace(&mut self.vars, saved_vars);
+        let current_drop_flags = std::mem::replace(&mut self.drop_flags, saved_drop_flags);
+        for (k, old_binding) in &self.vars {
+            if current_vars.get(k) == Some(old_binding) {
+                if let Some(df) = current_drop_flags.get(k) {
+                    self.drop_flags.insert(k.clone(), df.clone());
+                }
+            }
+        }
+        self.unsigned_vars = saved_unsigned;
+        self.mut_vars = saved_mut;
+        self.mut_var_types = saved_mut_tys;
+        self.var_slice_elems = saved_slice_elems;
         Ok((tail_val, terminated))
     }
 
@@ -924,6 +943,7 @@ impl LlvmEmitter {
                     else_term = t;
                 }
                 _ => {
+                    self.mark_expr_moved(el);
                     else_val = Some(self.emit_expr(el)?);
                 }
             }

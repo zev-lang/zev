@@ -450,3 +450,38 @@ fn builds_wasm32_target_with_runtime_shims() {
     assert!(bytes.starts_with(b"\0asm"), "expected valid WASM magic header");
 }
 
+#[test]
+fn task_scope_early_return_joins_cleanly() {
+    let src = r#"
+    use std.io
+    use std.sync.Channel
+    use std.task
+
+    fn run_early() -> i32 {
+        let ch = Channel<i32>.new(4)
+        task.scope(|s| {
+            s.spawn(|| {
+                let _ = ch.try_send(42)
+            })
+            return 99
+        })
+        return 0
+    }
+
+    fn main() {
+        io.println(run_early())
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_scope_ret_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("task.scope early return build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "99");
+}
+
