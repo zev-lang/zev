@@ -1,6 +1,6 @@
 use std.io
 use std.vec
-use std.map
+use std.hashmap
 use std.option
 use std.str
 use std.sync.Channel

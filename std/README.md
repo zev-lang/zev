@@ -16,7 +16,8 @@ The Zev Standard Library package (`module std`, `version: "0.0.0"`).
 | `std.fs` | File & directory operations (`mkdir_all`, `is_dir`, `read_to_string`, `copy_file`, etc.) |
 | `std.hash` | `Hash` trait and implementations for primitives, `str`, and `String` |
 | `std.json` | Lightweight JSON inspection helpers |
-| `std.map` | Hash/string map utilities |
+| `std.hashmap` | Generic `HashMap<K, V>` |
+| `std.hashset` | Generic `HashSet<T>` |
 | `std.math` | Math functions and numeric helpers |
 | `std.mem` | Region/arena memory helpers |
 | `std.net` | TCP and HTTP request/response helpers |
