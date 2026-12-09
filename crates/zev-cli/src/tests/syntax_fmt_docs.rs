@@ -165,3 +165,23 @@ fn generates_markdown_docs_and_runs_bench() {
     assert!(stdout.contains("bench bench_sq ..."), "stdout: {stdout}");
 }
 
+#[test]
+fn docgen_dedups_imported_items() {
+    let mut prog1 = parse_ok("pub struct Shared { x: i32 }\npub fn local_a() {}\n");
+    if let Some(ast::Item::Fn(mut imp)) = parse_ok("pub fn imported_helper() {}").items.pop() {
+        imp.module_name = Some("math".to_string());
+        prog1.items.push(ast::Item::Fn(imp));
+    }
+    let prog2 = parse_ok("pub struct Shared { x: i32 }\npub fn local_b() {}\n");
+
+    let mut seen = std::collections::HashSet::new();
+    let md1 = docgen::render_markdown_docs_dedup("a.zev", &prog1, &mut seen);
+    let md2 = docgen::render_markdown_docs_dedup("b.zev", &prog2, &mut seen);
+
+    assert!(md1.contains("## `struct Shared`"));
+    assert!(md1.contains("local_a"));
+    assert!(!md1.contains("imported_helper"));
+    assert!(!md2.contains("## `struct Shared`"));
+    assert!(md2.contains("local_b"));
+}
+

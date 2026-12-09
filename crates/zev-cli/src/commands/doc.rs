@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
-use zev_syntax::load_program_with_deps;
+use zev_syntax::{load_program_with_deps, Lexer, Parser};
 
 use crate::{docgen, manifest};
 
@@ -21,6 +22,7 @@ pub fn run_doc(ctx: &CliContext, start: Instant) -> ! {
     }
 
     let mut combined = String::new();
+    let mut seen = HashSet::new();
     for df in &doc_files {
         let df_str = df.display().to_string();
         let (program, diags) = match load_program_with_deps(df, &ctx.dep_roots) {
@@ -36,7 +38,19 @@ pub fn run_doc(ctx: &CliContext, start: Instant) -> ! {
             }
             process::exit(1);
         }
-        combined.push_str(&docgen::render_markdown_docs(&df_str, &program));
+        // Parse the target file directly so imported `std/*` types aren't mixed into its docs.
+        let own_prog = fs::read_to_string(df)
+            .ok()
+            .and_then(|src| {
+                let (toks, ldiags) = Lexer::new(&df_str, &src).tokenize();
+                if !ldiags.is_empty() {
+                    return None;
+                }
+                let (p, pdiags) = Parser::new(&df_str, &toks).parse_program();
+                if pdiags.is_empty() { Some(p) } else { None }
+            })
+            .unwrap_or(program);
+        combined.push_str(&docgen::render_markdown_docs_dedup(&df_str, &own_prog, &mut seen));
     }
 
     if ctx.to_stdout {

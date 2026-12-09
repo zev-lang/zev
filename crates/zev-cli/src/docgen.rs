@@ -1,14 +1,28 @@
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use zev_syntax::ast::*;
 
+#[cfg(test)]
 pub fn render_markdown_docs(file: &str, prog: &Program) -> String {
+    let mut seen = HashSet::new();
+    render_markdown_docs_dedup(file, prog, &mut seen)
+}
+
+pub fn render_markdown_docs_dedup(
+    file: &str,
+    prog: &Program,
+    seen: &mut HashSet<String>,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# `{file}`\n");
 
     for item in &prog.items {
         match item {
             Item::Struct(s) if s.is_pub => {
+                if !seen.insert(format!("struct:{}", s.name)) {
+                    continue;
+                }
                 let doc = collect_preceding_docs(&prog.comments, s.span.line);
                 let _ = writeln!(out, "## `struct {}`", s.name);
                 if !doc.is_empty() {
@@ -23,6 +37,9 @@ pub fn render_markdown_docs(file: &str, prog: &Program) -> String {
                 out.push('\n');
             }
             Item::Enum(e) if e.is_pub => {
+                if !seen.insert(format!("enum:{}", e.name)) {
+                    continue;
+                }
                 let doc = collect_preceding_docs(&prog.comments, e.span.line);
                 let _ = writeln!(out, "## `enum {}`", e.name);
                 if !doc.is_empty() {
@@ -35,6 +52,9 @@ pub fn render_markdown_docs(file: &str, prog: &Program) -> String {
                 out.push('\n');
             }
             Item::Trait(t) if t.is_pub => {
+                if !seen.insert(format!("trait:{}", t.name)) {
+                    continue;
+                }
                 let doc = collect_preceding_docs(&prog.comments, t.span.line);
                 let _ = writeln!(out, "## `trait {}`", t.name);
                 if !doc.is_empty() {
@@ -45,9 +65,38 @@ pub fn render_markdown_docs(file: &str, prog: &Program) -> String {
                 }
                 out.push('\n');
             }
-            Item::Fn(f) if f.is_pub => {
+            Item::Impl(im) => {
+                let pub_methods: Vec<&FnDecl> =
+                    im.methods.iter().filter(|m| m.is_pub).collect();
+                if pub_methods.is_empty() {
+                    continue;
+                }
+                let target_str = fmt_ty(&im.target);
+                let heading = if let Some(tr) = &im.trait_name {
+                    format!("impl {tr} for {target_str}")
+                } else {
+                    format!("impl {target_str}")
+                };
+                if !seen.insert(format!("impl:{heading}")) {
+                    continue;
+                }
+                let _ = writeln!(out, "## `{heading}`\n");
+                for m in pub_methods {
+                    let doc = collect_preceding_docs(&prog.comments, m.span.line);
+                    let _ = writeln!(out, "- `{}`", fmt_fn_sig(m));
+                    if !doc.is_empty() {
+                        let _ = writeln!(out, "  {doc}");
+                    }
+                }
+                out.push('\n');
+            }
+            Item::Fn(f) if f.is_pub && f.module_name.is_none() => {
+                let sig = fmt_fn_sig(f);
+                if !seen.insert(format!("fn:{sig}")) {
+                    continue;
+                }
                 let doc = collect_preceding_docs(&prog.comments, f.span.line);
-                let _ = writeln!(out, "## `{}`", fmt_fn_sig(f));
+                let _ = writeln!(out, "## `{sig}`");
                 if !doc.is_empty() {
                     let _ = writeln!(out, "\n{doc}");
                 }

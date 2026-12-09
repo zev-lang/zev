@@ -17,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zev <init|add|update|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [--locked] [-l <lib>] [-o <out>] [--target <triple>] [--march <arch>] [--emit-llvm] [-- <args...>]"
+        "Usage: zev <init|add|update|clean|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [--locked] [--all] [-l <lib>] [-o <out>] [--target <triple>] [--march <arch>] [--emit-llvm] [-- <args...>]"
     );
 }
 
@@ -213,6 +213,48 @@ fn main() {
                 process::exit(1);
             }
         }
+    }
+    if cmd == "clean" {
+        let clean_all = args.iter().any(|a| a == "--all");
+        let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let root = manifest::discover_manifest(&cwd)
+            .ok()
+            .flatten()
+            .map(|(r, _)| r)
+            .unwrap_or(cwd);
+        let mut removed = 0usize;
+        let target_dir = root.join("target");
+        if target_dir.is_dir() {
+            match std::fs::remove_dir_all(&target_dir) {
+                Ok(()) => {
+                    println!("removed `{}`", target_dir.display());
+                    removed += 1;
+                }
+                Err(e) => {
+                    eprintln!("zev clean: failed to remove `{}`: {e}", target_dir.display());
+                    process::exit(1);
+                }
+            }
+        }
+        if clean_all {
+            let cache_dir = zev_codegen::cache_dir();
+            if cache_dir.is_dir() {
+                match std::fs::remove_dir_all(&cache_dir) {
+                    Ok(()) => {
+                        println!("removed `{}`", cache_dir.display());
+                        removed += 1;
+                    }
+                    Err(e) => {
+                        eprintln!("zev clean: failed to remove `{}`: {e}", cache_dir.display());
+                        process::exit(1);
+                    }
+                }
+            }
+        }
+        if removed == 0 {
+            println!("nothing to clean");
+        }
+        process::exit(0);
     }
 
     let search_start = match &pos_arg {
