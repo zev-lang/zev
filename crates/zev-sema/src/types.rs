@@ -171,8 +171,14 @@ impl Type {
     pub fn is_view(&self) -> bool {
         match self {
             Type::View { .. } => true,
+            Type::Struct {
+                region_bound: Some(_),
+                ..
+            } => true,
             Type::Tuple(items) => items.iter().any(Type::is_view),
-            Type::Array(inner) | Type::Option(inner) => inner.is_view(),
+            Type::Array(inner) | Type::Option(inner) | Type::Slice(inner) | Type::MutSlice(inner) => {
+                inner.is_view()
+            }
             Type::ErrorUnion { ok, err } => ok.is_view() || err.is_view(),
             _ => false,
         }
@@ -180,16 +186,13 @@ impl Type {
 
     pub fn is_send(&self) -> bool {
         match self {
-            Type::RawPtr { .. } | Type::View { .. } => false,
+            Type::RawPtr { .. } | Type::View { .. } | Type::MutSlice(_) | Type::Fn { .. } => false,
             Type::Struct {
                 region_bound: Some(_),
                 ..
             } => false,
             Type::Tuple(items) => items.iter().all(Type::is_send),
-            Type::Array(inner)
-            | Type::Slice(inner)
-            | Type::MutSlice(inner)
-            | Type::Option(inner) => inner.is_send(),
+            Type::Array(inner) | Type::Slice(inner) | Type::Option(inner) => inner.is_send(),
             Type::ErrorUnion { ok, err } => ok.is_send() && err.is_send(),
             _ => true,
         }
@@ -197,8 +200,14 @@ impl Type {
 
     pub fn view_region(&self) -> Option<&str> {
         match self {
-            Type::View { region, .. } => region.as_deref(),
+            Type::View { region, inner } => region.as_deref().or_else(|| inner.view_region()),
             Type::Struct { region_bound, .. } => region_bound.as_deref(),
+            Type::Tuple(items) => items.iter().find_map(Type::view_region),
+            Type::Array(inner)
+            | Type::Option(inner)
+            | Type::Slice(inner)
+            | Type::MutSlice(inner) => inner.view_region(),
+            Type::ErrorUnion { ok, err } => ok.view_region().or_else(|| err.view_region()),
             _ => None,
         }
     }

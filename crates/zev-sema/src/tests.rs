@@ -407,3 +407,70 @@ fn main() {
         "expected error for break outside loop: {d4:?}"
     );
 }
+
+#[test]
+fn closes_region_escapes_and_enforces_structural_send() {
+    let region_escapes = r#"
+fn esc_block() -> MutSlice<u8> {
+    region r = Arena.new(1024) {
+        let v = r.alloc<u8>(16)
+        return { v }
+    }
+}
+fn esc_if() -> MutSlice<u8> {
+    region r = Arena.new(1024) {
+        let v = r.alloc<u8>(16)
+        let w = if true { v } else { v }
+        return w
+    }
+}
+fn esc_assign() -> MutSlice<u8> {
+    var out = Slice<u8>.from_raw(0 as *u8, 0)
+    region r = Arena.new(1024) {
+        out = r.alloc<u8>(16)
+    }
+    return out
+}
+fn esc_match() -> MutSlice<u8> {
+    region r = Arena.new(1024) {
+        match Some(r.alloc<u8>(8)) {
+            Some(v) => return v,
+            None => return Slice<u8>.from_raw(0 as *u8, 0),
+        }
+    }
+}
+fn esc_closure() -> fn() -> u8 {
+    region r = Arena.new(1024) {
+        let v = r.alloc<u8>(8)
+        return || -> u8 { return v[0] }
+    }
+}
+fn main() {}
+"#;
+    let d1 = check_src(region_escapes);
+    assert!(
+        d1.iter().filter(|d| d.code == "E0301").count() >= 5,
+        "expected at least 5 E0301 region escape diagnostics: {d1:?}"
+    );
+
+    let send_checks = r#"
+struct PtrBox { p: *mut u8 }
+fn main() {
+    let _ch = Channel<PtrBox>.new(4)
+    let pb = PtrBox { p: 0 as *mut u8 }
+    task.scope(|s| {
+        s.spawn(|| {
+            if true {
+                let _x = pb.p
+            }
+        })
+    })
+}
+"#;
+    let d2 = check_src(send_checks);
+    assert_eq!(
+        d2.iter().filter(|d| d.code == "E0301").count(),
+        2,
+        "expected 2 E0301 Send diagnostics (Channel<PtrBox> and s.spawn nested if): {d2:?}"
+    );
+}

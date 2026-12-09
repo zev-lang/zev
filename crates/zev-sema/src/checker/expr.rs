@@ -457,6 +457,24 @@ impl<'a> Checker<'a> {
                     );
                 }
                 let ty = self.check_expr(inner, span);
+                let err_can_carry = match &ty {
+                    Type::ErrorUnion { err, .. } => self.can_carry_region(err),
+                    Type::Option(_) => false,
+                    _ => false,
+                };
+                if err_can_carry {
+                    for origin in Self::collect_region_origins(inner, &ty, &self.env) {
+                        if self.env.is_region_active(&origin) {
+                            self.error(
+                                codes::MEMORY_ESCAPE,
+                                span,
+                                format!(
+                                    "error value borrows from region `{origin}` and cannot escape via `?`"
+                                ),
+                            );
+                        }
+                    }
+                }
                 match ty {
                     Type::ErrorUnion { ok, err } => {
                         match &self.current_ret {
@@ -845,6 +863,21 @@ impl<'a> Checker<'a> {
                 }
             }
         } else if let Expr::Field { obj, name } = callee {
+            if let Expr::Ident(rname) = obj.as_ref() {
+                if self.env.is_region_active(rname) && name == "alloc" {
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    let elem_ty = type_args
+                        .first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.resolve_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or(Type::Unknown);
+                    return Type::MutSlice(Box::new(elem_ty));
+                }
+            }
             if let Expr::Ident(m) = obj.as_ref() {
                 if m == "Arena" && name == "new" {
                     for a in args {
@@ -890,11 +923,11 @@ impl<'a> Checker<'a> {
                         Some(TypeArg::Type(t)) => self.resolve_type(t),
                         _ => Type::Unknown,
                     };
-                    if !elem_ty.is_send() {
+                    if !self.is_type_send(&elem_ty) {
                         self.error(
                             codes::MEMORY_ESCAPE,
                             span,
-                            format!("`Channel<{elem_ty}>` element type is not `Send` (contains raw pointer or region view)"),
+                            format!("`Channel<{elem_ty}>` element type is not `Send` (contains raw pointer, mutable slice, or region view)"),
                         );
                     }
                     for a in args {
@@ -912,7 +945,7 @@ impl<'a> Checker<'a> {
                         collect_free_idents_block(body, &mut bound, &mut captured);
                         for cname in captured {
                             if let Some(vinfo) = self.env.lookup_var(&cname) {
-                                if vinfo.region_origin.is_some() || !vinfo.ty.is_send() {
+                                if vinfo.region_origin.is_some() || !self.is_type_send(&vinfo.ty) {
                                     self.error(
                                         codes::MEMORY_ESCAPE,
                                         span,
@@ -921,7 +954,32 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
+                    } else if let Some(vname) = Self::place_root(&first_arg.value) {
+                        if let Some(vinfo) = self.env.lookup_var(vname) {
+                            if vinfo.region_origin.is_some() || !self.is_type_send(&vinfo.ty) {
+                                self.error(
+                                    codes::MEMORY_ESCAPE,
+                                    span,
+                                    format!("cannot pass `{vname}` (non-Send or region-bound) to `task.scope` spawn"),
+                                );
+                            }
+                        }
                     }
+                }
+            }
+            if let Expr::Ident(rname) = obj.as_ref() {
+                if self.env.is_region_active(rname) && name == "alloc" {
+                    for a in args {
+                        self.check_expr(&a.value, span);
+                    }
+                    let elem_ty = type_args
+                        .first()
+                        .and_then(|a| match a {
+                            TypeArg::Type(t) => Some(self.resolve_type(t)),
+                            _ => None,
+                        })
+                        .unwrap_or(Type::Unknown);
+                    return Type::MutSlice(Box::new(elem_ty));
                 }
             }
             if let Expr::Ident(m) = obj.as_ref() {
@@ -1049,6 +1107,21 @@ impl<'a> Checker<'a> {
                     "send" | "close" => Type::Unit,
                     _ => Type::Unknown,
                 };
+            }
+            if name == "alloc" && args.len() == 1 && !type_args.is_empty() {
+                if let Expr::Ident(m) = obj.as_ref() {
+                    if !self.env.is_region_active(m) {
+                        self.check_expr(&args[0].value, span);
+                        let elem_ty = type_args
+                            .first()
+                            .and_then(|a| match a {
+                                TypeArg::Type(t) => Some(self.resolve_type(t)),
+                                _ => None,
+                            })
+                            .unwrap_or(Type::Unknown);
+                        return Type::DeviceSlice(Box::new(elem_ty));
+                    }
+                }
             }
             if name == "upload" && args.len() == 1 {
                 let arg_ty = self.check_expr(&args[0].value, span);
@@ -1214,6 +1287,24 @@ impl<'a> Checker<'a> {
         let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let (Some(fn_sig), Expr::Field { obj, .. }) = (&sig, callee) {
+            if let Some(obj_root) = Self::place_root(obj) {
+                if let Some(obj_info) = self.env.lookup_var(obj_root) {
+                    let obj_depth = obj_info.scope_depth;
+                    for arg in args {
+                        for origin in Self::collect_region_origins(&arg.value, &Type::Unknown, &self.env) {
+                            if let Some(r_depth) = self.env.region_depth(&origin) {
+                                if obj_depth < r_depth {
+                                    self.error(
+                                        codes::MEMORY_ESCAPE,
+                                        span,
+                                        format!("cannot store value from region `{origin}` into outer `{obj_root}`"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if fn_sig.has_self {
                 if let Some(self_param) = fn_sig.params.first() {
                     if let Some(pkey) = Self::place_key(obj) {
@@ -1635,7 +1726,7 @@ impl<'a> Checker<'a> {
     }
 }
 
-fn collect_free_idents_block(
+pub(super) fn collect_free_idents_block(
     block: &Block,
     bound: &mut std::collections::HashSet<String>,
     out: &mut Vec<String>,
@@ -1646,9 +1737,7 @@ fn collect_free_idents_block(
                 pattern, value, ..
             } => {
                 collect_free_idents_expr(value, bound, out);
-                if let Pattern::Ident(n) = pattern {
-                    bound.insert(n.clone());
-                }
+                collect_pattern_bound(pattern, bound);
             }
             Stmt::Assign { target, value, .. } => {
                 collect_free_idents_expr(target, bound, out);
@@ -1677,11 +1766,53 @@ fn collect_free_idents_block(
                 collect_free_idents_expr(cond, bound, out);
                 collect_free_idents_block(body, bound, out);
             }
-            Stmt::Loop { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Region { body, .. } => {
+            Stmt::For {
+                var_name,
+                iter,
+                body,
+                ..
+            } => {
+                collect_free_idents_expr(iter, bound, out);
+                bound.insert(var_name.clone());
+                collect_free_idents_block(body, bound, out);
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                collect_free_idents_expr(scrutinee, bound, out);
+                for arm in arms {
+                    let mut arm_bound = bound.clone();
+                    collect_pattern_bound(&arm.pattern, &mut arm_bound);
+                    match &arm.body {
+                        MatchBody::Expr(e) => collect_free_idents_expr(e, &mut arm_bound, out),
+                        MatchBody::Block(b) => collect_free_idents_block(b, &mut arm_bound, out),
+                    }
+                }
+            }
+            Stmt::Loop { body, .. } | Stmt::Unsafe { body, .. } => {
+                collect_free_idents_block(body, bound, out);
+            }
+            Stmt::Region { name, init, body, .. } => {
+                collect_free_idents_expr(init, bound, out);
+                bound.insert(name.clone());
                 collect_free_idents_block(body, bound, out);
             }
             _ => {}
         }
+    }
+}
+
+fn collect_pattern_bound(pat: &Pattern, bound: &mut std::collections::HashSet<String>) {
+    match pat {
+        Pattern::Ident(n) => {
+            bound.insert(n.clone());
+        }
+        Pattern::Tuple(pats) | Pattern::Variant { args: pats, .. } => {
+            for p in pats {
+                collect_pattern_bound(p, bound);
+            }
+        }
+        Pattern::Wildcard => {}
     }
 }
 
@@ -1708,6 +1839,10 @@ fn collect_free_idents_expr(
             collect_free_idents_expr(obj, bound, out);
             collect_free_idents_expr(index, bound, out);
         }
+        Expr::Range { start, end, .. } => {
+            collect_free_idents_expr(start, bound, out);
+            collect_free_idents_expr(end, bound, out);
+        }
         Expr::Call { callee, args, .. } => {
             collect_free_idents_expr(callee, bound, out);
             for a in args {
@@ -1722,6 +1857,43 @@ fn collect_free_idents_expr(
         Expr::StructLit { fields, .. } => {
             for (_, v) in fields {
                 collect_free_idents_expr(v, bound, out);
+            }
+        }
+        Expr::Block(b) => collect_free_idents_block(b, bound, out),
+        Expr::If {
+            cond,
+            then_block,
+            else_expr,
+        } => {
+            collect_free_idents_expr(cond, bound, out);
+            collect_free_idents_block(then_block, bound, out);
+            if let Some(eb) = else_expr {
+                collect_free_idents_expr(eb, bound, out);
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            collect_free_idents_expr(scrutinee, bound, out);
+            for arm in arms {
+                let mut arm_bound = bound.clone();
+                collect_pattern_bound(&arm.pattern, &mut arm_bound);
+                match &arm.body {
+                    MatchBody::Expr(e) => collect_free_idents_expr(e, &mut arm_bound, out),
+                    MatchBody::Block(b) => collect_free_idents_block(b, &mut arm_bound, out),
+                }
+            }
+        }
+        Expr::Closure { params, body, .. } => {
+            let mut inner_bound = bound.clone();
+            for p in params {
+                inner_bound.insert(p.name.clone());
+            }
+            collect_free_idents_block(body, &mut inner_bound, out);
+        }
+        Expr::FString(parts) => {
+            for part in parts {
+                if let FStringPart::Expr(e) = part {
+                    collect_free_idents_expr(e, bound, out);
+                }
             }
         }
         _ => {}

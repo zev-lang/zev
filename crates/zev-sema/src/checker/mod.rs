@@ -733,6 +733,69 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn is_type_send(&self, ty: &Type) -> bool {
+        let mut visited = HashSet::new();
+        self.is_type_send_rec(ty, &mut visited)
+    }
+
+    fn is_type_send_rec(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
+        match ty {
+            Type::RawPtr { .. } | Type::View { .. } | Type::MutSlice(_) | Type::Fn { .. } => false,
+            Type::GenericParam(g) => self
+                .current_fn_generics
+                .get(g)
+                .is_some_and(|bounds| bounds.iter().any(|b| b == "Send")),
+            Type::Struct {
+                name,
+                region_bound,
+                type_args,
+            } => {
+                if region_bound.is_some() {
+                    return false;
+                }
+                if self.impl_traits.contains(&(name.clone(), "Send".to_string())) {
+                    return true;
+                }
+                if !visited.insert(name.clone()) {
+                    return true;
+                }
+                let ok = if let Some(info) = self.env.structs.get(name) {
+                    info.fields.values().all(|ft| {
+                        let concrete = ft.subst_generics(&info.generics, type_args);
+                        self.is_type_send_rec(&concrete, visited)
+                    })
+                } else {
+                    true
+                };
+                visited.remove(name);
+                ok
+            }
+            Type::Tuple(items) => items.iter().all(|t| self.is_type_send_rec(t, visited)),
+            Type::Array(inner) | Type::Slice(inner) | Type::Option(inner) => {
+                self.is_type_send_rec(inner, visited)
+            }
+            Type::ErrorUnion { ok, err } => {
+                self.is_type_send_rec(ok, visited) && self.is_type_send_rec(err, visited)
+            }
+            _ => true,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn is_type_sync(&self, ty: &Type) -> bool {
+        match ty {
+            Type::RawPtr { .. } | Type::View { .. } | Type::MutSlice(_) | Type::Fn { .. } => false,
+            Type::GenericParam(g) => self
+                .current_fn_generics
+                .get(g)
+                .is_some_and(|bounds| bounds.iter().any(|b| b == "Sync")),
+            Type::Struct { name, .. } if self.impl_traits.contains(&(name.clone(), "Sync".to_string())) => {
+                true
+            }
+            _ => self.is_type_send(ty),
+        }
+    }
+
     pub(super) fn is_type_copy(&self, ty: &Type) -> bool {
         if ty.is_copy() {
             return true;
