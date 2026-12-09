@@ -230,6 +230,8 @@ impl LlvmEmitter {
             }
 
             self.emit_lbl(&arm_lbl);
+            let saved_arm_drop_flags = self.drop_flags.clone();
+            self.drop_vars.push(Vec::new());
 
             // Bind variant payload variables if any
             if let Pattern::Variant { args, .. } = &arm.pattern {
@@ -247,7 +249,8 @@ impl LlvmEmitter {
                             let bptr = self.next_tmp();
                             let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
                             let _ = writeln!(self.out, "  store {pty} {loaded}, ptr {bptr}");
-                            self.vars.insert(bname.clone(), (bptr, pty.clone()));
+                            self.vars.insert(bname.clone(), (bptr.clone(), pty.clone()));
+                            self.register_drop_var(bname, &bptr, pty);
                         }
                     } else {
                         let pack_ty = format!("{{ {} }}", payload_tys.join(", "));
@@ -263,7 +266,8 @@ impl LlvmEmitter {
                                 let bptr = self.next_tmp();
                                 let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
                                 let _ = writeln!(self.out, "  store {pty} {ext}, ptr {bptr}");
-                                self.vars.insert(bname.clone(), (bptr, pty.clone()));
+                                self.vars.insert(bname.clone(), (bptr.clone(), pty.clone()));
+                                self.register_drop_var(bname, &bptr, pty);
                             }
                         }
                     }
@@ -290,18 +294,28 @@ impl LlvmEmitter {
                     if expect_value {
                         incoming.push((vr, vt, self.current_lbl.clone()));
                     }
+                    let arm_drops = self.drop_vars.pop().unwrap_or_default();
+                    for (_vname, vptr, dfn, df_ptr) in arm_drops.iter().rev() {
+                        self.emit_drop_if_alive(vptr, dfn, df_ptr);
+                    }
+                    self.drop_flags = saved_arm_drop_flags;
                     let _ = writeln!(self.out, "  br label %{merge_lbl}");
                     all_term = false;
                 }
                 MatchBody::Block(b) => {
                     arm_term = self.emit_block(b, ret_ty)?;
+                    let arm_drops = self.drop_vars.pop().unwrap_or_default();
                     if !arm_term {
+                        for (_vname, vptr, dfn, df_ptr) in arm_drops.iter().rev() {
+                            self.emit_drop_if_alive(vptr, dfn, df_ptr);
+                        }
                         if expect_value {
                             incoming.push(("0".to_string(), "i64".to_string(), self.current_lbl.clone()));
                         }
                         let _ = writeln!(self.out, "  br label %{merge_lbl}");
                         all_term = false;
                     }
+                    self.drop_flags = saved_arm_drop_flags;
                 }
             }
 
@@ -358,7 +372,8 @@ impl LlvmEmitter {
                 let bptr = self.next_tmp();
                 let _ = writeln!(self.out, "  {bptr} = alloca {val_ty}");
                 let _ = writeln!(self.out, "  store {val_ty} {val_reg}, ptr {bptr}");
-                self.vars.insert(bname.clone(), (bptr, val_ty.to_string()));
+                self.vars.insert(bname.clone(), (bptr.clone(), val_ty.to_string()));
+                self.register_drop_var(bname, &bptr, val_ty);
             }
             Pattern::Tuple(sub_elems) => {
                 let sub_tys = split_llvm_struct_fields(val_ty);

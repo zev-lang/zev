@@ -273,6 +273,20 @@ impl LlvmEmitter {
         }
     }
 
+    pub(super) fn register_drop_var(&mut self, name: &str, ptr: &str, target_ty: &str) {
+        if let Some(sname) = target_ty.strip_prefix("%struct.") {
+            if self.struct_needs_drop(sname) {
+                let df = self.next_tmp();
+                let _ = writeln!(self.out, "  {df} = alloca i1");
+                let _ = writeln!(self.out, "  store i1 1, ptr {df}");
+                self.drop_flags.insert(name.to_string(), df.clone());
+                if let Some(top_d) = self.drop_vars.last_mut() {
+                    top_d.push((name.to_string(), ptr.to_string(), sname.to_string(), df));
+                }
+            }
+        }
+    }
+
     pub(super) fn emit_drop_if_alive(&mut self, vptr: &str, sname: &str, df_ptr: &str) {
         let alive = self.next_tmp();
         let drop_lbl = self.next_lbl("drop_ok");

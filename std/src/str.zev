@@ -252,7 +252,9 @@ impl String {
             let is_alias = p_addr != 0 and s_addr >= p_addr and s_addr <= p_addr + self.len
             if is_alias {
                 let off = s_addr - p_addr
-                self.reserve_extra(n)
+                if self.len + n + 1 > self.cap {
+                    self.reserve_extra(n)
+                }
                 let src = ((self.ptr as usize) + off) as *u8
                 var i: usize = 0
                 while i < n {
@@ -260,7 +262,9 @@ impl String {
                     i = i + 1
                 }
             } else {
-                self.reserve_extra(n)
+                if self.len + n + 1 > self.cap {
+                    self.reserve_extra(n)
+                }
                 memcpy(((self.ptr as usize) + self.len) as *mut u8, s as *u8, n)
             }
             self.len = self.len + n
