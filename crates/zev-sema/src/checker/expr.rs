@@ -48,12 +48,33 @@ impl<'a> Checker<'a> {
             }
             Expr::Char(_) => Type::Char,
             Expr::Bool(_) => Type::Bool,
-            Expr::SelfVal | Expr::SelfType => Type::Unknown,
+            Expr::SelfVal => {
+                if let Some(info) = self.env.lookup_var("self").cloned() {
+                    if info.moved {
+                        self.error(
+                            codes::USE_AFTER_MOVE,
+                            span,
+                            "use of moved value `self`",
+                        );
+                    }
+                    info.ty
+                } else {
+                    self.current_impl_type
+                        .as_ref()
+                        .map(Type::named_struct)
+                        .unwrap_or(Type::Unknown)
+                }
+            }
+            Expr::SelfType => self
+                .current_impl_type
+                .as_ref()
+                .map(Type::named_struct)
+                .unwrap_or(Type::Unknown),
             Expr::Ident(name) => {
                 if name == "_" {
                     return Type::Unknown;
                 }
-                if name == "None" {
+                if name == "None" || name == "none" {
                     return Type::Option(Box::new(Type::Unknown));
                 }
                 if let Some(info) = self.env.lookup_var(name).cloned() {
@@ -141,15 +162,27 @@ impl<'a> Checker<'a> {
                 }
                 Type::Array(Box::new(elem))
             }
-            Expr::StructLit { name, fields, .. } => {
+            Expr::StructLit {
+                name,
+                args: sargs,
+                fields,
+            } => {
                 let s_info = self.env.structs.get(name).cloned();
+                let resolved_args: Vec<Type> = sargs
+                    .iter()
+                    .filter_map(|a| match a {
+                        TypeArg::Type(t) => Some(self.resolve_type(t)),
+                        _ => None,
+                    })
+                    .collect();
                 let mut seen_fields = std::collections::HashSet::new();
                 for (fname, fval) in fields {
                     seen_fields.insert(fname.as_str());
                     let vty = self.check_expr(fval, span);
                     if let Some(info) = &s_info {
-                        if let Some(fty) = info.fields.get(fname) {
-                            if !vty.is_compatible_with(fty) {
+                        if let Some(raw_fty) = info.fields.get(fname) {
+                            let fty = raw_fty.subst_generics(&info.generics, &resolved_args);
+                            if !vty.is_compatible_with(&fty) {
                                 self.error(
                                     codes::TYPE_MISMATCH,
                                     span,
@@ -177,13 +210,17 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                }
-                if self.env.structs.contains_key(name) {
                     Type::Struct {
                         name: name.clone(),
                         region_bound: None,
+                        type_args: resolved_args,
                     }
                 } else {
+                    self.error(
+                        codes::UNDEFINED_IDENT,
+                        span,
+                        format!("undefined struct `{name}`"),
+                    );
                     Type::Unknown
                 }
             }
@@ -216,7 +253,9 @@ impl<'a> Checker<'a> {
                     .unwrap_or(Type::Unknown);
                 let saved_ret = std::mem::replace(&mut self.current_ret, closure_ret.clone());
                 let saved_unsafe = std::mem::replace(&mut self.in_unsafe, false);
+                let saved_closure = std::mem::replace(&mut self.in_closure, true);
                 self.check_block(body);
+                self.in_closure = saved_closure;
                 self.in_unsafe = saved_unsafe;
                 self.current_ret = saved_ret;
                 self.env.pop_scope();
@@ -382,6 +421,19 @@ impl<'a> Checker<'a> {
                 dst_ty
             }
             Expr::Try(inner) => {
+                if self.in_defer {
+                    self.error(
+                        codes::TRY_OPERATOR_TYPE,
+                        span,
+                        "cannot use `?` inside a `defer` statement",
+                    );
+                } else if self.in_closure && self.current_ret == Type::Unknown {
+                    self.error(
+                        codes::TRY_OPERATOR_TYPE,
+                        span,
+                        "cannot use `?` inside a closure without an explicit return type",
+                    );
+                }
                 let ty = self.check_expr(inner, span);
                 match ty {
                     Type::ErrorUnion { ok, err } => {
@@ -428,12 +480,51 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Field { obj, name } => {
+                if let Expr::Ident(ename) = obj.as_ref() {
+                    if self.env.lookup_var(ename).is_none() {
+                        if let Some(variants) = self.env.enums.get(ename) {
+                            if variants.contains(name) {
+                                return Type::Enum(ename.clone());
+                            }
+                            self.error(
+                                codes::UNDEFINED_IDENT,
+                                span,
+                                format!("enum `{ename}` has no variant `{name}`"),
+                            );
+                            return Type::Unknown;
+                        }
+                    }
+                }
                 let obj_ty = self.check_expr(obj, span);
-                if let Type::Struct { name: sname, .. } = &obj_ty {
+                if let Type::Tuple(items) = &obj_ty {
+                    if let Ok(idx) = name.parse::<usize>() {
+                        if let Some(elem) = items.get(idx) {
+                            return elem.clone();
+                        }
+                        self.error(
+                            codes::UNDEFINED_IDENT,
+                            span,
+                            format!("tuple index `{idx}` out of bounds for `{obj_ty}`"),
+                        );
+                        return Type::Unknown;
+                    }
+                }
+                let (struct_name, struct_type_args): (Option<&str>, &[Type]) = match &obj_ty {
+                    Type::Struct {
+                        name: sname,
+                        type_args,
+                        ..
+                    } => (Some(sname.as_str()), type_args.as_slice()),
+                    Type::String if self.env.structs.contains_key("String") => {
+                        (Some("String"), &[])
+                    }
+                    _ => (None, &[]),
+                };
+                if let Some(sname) = struct_name {
                     if let Some(info) = self.env.structs.get(sname) {
                         if let Some(fty) = info.fields.get(name) {
-                            return fty.clone();
-                        } else if !self.env.methods.contains_key(&(sname.clone(), name.clone())) {
+                            return fty.subst_generics(&info.generics, struct_type_args);
+                        } else if !self.env.methods.contains_key(&(sname.to_string(), name.clone())) {
                             self.error(
                                 codes::UNDEFINED_IDENT,
                                 span,
@@ -441,6 +532,12 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
+                } else if !matches!(obj_ty, Type::Unknown | Type::GenericParam(_)) {
+                    self.error(
+                        codes::UNDEFINED_IDENT,
+                        span,
+                        format!("no field `{name}` on type `{obj_ty}`"),
+                    );
                 }
                 Type::Unknown
             }
@@ -526,9 +623,73 @@ impl<'a> Checker<'a> {
         }
 
         let sig = if let Expr::Ident(fname) = callee {
-            if fname == "Some" && args.len() == 1 {
-                let inner = self.check_expr(&args[0].value, span);
+            if fname == "Some" || fname == "some" {
+                if args.len() != 1 {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`{fname}` expects 1 argument, got {}", args.len()),
+                    );
+                }
+                let inner = args
+                    .first()
+                    .map(|a| self.check_expr(&a.value, span))
+                    .unwrap_or(Type::Unknown);
                 return Type::Option(Box::new(inner));
+            }
+            if fname == "ok" {
+                if args.len() != 1 {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`ok` expects 1 argument, got {}", args.len()),
+                    );
+                }
+                let val_ty = args
+                    .first()
+                    .map(|a| self.check_expr(&a.value, span))
+                    .unwrap_or(Type::Unknown);
+                if let Type::ErrorUnion { ok, .. } = &self.current_ret {
+                    if !val_ty.is_compatible_with(ok) {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`ok` value mismatch: expected `{ok}`, found `{val_ty}`"),
+                        );
+                    }
+                    return self.current_ret.clone();
+                }
+                return Type::ErrorUnion {
+                    ok: Box::new(val_ty),
+                    err: Box::new(Type::Unknown),
+                };
+            }
+            if fname == "err" {
+                if args.len() != 1 {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`err` expects 1 argument, got {}", args.len()),
+                    );
+                }
+                let err_ty = args
+                    .first()
+                    .map(|a| self.check_expr(&a.value, span))
+                    .unwrap_or(Type::Unknown);
+                if let Type::ErrorUnion { err, .. } = &self.current_ret {
+                    if !err_ty.is_compatible_with(err) {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`err` value mismatch: expected `{err}`, found `{err_ty}`"),
+                        );
+                    }
+                    return self.current_ret.clone();
+                }
+                return Type::ErrorUnion {
+                    ok: Box::new(Type::Unknown),
+                    err: Box::new(err_ty),
+                };
             }
             if fname == "assert" {
                 for a in args {
@@ -543,7 +704,26 @@ impl<'a> Checker<'a> {
                 }
                 return Type::Unit;
             }
-            self.env.functions.get(fname).cloned()
+            if let Some(sig_found) = self.env.functions.get(fname).cloned() {
+                Some(sig_found)
+            } else {
+                match self.check_expr(callee, span) {
+                    Type::Fn { params, ret } => Some(FnSig {
+                        target: Target::Cpu,
+                        is_extern: false,
+                        has_self: false,
+                        params: params
+                            .into_iter()
+                            .map(|ty| FnParamSig {
+                                intent: Intent::Borrow,
+                                ty,
+                            })
+                            .collect(),
+                        ret: *ret,
+                    }),
+                    _ => None,
+                }
+            }
         } else if let Expr::GenericRef { name: fname, args: gargs } = callee {
             if fname == "bitcast" {
                 if !self.in_unsafe {
@@ -577,13 +757,29 @@ impl<'a> Checker<'a> {
                     .unwrap_or(Type::Unknown);
                 return Type::ErrorUnion {
                     ok: Box::new(ok_ty),
-                    err: Box::new(Type::Struct {
-                        name: "CastError".to_string(),
-                        region_bound: None,
-                    }),
+                    err: Box::new(Type::named_struct("CastError")),
                 };
             }
-            self.env.functions.get(fname).cloned()
+            if let Some(sig_found) = self.env.functions.get(fname).cloned() {
+                Some(sig_found)
+            } else {
+                match self.check_expr(callee, span) {
+                    Type::Fn { params, ret } => Some(FnSig {
+                        target: Target::Cpu,
+                        is_extern: false,
+                        has_self: false,
+                        params: params
+                            .into_iter()
+                            .map(|ty| FnParamSig {
+                                intent: Intent::Borrow,
+                                ty,
+                            })
+                            .collect(),
+                        ret: *ret,
+                    }),
+                    _ => None,
+                }
+            }
         } else if let Expr::Field { obj, name } = callee {
             if let Expr::Ident(m) = obj.as_ref() {
                 if m == "Arena" && name == "new" {
@@ -591,14 +787,8 @@ impl<'a> Checker<'a> {
                         self.check_expr(&a.value, span);
                     }
                     return Type::ErrorUnion {
-                        ok: Box::new(Type::Struct {
-                            name: "Arena".to_string(),
-                            region_bound: None,
-                        }),
-                        err: Box::new(Type::Struct {
-                            name: "AllocError".to_string(),
-                            region_bound: None,
-                        }),
+                        ok: Box::new(Type::named_struct("Arena")),
+                        err: Box::new(Type::named_struct("AllocError")),
                     };
                 }
             }
@@ -691,17 +881,34 @@ impl<'a> Checker<'a> {
                     ) {
                         return Type::ErrorUnion {
                             ok: Box::new(Type::Unit),
-                            err: Box::new(Type::Struct {
-                                name: "DeviceError".to_string(),
-                                region_bound: None,
-                            }),
+                            err: Box::new(Type::named_struct("DeviceError")),
                         };
                     }
                     return Type::Unit;
                 }
                 if m == "task" && name == "scope" {
                     for a in args {
-                        self.check_expr(&a.value, span);
+                        if let Expr::Closure { params, body, .. } = &a.value {
+                            self.env.push_scope();
+                            let depth = self.env.scope_depth();
+                            for p in params {
+                                self.env.define_var(
+                                    p.name.clone(),
+                                    crate::env::VarInfo {
+                                        ty: Type::Unknown,
+                                        is_mut: p.intent == Intent::Mut,
+                                        moved: false,
+                                        region_origin: None,
+                                        borrow_source: None,
+                                        scope_depth: depth,
+                                    },
+                                );
+                            }
+                            self.check_block(body);
+                            self.env.pop_scope();
+                        } else {
+                            self.check_expr(&a.value, span);
+                        }
                     }
                     if let Type::ErrorUnion { err, .. } = &self.current_ret {
                         return Type::ErrorUnion {
@@ -712,8 +919,47 @@ impl<'a> Checker<'a> {
                     return Type::Unit;
                 }
             }
-            let obj_ty = self.check_expr(obj, span);
-            if let Type::Channel(elem_ty) = &obj_ty {
+            if let Expr::Ident(ename) | Expr::GenericRef { name: ename, .. } = obj.as_ref() {
+                if self.env.lookup_var(ename).is_none() {
+                    if let Some(variants) = self.env.enums.get(ename).cloned() {
+                        if !variants.contains(name) {
+                            self.error(
+                                codes::UNDEFINED_IDENT,
+                                span,
+                                format!("enum `{ename}` has no variant `{name}`"),
+                            );
+                        }
+                        for a in args {
+                            self.check_expr(&a.value, span);
+                        }
+                        return Type::Enum(ename.clone());
+                    }
+                }
+            }
+            let static_struct_name = match obj.as_ref() {
+                Expr::SelfType => self.current_impl_type.clone(),
+                Expr::Ident(sname) if self.env.lookup_var(sname).is_none() && self.env.structs.contains_key(sname) => {
+                    Some(sname.clone())
+                }
+                Expr::GenericRef { name: sname, .. } if self.env.structs.contains_key(sname) => {
+                    Some(sname.clone())
+                }
+                _ => None,
+            };
+            if let Some(sname) = static_struct_name {
+                if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
+                    Some(msig)
+                } else {
+                    self.error(
+                        codes::UNDEFINED_IDENT,
+                        span,
+                        format!("no static method `{name}` found on struct `{sname}`"),
+                    );
+                    None
+                }
+            } else {
+                let obj_ty = self.check_expr(obj, span);
+                if let Type::Channel(elem_ty) = &obj_ty {
                 for a in args {
                     self.check_expr(&a.value, span);
                 }
@@ -737,10 +983,7 @@ impl<'a> Checker<'a> {
                 ) {
                     return Type::ErrorUnion {
                         ok: Box::new(ok_ty),
-                        err: Box::new(Type::Struct {
-                            name: "DeviceError".to_string(),
-                            region_bound: None,
-                        }),
+                        err: Box::new(Type::named_struct("DeviceError")),
                     };
                 }
                 return ok_ty;
@@ -760,10 +1003,7 @@ impl<'a> Checker<'a> {
                 ) {
                     return Type::ErrorUnion {
                         ok: Box::new(ok_ty),
-                        err: Box::new(Type::Struct {
-                            name: "DeviceError".to_string(),
-                            region_bound: None,
-                        }),
+                        err: Box::new(Type::named_struct("DeviceError")),
                     };
                 }
                 return ok_ty;
@@ -803,19 +1043,25 @@ impl<'a> Checker<'a> {
                 }
                 return base_ty;
             }
-            if let Type::Struct { name: sname, .. } = &obj_ty {
+            let sname_opt = match &obj_ty {
+                Type::Struct { name: sname, .. } => Some(sname.clone()),
+                Type::String if self.env.structs.contains_key("String") => Some("String".to_string()),
+                _ => None,
+            };
+            if let Some(sname) = sname_opt {
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
                     Some(msig)
                 } else if let Some(Type::Fn { params, ret }) = self
                     .env
                     .structs
-                    .get(sname)
+                    .get(&sname)
                     .and_then(|s| s.fields.get(name))
                     .cloned()
                 {
                     Some(FnSig {
                         target: Target::Cpu,
                         is_extern: false,
+                        has_self: false,
                         params: params
                             .into_iter()
                             .map(|ty| FnParamSig {
@@ -836,11 +1082,35 @@ impl<'a> Checker<'a> {
             } else {
                 None
             }
+            }
         } else {
-            None
+            match self.check_expr(callee, span) {
+                Type::Fn { params, ret } => Some(FnSig {
+                    target: Target::Cpu,
+                    is_extern: false,
+                    has_self: false,
+                    params: params
+                        .into_iter()
+                        .map(|ty| FnParamSig {
+                            intent: Intent::Borrow,
+                            ty,
+                        })
+                        .collect(),
+                    ret: *ret,
+                }),
+                _ => None,
+            }
         };
 
         if let Some(fn_sig) = &sig {
+            let expected_args = fn_sig.params.len().saturating_sub(if fn_sig.has_self { 1 } else { 0 });
+            if args.len() != expected_args {
+                self.error(
+                    codes::TYPE_MISMATCH,
+                    span,
+                    format!("expected {expected_args} argument(s), found {}", args.len()),
+                );
+            }
             if fn_sig.is_extern && !self.in_unsafe {
                 let diag = self
                     .diag(
@@ -930,8 +1200,7 @@ impl<'a> Checker<'a> {
 
             // Check call-site intent against known function signature
             if let Some(fn_sig) = &sig {
-                let is_method = matches!(callee, Expr::Field { .. });
-                let param_idx = if is_method { i + 1 } else { i };
+                let param_idx = if fn_sig.has_self { i + 1 } else { i };
                 if let Some(param_sig) = fn_sig.params.get(param_idx) {
                     if arg.intent != param_sig.intent {
                         let patch_code = match (&arg.value, param_sig.intent) {
@@ -989,8 +1258,7 @@ impl<'a> Checker<'a> {
                         ),
                     );
                 }
-                let is_method = matches!(callee, Expr::Field { .. });
-                let param_idx = if is_method { i + 1 } else { i };
+                let param_idx = if fn_sig.has_self { i + 1 } else { i };
                 if let Some(param_sig) = fn_sig.params.get(param_idx) {
                     if !arg_ty.is_compatible_with(&param_sig.ty) {
                         self.error(

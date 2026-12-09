@@ -267,3 +267,65 @@ fn main() {
     let ok_diags = check_src(ok);
     assert!(ok_diags.is_empty(), "expected no diags: {ok_diags:?}");
 }
+
+#[test]
+fn unmasks_self_methods_arg_counts_and_field_accesses() {
+    let bad_self = r#"
+struct Counter { val: i32 }
+impl Counter {
+    pub fn bad(self) -> i32 {
+        return self.missing
+    }
+}
+fn main() {}
+"#;
+    let d1 = check_src(bad_self);
+    assert!(
+        d1.iter().any(|d| d.code == "E0201"),
+        "expected E0201 for self.missing: {d1:?}"
+    );
+
+    let bad_args = r#"
+fn add(a: i32, b: i32) -> i32 { return a + b }
+fn main() {
+    let _x = add(1)
+}
+"#;
+    let d2 = check_src(bad_args);
+    assert!(
+        d2.iter().any(|d| d.code == "E0202"),
+        "expected E0202 for arity mismatch: {d2:?}"
+    );
+
+    let bad_places = r#"
+enum Color { Red, Blue }
+fn main() {
+    let _s = MissingStruct { x: 1 }
+    let _e = Color.Green
+    let t = (1, 2)
+    let _o = t.5
+    let _f = "hi".nope
+}
+"#;
+    let d3 = check_src(bad_places);
+    assert_eq!(
+        d3.iter().filter(|d| d.code == "E0201").count(),
+        4,
+        "expected 4 E0201 diagnostics: {d3:?}"
+    );
+
+    let bad_try = r#"
+fn fail() -> i32 ! str { return ok(1) }
+fn main() -> i32 ! str {
+    defer fail()?
+    let _f = || { let _x = fail()? }
+    return ok(0)
+}
+"#;
+    let d4 = check_src(bad_try);
+    assert_eq!(
+        d4.iter().filter(|d| d.code == "E0206").count(),
+        2,
+        "expected 2 E0206 diagnostics for ? in defer/closure: {d4:?}"
+    );
+}

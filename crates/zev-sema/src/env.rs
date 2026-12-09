@@ -15,6 +15,7 @@ pub struct VarInfo {
 #[derive(Debug, Clone)]
 pub struct StructInfo {
     pub has_region_param: bool,
+    pub generics: Vec<String>,
     pub fields: HashMap<String, Type>,
 }
 
@@ -39,6 +40,7 @@ impl Env {
                 builtin.to_string(),
                 StructInfo {
                     has_region_param: false,
+                    generics: Vec::new(),
                     fields: HashMap::new(),
                 },
             );

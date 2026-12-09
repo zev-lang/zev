@@ -16,9 +16,11 @@ impl<'a> Checker<'a> {
                 self.check_stmt(stmt);
             }
         }
+        let prev_defer = std::mem::replace(&mut self.in_defer, true);
         for (expr, span) in defers.into_iter().rev() {
             self.check_expr(expr, span);
         }
+        self.in_defer = prev_defer;
         self.env.pop_scope();
     }
 
@@ -46,9 +48,11 @@ impl<'a> Checker<'a> {
                 self.check_stmt(stmt);
             }
         }
+        let prev_defer = std::mem::replace(&mut self.in_defer, true);
         for (expr, span) in defers.into_iter().rev() {
             self.check_expr(expr, span);
         }
+        self.in_defer = prev_defer;
         self.env.pop_scope();
         result_ty
     }
@@ -224,7 +228,10 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Defer(expr, span) => {
+                let prev_defer = self.in_defer;
+                self.in_defer = true;
                 self.check_expr(expr, *span);
+                self.in_defer = prev_defer;
             }
             Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::If {

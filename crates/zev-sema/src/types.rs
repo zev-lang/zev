@@ -23,6 +23,7 @@ pub enum Type {
     Struct {
         name: String,
         region_bound: Option<String>,
+        type_args: Vec<Type>,
     },
     Enum(String),
     Tuple(Vec<Type>),
@@ -77,6 +78,66 @@ pub enum FloatKind {
 }
 
 impl Type {
+    pub fn named_struct(name: impl Into<String>) -> Self {
+        Type::Struct {
+            name: name.into(),
+            region_bound: None,
+            type_args: Vec::new(),
+        }
+    }
+
+    pub fn subst_generics(&self, names: &[String], args: &[Type]) -> Type {
+        if names.is_empty() || args.is_empty() {
+            return self.clone();
+        }
+        match self {
+            Type::GenericParam(n) => names
+                .iter()
+                .position(|g| g == n)
+                .and_then(|i| args.get(i))
+                .cloned()
+                .unwrap_or_else(|| self.clone()),
+            Type::Tuple(items) => {
+                Type::Tuple(items.iter().map(|t| t.subst_generics(names, args)).collect())
+            }
+            Type::Array(inner) => Type::Array(Box::new(inner.subst_generics(names, args))),
+            Type::Slice(inner) => Type::Slice(Box::new(inner.subst_generics(names, args))),
+            Type::MutSlice(inner) => Type::MutSlice(Box::new(inner.subst_generics(names, args))),
+            Type::DeviceSlice(inner) => Type::DeviceSlice(Box::new(inner.subst_generics(names, args))),
+            Type::Channel(inner) => Type::Channel(Box::new(inner.subst_generics(names, args))),
+            Type::Option(inner) => Type::Option(Box::new(inner.subst_generics(names, args))),
+            Type::RawPtr { is_mut, inner } => Type::RawPtr {
+                is_mut: *is_mut,
+                inner: Box::new(inner.subst_generics(names, args)),
+            },
+            Type::View { region, inner } => Type::View {
+                region: region.clone(),
+                inner: Box::new(inner.subst_generics(names, args)),
+            },
+            Type::ErrorUnion { ok, err } => Type::ErrorUnion {
+                ok: Box::new(ok.subst_generics(names, args)),
+                err: Box::new(err.subst_generics(names, args)),
+            },
+            Type::Fn { params, ret } => Type::Fn {
+                params: params.iter().map(|p| p.subst_generics(names, args)).collect(),
+                ret: Box::new(ret.subst_generics(names, args)),
+            },
+            Type::Struct {
+                name,
+                region_bound,
+                type_args,
+            } => Type::Struct {
+                name: name.clone(),
+                region_bound: region_bound.clone(),
+                type_args: type_args
+                    .iter()
+                    .map(|t| t.subst_generics(names, args))
+                    .collect(),
+            },
+            _ => self.clone(),
+        }
+    }
+
     pub fn is_copy(&self) -> bool {
         matches!(
             self,
@@ -186,15 +247,32 @@ impl Type {
                     && r1.is_compatible_with(r2)
             }
             (
+                Type::Struct { name: a, .. },
+                Type::String,
+            )
+            | (
+                Type::String,
+                Type::Struct { name: a, .. },
+            ) if a == "String" => true,
+            (
                 Type::Struct {
                     name: a,
                     region_bound: ra,
+                    type_args: ta,
                 },
                 Type::Struct {
                     name: b,
                     region_bound: rb,
+                    type_args: tb,
                 },
-            ) => a == b && (ra.is_none() || rb.is_none() || ra == rb),
+            ) => {
+                a == b
+                    && (ra.is_none() || rb.is_none() || ra == rb)
+                    && (ta.is_empty()
+                        || tb.is_empty()
+                        || (ta.len() == tb.len()
+                            && ta.iter().zip(tb).all(|(x, y)| x.is_compatible_with(y))))
+            }
             _ => self == other,
         }
     }
@@ -213,10 +291,23 @@ impl fmt::Display for Type {
             Type::IntLit => write!(f, "{{integer}}"),
             Type::Float(k) => write!(f, "{}", format!("{k:?}").to_lowercase()),
             Type::FloatLit => write!(f, "{{float}}"),
-            Type::Struct { name, region_bound } => {
+            Type::Struct {
+                name,
+                region_bound,
+                type_args,
+            } => {
                 write!(f, "{name}")?;
                 if let Some(r) = region_bound {
                     write!(f, "<{r}>")?;
+                } else if !type_args.is_empty() {
+                    write!(f, "<")?;
+                    for (i, t) in type_args.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{t}")?;
+                    }
+                    write!(f, ">")?;
                 }
                 Ok(())
             }
@@ -278,6 +369,7 @@ pub struct FnParamSig {
 pub struct FnSig {
     pub target: Target,
     pub is_extern: bool,
+    pub has_self: bool,
     pub params: Vec<FnParamSig>,
     pub ret: Type,
 }
