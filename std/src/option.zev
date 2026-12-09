@@ -23,14 +23,14 @@ impl Option<T> {
         return not self.is_some()
     }
 
-    pub fn unwrap_or(self, fallback: T) -> T {
+    pub fn unwrap_or(move self, fallback: T) -> T {
         match self {
             Some(v) => return v
             None => return fallback
         }
     }
 
-    pub fn unwrap(self) -> T {
+    pub fn unwrap(move self) -> T {
         match self {
             Some(v) => return v
             None => panic("called Option.unwrap() on None")

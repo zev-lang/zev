@@ -7,11 +7,65 @@ extern "c" {
     fn popen(cmd: str, mode: str) -> *mut FILE
     fn pclose(fp: *mut FILE) -> i32
     fn fgetc(fp: *mut FILE) -> i32
+    fn fork() -> i32
+    fn execvp(file: str, argv: *str) -> i32
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32
+    fn _exit(code: i32)
+    fn malloc(size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+}
+
+fn decode_wait_status(status: i32) -> i32 {
+    if status < 0 {
+        return -1
+    }
+    let sig = status & 127
+    if sig == 0 {
+        return (status >> 8) & 255
+    }
+    return 128 + sig
 }
 
 pub fn run(cmd: str) -> i32 {
     unsafe {
-        return system(cmd)
+        return decode_wait_status(system(cmd))
+    }
+}
+
+pub fn run_args(prog: str, args: Slice<str>) -> i32 {
+    unsafe {
+        let pid = fork()
+        if pid < 0 {
+            return -1
+        }
+        if pid == 0 {
+            let n = args.len()
+            let argv: *mut str = malloc((n + 2) * 8) as *mut str
+            if (argv as usize) == 0 {
+                _exit(127)
+            }
+            argv[0] = prog
+            var i: usize = 0
+            while i < n {
+                argv[i + 1] = args[i]
+                i = i + 1
+            }
+            argv[n + 1] = 0 as str
+            let _ = execvp(prog, argv as *str)
+            _exit(127)
+        }
+        let status_p: *mut i32 = malloc(4) as *mut i32
+        if (status_p as usize) == 0 {
+            return -1
+        }
+        status_p[0] = 0
+        let w = waitpid(pid, status_p, 0)
+        let status = status_p[0]
+        free(status_p as *mut u8)
+        if w < 0 {
+            return -1
+        }
+        return decode_wait_status(status)
     }
 }
 

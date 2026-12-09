@@ -35,18 +35,31 @@ impl Vec<T> {
             if self.cap > 0 {
                 new_cap = self.cap * 2
             }
-            let bytes = new_cap * sizeof<T>()
-            unsafe {
-                if (self.ptr as usize) == 0 {
-                    self.ptr = malloc(bytes) as *mut T
-                } else {
-                    self.ptr = realloc(self.ptr as *mut u8, bytes) as *mut T
+            let elem_sz = sizeof<T>()
+            if elem_sz > 0 {
+                let max_elems = 0xffffffffffffffff_usize / elem_sz
+                if self.cap > max_elems / 2 {
+                    panic("Vec capacity overflow")
+                }
+                let bytes = new_cap * elem_sz
+                unsafe {
+                    let np = if (self.ptr as usize) == 0 {
+                        malloc(bytes)
+                    } else {
+                        realloc(self.ptr as *mut u8, bytes)
+                    }
+                    if (np as usize) == 0 {
+                        panic("Vec out of memory")
+                    }
+                    self.ptr = np as *mut T
                 }
             }
             self.cap = new_cap
         }
-        unsafe {
-            self.ptr[self.len] = value
+        if sizeof<T>() > 0 {
+            unsafe {
+                self.ptr[self.len] = value
+            }
         }
         self.len = self.len + 1
     }
@@ -60,8 +73,11 @@ impl Vec<T> {
 
     pub fn set(mut self, idx: usize, value: T) {
         assert(idx < self.len)
-        unsafe {
-            self.ptr[idx] = value
+        if sizeof<T>() > 0 {
+            unsafe {
+                let _old = self.ptr[idx]
+                self.ptr[idx] = value
+            }
         }
     }
 
@@ -71,8 +87,22 @@ impl Vec<T> {
         }
         self.len = self.len - 1
         unsafe {
-            return Some(self.ptr[self.len])
+            let val = self.ptr[self.len]
+            return Some(val)
         }
+    }
+
+    pub fn clear(mut self) {
+        if sizeof<T>() > 0 and (self.ptr as usize) != 0 {
+            var i: usize = 0
+            while i < self.len {
+                unsafe {
+                    let _old = self.ptr[i]
+                }
+                i = i + 1
+            }
+        }
+        self.len = 0
     }
 
     pub fn as_slice(self) -> Slice<T> {
@@ -88,14 +118,14 @@ impl Vec<T> {
     }
 
     pub fn free_buf(mut self) {
+        self.clear()
         if (self.ptr as usize) != 0 {
             unsafe {
                 free(self.ptr as *mut u8)
                 self.ptr = 0 as *mut T
             }
-            self.len = 0
-            self.cap = 0
         }
+        self.cap = 0
     }
 }
 

@@ -5,7 +5,10 @@ extern "c" {
 
 pub fn sleep_s(seconds: u32) {
     unsafe {
-        let _ = sleep(seconds)
+        var rem = seconds
+        while rem > 0 {
+            rem = sleep(rem)
+        }
     }
 }
 

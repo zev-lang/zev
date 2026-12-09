@@ -51,6 +51,9 @@ pub fn free_bytes(ptr: *mut u8) {
 
 pub fn copy_bytes(dst: *mut u8, src: *u8, n: usize) -> *mut u8 {
     unsafe {
+        if (dst as usize) == 0 or (src as usize) == 0 or n == 0 {
+            return dst
+        }
         return memcpy(dst, src, n)
     }
 }

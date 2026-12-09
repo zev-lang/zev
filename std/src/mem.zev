@@ -15,7 +15,11 @@ pub fn align_up(val: usize, align: usize) -> usize
     if rem == 0 {
         return val
     }
-    return val + (align - rem)
+    let add = align - rem
+    if val > 0xffffffffffffffff_usize - add {
+        panic("align_up overflow")
+    }
+    return val + add
 }
 
 pub fn is_aligned(val: usize, align: usize) -> bool

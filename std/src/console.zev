@@ -7,32 +7,40 @@ extern "c" {
     fn getchar() -> i32
 }
 
-pub fn print(s: str) {
+fn write_all_fd(fd: i32, s: str) {
     unsafe {
-        let _ = write(1, s as *u8, str.len(s))
+        if (s as usize) == 0 {
+            return
+        }
+        let n = str.len(s)
+        let p = s as usize
+        var off: usize = 0
+        while off < n {
+            let w = write(fd, (p + off) as *u8, n - off)
+            if w <= 0 {
+                break
+            }
+            off = off + (w as usize)
+        }
     }
+}
+
+pub fn print(s: str) {
+    write_all_fd(1, s)
 }
 
 pub fn println(s: str) {
     print(s)
-    unsafe {
-        let nl = "\n"
-        let _ = write(1, nl as *u8, 1)
-    }
+    write_all_fd(1, "\n")
 }
 
 pub fn eprint(s: str) {
-    unsafe {
-        let _ = write(2, s as *u8, str.len(s))
-    }
+    write_all_fd(2, s)
 }
 
 pub fn eprintln(s: str) {
     eprint(s)
-    unsafe {
-        let nl = "\n"
-        let _ = write(2, nl as *u8, 1)
-    }
+    write_all_fd(2, "\n")
 }
 
 pub fn info(msg: str) {

@@ -114,6 +114,41 @@ fn count_line_col(src: *u8, target: usize) -> (usize, usize) {
     return (line, col)
 }
 
+fn free_parse_bufs(
+    mod_name: *mut u8,
+    pkg_name: *mut u8,
+    pkg_version: *mut u8,
+    default_target: *mut u8,
+    entry_path: *mut u8,
+    opt_level: *mut u8,
+    dep_buf: *mut u8,
+    mem_buf: *mut u8,
+) {
+    str.free_cstr(mod_name)
+    str.free_cstr(pkg_name)
+    str.free_cstr(pkg_version)
+    str.free_cstr(default_target)
+    str.free_cstr(entry_path)
+    str.free_cstr(opt_level)
+    ffi.free_bytes(dep_buf)
+    ffi.free_bytes(mem_buf)
+}
+
+fn ensure_buf_cap(buf: *mut u8, cur_cap: usize, needed: usize) -> (*mut u8, usize) {
+    if needed <= cur_cap {
+        return (buf, cur_cap)
+    }
+    var new_cap = cur_cap
+    if new_cap == 0 {
+        new_cap = 256
+    }
+    while new_cap < needed {
+        new_cap = new_cap * 2
+    }
+    let nb = ffi.realloc_bytes(buf, new_cap)
+    return (nb, new_cap)
+}
+
 impl ModFile {
     pub fn parse(src: str) -> ModFile ! ModError {
         unsafe {
@@ -172,6 +207,7 @@ impl ModFile {
                     let end_q = scan_string_end(raw, len, pos)
                     if end_q < 0 {
                         let (ln, cl) = count_line_col(raw, pos)
+                        free_parse_bufs(mod_name, pkg_name, pkg_version, default_target, entry_path, opt_level, dep_buf, mem_buf)
                         return err(ModError { line: ln, col: cl, message: "unterminated string literal" })
                     }
                     let qs = pos + 1
@@ -180,15 +216,16 @@ impl ModFile {
                     if section == 5 and depth == 1 and pos < len and raw[pos] == 58_u8 {
                         dep_cnt = dep_cnt + 1
                         let nlen = qe - qs
-                        if dep_len + nlen + 2 < dep_cap {
-                            var k: usize = 0
-                            while k < nlen {
-                                dep_buf[dep_len + k] = raw[qs + k]
-                                k = k + 1
-                            }
-                            dep_buf[dep_len + nlen] = 124_u8
-                            dep_len = dep_len + nlen + 1
+                        let (nb, ncap) = ensure_buf_cap(dep_buf, dep_cap, dep_len + nlen + 2)
+                        dep_buf = nb
+                        dep_cap = ncap
+                        var k: usize = 0
+                        while k < nlen {
+                            dep_buf[dep_len + k] = raw[qs + k]
+                            k = k + 1
                         }
+                        dep_buf[dep_len + nlen] = 124_u8
+                        dep_len = dep_len + nlen + 1
                     }
                     continue
                 }
@@ -222,13 +259,33 @@ impl ModFile {
                             section = 5
                         } else {
                             let (ln, cl) = count_line_col(raw, ks)
+                            free_parse_bufs(mod_name, pkg_name, pkg_version, default_target, entry_path, opt_level, dep_buf, mem_buf)
                             return err(ModError { line: ln, col: cl, message: "unknown top-level section in zev.mod" })
                         }
                         continue
                     }
 
-                    if section == 4 and depth == 1 and (eq_range(raw, ks, ke, "bin") or eq_range(raw, ks, ke, "lib")) {
+                    if section == 4 and depth == 1 and (eq_range(raw, ks, ke, "bin") or eq_range(raw, ks, ke, "lib") or eq_range(raw, ks, ke, "test") or eq_range(raw, ks, ke, "bench")) {
                         in_artifact_item = true
+                        got_entry = false
+                        got_opt = false
+                        continue
+                    }
+
+                    if section == 5 and depth == 1 and pos < len and raw[pos] == 58_u8 {
+                        dep_cnt = dep_cnt + 1
+                        let nlen = ke - ks
+                        let (nb, ncap) = ensure_buf_cap(dep_buf, dep_cap, dep_len + nlen + 2)
+                        dep_buf = nb
+                        dep_cap = ncap
+                        var k: usize = 0
+                        while k < nlen {
+                            dep_buf[dep_len + k] = raw[ks + k]
+                            k = k + 1
+                        }
+                        dep_buf[dep_len + nlen] = 124_u8
+                        dep_len = dep_len + nlen + 1
+                        pos = skip_ws_and_comments(raw, len, pos + 1)
                         continue
                     }
 
@@ -239,6 +296,7 @@ impl ModFile {
                                 let eq = scan_string_end(raw, len, pos)
                                 if eq < 0 {
                                     let (ln, cl) = count_line_col(raw, pos)
+                                    free_parse_bufs(mod_name, pkg_name, pkg_version, default_target, entry_path, opt_level, dep_buf, mem_buf)
                                     return err(ModError { line: ln, col: cl, message: "unterminated string literal" })
                                 }
                                 let vs = pos + 1
@@ -263,15 +321,16 @@ impl ModFile {
                                             let ms = pos + 1
                                             let me = eq as usize
                                             let mlen = me - ms
-                                            if mem_len + mlen + 2 < mem_cap {
-                                                var mk: usize = 0
-                                                while mk < mlen {
-                                                    mem_buf[mem_len + mk] = raw[ms + mk]
-                                                    mk = mk + 1
-                                                }
-                                                mem_buf[mem_len + mlen] = 124_u8
-                                                mem_len = mem_len + mlen + 1
+                                            let (nmb, nmcap) = ensure_buf_cap(mem_buf, mem_cap, mem_len + mlen + 2)
+                                            mem_buf = nmb
+                                            mem_cap = nmcap
+                                            var mk: usize = 0
+                                            while mk < mlen {
+                                                mem_buf[mem_len + mk] = raw[ms + mk]
+                                                mk = mk + 1
                                             }
+                                            mem_buf[mem_len + mlen] = 124_u8
+                                            mem_len = mem_len + mlen + 1
                                             pos = skip_ws_and_comments(raw, len, me + 1)
                                         } else {
                                             break
@@ -321,6 +380,7 @@ impl ModFile {
                 }
 
                 let (ln, cl) = count_line_col(raw, pos)
+                free_parse_bufs(mod_name, pkg_name, pkg_version, default_target, entry_path, opt_level, dep_buf, mem_buf)
                 return err(ModError { line: ln, col: cl, message: "unexpected character in zev.mod" })
             }
 

@@ -46,7 +46,7 @@ fn main() -> () ! CastError {
     }
     io.println(f"safe_arith: scaled={scaled}, checked_overflow_fallback={checked}")
 
-    // 3. Generic Vec<i32>, IntMap<i32> & Option<i32>
+    // 3. Generic Vec<i32>, HashMap<i32, i32> & Option<i32>
     var nums = Vec<i32>.new()
     defer nums.free_buf()
     nums.push(2)
@@ -54,7 +54,7 @@ fn main() -> () ! CastError {
     nums.push(4)
     nums.push(5)
 
-    var scores = IntMap<i32>.new()
+    var scores = HashMap<i32, i32>.new()
     defer scores.free_buf()
     scores.insert(10, 100)
     let opt = Option<i32>.some(scores.get_or(10, 0))
