@@ -64,6 +64,16 @@ pub fn swap_at<T>(mut s: MutSlice<T>, i: usize, j: usize) {
     }
 }
 
+pub fn replace_at<T>(mut s: MutSlice<T>, idx: usize, val: T) -> T {
+    assert(idx < s.len())
+    unsafe {
+        let p = s.ptr
+        let old = p[idx]
+        p[idx] = val
+        return old
+    }
+}
+
 @test
 fn test_mem_helpers() {
     assert(kb(4) == 4096)
@@ -92,5 +102,7 @@ fn test_mem_helpers() {
         swap_at<u8>(mut dst, 0, 2)
         assert(dst[0] == 30_u8)
         assert(dst[2] == 10_u8)
+        assert(replace_at<u8>(mut dst, 1, 99_u8) == 20_u8)
+        assert(dst[1] == 99_u8)
     }
 }

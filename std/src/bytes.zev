@@ -47,6 +47,39 @@ pub fn count_byte(haystack: Slice<u8>, target: u8) -> usize {
     return count
 }
 
+pub fn find_byte(haystack: Slice<u8>, target: u8) -> i64 {
+    for i in 0..haystack.len() {
+        if haystack[i] == target {
+            return i as i64
+        }
+    }
+    return -1
+}
+
+pub fn contains(haystack: Slice<u8>, needle: Slice<u8>) -> bool {
+    let n = needle.len()
+    if n == 0 {
+        return true
+    }
+    if n > haystack.len() {
+        return false
+    }
+    let limit = haystack.len() - n + 1
+    for i in 0..limit {
+        var matched = true
+        for j in 0..n {
+            if haystack[i + j] != needle[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return true
+        }
+    }
+    return false
+}
+
 @test
 fn test_bytes_helpers() {
     region r = Arena.new(1024) {
@@ -68,5 +101,8 @@ fn test_bytes_helpers() {
         assert(ends_with(buf, suffix))
         assert(eq(buf, buf))
         assert(count_byte(buf, 65) == 2)
+        assert(find_byte(buf, 66) == 1)
+        assert(find_byte(buf, 90) == -1)
+        assert(contains(buf, suffix))
     }
 }

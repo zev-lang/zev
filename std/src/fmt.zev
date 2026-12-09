@@ -3,8 +3,6 @@ module std.fmt
 use std.str
 
 extern "c" {
-    fn zev_fmt_i64(v: i64) -> *mut u8
-    fn zev_fmt_u64(v: u64) -> *mut u8
     fn zev_fmt_f64(v: f64) -> *mut u8
 }
 
@@ -16,26 +14,38 @@ pub trait Format {
     fn format(self) -> String
 }
 
-pub fn format_i64(v: i64) -> String {
-    unsafe {
-        let p = zev_fmt_i64(v)
-        if (p as usize) == 0 {
-            return String.new()
-        }
-        let n = str.len(p as str)
-        return String.from_raw(p, n, n + 1)
+pub fn format_u64(v: u64) -> String {
+    if v == 0_u64 {
+        return String.from_str("0")
     }
+    var out = String.with_capacity(24)
+    region r = Arena.new(64) {
+        var buf = r.alloc<u8>(24)
+        var n = v
+        var idx: usize = 0
+        while n > 0_u64 {
+            buf[idx] = (48_u64 + (n % 10_u64)) as u8
+            n = n / 10_u64
+            idx += 1
+        }
+        while idx > 0 {
+            idx -= 1
+            out.push_byte(buf[idx])
+        }
+    }
+    return out
 }
 
-pub fn format_u64(v: u64) -> String {
-    unsafe {
-        let p = zev_fmt_u64(v)
-        if (p as usize) == 0 {
-            return String.new()
-        }
-        let n = str.len(p as str)
-        return String.from_raw(p, n, n + 1)
+pub fn format_i64(v: i64) -> String {
+    if v >= 0 {
+        return format_u64(v as u64)
     }
+    let mag: u64 = (0_u64).wrapping_sub(v as u64)
+    var out = String.with_capacity(22)
+    out.push_byte(45_u8)
+    let digits = format_u64(mag)
+    out.push_str(digits.as_str())
+    return out
 }
 
 pub fn format_f64(v: f64) -> String {

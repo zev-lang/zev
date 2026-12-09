@@ -123,6 +123,50 @@ impl StrView {
         return true
     }
 
+    pub fn has_suffix(self, suffix: StrView) -> bool {
+        let sn = suffix.data.len()
+        if sn > self.data.len() {
+            return false
+        }
+        let off = self.data.len() - sn
+        var i: usize = 0
+        while i < sn {
+            if self.data[off + i] != suffix.data[i] {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    pub fn contains_view(self, needle: StrView) -> bool {
+        let nn = needle.data.len()
+        if nn == 0 {
+            return true
+        }
+        if nn > self.data.len() {
+            return false
+        }
+        let limit = self.data.len() - nn + 1
+        var i: usize = 0
+        while i < limit {
+            var matched = true
+            var j: usize = 0
+            while j < nn {
+                if self.data[i + j] != needle.data[j] {
+                    matched = false
+                    break
+                }
+                j = j + 1
+            }
+            if matched {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
     pub fn trim_ascii(self) -> Self {
         var s: usize = 0
         var e: usize = self.data.len()
