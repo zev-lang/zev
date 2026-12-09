@@ -1,0 +1,125 @@
+module std.binaryheap
+
+use std.vec
+use std.cmp
+use std.option
+
+pub struct BinaryHeap<T> {
+    data: Vec<T>
+}
+
+impl BinaryHeap<T> {
+    pub fn new() -> Self {
+        return BinaryHeap<T> {
+            data: Vec<T>.new(),
+        }
+    }
+
+    pub fn len(self) -> usize {
+        return self.data.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.data.is_empty()
+    }
+
+    pub fn push(mut self, value: T) {
+        self.data.push(value)
+        var idx = self.data.len() - 1
+        while idx > 0 {
+            let parent = (idx - 1) / 2
+            let cur = self.data.get(idx)
+            let par = self.data.get(parent)
+            match par.cmp(cur) {
+                Ordering.Less => {
+                    self.data.set(idx, par)
+                    self.data.set(parent, cur)
+                    idx = parent
+                }
+                _ => break,
+            }
+        }
+    }
+
+    pub fn pop(mut self) -> Option<T> {
+        let n = self.data.len()
+        if n == 0 {
+            return None
+        }
+        if n == 1 {
+            return self.data.pop()
+        }
+        let top = self.data.get(0)
+        let last = self.data.pop().unwrap()
+        self.data.set(0, last)
+        let new_n = self.data.len()
+        var idx: usize = 0
+        loop {
+            let left = idx * 2 + 1
+            if left >= new_n {
+                break
+            }
+            var best = left
+            let right = left + 1
+            if right < new_n {
+                let l_val = self.data.get(left)
+                let r_val = self.data.get(right)
+                match l_val.cmp(r_val) {
+                    Ordering.Less => {
+                        best = right
+                    }
+                    _ => {}
+                }
+            }
+            let cur_val = self.data.get(idx)
+            let best_val = self.data.get(best)
+            match cur_val.cmp(best_val) {
+                Ordering.Less => {
+                    self.data.set(idx, best_val)
+                    self.data.set(best, cur_val)
+                    idx = best
+                }
+                _ => break,
+            }
+        }
+        return Some(top)
+    }
+
+    pub fn clear(mut self) {
+        self.data.clear()
+    }
+
+    pub fn free_buf(mut self) {
+        self.data.free_buf()
+    }
+}
+
+impl Drop for BinaryHeap<T> {
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
+}
+
+@test
+fn test_binary_heap() {
+    var h = BinaryHeap<i32>.new()
+    assert(h.is_empty())
+    h.push(20)
+    h.push(50)
+    h.push(10)
+    h.push(30)
+    h.push(5)
+    assert(h.len() == 5)
+    assert(h.pop().unwrap() == 50)
+    assert(h.pop().unwrap() == 30)
+    assert(h.pop().unwrap() == 20)
+    assert(h.pop().unwrap() == 10)
+    assert(h.pop().unwrap() == 5)
+    assert(h.is_empty())
+    assert(h.pop().is_none())
+
+    h.push(7)
+    h.push(9)
+    h.clear()
+    assert(h.is_empty())
+}

@@ -1,0 +1,260 @@
+module std.vecdeque
+
+use std.option
+
+extern "c" {
+    fn malloc(size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+}
+
+pub struct VecDeque<T> {
+    ptr: *mut T
+    head: usize
+    len: usize
+    cap: usize
+}
+
+impl VecDeque<T> {
+    pub fn new() -> Self {
+        unsafe {
+            return VecDeque<T> {
+                ptr: 0 as *mut T,
+                head: 0,
+                len: 0,
+                cap: 0,
+            }
+        }
+    }
+
+    pub fn with_capacity(min_cap: usize) -> Self {
+        if min_cap == 0 {
+            return VecDeque<T>.new()
+        }
+        var cap: usize = 8
+        while cap < min_cap {
+            if cap > 0xffffffffffffffff_usize / 2 {
+                panic("VecDeque capacity overflow")
+            }
+            cap = cap * 2
+        }
+        let elem_sz = sizeof<T>()
+        if elem_sz == 0 {
+            unsafe {
+                return VecDeque<T> {
+                    ptr: 0 as *mut T,
+                    head: 0,
+                    len: 0,
+                    cap: cap,
+                }
+            }
+        }
+        if cap > 0xffffffffffffffff_usize / elem_sz {
+            panic("VecDeque allocation overflow")
+        }
+        unsafe {
+            let raw = malloc(cap * elem_sz)
+            if (raw as usize) == 0 {
+                panic("VecDeque out of memory")
+            }
+            return VecDeque<T> {
+                ptr: raw as *mut T,
+                head: 0,
+                len: 0,
+                cap: cap,
+            }
+        }
+    }
+
+    pub fn len(self) -> usize {
+        return self.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        return self.len == 0
+    }
+
+    fn grow(mut self) {
+        var new_cap: usize = 8
+        if self.cap > 0 {
+            if self.cap > 0xffffffffffffffff_usize / 2 {
+                panic("VecDeque capacity overflow")
+            }
+            new_cap = self.cap * 2
+        }
+        let elem_sz = sizeof<T>()
+        if elem_sz == 0 {
+            self.cap = new_cap
+            return
+        }
+        if new_cap > 0xffffffffffffffff_usize / elem_sz {
+            panic("VecDeque allocation overflow")
+        }
+        unsafe {
+            let raw = malloc(new_cap * elem_sz)
+            if (raw as usize) == 0 {
+                panic("VecDeque out of memory")
+            }
+            let new_ptr = raw as *mut T
+            if self.len > 0 {
+                let mask = self.cap - 1
+                var i: usize = 0
+                while i < self.len {
+                    let src_idx = (self.head + i) & mask
+                    new_ptr[i] = self.ptr[src_idx]
+                    i = i + 1
+                }
+            }
+            if (self.ptr as usize) != 0 {
+                free(self.ptr as *mut u8)
+            }
+            self.ptr = new_ptr
+            self.head = 0
+            self.cap = new_cap
+        }
+    }
+
+    pub fn push_back(mut self, value: T) {
+        if self.len == self.cap {
+            self.grow()
+        }
+        if sizeof<T>() > 0 {
+            let mask = self.cap - 1
+            let tail = (self.head + self.len) & mask
+            unsafe {
+                self.ptr[tail] = value
+            }
+        }
+        self.len = self.len + 1
+    }
+
+    pub fn push_front(mut self, value: T) {
+        if self.len == self.cap {
+            self.grow()
+        }
+        let mask = self.cap - 1
+        let new_head = if self.head == 0 { mask } else { self.head - 1 }
+        self.head = new_head
+        if sizeof<T>() > 0 {
+            unsafe {
+                self.ptr[new_head] = value
+            }
+        }
+        self.len = self.len + 1
+    }
+
+    pub fn get(self, idx: usize) -> T {
+        if idx >= self.len {
+            panic("VecDeque index out of bounds")
+        }
+        let mask = self.cap - 1
+        let phys = (self.head + idx) & mask
+        unsafe {
+            return self.ptr[phys]
+        }
+    }
+
+    pub fn set(mut self, idx: usize, value: T) {
+        if idx >= self.len {
+            panic("VecDeque index out of bounds")
+        }
+        if sizeof<T>() > 0 {
+            let mask = self.cap - 1
+            let phys = (self.head + idx) & mask
+            unsafe {
+                let _old = self.ptr[phys]
+                self.ptr[phys] = value
+            }
+        }
+    }
+
+    pub fn pop_front(mut self) -> Option<T> {
+        if self.len == 0 {
+            return None
+        }
+        let phys = self.head
+        let mask = self.cap - 1
+        self.head = (self.head + 1) & mask
+        self.len = self.len - 1
+        unsafe {
+            return Some(self.ptr[phys])
+        }
+    }
+
+    pub fn pop_back(mut self) -> Option<T> {
+        if self.len == 0 {
+            return None
+        }
+        self.len = self.len - 1
+        let mask = self.cap - 1
+        let phys = (self.head + self.len) & mask
+        unsafe {
+            return Some(self.ptr[phys])
+        }
+    }
+
+    pub fn clear(mut self) {
+        if sizeof<T>() > 0 and (self.ptr as usize) != 0 {
+            let mask = self.cap - 1
+            var i: usize = 0
+            while i < self.len {
+                let phys = (self.head + i) & mask
+                unsafe {
+                    let _old = self.ptr[phys]
+                }
+                i = i + 1
+            }
+        }
+        self.head = 0
+        self.len = 0
+    }
+
+    pub fn free_buf(mut self) {
+        self.clear()
+        if (self.ptr as usize) != 0 {
+            unsafe {
+                free(self.ptr as *mut u8)
+                self.ptr = 0 as *mut T
+            }
+        }
+        self.cap = 0
+    }
+}
+
+impl Drop for VecDeque<T> {
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
+}
+
+@test
+fn test_vecdeque_ring_buffer() {
+    var dq = VecDeque<i32>.new()
+    assert(dq.is_empty())
+    dq.push_back(2)
+    dq.push_front(1)
+    dq.push_back(3)
+    dq.push_front(0)
+    assert(dq.len() == 4)
+    assert(dq.get(0) == 0)
+    assert(dq.get(1) == 1)
+    assert(dq.get(2) == 2)
+    assert(dq.get(3) == 3)
+
+    // Force wrap-around + grow beyond initial cap (8)
+    for i in 4..12 {
+        dq.push_back(i as i32)
+    }
+    assert(dq.len() == 12)
+    for i in 0..12 {
+        assert(dq.get(i as usize) == (i as i32))
+    }
+
+    assert(dq.pop_front().unwrap() == 0)
+    assert(dq.pop_back().unwrap() == 11)
+    assert(dq.len() == 10)
+    dq.set(0, 99)
+    assert(dq.get(0) == 99)
+    dq.clear()
+    assert(dq.is_empty())
+    assert(dq.pop_front().is_none())
+}
