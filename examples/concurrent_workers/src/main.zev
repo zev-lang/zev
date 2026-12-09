@@ -13,21 +13,18 @@ fn parallel_sum(workers: i32) -> i32 {
             })
         }
     })
+    ch.close()
 
     var total: i32 = 0
-    for _ in 0..workers {
-        match ch.recv() {
-            Some(v) => { total += v },
-            None => {},
-        }
+    for v in ch {
+        total += v
     }
-    ch.close()
     return total
 }
 
 fn main() {
     let total = parallel_sum(5)
-    io.println(total)
+    io.println(f"parallel_sum(5)={total}")
 }
 
 @test

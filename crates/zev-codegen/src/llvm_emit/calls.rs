@@ -791,7 +791,7 @@ impl LlvmEmitter {
                     {
                         let (rr, rt) = self.emit_expr(&args[0].value)?;
                         let rhs = self.coerce(&rr, &rt, &ot);
-                        let is_uns = matches!(obj.as_ref(), Expr::Ident(vn) if self.unsigned_vars.contains(vn));
+                        let is_uns = self.expr_is_unsigned(obj) || self.expr_is_unsigned(&args[0].value);
                         if name.starts_with("wrapping_") {
                             let llvm_op = match name.as_str() {
                                 "wrapping_add" => "add",

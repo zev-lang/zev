@@ -230,8 +230,12 @@ fn emit_llvm_ir_opts(
     };
     if let Some(tp) = typed {
         for (fname, sig) in &tp.fn_sigs {
+            let ret_inner = match &sig.ret {
+                zev_sema::types::Type::ErrorUnion { ok, .. } => ok.as_ref(),
+                other => other,
+            };
             let is_unsigned = matches!(
-                sig.ret,
+                ret_inner,
                 zev_sema::types::Type::Int(
                     zev_sema::types::IntKind::U8
                         | zev_sema::types::IntKind::U16
@@ -931,6 +935,14 @@ impl LlvmEmitter {
 
     fn expr_is_unsigned(&self, expr: &Expr) -> bool {
         match expr {
+            Expr::Int(raw) => {
+                raw.ends_with("_u8")
+                    || raw.ends_with("_u16")
+                    || raw.ends_with("_u32")
+                    || raw.ends_with("_u64")
+                    || raw.ends_with("_usize")
+            }
+            Expr::Try(inner) => self.expr_is_unsigned(inner),
             Expr::Ident(n) => self.unsigned_vars.contains(n),
             Expr::Field { obj, name } => {
                 let owner = match obj.as_ref() {
@@ -943,9 +955,26 @@ impl LlvmEmitter {
                     .is_some_and(Self::is_unsigned_ty)
             }
             Expr::Cast { ty, .. } => Self::is_unsigned_ty(ty),
-            Expr::Call { callee, .. } => {
-                matches!(callee.as_ref(), Expr::Ident(fn_n) if self.unsigned_fns.contains(fn_n))
-            }
+            Expr::Call { callee, type_args, .. } => match callee.as_ref() {
+                Expr::Ident(fn_n) if fn_n == "try_cast" => {
+                    matches!(type_args.first(), Some(TypeArg::Type(ty)) if Self::is_unsigned_ty(ty))
+                }
+                Expr::Ident(fn_n) => self.unsigned_fns.contains(fn_n),
+                Expr::Field { obj, name }
+                    if matches!(
+                        name.as_str(),
+                        "saturating_add"
+                            | "saturating_sub"
+                            | "saturating_mul"
+                            | "wrapping_add"
+                            | "wrapping_sub"
+                            | "wrapping_mul"
+                    ) =>
+                {
+                    self.expr_is_unsigned(obj)
+                }
+                _ => false,
+            },
             Expr::Binary { op, left, right } => {
                 if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") {
                     false
@@ -1586,8 +1615,8 @@ impl LlvmEmitter {
                 }
             }
         }
-        if (from == "%enum.Option" || from.starts_with("{ i32, ["))
-            && (to == "%enum.Option" || to.starts_with("{ i32, ["))
+        if (from.starts_with("%enum.Option") || from.starts_with("{ i32, ["))
+            && (to.starts_with("%enum.Option") || to.starts_with("{ i32, ["))
         {
             let tmp_f = self.next_tmp();
             let tmp_t = self.next_tmp();

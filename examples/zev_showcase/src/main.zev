@@ -3,7 +3,19 @@ use std.vec
 use std.map
 use std.option
 use std.str
+use std.sync.Channel
+use std.task
 use compute
+
+struct StepLog {
+    label: str
+}
+
+impl Drop for StepLog {
+    fn drop(mut self) {
+        io.println(f"[drop] {self.label}")
+    }
+}
 
 @gpu
 fn square_plus_one(inp: DeviceSlice<i32>, mut out: DeviceSlice<i32>, n: usize) {
@@ -13,25 +25,42 @@ fn square_plus_one(inp: DeviceSlice<i32>, mut out: DeviceSlice<i32>, n: usize) {
     }
 }
 
-fn main() {
-    // 1. Tuples & destructuring
-    let (sum, prod) = compute.summarize_pair(6, 7)
-    io.println(sum)
-    io.println(prod)
+fn safe_scale(raw: i64) -> u8 ! CastError {
+    let byte_val = try_cast<u8>(raw)?
+    return byte_val.saturating_add(10_u8)
+}
 
-    // 2. Generic Vec<i32> & IntMap<i32>
+fn main() -> () ! CastError {
+    let _log = StepLog { label: "showcase_done" }
+
+    // 1. Tuples, modules & f-strings
+    let (sum, prod) = compute.summarize_pair(6, 7)
+    io.println(f"pair: sum={sum}, prod={prod}")
+
+    // 2. Safe arithmetic: checked_add, saturating_add, try_cast
+    let scaled = safe_scale(250)?
+    var checked: u8 = 0_u8
+    match 200_u8.checked_add(100_u8) {
+        Some(v) => { checked = v }
+        None => {}
+    }
+    io.println(f"safe_arith: scaled={scaled}, checked_overflow_fallback={checked}")
+
+    // 3. Generic Vec<i32>, IntMap<i32> & Option<i32>
     var nums = Vec<i32>.new()
+    defer nums.free_buf()
     nums.push(2)
     nums.push(3)
     nums.push(4)
     nums.push(5)
 
     var scores = IntMap<i32>.new()
+    defer scores.free_buf()
     scores.insert(10, 100)
     let opt = Option<i32>.some(scores.get_or(10, 0))
-    io.println(opt.unwrap_or(-1))
+    io.println(f"score={opt.unwrap_or(-1)}")
 
-    // 3. Vulkan @gpu compute (with automatic CPU fallback)
+    // 4. Scoped region arena + Vulkan @gpu compute (with CPU fallback)
     let dev = gpu.default_device()
     region r = Arena.new(4096) {
         var host_in = r.alloc<i32>(4)
@@ -44,15 +73,28 @@ fn main() {
         var d_out = dev.alloc<i32>(4)
         dev.launch(square_plus_one, 4, d_in, mut d_out, 4)
         let host_out = d_out.download(r)
-        io.println(host_out[3])
+        io.println(f"gpu_out[3]={host_out[3]}")
     }
+
+    // 5. Structured concurrency with task.scope & Channel iteration
+    let ch = Channel<i32>.new(8)
+    task.scope(|s| {
+        for worker in 1..=3 {
+            s.spawn(|| {
+                let _ = ch.try_send(worker * 10)
+            })
+        }
+    })
+    ch.close()
+    var total: i32 = 0
+    for msg in ch {
+        total += msg
+    }
+    io.println(f"concurrent_total={total}")
 
     if str.starts_with("zev-showcase", "zev") {
         io.println("showcase_ok")
     }
-
-    scores.free_buf()
-    nums.free_buf()
 }
 
 @test
@@ -60,4 +102,8 @@ fn test_showcase_compute() {
     let (s, p) = compute.summarize_pair(3, 4)
     assert(s == 7)
     assert(p == 12)
+    match safe_scale(15) {
+        ok(v) => assert(v == 25_u8)
+        err(_) => assert(false)
+    }
 }
