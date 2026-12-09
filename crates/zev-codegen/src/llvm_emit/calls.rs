@@ -414,15 +414,7 @@ impl LlvmEmitter {
                                         self.uses_vk = true;
                                         let spv_len = vk.spirv_words.len();
                                         let spv_bytes = spv_len * 4;
-                                        let raw_vals: Vec<(String, String)> = if args.len() == arg_start + 1 {
-                                            if let Expr::Tuple(items) = &args[arg_start].value {
-                                                items.iter().map(|it| self.emit_expr(it)).collect::<Result<Vec<_>, _>>()?
-                                            } else {
-                                                vec![self.emit_expr(&args[arg_start].value)?]
-                                            }
-                                        } else {
-                                            args[arg_start..].iter().map(|a| self.emit_expr(&a.value)).collect::<Result<Vec<_>, _>>()?
-                                        };
+                                        let raw_vals: Vec<(String, String)> = kargs.iter().cloned().zip(ktys.iter().cloned()).collect();
                                         let nbufs = vk.buffer_params.len().max(1);
                                         let buf_arr = self.next_tmp();
                                         let _ = writeln!(self.out, "  {buf_arr} = alloca [{nbufs} x {{ ptr, i64, i8 }}]");
@@ -433,10 +425,17 @@ impl LlvmEmitter {
                                                 match kind {
                                                     crate::gpu_vk::VkParamKind::Buffer(bidx) => {
                                                         let wb = if vk.buffer_params[*bidx] { 1 } else { 0 };
+                                                        let slice_val = if vt == "ptr" {
+                                                            let ld = self.next_tmp();
+                                                            let _ = writeln!(self.out, "  {ld} = load {{ ptr, i64 }}, ptr {vr}");
+                                                            ld
+                                                        } else {
+                                                            vr.clone()
+                                                        };
                                                         let bptr = self.next_tmp();
-                                                        let _ = writeln!(self.out, "  {bptr} = extractvalue {{ ptr, i64 }} {vr}, 0");
+                                                        let _ = writeln!(self.out, "  {bptr} = extractvalue {{ ptr, i64 }} {slice_val}, 0");
                                                         let blen = self.next_tmp();
-                                                        let _ = writeln!(self.out, "  {blen} = extractvalue {{ ptr, i64 }} {vr}, 1");
+                                                        let _ = writeln!(self.out, "  {blen} = extractvalue {{ ptr, i64 }} {slice_val}, 1");
                                                         let arg_expr = if let Some(Expr::Tuple(items)) = args.get(arg_start).map(|a| &a.value) {
                                                             items.get(p_idx)
                                                         } else {
@@ -570,8 +569,17 @@ impl LlvmEmitter {
                                     ("1".to_string(), "i64".to_string())
                                 };
                                 let cnt64 = self.coerce(&cr, &ct, "i64");
+                                self.overflow_intrinsics.insert(("umul".to_string(), "i64".to_string()));
+                                let mul_pair = self.next_tmp();
+                                let _ = writeln!(self.out, "  {mul_pair} = call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {cnt64}, i64 {esz})");
+                                let mul_ov = self.next_tmp();
+                                let _ = writeln!(self.out, "  {mul_ov} = extractvalue {{ i64, i1 }} {mul_pair}, 1");
+                                self.emit_trap_if(&mul_ov, true, "gpu_alloc_oom");
                                 let p = self.next_tmp();
                                 let _ = writeln!(self.out, "  {p} = call ptr @calloc(i64 {cnt64}, i64 {esz})");
+                                let is_null = self.next_tmp();
+                                let _ = writeln!(self.out, "  {is_null} = icmp eq ptr {p}, null");
+                                self.emit_trap_if(&is_null, true, "gpu_alloc_oom");
                                 let s0 = self.next_tmp();
                                 let _ = writeln!(self.out, "  {s0} = insertvalue {{ ptr, i64 }} undef, ptr {p}, 0");
                                 let s1 = self.next_tmp();
@@ -641,23 +649,43 @@ impl LlvmEmitter {
                                 ("1".to_string(), "i64".to_string())
                             };
                             let cnt_i64 = self.coerce(&cnt_r, &cnt_t, "i64");
+                            self.overflow_intrinsics.insert(("umul".to_string(), "i64".to_string()));
+                            self.overflow_intrinsics.insert(("uadd".to_string(), "i64".to_string()));
+                            let mul_pair = self.next_tmp();
+                            let _ = writeln!(self.out, "  {mul_pair} = call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {cnt_i64}, i64 {elem_sz})");
                             let bytes = self.next_tmp();
-                            let _ = writeln!(self.out, "  {bytes} = mul i64 {cnt_i64}, {elem_sz}");
+                            let _ = writeln!(self.out, "  {bytes} = extractvalue {{ i64, i1 }} {mul_pair}, 0");
+                            let mul_ov = self.next_tmp();
+                            let _ = writeln!(self.out, "  {mul_ov} = extractvalue {{ i64, i1 }} {mul_pair}, 1");
                             let cur_off = self.next_tmp();
                             let _ = writeln!(self.out, "  {cur_off} = load i64, ptr {off_ptr}");
-                            let aligned_off = if elem_align > 1 {
+                            let (aligned_off, align_ov) = if elem_align > 1 {
+                                let apair = self.next_tmp();
+                                let _ = writeln!(self.out, "  {apair} = call {{ i64, i1 }} @llvm.uadd.with.overflow.i64(i64 {cur_off}, i64 {})", elem_align - 1);
                                 let a_add = self.next_tmp();
-                                let _ = writeln!(self.out, "  {a_add} = add i64 {cur_off}, {}", elem_align - 1);
+                                let _ = writeln!(self.out, "  {a_add} = extractvalue {{ i64, i1 }} {apair}, 0");
+                                let a_ov = self.next_tmp();
+                                let _ = writeln!(self.out, "  {a_ov} = extractvalue {{ i64, i1 }} {apair}, 1");
                                 let a_masked = self.next_tmp();
                                 let _ = writeln!(self.out, "  {a_masked} = and i64 {a_add}, {}", !(elem_align - 1));
-                                a_masked
+                                (a_masked, a_ov)
                             } else {
-                                cur_off
+                                (cur_off, "false".to_string())
                             };
+                            let add_pair = self.next_tmp();
+                            let _ = writeln!(self.out, "  {add_pair} = call {{ i64, i1 }} @llvm.uadd.with.overflow.i64(i64 {aligned_off}, i64 {bytes})");
                             let next_off = self.next_tmp();
-                            let _ = writeln!(self.out, "  {next_off} = add i64 {aligned_off}, {bytes}");
+                            let _ = writeln!(self.out, "  {next_off} = extractvalue {{ i64, i1 }} {add_pair}, 0");
+                            let add_ov = self.next_tmp();
+                            let _ = writeln!(self.out, "  {add_ov} = extractvalue {{ i64, i1 }} {add_pair}, 1");
+                            let ov1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {ov1} = or i1 {mul_ov}, {align_ov}");
+                            let ov2 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {ov2} = or i1 {ov1}, {add_ov}");
+                            let cap_cmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {cap_cmp} = icmp ugt i64 {next_off}, {cap_reg}");
                             let oom_cmp = self.next_tmp();
-                            let _ = writeln!(self.out, "  {oom_cmp} = icmp ugt i64 {next_off}, {cap_reg}");
+                            let _ = writeln!(self.out, "  {oom_cmp} = or i1 {ov2}, {cap_cmp}");
                             let ok_lbl = self.next_lbl("reg_ok");
                             let oom_lbl = self.next_lbl("reg_oom");
                             let _ = writeln!(self.out, "  br i1 {oom_cmp}, label %{oom_lbl}, label %{ok_lbl}");
@@ -911,7 +939,7 @@ impl LlvmEmitter {
                             _ => {}
                         }
                     }
-                    if ot == "ptr" && matches!(name.as_str(), "send" | "try_send" | "recv" | "try_recv" | "close") {
+                    if ot == "ptr" && matches!(name.as_str(), "send" | "try_send" | "recv" | "try_recv" | "close" | "free") {
                         let ch_elem = match obj.as_ref() {
                             Expr::Ident(vn) => self.var_type_exprs.get(vn).and_then(|te| match te {
                                 TypeExpr::Named { name: tn, args: ta } if tn == "Channel" => {
@@ -933,8 +961,9 @@ impl LlvmEmitter {
                                     let tmp = self.next_tmp();
                                     let _ = writeln!(self.out, "  {tmp} = alloca {elem_ty}");
                                     let _ = writeln!(self.out, "  store {elem_ty} {cv}, ptr {tmp}");
-                                    let _ = writeln!(self.out, "  call void @zev_chan_send(ptr {or}, ptr {tmp})");
-                                    return Ok(("0".to_string(), "void".to_string()));
+                                    let sent = self.next_tmp();
+                                    let _ = writeln!(self.out, "  {sent} = call zeroext i1 @zev_chan_send(ptr {or}, ptr {tmp})");
+                                    return Ok((sent, "i1".to_string()));
                                 }
                                 "try_send" if !args.is_empty() => {
                                     let (vr, vt) = self.emit_expr(&args[0].value)?;
@@ -966,6 +995,10 @@ impl LlvmEmitter {
                                 }
                                 "close" => {
                                     let _ = writeln!(self.out, "  call void @zev_chan_close(ptr {or})");
+                                    return Ok(("0".to_string(), "void".to_string()));
+                                }
+                                "free" => {
+                                    let _ = writeln!(self.out, "  call void @zev_chan_free(ptr {or})");
                                     return Ok(("0".to_string(), "void".to_string()));
                                 }
                                 _ => {}

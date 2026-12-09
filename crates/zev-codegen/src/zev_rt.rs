@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub const ZEV_RT_C: &str = r#"
+#define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,9 +22,14 @@ pub const ZEV_RT_C: &str = r#"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 
 int32_t zev_tcp_bind(uint16_t port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        perror("zev_tcp_bind: socket");
+        abort();
+    }
     int opt = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
     struct sockaddr_in addr = {0};
@@ -32,6 +38,7 @@ int32_t zev_tcp_bind(uint16_t port) {
     addr.sin_port = htons(port);
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 128) < 0) {
         perror("zev_tcp_bind");
+        close(fd);
         abort();
     }
     return fd;
@@ -40,7 +47,9 @@ int32_t zev_tcp_bind(uint16_t port) {
 uint16_t zev_tcp_local_port(int32_t fd) {
     struct sockaddr_in addr = {0};
     socklen_t len = sizeof(addr);
-    getsockname(fd, (struct sockaddr*)&addr, &len);
+    if (getsockname(fd, (struct sockaddr*)&addr, &len) < 0) {
+        return 0;
+    }
     return ntohs(addr.sin_port);
 }
 
@@ -49,12 +58,33 @@ int32_t zev_tcp_accept(int32_t fd) {
 }
 
 int32_t zev_tcp_connect(const char* host, uint16_t port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, host, &addr.sin_addr);
-    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (!host) {
+        fprintf(stderr, "zev_tcp_connect: null host\n");
+        abort();
+    }
+    char port_buf[16];
+    snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)port);
+    struct addrinfo hints = {0};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = NULL;
+    int gai = getaddrinfo(host, port_buf, &hints, &res);
+    if (gai != 0 || !res) {
+        fprintf(stderr, "zev_tcp_connect: getaddrinfo(%s): %s\n", host, gai_strerror(gai));
+        abort();
+    }
+    int fd = -1;
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
+            break;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) {
         perror("zev_tcp_connect");
         abort();
     }
@@ -76,28 +106,61 @@ typedef struct {
 
 void* zev_chan_new(int64_t cap, int64_t elem_sz) {
     ZevRtChannel* ch = (ZevRtChannel*)calloc(1, sizeof(ZevRtChannel));
+    if (!ch) {
+        fprintf(stderr, "zev_chan_new: out of memory\n");
+        abort();
+    }
     ch->cap = cap > 0 ? (size_t)cap : 16;
-    ch->elem_sz = elem_sz > 0 ? (size_t)elem_sz : 8;
-    ch->buf = calloc(ch->cap, ch->elem_sz);
+    ch->elem_sz = elem_sz >= 0 ? (size_t)elem_sz : 8;
+    if (ch->elem_sz > 0) {
+        if (ch->cap > SIZE_MAX / ch->elem_sz) {
+            fprintf(stderr, "zev_chan_new: capacity overflow\n");
+            free(ch);
+            abort();
+        }
+        ch->buf = calloc(ch->cap, ch->elem_sz);
+        if (!ch->buf) {
+            fprintf(stderr, "zev_chan_new: buffer out of memory\n");
+            free(ch);
+            abort();
+        }
+    } else {
+        ch->buf = NULL;
+    }
     pthread_mutex_init(&ch->mu, NULL);
     pthread_cond_init(&ch->not_empty, NULL);
     pthread_cond_init(&ch->not_full, NULL);
     return ch;
 }
 
-void zev_chan_send(void* raw, const void* val) {
+void zev_chan_free(void* raw) {
+    ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return;
+    pthread_mutex_destroy(&ch->mu);
+    pthread_cond_destroy(&ch->not_empty);
+    pthread_cond_destroy(&ch->not_full);
+    free(ch->buf);
+    free(ch);
+}
+
+bool zev_chan_send(void* raw, const void* val) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
     pthread_mutex_lock(&ch->mu);
     while (ch->count == ch->cap && !ch->closed) {
         pthread_cond_wait(&ch->not_full, &ch->mu);
     }
-    if (!ch->closed) {
-        memcpy((uint8_t*)ch->buf + ch->tail * ch->elem_sz, val, ch->elem_sz);
-        ch->tail = (ch->tail + 1) % ch->cap;
-        ch->count++;
-        pthread_cond_signal(&ch->not_empty);
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        return false;
     }
+    if (ch->elem_sz > 0 && val) {
+        memcpy((uint8_t*)ch->buf + ch->tail * ch->elem_sz, val, ch->elem_sz);
+    }
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->count++;
+    pthread_cond_signal(&ch->not_empty);
     pthread_mutex_unlock(&ch->mu);
+    return true;
 }
 
 void zev_chan_recv(void* raw, void* out) {
@@ -107,11 +170,13 @@ void zev_chan_recv(void* raw, void* out) {
         pthread_cond_wait(&ch->not_empty, &ch->mu);
     }
     if (ch->count > 0) {
-        memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+        if (ch->elem_sz > 0 && out) {
+            memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+        }
         ch->head = (ch->head + 1) % ch->cap;
         ch->count--;
         pthread_cond_signal(&ch->not_full);
-    } else {
+    } else if (ch->elem_sz > 0 && out) {
         memset(out, 0, ch->elem_sz);
     }
     pthread_mutex_unlock(&ch->mu);
@@ -133,7 +198,9 @@ bool zev_chan_try_send(void* raw, const void* val) {
         pthread_mutex_unlock(&ch->mu);
         return false;
     }
-    memcpy((uint8_t*)ch->buf + ch->tail * ch->elem_sz, val, ch->elem_sz);
+    if (ch->elem_sz > 0 && val) {
+        memcpy((uint8_t*)ch->buf + ch->tail * ch->elem_sz, val, ch->elem_sz);
+    }
     ch->tail = (ch->tail + 1) % ch->cap;
     ch->count++;
     pthread_cond_signal(&ch->not_empty);
@@ -148,14 +215,18 @@ bool zev_chan_recv_opt(void* raw, void* out) {
         pthread_cond_wait(&ch->not_empty, &ch->mu);
     }
     if (ch->count > 0) {
-        memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+        if (ch->elem_sz > 0 && out) {
+            memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+        }
         ch->head = (ch->head + 1) % ch->cap;
         ch->count--;
         pthread_cond_signal(&ch->not_full);
         pthread_mutex_unlock(&ch->mu);
         return true;
     }
-    memset(out, 0, ch->elem_sz);
+    if (ch->elem_sz > 0 && out) {
+        memset(out, 0, ch->elem_sz);
+    }
     pthread_mutex_unlock(&ch->mu);
     return false;
 }
@@ -164,11 +235,15 @@ bool zev_chan_try_recv(void* raw, void* out) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
     pthread_mutex_lock(&ch->mu);
     if (ch->count == 0) {
-        memset(out, 0, ch->elem_sz);
+        if (ch->elem_sz > 0 && out) {
+            memset(out, 0, ch->elem_sz);
+        }
         pthread_mutex_unlock(&ch->mu);
         return false;
     }
-    memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+    if (ch->elem_sz > 0 && out) {
+        memcpy(out, (uint8_t*)ch->buf + ch->head * ch->elem_sz, ch->elem_sz);
+    }
     ch->head = (ch->head + 1) % ch->cap;
     ch->count--;
     pthread_cond_signal(&ch->not_full);
@@ -177,7 +252,9 @@ bool zev_chan_try_recv(void* raw, void* out) {
 }
 
 typedef struct {
+    pthread_mutex_t mu;
     pthread_t* threads;
+    void** envs;
     size_t count;
     size_t cap;
 } ZevRtScope;
@@ -196,28 +273,88 @@ static void* zev_scope_trampoline(void* raw) {
 }
 
 void* zev_scope_new(void) {
-    return calloc(1, sizeof(ZevRtScope));
+    ZevRtScope* s = (ZevRtScope*)calloc(1, sizeof(ZevRtScope));
+    if (!s) {
+        fprintf(stderr, "zev_scope_new: out of memory\n");
+        abort();
+    }
+    pthread_mutex_init(&s->mu, NULL);
+    return s;
 }
 
 void zev_scope_spawn(void* raw, void* fn_ptr, void* env_ptr) {
     ZevRtScope* s = (ZevRtScope*)raw;
-    if (s->count == s->cap) {
-        size_t next_cap = s->cap > 0 ? s->cap * 2 : 16;
-        s->threads = (pthread_t*)realloc(s->threads, next_cap * sizeof(pthread_t));
-        s->cap = next_cap;
-    }
+    if (!s || !fn_ptr) return;
     ZevRtClosureCall* c = (ZevRtClosureCall*)malloc(sizeof(ZevRtClosureCall));
+    if (!c) {
+        fprintf(stderr, "zev_scope_spawn: out of memory\n");
+        abort();
+    }
     c->fn = (void* (*)(void*))fn_ptr;
     c->env = env_ptr;
-    pthread_create(&s->threads[s->count++], NULL, zev_scope_trampoline, c);
+
+    pthread_mutex_lock(&s->mu);
+    if (s->count == s->cap) {
+        size_t next_cap = s->cap > 0 ? s->cap * 2 : 16;
+        pthread_t* nt = (pthread_t*)realloc(s->threads, next_cap * sizeof(pthread_t));
+        if (!nt) {
+            pthread_mutex_unlock(&s->mu);
+            free(c);
+            fprintf(stderr, "zev_scope_spawn: threads out of memory\n");
+            abort();
+        }
+        s->threads = nt;
+        void** ne = (void**)realloc(s->envs, next_cap * sizeof(void*));
+        if (!ne) {
+            pthread_mutex_unlock(&s->mu);
+            free(c);
+            fprintf(stderr, "zev_scope_spawn: envs out of memory\n");
+            abort();
+        }
+        s->envs = ne;
+        s->cap = next_cap;
+    }
+    pthread_t th;
+    int rc = pthread_create(&th, NULL, zev_scope_trampoline, c);
+    if (rc != 0) {
+        pthread_mutex_unlock(&s->mu);
+        free(c);
+        fprintf(stderr, "zev_scope_spawn: pthread_create failed (%d)\n", rc);
+        abort();
+    }
+    s->threads[s->count] = th;
+    s->envs[s->count] = env_ptr;
+    s->count++;
+    pthread_mutex_unlock(&s->mu);
 }
 
 void zev_scope_join(void* raw) {
     ZevRtScope* s = (ZevRtScope*)raw;
-    for (size_t i = 0; i < s->count; i++) {
-        pthread_join(s->threads[i], NULL);
+    if (!s) return;
+    for (;;) {
+        pthread_mutex_lock(&s->mu);
+        if (s->count == 0) {
+            pthread_mutex_unlock(&s->mu);
+            break;
+        }
+        pthread_t th = s->threads[--s->count];
+        void* env = s->envs[s->count];
+        pthread_mutex_unlock(&s->mu);
+        pthread_join(th, NULL);
+        if (env) {
+            bool dup = false;
+            for (size_t j = 0; j < s->count; j++) {
+                if (s->envs[j] == env) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) free(env);
+        }
     }
+    pthread_mutex_destroy(&s->mu);
     free(s->threads);
+    free(s->envs);
     free(s);
 }
 
@@ -259,7 +396,24 @@ static ZevRtPool g_zev_pool = {
     .parts = 0,
 };
 
+static _Thread_local bool g_zev_in_pool_worker = false;
+static pthread_mutex_t g_zev_pool_call_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void zev_pool_atfork_child(void) {
+    pthread_mutex_init(&g_zev_pool.mu, NULL);
+    pthread_mutex_init(&g_zev_pool_call_mu, NULL);
+    pthread_cond_init(&g_zev_pool.work_cv, NULL);
+    pthread_cond_init(&g_zev_pool.done_cv, NULL);
+    pthread_once_t init_once = PTHREAD_ONCE_INIT;
+    g_zev_pool.once = init_once;
+    g_zev_pool.num_workers = 0;
+    g_zev_pool.gen = 0;
+    g_zev_pool.pending = 0;
+    g_zev_in_pool_worker = false;
+}
+
 static void* zev_pool_worker(void* raw) {
+    g_zev_in_pool_worker = true;
     size_t wid = (size_t)(uintptr_t)raw;
     uint64_t seen_gen = 0;
     for (;;) {
@@ -274,13 +428,16 @@ static void* zev_pool_worker(void* raw) {
         size_t parts = g_zev_pool.parts;
         pthread_mutex_unlock(&g_zev_pool.mu);
 
-        if (wid < parts) {
-            int64_t chunk = (total + (int64_t)parts - 1) / (int64_t)parts;
-            int64_t s = (int64_t)wid * chunk;
-            int64_t e = s + chunk;
-            if (e > total) e = total;
-            for (int64_t i = s; i < e; i++) {
-                fn(i, ctx);
+        if (wid < parts && total > 0 && parts > 0) {
+            int64_t chunk = (total - 1) / (int64_t)parts + 1;
+            if ((int64_t)wid <= total / chunk) {
+                int64_t s = (int64_t)wid * chunk;
+                if (s < total) {
+                    int64_t e = (s <= total - chunk) ? (s + chunk) : total;
+                    for (int64_t i = s; i < e; i++) {
+                        fn(i, ctx);
+                    }
+                }
             }
         }
 
@@ -297,32 +454,42 @@ static void* zev_pool_worker(void* raw) {
 }
 
 static void zev_pool_init(void) {
+    pthread_atfork(NULL, NULL, zev_pool_atfork_child);
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     size_t nt = ncpu > 1 ? (size_t)ncpu : 2;
     if (nt > 16) nt = 16;
-    g_zev_pool.num_workers = nt;
+    size_t created = 0;
     for (size_t i = 0; i < nt; i++) {
         pthread_t t;
-        pthread_create(&t, NULL, zev_pool_worker, (void*)(uintptr_t)i);
+        if (pthread_create(&t, NULL, zev_pool_worker, (void*)(uintptr_t)i) != 0) {
+            break;
+        }
         pthread_detach(t);
+        created++;
     }
+    g_zev_pool.num_workers = created;
 }
-
-static pthread_mutex_t g_zev_pool_call_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
     void (*fn)(int64_t, void*) = (void (*)(int64_t, void*))fn_ptr;
-    if (total < 256) {
+    if (total <= 0) return;
+    if (total < 256 || g_zev_in_pool_worker || pthread_mutex_trylock(&g_zev_pool_call_mu) != 0) {
         for (int64_t i = 0; i < total; i++) {
             fn(i, ctx);
         }
         return;
     }
-    pthread_mutex_lock(&g_zev_pool_call_mu);
     pthread_once(&g_zev_pool.once, zev_pool_init);
+    if (g_zev_pool.num_workers == 0) {
+        pthread_mutex_unlock(&g_zev_pool_call_mu);
+        for (int64_t i = 0; i < total; i++) {
+            fn(i, ctx);
+        }
+        return;
+    }
     pthread_mutex_lock(&g_zev_pool.mu);
     size_t parts = g_zev_pool.num_workers;
-    if (parts > (size_t)total) parts = (size_t)total;
+    if ((uint64_t)total < (uint64_t)parts) parts = (size_t)total;
     g_zev_pool.fn = fn;
     g_zev_pool.ctx = ctx;
     g_zev_pool.total = total;
@@ -554,8 +721,13 @@ pub fn ensure_vk_rt_object(cc: &str) -> Result<PathBuf, String> {
         return Ok(obj_path);
     }
     let _ = fs::create_dir_all(&dir);
-    let tmp_c = std::env::temp_dir().join(format!("zev_vk_rt_{}_{hash:016x}.c", std::process::id()));
-    let tmp_o = dir.join(format!("zev_vk_rt_{hash:016x}.tmp.{}.o", std::process::id()));
+    static ZEV_VK_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = ZEV_VK_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_c = std::env::temp_dir().join(format!(
+        "zev_vk_rt_{}_{seq}_{hash:016x}.c",
+        std::process::id()
+    ));
+    let tmp_o = dir.join(format!("zev_vk_rt_{hash:016x}.tmp.{}.{seq}.o", std::process::id()));
     fs::write(&tmp_c, &vk_c).map_err(|e| format!("failed to write zev_vk_rt.c: {e}"))?;
     let status = Command::new(cc)
         .arg("-std=c11")

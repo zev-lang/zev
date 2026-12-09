@@ -1,3 +1,5 @@
+//! Experimental Vulkan compute + CPU fallback runtime for `@gpu` kernels.
+
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::fs;
@@ -145,8 +147,10 @@ fn compile_glsl_to_spirv(tag: &str, glsl: &str) -> Option<Vec<u32>> {
         return None;
     }
     let pid = std::process::id();
-    let comp_path = std::env::temp_dir().join(format!("zev_vk_{pid}_{tag}.comp"));
-    let spv_path = std::env::temp_dir().join(format!("zev_vk_{pid}_{tag}.spv"));
+    static ZEV_VK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = ZEV_VK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let comp_path = std::env::temp_dir().join(format!("zev_vk_{pid}_{seq}_{tag}.comp"));
+    let spv_path = std::env::temp_dir().join(format!("zev_vk_{pid}_{seq}_{tag}.spv"));
     fs::write(&comp_path, glsl).ok()?;
 
     let out = Command::new("glslangValidator")
@@ -521,7 +525,18 @@ static bool zev_vk_dispatch(
     VkShaderModule sm = VK_NULL_HANDLE;
     if (vkCreateShaderModule(dev, &smci, NULL, &sm) != VK_SUCCESS) { vkDestroyDevice(dev, NULL); vkDestroyInstance(inst, NULL); return false; }
 
+    bool ok = false;
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkBuffer* vk_bufs = NULL;
+    VkDeviceMemory* vk_mems = NULL;
+    VkDescriptorBufferInfo* dbis = NULL;
+    VkDescriptorPool dp = VK_NULL_HANDLE;
+    VkCommandPool cmdp = VK_NULL_HANDLE;
+
     VkDescriptorSetLayoutBinding* bindings = (VkDescriptorSetLayoutBinding*)calloc(num_bufs, sizeof(VkDescriptorSetLayoutBinding));
+    if (!bindings) goto cleanup;
     for (uint32_t i = 0; i < num_bufs; i++) {
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -529,9 +544,9 @@ static bool zev_vk_dispatch(
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = num_bufs, .pBindings = bindings };
-    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
-    vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl);
+    VkResult dsl_res = vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl);
     free(bindings);
+    if (dsl_res != VK_SUCCESS) goto cleanup;
 
     VkPushConstantRange pcr = { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = push_bytes };
     VkPipelineLayoutCreateInfo plci = {
@@ -541,63 +556,39 @@ static bool zev_vk_dispatch(
         .pushConstantRangeCount = push_bytes > 0 ? 1u : 0u,
         .pPushConstantRanges = push_bytes > 0 ? &pcr : NULL
     };
-    VkPipelineLayout pl = VK_NULL_HANDLE;
-    vkCreatePipelineLayout(dev, &plci, NULL, &pl);
+    if (vkCreatePipelineLayout(dev, &plci, NULL, &pl) != VK_SUCCESS) goto cleanup;
 
     VkComputePipelineCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = sm, .pName = "main" },
         .layout = pl
     };
-    VkPipeline pipe = VK_NULL_HANDLE;
-    vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe);
+    if (vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe) != VK_SUCCESS) goto cleanup;
 
-    VkBuffer* vk_bufs = (VkBuffer*)calloc(num_bufs, sizeof(VkBuffer));
-    VkDeviceMemory* vk_mems = (VkDeviceMemory*)calloc(num_bufs, sizeof(VkDeviceMemory));
-    VkDescriptorBufferInfo* dbis = (VkDescriptorBufferInfo*)calloc(num_bufs, sizeof(VkDescriptorBufferInfo));
+    vk_bufs = (VkBuffer*)calloc(num_bufs, sizeof(VkBuffer));
+    vk_mems = (VkDeviceMemory*)calloc(num_bufs, sizeof(VkDeviceMemory));
+    dbis = (VkDescriptorBufferInfo*)calloc(num_bufs, sizeof(VkDescriptorBufferInfo));
+    if (!vk_bufs || !vk_mems || !dbis) goto cleanup;
 
     for (uint32_t i = 0; i < num_bufs; i++) {
         VkDeviceSize sz = bufs[i].byte_len > 0 ? (VkDeviceSize)bufs[i].byte_len : 4;
         VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sz, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
-        vkCreateBuffer(dev, &bci, NULL, &vk_bufs[i]);
+        if (vkCreateBuffer(dev, &bci, NULL, &vk_bufs[i]) != VK_SUCCESS) goto cleanup;
         VkMemoryRequirements mr;
         vkGetBufferMemoryRequirements(dev, vk_bufs[i], &mr);
         uint32_t mtype = zev_vk_find_mem(phys, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (mtype == UINT32_MAX) {
-            for (uint32_t j = 0; j <= i; j++) {
-                if (vk_bufs[j]) vkDestroyBuffer(dev, vk_bufs[j], NULL);
-                if (vk_mems[j]) vkFreeMemory(dev, vk_mems[j], NULL);
-            }
-            free(vk_bufs); free(vk_mems); free(dbis);
-            vkDestroyPipeline(dev, pipe, NULL);
-            vkDestroyPipelineLayout(dev, pl, NULL);
-            vkDestroyDescriptorSetLayout(dev, dsl, NULL);
-            vkDestroyShaderModule(dev, sm, NULL);
-            vkDestroyDevice(dev, NULL);
-            vkDestroyInstance(inst, NULL);
-            return false;
-        }
+        if (mtype == UINT32_MAX) goto cleanup;
         VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mtype };
         if (vkAllocateMemory(dev, &mai, NULL, &vk_mems[i]) != VK_SUCCESS || vkBindBufferMemory(dev, vk_bufs[i], vk_mems[i], 0) != VK_SUCCESS) {
-            for (uint32_t j = 0; j <= i; j++) {
-                if (vk_bufs[j]) vkDestroyBuffer(dev, vk_bufs[j], NULL);
-                if (vk_mems[j]) vkFreeMemory(dev, vk_mems[j], NULL);
-            }
-            free(vk_bufs); free(vk_mems); free(dbis);
-            vkDestroyPipeline(dev, pipe, NULL);
-            vkDestroyPipelineLayout(dev, pl, NULL);
-            vkDestroyDescriptorSetLayout(dev, dsl, NULL);
-            vkDestroyShaderModule(dev, sm, NULL);
-            vkDestroyDevice(dev, NULL);
-            vkDestroyInstance(inst, NULL);
-            return false;
+            goto cleanup;
         }
         if (bufs[i].ptr && bufs[i].byte_len > 0) {
             void* mapped = NULL;
-            if (vkMapMemory(dev, vk_mems[i], 0, sz, 0, &mapped) == VK_SUCCESS && mapped != NULL) {
-                memcpy(mapped, bufs[i].ptr, bufs[i].byte_len);
-                vkUnmapMemory(dev, vk_mems[i]);
+            if (vkMapMemory(dev, vk_mems[i], 0, sz, 0, &mapped) != VK_SUCCESS || mapped == NULL) {
+                goto cleanup;
             }
+            memcpy(mapped, bufs[i].ptr, bufs[i].byte_len);
+            vkUnmapMemory(dev, vk_mems[i]);
         }
         dbis[i].buffer = vk_bufs[i];
         dbis[i].offset = 0;
@@ -606,14 +597,14 @@ static bool zev_vk_dispatch(
 
     VkDescriptorPoolSize dps = { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = num_bufs };
     VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &dps };
-    VkDescriptorPool dp = VK_NULL_HANDLE;
-    vkCreateDescriptorPool(dev, &dpci, NULL, &dp);
+    if (vkCreateDescriptorPool(dev, &dpci, NULL, &dp) != VK_SUCCESS) goto cleanup;
 
     VkDescriptorSetAllocateInfo dsai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = 1, .pSetLayouts = &dsl };
     VkDescriptorSet ds = VK_NULL_HANDLE;
-    vkAllocateDescriptorSets(dev, &dsai, &ds);
+    if (vkAllocateDescriptorSets(dev, &dsai, &ds) != VK_SUCCESS) goto cleanup;
 
     VkWriteDescriptorSet* writes = (VkWriteDescriptorSet*)calloc(num_bufs, sizeof(VkWriteDescriptorSet));
+    if (!writes) goto cleanup;
     for (uint32_t i = 0; i < num_bufs; i++) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[i].dstSet = ds;
@@ -626,15 +617,14 @@ static bool zev_vk_dispatch(
     free(writes);
 
     VkCommandPoolCreateInfo cmdpci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = qfamily };
-    VkCommandPool cmdp = VK_NULL_HANDLE;
-    vkCreateCommandPool(dev, &cmdpci, NULL, &cmdp);
+    if (vkCreateCommandPool(dev, &cmdpci, NULL, &cmdp) != VK_SUCCESS) goto cleanup;
 
     VkCommandBufferAllocateInfo cbai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cmdp, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
     VkCommandBuffer cb = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(dev, &cbai, &cb);
+    if (vkAllocateCommandBuffers(dev, &cbai, &cb) != VK_SUCCESS) goto cleanup;
 
     VkCommandBufferBeginInfo cbbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-    vkBeginCommandBuffer(cb, &cbbi);
+    if (vkBeginCommandBuffer(cb, &cbbi) != VK_SUCCESS) goto cleanup;
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
     if (push_bytes > 0 && push_data) {
@@ -642,36 +632,44 @@ static bool zev_vk_dispatch(
     }
     uint32_t groups = (total_threads + 63u) / 64u;
     vkCmdDispatch(cb, groups, 1, 1);
-    vkEndCommandBuffer(cb);
+    if (vkEndCommandBuffer(cb) != VK_SUCCESS) goto cleanup;
 
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
-    vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-    vkQueueWaitIdle(queue);
+    if (vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) goto cleanup;
+    if (vkQueueWaitIdle(queue) != VK_SUCCESS) goto cleanup;
 
     for (uint32_t i = 0; i < num_bufs; i++) {
         if (bufs[i].writeback && bufs[i].ptr && bufs[i].byte_len > 0) {
             void* mapped = NULL;
-            if (vkMapMemory(dev, vk_mems[i], 0, (VkDeviceSize)bufs[i].byte_len, 0, &mapped) == VK_SUCCESS && mapped != NULL) {
-                memcpy(bufs[i].ptr, mapped, bufs[i].byte_len);
-                vkUnmapMemory(dev, vk_mems[i]);
+            if (vkMapMemory(dev, vk_mems[i], 0, (VkDeviceSize)bufs[i].byte_len, 0, &mapped) != VK_SUCCESS || mapped == NULL) {
+                goto cleanup;
             }
+            memcpy(bufs[i].ptr, mapped, bufs[i].byte_len);
+            vkUnmapMemory(dev, vk_mems[i]);
         }
-        vkDestroyBuffer(dev, vk_bufs[i], NULL);
-        vkFreeMemory(dev, vk_mems[i], NULL);
+    }
+    ok = true;
+
+cleanup:
+    if (vk_bufs || vk_mems) {
+        for (uint32_t i = 0; i < num_bufs; i++) {
+            if (vk_bufs && vk_bufs[i]) vkDestroyBuffer(dev, vk_bufs[i], NULL);
+            if (vk_mems && vk_mems[i]) vkFreeMemory(dev, vk_mems[i], NULL);
+        }
     }
     free(vk_bufs);
     free(vk_mems);
     free(dbis);
 
-    vkDestroyCommandPool(dev, cmdp, NULL);
-    vkDestroyDescriptorPool(dev, dp, NULL);
-    vkDestroyPipeline(dev, pipe, NULL);
-    vkDestroyPipelineLayout(dev, pl, NULL);
-    vkDestroyDescriptorSetLayout(dev, dsl, NULL);
+    if (cmdp) vkDestroyCommandPool(dev, cmdp, NULL);
+    if (dp) vkDestroyDescriptorPool(dev, dp, NULL);
+    if (pipe) vkDestroyPipeline(dev, pipe, NULL);
+    if (pl) vkDestroyPipelineLayout(dev, pl, NULL);
+    if (dsl) vkDestroyDescriptorSetLayout(dev, dsl, NULL);
     vkDestroyShaderModule(dev, sm, NULL);
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(inst, NULL);
-    return true;
+    return ok;
 }
 "#
 }
