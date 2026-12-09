@@ -25,6 +25,7 @@ pub(super) fn check_diags(src: &str) -> Vec<zev_diag::Diagnostic> {
 }
 
 mod cli_pkg_std;
+mod codegen_control_flow;
 mod codegen_core;
 mod codegen_gpu_concurrency;
 mod sema_e2e;
