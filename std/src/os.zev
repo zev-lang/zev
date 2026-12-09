@@ -13,45 +13,64 @@ extern "c" {
     fn exit(code: i32) -> !
 }
 
+pub enum OsError {
+    NotFound,
+    Failed,
+    OutOfMemory,
+}
+
 pub fn pid() -> i32 {
     unsafe {
         return getpid()
     }
 }
 
-pub fn cwd() -> String {
+pub fn cwd() -> String ! OsError {
     unsafe {
         var cap: usize = 4096
         var buf = ffi.alloc(cap)
         if (buf as usize) == 0 {
-            return String.new()
+            return err(OsError.OutOfMemory)
         }
         loop {
             let res = getcwd(buf, cap)
             if (res as usize) != 0 {
                 let n = str.len(buf as str)
-                return String.from_raw(buf, n, cap)
+                return ok(String.from_raw(buf, n, cap))
             }
             if cap >= 1048576 {
                 free(buf)
-                return String.new()
+                return err(OsError.Failed)
             }
             let next_cap = cap * 2
             let nb = realloc(buf, next_cap)
             if (nb as usize) == 0 {
                 free(buf)
-                return String.new()
+                return err(OsError.OutOfMemory)
             }
             buf = nb
             cap = next_cap
         }
-        return String.new()
+        return err(OsError.Failed)
     }
 }
 
-pub fn set_cwd(path: str) -> bool {
+pub fn set_cwd(path: str) -> () ! OsError {
     unsafe {
-        return chdir(path) == 0
+        if chdir(path) != 0 {
+            return err(OsError.Failed)
+        }
+        return ok(())
+    }
+}
+
+pub fn env(name: str) -> str ! OsError {
+    unsafe {
+        let v = getenv(name)
+        if (v as usize) == 0 {
+            return err(OsError.NotFound)
+        }
+        return ok(v)
     }
 }
 
@@ -81,10 +100,11 @@ pub fn exit_process(code: i32) -> ! {
 }
 
 @test
-fn test_os_helpers() {
+fn test_os_helpers() -> () ! OsError {
     assert(pid() > 0)
-    let cur = cwd()
+    let cur = cwd()?
     assert(cur.len() > 0)
     assert(str.len(temp_dir()) > 0)
     assert(str.len(home_dir()) > 0)
+    return ok(())
 }

@@ -1,27 +1,29 @@
 use std.io
 use std.json
 
-fn parse_config(buf: Slice<u8>) -> (i64, bool) {
-    let port = json.get_int(buf, "port", 8080)
-    let tls = json.get_bool(buf, "tls", false)
-    return (port, tls)
+fn parse_config(buf: Slice<u8>) -> (i64, bool) ! JsonError {
+    let port = json.get_int(buf, "port")?
+    let tls = json.get_bool(buf, "tls")?
+    return ok((port, tls))
 }
 
-fn main() {
+fn main() -> () ! JsonError {
     let raw = "{\"port\": 9090, \"tls\": true}"
-    let (port, tls) = parse_config(raw.as_bytes())
+    let (port, tls) = parse_config(raw.as_bytes())?
     io.println(port)
     if tls {
         io.println("tls_enabled")
     } else {
         io.println("tls_disabled")
     }
+    return ok(())
 }
 
 @test
-fn test_json_config() {
+fn test_json_config() -> () ! JsonError {
     let raw = "{\"port\": 3000, \"tls\": false}"
-    let (port, tls) = parse_config(raw.as_bytes())
+    let (port, tls) = parse_config(raw.as_bytes())?
     assert(port == 3000)
     assert(not tls)
+    return ok(())
 }

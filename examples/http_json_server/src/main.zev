@@ -15,8 +15,10 @@ fn route_request(raw: Slice<u8>) -> i64 {
         return 200
     }
     if req.path == "/score" and json.has_key(req.body, "value") {
-        let v = json.get_int(req.body, "value", 0)
-        return v * 2
+        match json.get_int(req.body, "value") {
+            ok(v) => return v * 2
+            err(_) => return 400
+        }
     }
     return 404
 }

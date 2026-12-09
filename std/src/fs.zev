@@ -21,6 +21,12 @@ extern "c" {
     fn zev_fs_list_dir(path: str) -> *mut u8
 }
 
+pub enum FsError {
+    NotFound,
+    IoFailed,
+    OutOfMemory,
+}
+
 pub fn exists(path: str) -> bool {
     unsafe {
         return access(path, 0) == 0
@@ -42,22 +48,28 @@ pub fn is_file(path: str) -> bool {
     return exists(path) and not is_dir(path)
 }
 
-pub fn mkdir_dir(path: str) -> bool {
+pub fn mkdir_dir(path: str) -> () ! FsError {
     unsafe {
-        return mkdir(path, 493) == 0
+        if mkdir(path, 493) != 0 {
+            return err(FsError.IoFailed)
+        }
+        return ok(())
     }
 }
 
-pub fn mkdir_all(path: str) -> bool {
+pub fn mkdir_all(path: str) -> () ! FsError {
     if is_dir(path) {
-        return true
+        return ok(())
     }
     let n = str.len(path)
     if n == 0 {
-        return false
+        return err(FsError.NotFound)
     }
     unsafe {
         let buf = str.dup_cstr(path)
+        if (buf as usize) == 0 {
+            return err(FsError.OutOfMemory)
+        }
         var i: usize = 1
         while i < n {
             if buf[i] == 47_u8 {
@@ -72,66 +84,78 @@ pub fn mkdir_all(path: str) -> bool {
         ffi.free_bytes(buf)
     }
     if is_dir(path) {
-        return true
+        return ok(())
     }
     return mkdir_dir(path)
 }
 
-pub fn rmdir_dir(path: str) -> bool {
+pub fn rmdir_dir(path: str) -> () ! FsError {
     unsafe {
-        return rmdir(path) == 0
+        if rmdir(path) != 0 {
+            return err(FsError.IoFailed)
+        }
+        return ok(())
     }
 }
 
-pub fn remove_file(path: str) -> bool {
+pub fn remove_file(path: str) -> () ! FsError {
     unsafe {
-        return remove(path) == 0
+        if remove(path) != 0 {
+            return err(FsError.IoFailed)
+        }
+        return ok(())
     }
 }
 
-pub fn rename_file(from: str, to: str) -> bool {
+pub fn rename_file(from: str, to: str) -> () ! FsError {
     unsafe {
-        return rename(from, to) == 0
+        if rename(from, to) != 0 {
+            return err(FsError.IoFailed)
+        }
+        return ok(())
     }
 }
 
-pub fn write_string(path: str, content: str) -> bool {
+pub fn write_string(path: str, content: str) -> () ! FsError {
     unsafe {
         let fp = fopen(path, "wb")
         if (fp as usize) == 0 {
-            return false
+            return err(FsError.IoFailed)
         }
         let n = str.len(content)
         let wrote = fwrite(content as *u8, 1, n, fp)
         let closed = fclose(fp)
-        return wrote == n and closed == 0
+        if wrote != n or closed != 0 {
+            return err(FsError.IoFailed)
+        }
+        return ok(())
     }
 }
 
-pub fn read_bytes(path: str, mut buf: MutSlice<u8>) -> usize {
+pub fn read_bytes(path: str, mut buf: MutSlice<u8>) -> usize ! FsError {
     unsafe {
         let fp = fopen(path, "rb")
         if (fp as usize) == 0 {
-            return 0
+            return err(FsError.NotFound)
         }
         let n = fread(buf.ptr, 1, buf.len(), fp)
         let _ = fclose(fp)
-        return n
+        return ok(n)
     }
 }
 
-pub fn read_to_string(path: str) -> String {
+pub fn read_to_string(path: str) -> String ! FsError {
     unsafe {
         let fp = fopen(path, "rb")
         if (fp as usize) == 0 {
-            return String.new()
+            return err(FsError.NotFound)
         }
         var cap: usize = 4096
         var len: usize = 0
         var buf: *mut u8 = malloc(cap)
         if (buf as usize) == 0 {
             let _ = fclose(fp)
-            return String.new()
+            return err(FsError.OutOfMemory)
         }
         loop {
             if len + 4096 + 1 > cap {
@@ -140,7 +164,7 @@ pub fn read_to_string(path: str) -> String {
                 if (nb as usize) == 0 {
                     free(buf)
                     let _ = fclose(fp)
-                    return String.new()
+                    return err(FsError.OutOfMemory)
                 }
                 buf = nb
                 cap = new_cap
@@ -154,34 +178,34 @@ pub fn read_to_string(path: str) -> String {
         }
         let _ = fclose(fp)
         buf[len] = 0_u8
-        return String.from_raw(buf, len, cap)
+        return ok(String.from_raw(buf, len, cap))
     }
 }
 
-pub fn copy_file(src: str, dst: str) -> bool {
+pub fn copy_file(src: str, dst: str) -> () ! FsError {
     unsafe {
         let in_fp = fopen(src, "rb")
         if (in_fp as usize) == 0 {
-            return false
+            return err(FsError.NotFound)
         }
         let out_fp = fopen(dst, "wb")
         if (out_fp as usize) == 0 {
             let _ = fclose(in_fp)
-            return false
+            return err(FsError.IoFailed)
         }
         let buf: *mut u8 = malloc(4096)
         if (buf as usize) == 0 {
             let _ = fclose(in_fp)
             let _ = fclose(out_fp)
-            return false
+            return err(FsError.OutOfMemory)
         }
-        var ok = true
+        var copy_ok = true
         loop {
             let got = fread(buf, 1, 4096, in_fp)
             if got > 0 {
                 let wrote = fwrite(buf, 1, got, out_fp)
                 if wrote != got {
-                    ok = false
+                    copy_ok = false
                     break
                 }
             }
@@ -192,53 +216,60 @@ pub fn copy_file(src: str, dst: str) -> bool {
         free(buf)
         let c1 = fclose(in_fp)
         let c2 = fclose(out_fp)
-        return ok and c1 == 0 and c2 == 0
+        if not copy_ok or c1 != 0 or c2 != 0 {
+            return err(FsError.IoFailed)
+        }
+        return ok(())
     }
 }
 
-pub fn list_dir(path: str) -> String {
+pub fn list_dir(path: str) -> String ! FsError {
+    if not is_dir(path) {
+        return err(FsError.NotFound)
+    }
     unsafe {
         let p = zev_fs_list_dir(path)
         if (p as usize) == 0 {
-            return String.new()
+            return ok(String.new())
         }
         let n = str.len(p as str)
-        return String.from_raw(p, n, n + 1)
+        return ok(String.from_raw(p, n, n + 1))
     }
 }
 
 @test
-fn test_fs_helpers() {
+fn test_fs_helpers() -> () ! FsError {
     let dir = "/tmp/zev_std_fs_dir/sub"
-    assert(mkdir_all(dir))
+    mkdir_all(dir)?
     assert(is_dir(dir))
 
     let tmp = "/tmp/zev_std_fs_dir/sub/hello.txt"
     let tmp2 = "/tmp/zev_std_fs_dir/sub/copy.txt"
-    assert(write_string(tmp, "hello zev"))
+    write_string(tmp, "hello zev")?
     assert(exists(tmp))
     assert(is_file(tmp))
 
-    let text = read_to_string(tmp)
+    let text = read_to_string(tmp)?
     assert(str.eq(text.as_str(), "hello zev"))
 
-    assert(copy_file(tmp, tmp2))
+    copy_file(tmp, tmp2)?
     assert(is_file(tmp2))
 
-    let entries = list_dir(dir)
+    let entries = list_dir(dir)?
     assert(str.contains(entries.as_str(), "hello.txt"))
     assert(str.contains(entries.as_str(), "copy.txt"))
 
     region r = Arena.new(1024) {
         var buf = r.alloc<u8>(32)
-        let n = read_bytes(tmp, mut buf)
+        let n = read_bytes(tmp, mut buf)?
         assert(n == 9)
         assert(buf[0] == 104)
     }
 
-    assert(remove_file(tmp))
-    assert(remove_file(tmp2))
+    remove_file(tmp)?
+    remove_file(tmp2)?
     assert(not exists(tmp))
-    assert(rmdir_dir("/tmp/zev_std_fs_dir/sub"))
-    assert(rmdir_dir("/tmp/zev_std_fs_dir"))
+    rmdir_dir("/tmp/zev_std_fs_dir/sub")?
+    rmdir_dir("/tmp/zev_std_fs_dir")?
+    return ok(())
 }

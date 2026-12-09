@@ -1,0 +1,116 @@
+module std.fmt
+
+use std.str
+
+extern "c" {
+    fn zev_fmt_i64(v: i64) -> *mut u8
+    fn zev_fmt_u64(v: u64) -> *mut u8
+    fn zev_fmt_f64(v: f64) -> *mut u8
+}
+
+pub trait Display {
+    fn display(self) -> String
+}
+
+pub trait Format {
+    fn format(self) -> String
+}
+
+pub fn format_i64(v: i64) -> String {
+    unsafe {
+        let p = zev_fmt_i64(v)
+        if (p as usize) == 0 {
+            return String.new()
+        }
+        let n = str.len(p as str)
+        return String.from_raw(p, n, n + 1)
+    }
+}
+
+pub fn format_u64(v: u64) -> String {
+    unsafe {
+        let p = zev_fmt_u64(v)
+        if (p as usize) == 0 {
+            return String.new()
+        }
+        let n = str.len(p as str)
+        return String.from_raw(p, n, n + 1)
+    }
+}
+
+pub fn format_f64(v: f64) -> String {
+    unsafe {
+        let p = zev_fmt_f64(v)
+        if (p as usize) == 0 {
+            return String.new()
+        }
+        let n = str.len(p as str)
+        return String.from_raw(p, n, n + 1)
+    }
+}
+
+impl Display for i32 {
+    pub fn display(self) -> String {
+        return format_i64(self as i64)
+    }
+}
+
+impl Display for i64 {
+    pub fn display(self) -> String {
+        return format_i64(self)
+    }
+}
+
+impl Display for u32 {
+    pub fn display(self) -> String {
+        return format_u64(self as u64)
+    }
+}
+
+impl Display for u64 {
+    pub fn display(self) -> String {
+        return format_u64(self)
+    }
+}
+
+impl Display for usize {
+    pub fn display(self) -> String {
+        return format_u64(self as u64)
+    }
+}
+
+impl Display for bool {
+    pub fn display(self) -> String {
+        if self {
+            return String.from_str("true")
+        }
+        return String.from_str("false")
+    }
+}
+
+impl Display for f64 {
+    pub fn display(self) -> String {
+        return format_f64(self)
+    }
+}
+
+impl Display for str {
+    pub fn display(self) -> String {
+        return String.from_str(self)
+    }
+}
+
+@test
+fn test_std_fmt() {
+    let a: i32 = -42
+    let b: u64 = 123456789_u64
+    let f: f64 = 3.14159
+    let s1 = a.display()
+    let s2 = b.display()
+    let s3 = f.display()
+    let s4 = true.display()
+    assert(str.eq(s1.as_str(), "-42"))
+    assert(str.eq(s2.as_str(), "123456789"))
+    assert(str.starts_with(s3.as_str(), "3.14159"))
+    assert(str.eq(s4.as_str(), "true"))
+}

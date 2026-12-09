@@ -15,6 +15,11 @@ extern "c" {
     fn free(ptr: *mut u8)
 }
 
+pub enum ProcessError {
+    SpawnFailed,
+    OutOfMemory,
+}
+
 fn decode_wait_status(status: i32) -> i32 {
     if status < 0 {
         return -1
@@ -26,17 +31,21 @@ fn decode_wait_status(status: i32) -> i32 {
     return 128 + sig
 }
 
-pub fn run(cmd: str) -> i32 {
+pub fn run(cmd: str) -> i32 ! ProcessError {
     unsafe {
-        return decode_wait_status(system(cmd))
+        let rc = system(cmd)
+        if rc < 0 {
+            return err(ProcessError.SpawnFailed)
+        }
+        return ok(decode_wait_status(rc))
     }
 }
 
-pub fn run_args(prog: str, args: Slice<str>) -> i32 {
+pub fn run_args(prog: str, args: Slice<str>) -> i32 ! ProcessError {
     unsafe {
         let pid = fork()
         if pid < 0 {
-            return -1
+            return err(ProcessError.SpawnFailed)
         }
         if pid == 0 {
             let n = args.len()
@@ -56,25 +65,25 @@ pub fn run_args(prog: str, args: Slice<str>) -> i32 {
         }
         let status_p: *mut i32 = malloc(4) as *mut i32
         if (status_p as usize) == 0 {
-            return -1
+            return err(ProcessError.OutOfMemory)
         }
         status_p[0] = 0
         let w = waitpid(pid, status_p, 0)
         let status = status_p[0]
         free(status_p as *mut u8)
         if w < 0 {
-            return -1
+            return err(ProcessError.SpawnFailed)
         }
-        return decode_wait_status(status)
+        return ok(decode_wait_status(status))
     }
 }
 
-pub fn output(cmd: str) -> String {
+pub fn output(cmd: str) -> String ! ProcessError {
     var out = String.new()
     unsafe {
         let fp = popen(cmd, "r")
         if (fp as usize) == 0 {
-            return out
+            return err(ProcessError.SpawnFailed)
         }
         while true {
             let ch = fgetc(fp)
@@ -83,15 +92,19 @@ pub fn output(cmd: str) -> String {
             }
             out.push_byte(ch as u8)
         }
-        let _ = pclose(fp)
+        let rc = pclose(fp)
+        if rc < 0 {
+            return err(ProcessError.SpawnFailed)
+        }
     }
-    return out
+    return ok(out)
 }
 
 @test
-fn test_process_helpers() {
-    let rc = run("true")
+fn test_process_helpers() -> () ! ProcessError {
+    let rc = run("true")?
     assert(rc == 0)
-    let out = output("printf zev_proc")
+    let out = output("printf zev_proc")?
     assert(str.eq(out.as_str(), "zev_proc"))
+    return ok(())
 }

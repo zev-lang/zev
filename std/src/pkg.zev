@@ -149,6 +149,13 @@ fn ensure_buf_cap(buf: *mut u8, cur_cap: usize, needed: usize) -> (*mut u8, usiz
     return (nb, new_cap)
 }
 
+fn read_mod_file(file_path: str) -> String ! ModError {
+    match fs.read_to_string(file_path) {
+        ok(s) => return ok(s)
+        err(_) => return err(ModError { line: 0, col: 0, message: "empty or unreadable zev.mod" })
+    }
+}
+
 impl ModFile {
     pub fn parse(src: str) -> ModFile ! ModError {
         unsafe {
@@ -405,7 +412,7 @@ impl ModFile {
         if not fs.is_file(file_path) {
             return err(ModError { line: 0, col: 0, message: "failed to open zev.mod" })
         }
-        let content = fs.read_to_string(file_path)
+        let content = read_mod_file(file_path)?
         if content.len() == 0 {
             return err(ModError { line: 0, col: 0, message: "empty or unreadable zev.mod" })
         }

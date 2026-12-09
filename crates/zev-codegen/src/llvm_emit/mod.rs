@@ -357,16 +357,22 @@ fn emit_llvm_ir_opts(
             "declare zeroext i1 @zev_chan_try_recv(ptr, ptr)\n",
             "declare void @zev_chan_close(ptr)\n",
             "declare zeroext i1 @zev_chan_try_send(ptr, ptr)\n",
-            "declare ptr @zev_fmt_i64(i64)\n",
-            "declare ptr @zev_fmt_u64(i64)\n",
-            "declare ptr @zev_fmt_f64(double)\n",
-            "declare ptr @zev_fmt_bool(i1)\n",
-            "declare ptr @zev_fmt_join(i32, ptr, ptr)\n",
             "declare ptr @zev_scope_new()\n",
             "declare void @zev_scope_spawn(ptr, ptr, ptr)\n",
             "declare void @zev_scope_join(ptr)\n",
             "declare void @zev_gpu_parallel_for(i64, ptr, ptr)\n",
         ));
+        for (name, decl) in [
+            ("zev_fmt_i64", "declare ptr @zev_fmt_i64(i64)\n"),
+            ("zev_fmt_u64", "declare ptr @zev_fmt_u64(i64)\n"),
+            ("zev_fmt_f64", "declare ptr @zev_fmt_f64(double)\n"),
+            ("zev_fmt_bool", "declare ptr @zev_fmt_bool(i1)\n"),
+            ("zev_fmt_join", "declare ptr @zev_fmt_join(i32, ptr, ptr)\n"),
+        ] {
+            if !e.declared_externs.contains(name) {
+                rt_decls.push_str(decl);
+            }
+        }
     }
     if e.uses_vk {
         rt_decls.push_str("declare zeroext i1 @zev_vk_dispatch(ptr, i64, i32, ptr, i32, ptr, i32)\n");

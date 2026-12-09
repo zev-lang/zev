@@ -12,9 +12,18 @@ extern "c" {
     fn zev_evloop_close(loop_fd: i32)
 }
 
-pub fn set_nonblocking(fd: i32) -> bool {
+pub enum NetError {
+    InvalidLoop,
+    SyscallFailed,
+    InvalidStatus,
+}
+
+pub fn set_nonblocking(fd: i32) -> () ! NetError {
     unsafe {
-        return zev_net_set_nonblocking(fd) == 0
+        if zev_net_set_nonblocking(fd) != 0 {
+            return err(NetError.SyscallFailed)
+        }
+        return ok(())
     }
 }
 
@@ -23,9 +32,13 @@ pub struct EventLoop {
 }
 
 impl EventLoop {
-    pub fn new() -> Self {
+    pub fn new() -> Self ! NetError {
         unsafe {
-            return EventLoop { fd: zev_evloop_new() }
+            let fd = zev_evloop_new()
+            if fd < 0 {
+                return err(NetError.SyscallFailed)
+            }
+            return ok(EventLoop { fd: fd })
         }
     }
 
@@ -33,31 +46,56 @@ impl EventLoop {
         return self.fd >= 0
     }
 
-    pub fn add(self, fd: i32, events: u32) -> bool {
+    pub fn add(self, fd: i32, events: u32) -> () ! NetError {
+        if self.fd < 0 {
+            return err(NetError.InvalidLoop)
+        }
         unsafe {
-            return zev_evloop_add(self.fd, fd, events) == 0
+            if zev_evloop_add(self.fd, fd, events) != 0 {
+                return err(NetError.SyscallFailed)
+            }
+            return ok(())
         }
     }
 
-    pub fn modify(self, fd: i32, events: u32) -> bool {
+    pub fn modify(self, fd: i32, events: u32) -> () ! NetError {
+        if self.fd < 0 {
+            return err(NetError.InvalidLoop)
+        }
         unsafe {
-            return zev_evloop_mod(self.fd, fd, events) == 0
+            if zev_evloop_mod(self.fd, fd, events) != 0 {
+                return err(NetError.SyscallFailed)
+            }
+            return ok(())
         }
     }
 
-    pub fn remove(self, fd: i32) -> bool {
+    pub fn remove(self, fd: i32) -> () ! NetError {
+        if self.fd < 0 {
+            return err(NetError.InvalidLoop)
+        }
         unsafe {
-            return zev_evloop_del(self.fd, fd) == 0
+            if zev_evloop_del(self.fd, fd) != 0 {
+                return err(NetError.SyscallFailed)
+            }
+            return ok(())
         }
     }
 
-    pub fn wait(self, mut fds: MutSlice<i32>, mut events: MutSlice<u32>, timeout_ms: i32) -> i32 {
+    pub fn wait(self, mut fds: MutSlice<i32>, mut events: MutSlice<u32>, timeout_ms: i32) -> usize ! NetError {
+        if self.fd < 0 {
+            return err(NetError.InvalidLoop)
+        }
         var max_n = fds.len()
         if events.len() < max_n {
             max_n = events.len()
         }
         unsafe {
-            return zev_evloop_wait(self.fd, fds.ptr, events.ptr, max_n as i32, timeout_ms)
+            let n = zev_evloop_wait(self.fd, fds.ptr, events.ptr, max_n as i32, timeout_ms)
+            if n < 0 {
+                return err(NetError.SyscallFailed)
+            }
+            return ok(n as usize)
         }
     }
 
@@ -95,21 +133,21 @@ pub fn parse_http_request(raw: Slice<u8>) -> HttpRequest {
     }
 }
 
-pub fn parse_http_status(raw: Slice<u8>) -> i32 {
+pub fn parse_http_status(raw: Slice<u8>) -> i32 ! NetError {
     let (first_line, _) = bytes.split_once(raw, "\r\n")
     let (_, after_proto) = bytes.split_once(first_line, " ")
     let (code_slice, _) = bytes.split_once(after_proto, " ")
     if code_slice.len() != 3 {
-        return -1
+        return err(NetError.InvalidStatus)
     }
     var code: i32 = 0
     for b in code_slice {
         if b < 48 or b > 57 {
-            return -1
+            return err(NetError.InvalidStatus)
         }
         code = code * 10 + ((b - 48) as i32)
     }
-    return code
+    return ok(code)
 }
 
 pub fn send_http_200(conn: TcpStream, body: str) {
@@ -122,7 +160,7 @@ pub fn send_http_404(conn: TcpStream) {
 }
 
 @test
-fn test_net_helpers() {
+fn test_net_helpers() -> () ! NetError {
     region r = Arena.new(1024) {
         let req_bytes = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\nhi"
         var buf = r.alloc<u8>(43)
@@ -145,21 +183,23 @@ fn test_net_helpers() {
                 rbuf[i] = rp[i]
             }
         }
-        assert(parse_http_status(rbuf[0..40]) == 200)
+        assert(parse_http_status(rbuf[0..40])? == 200)
     }
+    return ok(())
 }
 
 
 @test
-fn test_event_loop() {
-    var ev = EventLoop.new()
+fn test_event_loop() -> () ! NetError {
+    var ev = EventLoop.new()?
     assert(ev.is_valid())
     region r = Arena.new(1024) {
         var fds = r.alloc<i32>(8)
         var events = r.alloc<u32>(8)
-        let n = ev.wait(mut fds, mut events, 0)
+        let n = ev.wait(mut fds, mut events, 0)?
         assert(n == 0)
     }
     ev.close()
     assert(not ev.is_valid())
+    return ok(())
 }

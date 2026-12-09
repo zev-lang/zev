@@ -67,14 +67,21 @@ fn find_value_pos(json: Slice<u8>, key: str) -> isize {
     return -1
 }
 
+pub enum JsonError {
+    MissingKey,
+    InvalidNumber,
+    InvalidBool,
+    InvalidString,
+}
+
 pub fn has_key(json: Slice<u8>, key: str) -> bool {
     return find_value_pos(json, key) >= 0
 }
 
-pub fn get_int(json: Slice<u8>, key: str, fallback: i64) -> i64 {
+pub fn get_int(json: Slice<u8>, key: str) -> i64 ! JsonError {
     let raw_pos = find_value_pos(json, key)
     if raw_pos < 0 {
-        return fallback
+        return err(JsonError.MissingKey)
     }
     var pos = raw_pos as usize
     let jlen = json.len()
@@ -89,12 +96,12 @@ pub fn get_int(json: Slice<u8>, key: str, fallback: i64) -> i64 {
         let d = (json[pos] - 48) as i64
         if neg {
             if val < (-9223372036854775807 - 1 + d) / 10 {
-                return fallback
+                return err(JsonError.InvalidNumber)
             }
             val = val * 10 - d
         } else {
             if val > (9223372036854775807 - d) / 10 {
-                return fallback
+                return err(JsonError.InvalidNumber)
             }
             val = val * 10 + d
         }
@@ -102,34 +109,34 @@ pub fn get_int(json: Slice<u8>, key: str, fallback: i64) -> i64 {
         pos = pos + 1
     }
     if not any_digit {
-        return fallback
+        return err(JsonError.InvalidNumber)
     }
     if pos < jlen and not is_delim(json[pos]) {
-        return fallback
+        return err(JsonError.InvalidNumber)
     }
-    return val
+    return ok(val)
 }
 
-pub fn get_bool(json: Slice<u8>, key: str, fallback: bool) -> bool {
+pub fn get_bool(json: Slice<u8>, key: str) -> bool ! JsonError {
     let raw_pos = find_value_pos(json, key)
     if raw_pos < 0 {
-        return fallback
+        return err(JsonError.MissingKey)
     }
     let pos = raw_pos as usize
     let jlen = json.len()
     if pos + 4 <= jlen and json[pos] == 116 and json[pos + 1] == 114 and json[pos + 2] == 117 and json[pos + 3] == 101 and (pos + 4 == jlen or is_delim(json[pos + 4])) {
-        return true
+        return ok(true)
     }
     if pos + 5 <= jlen and json[pos] == 102 and json[pos + 1] == 97 and json[pos + 2] == 108 and json[pos + 3] == 115 and json[pos + 4] == 101 and (pos + 5 == jlen or is_delim(json[pos + 5])) {
-        return false
+        return ok(false)
     }
-    return fallback
+    return err(JsonError.InvalidBool)
 }
 
-pub fn get_str(json: Slice<u8>, key: str, fallback: Slice<u8>) -> Slice<u8> {
+pub fn get_str(json: Slice<u8>, key: str) -> Slice<u8> ! JsonError {
     let raw_pos = find_value_pos(json, key)
     if raw_pos < 0 {
-        return fallback
+        return err(JsonError.MissingKey)
     }
     let pos = raw_pos as usize
     let jlen = json.len()
@@ -149,24 +156,33 @@ pub fn get_str(json: Slice<u8>, key: str, fallback: Slice<u8>) -> Slice<u8> {
             end = end + 1
         }
         if end < jlen {
-            return json[start..end]
+            return ok(json[start..end])
         }
     }
-    return fallback
+    return err(JsonError.InvalidString)
 }
 
 @test
-fn test_json_helpers() {
+fn test_json_helpers() -> () ! JsonError {
     let s = "{\"port\":8080,\"ok\":true,\"neg\":-42,\"host\":\"localhost\"}".as_bytes()
-    assert(get_int(s, "port", 0) == 8080)
-    assert(get_int(s, "neg", 0) == -42)
-    assert(get_int(s, "missing", 99) == 99)
-    assert(get_bool(s, "ok", false))
-    assert(not get_bool(s, "missing", false))
+    assert(get_int(s, "port")? == 8080)
+    assert(get_int(s, "neg")? == -42)
+    match get_int(s, "missing") {
+        ok(_) => assert(false)
+        err(_) => {}
+    }
+    assert(get_bool(s, "ok")?)
+    match get_bool(s, "missing") {
+        ok(_) => assert(false)
+        err(_) => {}
+    }
     assert(has_key(s, "host"))
     assert(not has_key(s, "nope"))
-    let host = get_str(s, "host", "none".as_bytes())
+    let host = get_str(s, "host")?
     assert(host == "localhost")
-    let miss = get_str(s, "nope", "fallback".as_bytes())
-    assert(miss == "fallback")
+    match get_str(s, "nope") {
+        ok(_) => assert(false)
+        err(_) => {}
+    }
+    return ok(())
 }

@@ -3,15 +3,23 @@ use std.pkg
 use std.process
 use std.str
 
+fn run_demo() -> () ! ProcessError {
+    let rc = process.run("true")?
+    assert(rc == 0)
+
+    let out = process.output("printf zev_process_ok")?
+    console.success(out.as_str())
+    return ok(())
+}
+
 fn main() -> () ! ModError {
     console.info(pkg.name())
     console.info(pkg.version())
 
-    let rc = process.run("true")
-    assert(rc == 0)
-
-    let out = process.output("printf zev_process_ok")
-    console.success(out.as_str())
+    match run_demo() {
+        ok(_) => {}
+        err(_) => assert(false)
+    }
 
     let mf = ModFile.parse("module demo\npackage {\n    name: \"demo\",\n    version: \"0.2.0\",\n}\n")?
     console.info(mf.package_name())
@@ -20,9 +28,14 @@ fn main() -> () ! ModError {
 
 @test
 fn test_process_runner() -> () ! ModError {
-    assert(process.run("true") == 0)
-    let out = process.output("printf hello")
-    assert(str.eq(out.as_str(), "hello"))
+    match process.run("true") {
+        ok(rc) => assert(rc == 0)
+        err(_) => assert(false)
+    }
+    match process.output("printf hello") {
+        ok(out) => assert(str.eq(out.as_str(), "hello"))
+        err(_) => assert(false)
+    }
 
     let mf = ModFile.parse("module demo\npackage {\n    name: \"demo\",\n    version: \"0.2.0\",\n}\n")?
     assert(str.eq(mf.package_name(), "demo"))

@@ -560,7 +560,7 @@ char* zev_fmt_u64(uint64_t v) {
 char* zev_fmt_f64(double v) {
     char* b = (char*)malloc(64);
     if (!b) return NULL;
-    snprintf(b, 64, "%g", v);
+    snprintf(b, 64, "%.15g", v);
     return b;
 }
 

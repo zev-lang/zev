@@ -114,19 +114,27 @@ impl LlvmEmitter {
                             Expr::Call { callee, .. } => match callee.as_ref() {
                                 Expr::Ident(fn_n) => self.fn_ret_type_exprs.get(fn_n).cloned(),
                                 Expr::Field { obj: fobj, name: mname } => {
-                                    let direct = if let Expr::Ident(tname) = fobj.as_ref() {
-                                        self.impl_methods.get(&(tname.clone(), mname.clone()))
+                                    let mod_ret = if let Expr::Ident(mname_ns) = fobj.as_ref() {
+                                        let mangled = format!("__zev_mod_{mname_ns}__{mname}");
+                                        self.fn_ret_type_exprs.get(&mangled).cloned()
                                     } else {
                                         None
                                     };
-                                    direct
-                                        .or_else(|| {
-                                            self.impl_methods
-                                                .iter()
-                                                .find(|((_, mn), _)| mn == mname)
-                                                .map(|(_, info)| info)
-                                        })
-                                        .and_then(|info| info.ret_type_expr.clone())
+                                    mod_ret.or_else(|| {
+                                        let direct = if let Expr::Ident(tname) = fobj.as_ref() {
+                                            self.impl_methods.get(&(tname.clone(), mname.clone()))
+                                        } else {
+                                            None
+                                        };
+                                        direct
+                                            .or_else(|| {
+                                                self.impl_methods
+                                                    .iter()
+                                                    .find(|((_, mn), _)| mn == mname)
+                                                    .map(|(_, info)| info)
+                                            })
+                                            .and_then(|info| info.ret_type_expr.clone())
+                                    })
                                 }
                                 _ => None,
                             },

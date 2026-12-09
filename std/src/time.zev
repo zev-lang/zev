@@ -3,6 +3,10 @@ extern "c" {
     fn time(tloc: *u8) -> i64
 }
 
+pub enum TimeError {
+    ClockFailed,
+}
+
 pub fn sleep_s(seconds: u32) {
     unsafe {
         var rem = seconds
@@ -12,17 +16,22 @@ pub fn sleep_s(seconds: u32) {
     }
 }
 
-pub fn now_unix_s() -> i64 {
+pub fn now_unix_s() -> i64 ! TimeError {
     unsafe {
-        return time(0 as *u8)
+        let t = time(0 as *u8)
+        if t < 0 {
+            return err(TimeError.ClockFailed)
+        }
+        return ok(t)
     }
 }
 
 @test
-fn test_time_helpers() {
-    let t1 = now_unix_s()
+fn test_time_helpers() -> () ! TimeError {
+    let t1 = now_unix_s()?
     assert(t1 > 1700000000)
     sleep_s(0)
-    let t2 = now_unix_s()
+    let t2 = now_unix_s()?
     assert(t2 >= t1)
+    return ok(())
 }

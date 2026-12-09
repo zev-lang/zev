@@ -742,23 +742,36 @@ impl LlvmEmitter {
                             _ => "i64".to_string(),
                         },
                         Expr::Field { obj: fobj, name: mname } => {
-                            let direct = if let Expr::Ident(tname) = fobj.as_ref() {
-                                self.impl_methods.get(&(tname.clone(), mname.clone()))
+                            let mod_ret = if let Expr::Ident(mname_ns) = fobj.as_ref() {
+                                let mangled = format!("__zev_mod_{mname_ns}__{mname}");
+                                self.fn_ret_type_exprs.get(&mangled).and_then(|te| match te {
+                                    TypeExpr::ErrorUnion { ok, .. } => Some(self.llvm_ty(ok)),
+                                    _ => None,
+                                })
                             } else {
                                 None
                             };
-                            let found = direct.or_else(|| {
-                                self.impl_methods
-                                    .iter()
-                                    .find(|((_, mn), _)| mn == mname)
-                                    .map(|(_, info)| info)
-                            });
-                            match found {
-                                Some(info) => match &info.ret_type_expr {
-                                    Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
-                                    _ => info.ret_ty.clone(),
-                                },
-                                None => "i64".to_string(),
+                            if let Some(mty) = mod_ret {
+                                mty
+                            } else {
+                                let direct = if let Expr::Ident(tname) = fobj.as_ref() {
+                                    self.impl_methods.get(&(tname.clone(), mname.clone()))
+                                } else {
+                                    None
+                                };
+                                let found = direct.or_else(|| {
+                                    self.impl_methods
+                                        .iter()
+                                        .find(|((_, mn), _)| mn == mname)
+                                        .map(|(_, info)| info)
+                                });
+                                match found {
+                                    Some(info) => match &info.ret_type_expr {
+                                        Some(TypeExpr::ErrorUnion { ok, .. }) => self.llvm_ty(ok),
+                                        _ => info.ret_ty.clone(),
+                                    },
+                                    None => "i64".to_string(),
+                                }
                             }
                         }
                         _ => "i64".to_string(),

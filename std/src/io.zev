@@ -1,0 +1,298 @@
+module std.io
+
+use std.str
+
+extern "c" {
+    fn read(fd: i32, buf: *mut u8, count: usize) -> isize
+    fn write(fd: i32, buf: *u8, count: usize) -> isize
+    fn malloc(size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+    fn memcpy(dst: *mut u8, src: *u8, n: usize) -> *mut u8
+}
+
+pub enum IoError {
+    UnexpectedEof,
+    WriteZero,
+    OutOfMemory,
+    Failed,
+}
+
+pub trait Read {
+    fn read(mut self, mut buf: MutSlice<u8>) -> usize ! IoError
+}
+
+pub trait Write {
+    fn write(mut self, buf: Slice<u8>) -> usize ! IoError
+    fn flush(mut self) -> () ! IoError
+}
+
+pub struct Stdin {
+    fd: i32
+}
+
+pub fn stdin() -> Stdin {
+    return Stdin { fd: 0 }
+}
+
+impl Read for Stdin {
+    pub fn read(mut self, mut buf: MutSlice<u8>) -> usize ! IoError {
+        if buf.len() == 0 {
+            return ok(0)
+        }
+        unsafe {
+            let n = read(self.fd, buf.ptr, buf.len())
+            if n < 0 {
+                return err(IoError.Failed)
+            }
+            return ok(n as usize)
+        }
+    }
+}
+
+pub struct Stdout {
+    fd: i32
+}
+
+pub fn stdout() -> Stdout {
+    return Stdout { fd: 1 }
+}
+
+impl Write for Stdout {
+    pub fn write(mut self, buf: Slice<u8>) -> usize ! IoError {
+        if buf.len() == 0 {
+            return ok(0)
+        }
+        unsafe {
+            let n = write(self.fd, buf.ptr, buf.len())
+            if n < 0 {
+                return err(IoError.Failed)
+            }
+            if n == 0 {
+                return err(IoError.WriteZero)
+            }
+            return ok(n as usize)
+        }
+    }
+
+    pub fn flush(mut self) -> () ! IoError {
+        return ok(())
+    }
+}
+
+pub struct Stderr {
+    fd: i32
+}
+
+pub fn stderr() -> Stderr {
+    return Stderr { fd: 2 }
+}
+
+impl Write for Stderr {
+    pub fn write(mut self, buf: Slice<u8>) -> usize ! IoError {
+        if buf.len() == 0 {
+            return ok(0)
+        }
+        unsafe {
+            let n = write(self.fd, buf.ptr, buf.len())
+            if n < 0 {
+                return err(IoError.Failed)
+            }
+            if n == 0 {
+                return err(IoError.WriteZero)
+            }
+            return ok(n as usize)
+        }
+    }
+
+    pub fn flush(mut self) -> () ! IoError {
+        return ok(())
+    }
+}
+
+pub struct BufReader {
+    fd: i32
+    buf: *mut u8
+    pos: usize
+    filled: usize
+    cap: usize
+}
+
+impl BufReader {
+    pub fn new(fd: i32) -> Self {
+        let cap: usize = 4096
+        unsafe {
+            let p = malloc(cap)
+            if (p as usize) == 0 {
+                panic("BufReader out of memory")
+            }
+            return BufReader { fd: fd, buf: p, pos: 0, filled: 0, cap: cap }
+        }
+    }
+
+    pub fn read_line(mut self) -> String ! IoError {
+        var out = String.new()
+        unsafe {
+            loop {
+                if self.pos >= self.filled {
+                    let n = read(self.fd, self.buf, self.cap)
+                    if n < 0 {
+                        return err(IoError.Failed)
+                    }
+                    if n == 0 {
+                        break
+                    }
+                    self.pos = 0
+                    self.filled = n as usize
+                }
+                let b = self.buf[self.pos]
+                self.pos = self.pos + 1
+                if b == 10_u8 {
+                    break
+                }
+                if b != 13_u8 {
+                    out.push_byte(b)
+                }
+            }
+        }
+        return ok(out)
+    }
+
+    pub fn free_buf(mut self) {
+        if (self.buf as usize) != 0 {
+            unsafe {
+                free(self.buf)
+                self.buf = 0 as *mut u8
+            }
+            self.pos = 0
+            self.filled = 0
+            self.cap = 0
+        }
+    }
+}
+
+impl Drop for BufReader {
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
+}
+
+pub struct BufWriter {
+    fd: i32
+    buf: *mut u8
+    len: usize
+    cap: usize
+}
+
+impl BufWriter {
+    pub fn new(fd: i32) -> Self {
+        let cap: usize = 4096
+        unsafe {
+            let p = malloc(cap)
+            if (p as usize) == 0 {
+                panic("BufWriter out of memory")
+            }
+            return BufWriter { fd: fd, buf: p, len: 0, cap: cap }
+        }
+    }
+
+    pub fn flush(mut self) -> () ! IoError {
+        unsafe {
+            var off: usize = 0
+            while off < self.len {
+                let ptr = ((self.buf as usize) + off) as *u8
+                let w = write(self.fd, ptr, self.len - off)
+                if w < 0 {
+                    return err(IoError.Failed)
+                }
+                if w == 0 {
+                    return err(IoError.WriteZero)
+                }
+                off = off + (w as usize)
+            }
+        }
+        self.len = 0
+        return ok(())
+    }
+
+    pub fn write_bytes(mut self, data: Slice<u8>) -> () ! IoError {
+        let n = data.len()
+        if n == 0 {
+            return ok(())
+        }
+        if self.len + n > self.cap {
+            self.flush()?
+        }
+        if n > self.cap {
+            unsafe {
+                var off: usize = 0
+                while off < n {
+                    let ptr = ((data.ptr as usize) + off) as *u8
+                    let w = write(self.fd, ptr, n - off)
+                    if w < 0 {
+                        return err(IoError.Failed)
+                    }
+                    if w == 0 {
+                        return err(IoError.WriteZero)
+                    }
+                    off = off + (w as usize)
+                }
+            }
+            return ok(())
+        }
+        unsafe {
+            let dst = ((self.buf as usize) + self.len) as *mut u8
+            memcpy(dst, data.ptr, n)
+        }
+        self.len = self.len + n
+        return ok(())
+    }
+
+    pub fn write_str(mut self, s: str) -> () ! IoError {
+        let n = str.len(s)
+        if n == 0 {
+            return ok(())
+        }
+        unsafe {
+            let sl = Slice<u8>.from_raw(s as *u8, n)
+            return self.write_bytes(sl)
+        }
+    }
+
+    pub fn free_buf(mut self) {
+        if (self.buf as usize) != 0 {
+            let _ = self.flush()
+            unsafe {
+                free(self.buf)
+                self.buf = 0 as *mut u8
+            }
+            self.len = 0
+            self.cap = 0
+        }
+    }
+}
+
+impl Drop for BufWriter {
+    pub fn drop(mut self) {
+        self.free_buf()
+    }
+}
+
+@test
+fn test_std_io_handles_and_buf_writer() {
+    var out = stdout()
+    match out.write("".as_bytes()) {
+        ok(n) => assert(n == 0)
+        err(_) => assert(false)
+    }
+
+    var err_h = stderr()
+    match err_h.write("".as_bytes()) {
+        ok(m) => assert(m == 0)
+        err(_) => assert(false)
+    }
+
+    var bw = BufWriter.new(1)
+    let _ = bw.write_str("")
+    let _ = bw.flush()
+    bw.free_buf()
+}

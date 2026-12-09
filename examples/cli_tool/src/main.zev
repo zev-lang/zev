@@ -75,8 +75,10 @@ fn cmd_inspect() {
 }
 
 fn cmd_env() {
-    let cur = os.cwd()
-    console.info(cur.as_str())
+    match os.cwd() {
+        ok(cur) => console.info(cur.as_str())
+        err(_) => console.error("failed to read cwd")
+    }
     console.info(os.home_dir())
     console.info(os.temp_dir())
     console.success("env ok")
