@@ -7,6 +7,7 @@ pub struct VarInfo {
     pub ty: Type,
     pub is_mut: bool,
     pub moved: bool,
+    pub moved_places: HashSet<String>,
     pub region_origin: Option<String>,
     pub borrow_source: Option<String>,
     pub scope_depth: usize,
@@ -29,7 +30,7 @@ pub struct Env {
     pub imported_modules: HashSet<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
     pub active_regions: Vec<(String, usize)>,
-    pub active_borrows: HashMap<String, Vec<(String, usize)>>,
+    pub active_borrows: HashMap<String, Vec<(String, usize, bool)>>,
 }
 
 impl Env {
@@ -71,22 +72,35 @@ impl Env {
         let depth = self.scopes.len();
         self.scopes.pop();
         for list in self.active_borrows.values_mut() {
-            list.retain(|(_, d)| *d < depth);
+            list.retain(|(_, d, _)| *d < depth);
         }
         self.active_borrows.retain(|_, list| !list.is_empty());
     }
 
-    pub fn add_borrow(&mut self, owner: String, borrower: String, depth: usize) {
+    pub fn add_borrow(&mut self, owner: String, borrower: String, depth: usize, is_mut: bool) {
         self.active_borrows
             .entry(owner)
             .or_default()
-            .push((borrower, depth));
+            .push((borrower, depth, is_mut));
+    }
+
+    pub fn release_borrower(&mut self, borrower: &str) {
+        for list in self.active_borrows.values_mut() {
+            list.retain(|(b, _, _)| b != borrower);
+        }
+        self.active_borrows.retain(|_, list| !list.is_empty());
     }
 
     pub fn active_borrower(&self, owner: &str) -> Option<&str> {
         self.active_borrows
             .get(owner)
-            .and_then(|v| v.first().map(|(b, _)| b.as_str()))
+            .and_then(|v| v.first().map(|(b, _, _)| b.as_str()))
+    }
+
+    pub fn active_mut_borrower(&self, owner: &str) -> Option<&str> {
+        self.active_borrows
+            .get(owner)
+            .and_then(|v| v.iter().find(|(_, _, m)| *m).map(|(b, _, _)| b.as_str()))
     }
 
     pub fn define_var(&mut self, name: String, info: VarInfo) {
@@ -124,28 +138,36 @@ impl Env {
             .map(|(_, d)| *d)
     }
 
-    pub fn snapshot_moved(&self) -> Vec<HashMap<String, bool>> {
+    pub fn snapshot_moved(&self) -> Vec<HashMap<String, (bool, HashSet<String>)>> {
         self.scopes
             .iter()
-            .map(|s| s.iter().map(|(k, v)| (k.clone(), v.moved)).collect())
+            .map(|s| {
+                s.iter()
+                    .map(|(k, v)| (k.clone(), (v.moved, v.moved_places.clone())))
+                    .collect()
+            })
             .collect()
     }
 
-    pub fn restore_moved(&mut self, snap: &[HashMap<String, bool>]) {
+    pub fn restore_moved(&mut self, snap: &[HashMap<String, (bool, HashSet<String>)>]) {
         for (scope, saved) in self.scopes.iter_mut().zip(snap.iter()) {
             for (k, v) in scope.iter_mut() {
-                if let Some(&m) = saved.get(k) {
-                    v.moved = m;
+                if let Some((m, mp)) = saved.get(k) {
+                    v.moved = *m;
+                    v.moved_places = mp.clone();
                 }
             }
         }
     }
 
-    pub fn merge_moved_from(&mut self, other: &[HashMap<String, bool>]) {
+    pub fn merge_moved_from(&mut self, other: &[HashMap<String, (bool, HashSet<String>)>]) {
         for (scope, saved) in self.scopes.iter_mut().zip(other.iter()) {
             for (k, v) in scope.iter_mut() {
-                if saved.get(k).copied().unwrap_or(false) {
-                    v.moved = true;
+                if let Some((m, mp)) = saved.get(k) {
+                    if *m {
+                        v.moved = true;
+                    }
+                    v.moved_places.extend(mp.iter().cloned());
                 }
             }
         }

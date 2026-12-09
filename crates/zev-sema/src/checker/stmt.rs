@@ -68,11 +68,7 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 let val_ty = self.check_expr(value, *span);
-                if let Expr::Ident(src_name) = value {
-                    if !self.is_type_copy(&val_ty) {
-                        self.consume_move(src_name, *span);
-                    }
-                }
+                self.consume_expr_moves(value, &val_ty, *span);
                 let decl_ty = ty.as_ref().map(|t| self.resolve_type(t));
 
                 if let Some(expected) = &decl_ty {
@@ -89,12 +85,7 @@ impl<'a> Checker<'a> {
                 let region_origin = Self::infer_region_origin(value, &final_ty, &self.env);
                 if matches!(final_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
                     if let Pattern::Ident(bname) = pattern {
-                        if let Some(owner) = Self::borrow_source_ident(value) {
-                            if owner != bname {
-                                let depth = self.env.scope_depth();
-                                self.env.add_borrow(owner.to_string(), bname.clone(), depth);
-                            }
-                        }
+                        self.register_borrow(bname, value, &final_ty, *span);
                     }
                 }
                 self.bind_pattern(pattern, final_ty, *is_var, region_origin);
@@ -106,6 +97,7 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 let val_ty = self.check_expr(value, *span);
+                self.consume_expr_moves(value, &val_ty, *span);
                 let val_can_borrow_region = val_ty.is_view()
                     || matches!(val_ty, Type::Slice(_) | Type::MutSlice(_) | Type::Struct { .. })
                     || !self.is_type_copy(&val_ty);
@@ -129,6 +121,7 @@ impl<'a> Checker<'a> {
                     }
                 }
 
+                let is_whole_var = matches!(target, Expr::Ident(_));
                 if let Some(root_name) = Self::place_root_ident(target) {
                     if root_name != "_" {
                         if let Some(info) = self.env.lookup_var(root_name).cloned() {
@@ -153,7 +146,7 @@ impl<'a> Checker<'a> {
                                     .with_patch("replace_keyword", format!("var {root_name}"));
                                 self.diagnostics.push(diag);
                             }
-                            if info.moved {
+                            if info.moved && !is_whole_var {
                                 self.error(
                                     codes::USE_AFTER_MOVE,
                                     *span,
@@ -171,7 +164,27 @@ impl<'a> Checker<'a> {
                     }
                 }
 
-                let target_ty = self.check_expr(target, *span);
+                let target_ty = if is_whole_var {
+                    if let Expr::Ident(tname) = target {
+                        self.env.release_borrower(tname);
+                        if let Some(info) = self.env.lookup_var_mut(tname) {
+                            info.moved = false;
+                            info.moved_places.clear();
+                            info.ty.clone()
+                        } else {
+                            self.check_expr(target, *span)
+                        }
+                    } else {
+                        self.check_expr(target, *span)
+                    }
+                } else {
+                    self.check_expr(target, *span)
+                };
+                if is_whole_var && matches!(val_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
+                    if let Expr::Ident(bname) = target {
+                        self.register_borrow(bname, value, &val_ty, *span);
+                    }
+                }
                 if let Expr::Index { obj, .. } = target {
                     let obj_ty = self.check_expr(obj, *span);
                     if matches!(obj_ty, Type::Slice(_)) {
@@ -194,6 +207,7 @@ impl<'a> Checker<'a> {
                 let ret_ty = match val {
                     Some(e) => {
                         let ty = self.check_expr(e, *span);
+                        self.consume_expr_moves(e, &ty, *span);
                         for origin in Self::collect_region_origins(e, &ty, &self.env) {
                             if self.env.is_region_active(&origin) {
                                 self.error(
@@ -233,7 +247,15 @@ impl<'a> Checker<'a> {
                 self.check_expr(expr, *span);
                 self.in_defer = prev_defer;
             }
-            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::Break(span) | Stmt::Continue(span) => {
+                if self.loop_entry_depth.is_none() {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        *span,
+                        "`break` / `continue` cannot be used outside of a loop",
+                    );
+                }
+            }
             Stmt::If {
                 cond,
                 then_block,
@@ -283,18 +305,32 @@ impl<'a> Checker<'a> {
                         ty: elem_ty,
                         is_mut: false,
                         moved: false,
+                        moved_places: std::collections::HashSet::new(),
                         region_origin: None,
                         borrow_source: None,
                         scope_depth: depth,
                     },
                 );
+                let mut defers: Vec<(&Expr, zev_diag::Span)> = Vec::new();
                 for s in &body.stmts {
-                    self.check_stmt(s);
+                    if let Stmt::Defer(expr, dspan) = s {
+                        defers.push((expr, *dspan));
+                    } else {
+                        self.check_stmt(s);
+                    }
                 }
+                let prev_defer = std::mem::replace(&mut self.in_defer, true);
+                for (expr, dspan) in defers.into_iter().rev() {
+                    self.check_expr(expr, dspan);
+                }
+                self.in_defer = prev_defer;
                 self.env.pop_scope();
                 self.loop_entry_depth = prev_loop;
             }
             Stmt::While { cond, body, span } => {
+                let prev_loop = self.loop_entry_depth;
+                let outer_depth = self.env.scope_depth();
+                self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
                 let cond_ty = self.check_expr(cond, *span);
                 if cond_ty != Type::Bool && cond_ty != Type::Unknown {
                     self.error(
@@ -303,9 +339,6 @@ impl<'a> Checker<'a> {
                         format!("`while` condition must be `bool`, found `{cond_ty}`"),
                     );
                 }
-                let prev_loop = self.loop_entry_depth;
-                let outer_depth = self.env.scope_depth();
-                self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
                 self.check_block(body);
                 self.loop_entry_depth = prev_loop;
             }
@@ -346,14 +379,25 @@ impl<'a> Checker<'a> {
                         ty: Type::Unknown,
                         is_mut: false,
                         moved: false,
+                        moved_places: std::collections::HashSet::new(),
                         region_origin: Some(name.clone()),
                         borrow_source: None,
                         scope_depth: depth,
                     },
                 );
+                let mut defers: Vec<(&Expr, zev_diag::Span)> = Vec::new();
                 for s in &body.stmts {
-                    self.check_stmt(s);
+                    if let Stmt::Defer(expr, dspan) = s {
+                        defers.push((expr, *dspan));
+                    } else {
+                        self.check_stmt(s);
+                    }
                 }
+                let prev_defer = std::mem::replace(&mut self.in_defer, true);
+                for (expr, dspan) in defers.into_iter().rev() {
+                    self.check_expr(expr, dspan);
+                }
+                self.in_defer = prev_defer;
                 self.env.active_regions.pop();
                 self.env.pop_scope();
             }
@@ -369,10 +413,58 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn register_borrow(&mut self, bname: &str, value: &Expr, borrow_ty: &Type, span: zev_diag::Span) {
+        let Some(owner) = Self::borrow_source_ident(value) else {
+            return;
+        };
+        let is_mut_borrow = matches!(borrow_ty, Type::MutSlice(_));
+        if is_mut_borrow {
+            if let Some(existing) = self.env.active_borrower(owner) {
+                if existing != bname {
+                    self.error(
+                        codes::MUTATION_ERROR,
+                        span,
+                        format!("cannot mutably borrow `{owner}` as `{bname}` while already borrowed by `{existing}`"),
+                    );
+                }
+            }
+        } else if let Some(existing) = self.env.active_mut_borrower(owner) {
+            if existing != bname {
+                self.error(
+                    codes::MUTATION_ERROR,
+                    span,
+                    format!("cannot borrow `{owner}` as `{bname}` while mutably borrowed by `{existing}`"),
+                );
+            }
+        }
+        if let (Some(owner_info), Some(b_info)) = (self.env.lookup_var(owner), self.env.lookup_var(bname)) {
+            if owner_info.scope_depth > b_info.scope_depth {
+                self.error(
+                    codes::MEMORY_ESCAPE,
+                    span,
+                    format!("borrow `{bname}` cannot outlive inner owner `{owner}`"),
+                );
+            }
+        }
+        let depth = self.env.scope_depth();
+        self.env.add_borrow(owner.to_string(), bname.to_string(), depth, is_mut_borrow);
+    }
+
     fn borrow_source_ident(expr: &Expr) -> Option<&str> {
         match expr {
             Expr::Index { obj, index } if matches!(index.as_ref(), Expr::Range { .. }) => {
                 Self::place_root_ident(obj)
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Field { obj, name } = callee.as_ref() {
+                    if matches!(
+                        name.as_str(),
+                        "as_slice" | "as_mut_slice" | "as_str" | "as_bytes" | "as_view"
+                    ) {
+                        return Self::place_root_ident(obj);
+                    }
+                }
+                None
             }
             Expr::Ident(n) => Some(n.as_str()),
             _ => None,
@@ -499,10 +591,14 @@ impl<'a> Checker<'a> {
             self.env.pop_scope();
             let arm_moved = self.env.snapshot_moved();
             for (m_scope, a_scope) in merged.iter_mut().zip(arm_moved.iter()) {
-                for (k, &v) in a_scope {
-                    if v {
-                        m_scope.insert(k.clone(), true);
+                for (k, (m, mp)) in a_scope {
+                    let entry = m_scope
+                        .entry(k.clone())
+                        .or_insert_with(|| (false, std::collections::HashSet::new()));
+                    if *m {
+                        entry.0 = true;
                     }
+                    entry.1.extend(mp.iter().cloned());
                 }
             }
         }
@@ -567,6 +663,7 @@ impl<'a> Checker<'a> {
                         ty,
                         is_mut,
                         moved: false,
+                        moved_places: std::collections::HashSet::new(),
                         region_origin,
                         borrow_source: None,
                         scope_depth: depth,

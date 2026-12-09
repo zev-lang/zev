@@ -329,3 +329,81 @@ fn main() -> i32 ! str {
         "expected 2 E0206 diagnostics for ? in defer/closure: {d4:?}"
     );
 }
+
+#[test]
+fn checks_receiver_self_hierarchical_place_and_assign_moves() {
+    let bad_recv = r#"
+struct Boxed { v: i32 }
+impl Boxed {
+    pub fn bump(mut self, other: Boxed) {
+        self.v = self.v + other.v
+    }
+}
+fn main() {
+    let imm = Boxed { v: 1 }
+    imm.bump(imm)
+    var m = Boxed { v: 2 }
+    m.bump(m)
+}
+"#;
+    let d1 = check_src(bad_recv);
+    assert!(
+        d1.iter().filter(|d| d.code == "E0203").count() >= 2,
+        "expected E0203 for immutable receiver and self-aliasing: {d1:?}"
+    );
+
+    let place_aliasing = r#"
+struct Pair { a: i32, b: i32 }
+fn take_two(mut x: i32, mut y: i32) {}
+fn take_pair(mut p: Pair, mut f: i32) {}
+fn main() {
+    var arr = [1, 2]
+    take_two(mut arr[0], mut arr[1])
+    var p = Pair { a: 1, b: 2 }
+    take_pair(mut p, mut p.a)
+}
+"#;
+    let d2 = check_src(place_aliasing);
+    assert_eq!(
+        d2.iter().filter(|d| d.code == "E0203").count(),
+        1,
+        "expected exactly 1 E0203 for (mut p, mut p.a) while arr[0]/arr[1] succeeds: {d2:?}"
+    );
+
+    let partial_and_reinit = r#"
+struct Buf { id: i32 }
+struct Two { a: Buf, b: Buf }
+fn take(move x: Buf) {}
+fn read(x: Buf) {}
+fn main() -> Buf {
+    var t = Two { a: Buf { id: 1 }, b: Buf { id: 2 } }
+    take(move t.a)
+    read(t.b)
+    read(t.a)
+    var b1 = Buf { id: 3 }
+    var b2 = Buf { id: 4 }
+    b2 = b1
+    read(b1)
+    b1 = Buf { id: 5 }
+    defer read(b1)
+    return b1
+}
+"#;
+    let d3 = check_src(partial_and_reinit);
+    assert_eq!(
+        d3.iter().filter(|d| d.code == "E0205").count(),
+        3,
+        "expected 3 E0205 (t.a, b1 after assign, b1 in defer after return): {d3:?}"
+    );
+
+    let bad_break = r#"
+fn main() {
+    break
+}
+"#;
+    let d4 = check_src(bad_break);
+    assert!(
+        !d4.is_empty(),
+        "expected error for break outside loop: {d4:?}"
+    );
+}

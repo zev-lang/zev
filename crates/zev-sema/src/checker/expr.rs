@@ -78,7 +78,7 @@ impl<'a> Checker<'a> {
                     return Type::Option(Box::new(Type::Unknown));
                 }
                 if let Some(info) = self.env.lookup_var(name).cloned() {
-                    if info.moved {
+                    if info.moved || !info.moved_places.is_empty() {
                         let diag = self
                             .diag(
                                 codes::USE_AFTER_MOVE,
@@ -241,6 +241,7 @@ impl<'a> Checker<'a> {
                             ty,
                             is_mut: p.intent == Intent::Mut,
                             moved: false,
+                            moved_places: std::collections::HashSet::new(),
                             region_origin: None,
                             borrow_source: None,
                             scope_depth: depth,
@@ -342,6 +343,27 @@ impl<'a> Checker<'a> {
                         }
                     }
                     "-" | "~" => ty,
+                    "mut" => {
+                        if let Some(root) = Self::place_root(expr) {
+                            if let Some(info) = self.env.lookup_var(root) {
+                                if !info.is_mut {
+                                    self.error(
+                                        codes::MUTATION_ERROR,
+                                        span,
+                                        format!("cannot pass immutable `let` variable `{root}` as `mut`"),
+                                    );
+                                }
+                                if let Some(borrower) = self.env.active_borrower(root) {
+                                    self.error(
+                                        codes::MUTATION_ERROR,
+                                        span,
+                                        format!("cannot pass `{root}` as `mut` while borrowed by `{borrower}`"),
+                                    );
+                                }
+                            }
+                        }
+                        ty
+                    }
                     _ => ty,
                 }
             }
@@ -495,7 +517,34 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                let obj_ty = self.check_expr(obj, span);
+                let obj_ty = if let Expr::Ident(base_name) = obj.as_ref() {
+                    if let Some(info) = self.env.lookup_var(base_name).cloned() {
+                        if info.moved {
+                            self.error(
+                                codes::USE_AFTER_MOVE,
+                                span,
+                                format!("use of moved value `{base_name}`"),
+                            );
+                        }
+                        info.ty
+                    } else {
+                        self.check_expr(obj, span)
+                    }
+                } else {
+                    self.check_expr(obj, span)
+                };
+                if let (Some(root), Some(pkey)) = (Self::place_root(obj), Self::place_key(obj)) {
+                    let full_key = format!("{pkey}.{name}");
+                    if let Some(info) = self.env.lookup_var(root) {
+                        if info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &full_key)) {
+                            self.error(
+                                codes::USE_AFTER_MOVE,
+                                span,
+                                format!("use of moved field `{full_key}`"),
+                            );
+                        }
+                    }
+                }
                 if let Type::Tuple(items) = &obj_ty {
                     if let Ok(idx) = name.parse::<usize>() {
                         if let Some(elem) = items.get(idx) {
@@ -542,7 +591,22 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             Expr::Index { obj, index } => {
-                let obj_ty = self.check_expr(obj, span);
+                let obj_ty = if let Expr::Ident(base_name) = obj.as_ref() {
+                    if let Some(info) = self.env.lookup_var(base_name).cloned() {
+                        if info.moved {
+                            self.error(
+                                codes::USE_AFTER_MOVE,
+                                span,
+                                format!("use of moved value `{base_name}`"),
+                            );
+                        }
+                        info.ty
+                    } else {
+                        self.check_expr(obj, span)
+                    }
+                } else {
+                    self.check_expr(obj, span)
+                };
                 let idx_ty = self.check_expr(index, span);
                 if matches!(obj_ty, Type::RawPtr { .. }) && !self.in_unsafe {
                     self.error(
@@ -898,6 +962,7 @@ impl<'a> Checker<'a> {
                                         ty: Type::Unknown,
                                         is_mut: p.intent == Intent::Mut,
                                         moved: false,
+                                        moved_places: std::collections::HashSet::new(),
                                         region_origin: None,
                                         borrow_source: None,
                                         scope_depth: depth,
@@ -958,7 +1023,22 @@ impl<'a> Checker<'a> {
                     None
                 }
             } else {
-                let obj_ty = self.check_expr(obj, span);
+                let obj_ty = if let Expr::Ident(base_name) = obj.as_ref() {
+                    if let Some(info) = self.env.lookup_var(base_name).cloned() {
+                        if info.moved {
+                            self.error(
+                                codes::USE_AFTER_MOVE,
+                                span,
+                                format!("use of moved value `{base_name}`"),
+                            );
+                        }
+                        info.ty
+                    } else {
+                        self.check_expr(obj, span)
+                    }
+                } else {
+                    self.check_expr(obj, span)
+                };
                 if let Type::Channel(elem_ty) = &obj_ty {
                 for a in args {
                     self.check_expr(&a.value, span);
@@ -1133,10 +1213,59 @@ impl<'a> Checker<'a> {
         let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
         let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let (Some(fn_sig), Expr::Field { obj, .. }) = (&sig, callee) {
+            if fn_sig.has_self {
+                if let Some(self_param) = fn_sig.params.first() {
+                    if let Some(pkey) = Self::place_key(obj) {
+                        match self_param.intent {
+                            Intent::Mut => {
+                                if let Some(name) = Self::place_root(obj) {
+                                    if let Some(info) = self.env.lookup_var(name) {
+                                        if !info.is_mut {
+                                            let diag = self
+                                                .diag(
+                                                    codes::MUTATION_ERROR,
+                                                    span,
+                                                    format!("cannot call `mut self` method on immutable `let` variable `{name}`"),
+                                                )
+                                                .with_hint(format!("declare `{name}` with `var` instead of `let`"))
+                                                .with_patch("replace_keyword", format!("var {name}"));
+                                            self.diagnostics.push(diag);
+                                        }
+                                        if let Some(borrower) = self.env.active_borrower(name) {
+                                            self.error(
+                                                codes::MUTATION_ERROR,
+                                                span,
+                                                format!("cannot mutate `{name}` while borrowed by `{borrower}`"),
+                                            );
+                                        }
+                                    }
+                                }
+                                mut_borrowed.insert(pkey);
+                            }
+                            Intent::Move => {
+                                if let Some(name) = Self::place_root(obj) {
+                                    if !self.is_type_copy(&self_param.ty) {
+                                        self.consume_move_place(obj, span);
+                                    }
+                                    let _ = name;
+                                }
+                                mut_borrowed.insert(pkey);
+                            }
+                            Intent::Borrow => {
+                                borrowed.insert(pkey);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for (i, arg) in args.iter().enumerate() {
             if let Some(pkey) = Self::place_key(&arg.value) {
+                let conflicts_mut = mut_borrowed.iter().any(|m| Self::place_conflicts(m, &pkey));
+                let conflicts_shared = borrowed.iter().any(|b| Self::place_conflicts(b, &pkey));
                 if arg.intent == Intent::Mut {
-                    if mut_borrowed.contains(&pkey) || borrowed.contains(&pkey) {
+                    if conflicts_mut || conflicts_shared {
                         self.error(
                             codes::MUTATION_ERROR,
                             span,
@@ -1147,7 +1276,7 @@ impl<'a> Checker<'a> {
                     }
                     mut_borrowed.insert(pkey);
                 } else if arg.intent == Intent::Move {
-                    if mut_borrowed.contains(&pkey) || borrowed.contains(&pkey) {
+                    if conflicts_mut || conflicts_shared {
                         self.error(
                             codes::USE_AFTER_MOVE,
                             span,
@@ -1158,7 +1287,7 @@ impl<'a> Checker<'a> {
                     }
                     mut_borrowed.insert(pkey);
                 } else {
-                    if mut_borrowed.contains(&pkey) {
+                    if conflicts_mut {
                         self.error(
                             codes::MUTATION_ERROR,
                             span,
@@ -1227,15 +1356,11 @@ impl<'a> Checker<'a> {
             }
 
             let arg_ty = if arg.intent == Intent::Move {
-                if let Some(root) = Self::place_root(&arg.value) {
-                    let ty = self.check_expr(&arg.value, span);
-                    if !self.is_type_copy(&ty) {
-                        self.consume_move(root, span);
-                    }
-                    ty
-                } else {
-                    self.check_expr(&arg.value, span)
+                let ty = self.check_expr(&arg.value, span);
+                if !self.is_type_copy(&ty) {
+                    self.consume_move_place(&arg.value, span);
                 }
+                ty
             } else {
                 self.check_expr(&arg.value, span)
             };
@@ -1311,20 +1436,160 @@ impl<'a> Checker<'a> {
         sig.map(|s| s.ret).unwrap_or(Type::Unknown)
     }
 
-    fn place_root(expr: &Expr) -> Option<&str> {
+    fn unwrap_place_expr(expr: &Expr) -> &Expr {
         match expr {
+            Expr::Unary { op, expr: inner } if op == "mut" => Self::unwrap_place_expr(inner),
+            Expr::Block(b) if b.stmts.len() == 1 => {
+                if let Stmt::Expr(inner, _) = &b.stmts[0] {
+                    Self::unwrap_place_expr(inner)
+                } else {
+                    expr
+                }
+            }
+            _ => expr,
+        }
+    }
+
+    pub(super) fn place_root(expr: &Expr) -> Option<&str> {
+        match Self::unwrap_place_expr(expr) {
             Expr::Ident(n) => Some(n.as_str()),
+            Expr::SelfVal => Some("self"),
             Expr::Field { obj, .. } | Expr::Index { obj, .. } => Self::place_root(obj),
             _ => None,
         }
     }
 
-    fn place_key(expr: &Expr) -> Option<String> {
-        match expr {
+    pub(super) fn place_key(expr: &Expr) -> Option<String> {
+        match Self::unwrap_place_expr(expr) {
             Expr::Ident(n) => Some(n.clone()),
+            Expr::SelfVal => Some("self".to_string()),
             Expr::Field { obj, name } => Self::place_key(obj).map(|p| format!("{p}.{name}")),
-            Expr::Index { obj, .. } => Self::place_key(obj).map(|p| format!("{p}[]")),
+            Expr::Index { obj, index } => Self::place_key(obj).map(|p| {
+                if let Expr::Int(lit) = Self::unwrap_place_expr(index) {
+                    format!("{p}[{lit}]")
+                } else {
+                    format!("{p}[]")
+                }
+            }),
             _ => None,
+        }
+    }
+
+    pub(super) fn place_conflicts(a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        let is_prefix = |p: &str, full: &str| {
+            full.strip_prefix(p)
+                .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+        };
+        if is_prefix(a, b) || is_prefix(b, a) {
+            return true;
+        }
+        // Handle dynamic index wildcard `arr[]` vs literal index `arr[0]`
+        if let (Some((pa, ra)), Some((pb, rb))) = (a.split_once('['), b.split_once('[')) {
+            if pa == pb {
+                let ia = ra.split(']').next().unwrap_or("");
+                let ib = rb.split(']').next().unwrap_or("");
+                if ia.is_empty() || ib.is_empty() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn consume_expr_moves(&mut self, expr: &Expr, val_ty: &Type, span: Span) {
+        if self.is_type_copy(val_ty) {
+            return;
+        }
+        match Self::unwrap_place_expr(expr) {
+            Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. } => {
+                self.consume_move_place(expr, span);
+            }
+            Expr::Block(b) => {
+                if let Some(Stmt::Expr(tail, _)) = b.stmts.last() {
+                    self.consume_expr_moves(tail, val_ty, span);
+                }
+            }
+            Expr::If {
+                then_block,
+                else_expr,
+                ..
+            } => {
+                if let Some(Stmt::Expr(tail, _)) = then_block.stmts.last() {
+                    self.consume_expr_moves(tail, val_ty, span);
+                }
+                if let Some(eb) = else_expr {
+                    self.consume_expr_moves(eb, val_ty, span);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    match &arm.body {
+                        MatchBody::Expr(e) => self.consume_expr_moves(e, val_ty, span),
+                        MatchBody::Block(b) => {
+                            if let Some(Stmt::Expr(tail, _)) = b.stmts.last() {
+                                self.consume_expr_moves(tail, val_ty, span);
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::Tuple(items) | Expr::Array(items) => {
+                for it in items {
+                    self.consume_move_place(it, span);
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for (_, fval) in fields {
+                    self.consume_move_place(fval, span);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn consume_move_place(&mut self, expr: &Expr, span: Span) {
+        let unwrapped = Self::unwrap_place_expr(expr);
+        if matches!(unwrapped, Expr::Ident(_)) {
+            if let Some(root) = Self::place_root(unwrapped) {
+                self.consume_move(root, span);
+            }
+            return;
+        }
+        let (Some(root), Some(pkey)) = (Self::place_root(unwrapped), Self::place_key(unwrapped)) else {
+            return;
+        };
+        if let Some(borrower) = self.env.active_borrower(root).map(str::to_string) {
+            self.error(
+                codes::MUTATION_ERROR,
+                span,
+                format!("cannot move `{pkey}` while `{root}` is borrowed by `{borrower}`"),
+            );
+        }
+        let loop_depth = self.loop_entry_depth;
+        if let Some(info) = self.env.lookup_var_mut(root) {
+            let already_moved =
+                info.moved || info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &pkey));
+            if already_moved {
+                self.error(
+                    codes::USE_AFTER_MOVE,
+                    span,
+                    format!("cannot move `{pkey}`: value was already moved"),
+                );
+            } else {
+                info.moved_places.insert(pkey.clone());
+                if let Some(ld) = loop_depth {
+                    if info.scope_depth <= ld {
+                        self.error(
+                            codes::USE_AFTER_MOVE,
+                            span,
+                            format!("cannot move outer place `{pkey}` inside a loop"),
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1337,11 +1602,16 @@ impl<'a> Checker<'a> {
             );
         }
         let loop_depth = self.loop_entry_depth;
+        let is_copy_var = self
+            .env
+            .lookup_var(name)
+            .map(|i| self.is_type_copy(&i.ty))
+            .unwrap_or(false);
         if let Some(info) = self.env.lookup_var_mut(name) {
             let ty = info.ty.clone();
             let scope_depth = info.scope_depth;
-            let already_moved = info.moved;
-            if !already_moved && !ty.is_copy() {
+            let already_moved = info.moved || !info.moved_places.is_empty();
+            if !already_moved && !is_copy_var {
                 info.moved = true;
             }
             if already_moved {
@@ -1351,7 +1621,7 @@ impl<'a> Checker<'a> {
                     format!("cannot move `{name}`: value was already moved"),
                 );
             } else if let Some(ld) = loop_depth {
-                if scope_depth <= ld && !ty.is_copy() {
+                if scope_depth <= ld && !is_copy_var {
                     self.error(
                         codes::USE_AFTER_MOVE,
                         span,
