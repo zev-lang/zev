@@ -59,6 +59,46 @@ pub fn now_ns() -> i64 ! TimeError {
     return ok(total)
 }
 
+/// Monotonic timestamp for measuring elapsed durations.
+pub struct Instant {
+    ns: i64
+}
+
+impl Instant {
+    pub fn now() -> Instant ! TimeError {
+        var total: i64 = 0
+        var failed = false
+        region r = Arena.new(64) {
+            var ts = r.alloc<i64>(2)
+            ts[0] = 0_i64
+            ts[1] = 0_i64
+            unsafe {
+                // CLOCK_MONOTONIC = 1 on Linux/macOS
+                if clock_gettime(1, ts.ptr) != 0 {
+                    failed = true
+                }
+            }
+            if not failed {
+                total = ts[0] * 1000000000 + ts[1]
+            }
+        }
+        if failed {
+            return err(TimeError.ClockFailed)
+        }
+        return ok(Instant { ns: total })
+    }
+
+    pub fn elapsed_ns(self) -> i64 ! TimeError {
+        let cur = Instant.now()?
+        return ok(cur.ns - self.ns)
+    }
+
+    pub fn elapsed_ms(self) -> i64 ! TimeError {
+        let dns = self.elapsed_ns()?
+        return ok(dns / 1000000)
+    }
+}
+
 pub fn now_unix_s() -> i64 ! TimeError {
     unsafe {
         let t = time(0 as *u8)
@@ -78,6 +118,10 @@ fn test_time_helpers() -> () ! TimeError {
     let ns1 = now_ns()?
     let ns2 = now_ns()?
     assert(ns2 >= ns1)
+    let start = Instant.now()?
+    sleep_ms(1)
+    let el = start.elapsed_ns()?
+    assert(el >= 0)
     let t2 = now_unix_s()?
     assert(t2 >= t1)
     return ok(())

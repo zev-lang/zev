@@ -1,0 +1,57 @@
+module std.log
+
+use std.io.stdout
+use std.io.stderr
+
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+fn level_prefix(lvl: Level) -> str {
+    match lvl {
+        Level.Debug => return "[DEBUG] ",
+        Level.Info => return "[INFO]  ",
+        Level.Warn => return "[WARN]  ",
+        Level.Error => return "[ERROR] ",
+    }
+}
+
+fn is_err_level(lvl: Level) -> bool {
+    match lvl {
+        Level.Warn => return true,
+        Level.Error => return true,
+        _ => return false,
+    }
+}
+
+/// Write a leveled log line to stderr (for Warn/Error) or stdout (for Debug/Info).
+pub fn log(lvl: Level, msg: str) {
+    let prefix = level_prefix(lvl)
+    if is_err_level(lvl) {
+        var err_out = stderr()
+        let _ = err_out.write(prefix.as_bytes())
+        let _ = err_out.write(msg.as_bytes())
+        let _ = err_out.write("\n".as_bytes())
+    } else {
+        var std_out = stdout()
+        let _ = std_out.write(prefix.as_bytes())
+        let _ = std_out.write(msg.as_bytes())
+        let _ = std_out.write("\n".as_bytes())
+    }
+}
+
+pub fn debug(msg: str) { log(Level.Debug, msg) }
+pub fn info(msg: str) { log(Level.Info, msg) }
+pub fn warn(msg: str) { log(Level.Warn, msg) }
+pub fn error(msg: str) { log(Level.Error, msg) }
+
+@test
+fn test_std_log() {
+    debug("debug message")
+    info("info message")
+    warn("warn message")
+    error("error message")
+}

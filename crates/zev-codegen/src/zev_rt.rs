@@ -18,6 +18,7 @@ pub const ZEV_RT_C: &str = r#"
 #include <poll.h>
 #endif
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -668,6 +669,41 @@ int32_t zev_evloop_wait(int32_t loop_fd, int32_t* out_fds, uint32_t* out_events,
 
 void zev_evloop_close(int32_t loop_fd) {
     if (loop_fd >= 0) close(loop_fd);
+}
+
+static memory_order zev_map_order(int32_t ord) {
+    switch (ord) {
+        case 0: return memory_order_relaxed;
+        case 1: return memory_order_acquire;
+        case 2: return memory_order_release;
+        case 3: return memory_order_acq_rel;
+        default: return memory_order_seq_cst;
+    }
+}
+
+int64_t zev_atomic_load_i64(const _Atomic(int64_t)* p, int32_t ord) {
+    return atomic_load_explicit(p, zev_map_order(ord));
+}
+
+void zev_atomic_store_i64(_Atomic(int64_t)* p, int64_t val, int32_t ord) {
+    atomic_store_explicit(p, val, zev_map_order(ord));
+}
+
+int64_t zev_atomic_add_i64(_Atomic(int64_t)* p, int64_t delta, int32_t ord) {
+    return atomic_fetch_add_explicit(p, delta, zev_map_order(ord));
+}
+
+int64_t zev_atomic_sub_i64(_Atomic(int64_t)* p, int64_t delta, int32_t ord) {
+    return atomic_fetch_sub_explicit(p, delta, zev_map_order(ord));
+}
+
+int64_t zev_atomic_xchg_i64(_Atomic(int64_t)* p, int64_t val, int32_t ord) {
+    return atomic_exchange_explicit(p, val, zev_map_order(ord));
+}
+
+bool zev_atomic_cas_i64(_Atomic(int64_t)* p, int64_t expected, int64_t desired, int32_t succ_ord, int32_t fail_ord) {
+    int64_t exp = expected;
+    return atomic_compare_exchange_strong_explicit(p, &exp, desired, zev_map_order(succ_ord), zev_map_order(fail_ord));
 }
 "#;
 

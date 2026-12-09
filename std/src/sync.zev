@@ -1,0 +1,517 @@
+module std.sync
+
+extern "c" {
+    fn calloc(count: usize, size: usize) -> *mut u8
+    fn malloc(size: usize) -> *mut u8
+    fn free(ptr: *mut u8)
+
+    fn zev_atomic_load_i64(p: *u8, ord: i32) -> i64
+    fn zev_atomic_store_i64(p: *mut u8, val: i64, ord: i32)
+    fn zev_atomic_add_i64(p: *mut u8, delta: i64, ord: i32) -> i64
+    fn zev_atomic_sub_i64(p: *mut u8, delta: i64, ord: i32) -> i64
+    fn zev_atomic_xchg_i64(p: *mut u8, val: i64, ord: i32) -> i64
+    fn zev_atomic_cas_i64(p: *mut u8, expected: i64, desired: i64, succ_ord: i32, fail_ord: i32) -> bool
+
+    fn pthread_mutex_init(mtx: *mut u8, attr: *u8) -> i32
+    fn pthread_mutex_destroy(mtx: *mut u8) -> i32
+    fn pthread_mutex_lock(mtx: *mut u8) -> i32
+    fn pthread_mutex_unlock(mtx: *mut u8) -> i32
+
+    fn pthread_rwlock_init(rw: *mut u8, attr: *u8) -> i32
+    fn pthread_rwlock_destroy(rw: *mut u8) -> i32
+    fn pthread_rwlock_rdlock(rw: *mut u8) -> i32
+    fn pthread_rwlock_wrlock(rw: *mut u8) -> i32
+    fn pthread_rwlock_unlock(rw: *mut u8) -> i32
+
+    fn pthread_cond_init(cond: *mut u8, attr: *u8) -> i32
+    fn pthread_cond_destroy(cond: *mut u8) -> i32
+    fn pthread_cond_wait(cond: *mut u8, mtx: *mut u8) -> i32
+    fn pthread_cond_signal(cond: *mut u8) -> i32
+    fn pthread_cond_broadcast(cond: *mut u8) -> i32
+}
+
+const MUTEX_BUF_BYTES: usize = 64
+const RWLOCK_BUF_BYTES: usize = 256
+const COND_BUF_BYTES: usize = 64
+
+/// Memory ordering constraints for atomic operations.
+pub enum MemoryOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+fn order_code(ord: MemoryOrder) -> i32 {
+    match ord {
+        MemoryOrder.Relaxed => return 0,
+        MemoryOrder.Acquire => return 1,
+        MemoryOrder.Release => return 2,
+        MemoryOrder.AcqRel => return 3,
+        MemoryOrder.SeqCst => return 4,
+    }
+}
+
+/// Atomic signed 64-bit integer.
+pub struct AtomicI64 {
+    cell: *mut u8
+}
+
+impl AtomicI64 {
+    pub fn new(v: i64) -> Self {
+        unsafe {
+            let p = calloc(1, 8)
+            if (p as usize) == 0 {
+                panic("AtomicI64 out of memory")
+            }
+            zev_atomic_store_i64(p, v, 4)
+            return AtomicI64 { cell: p }
+        }
+    }
+
+    pub fn load(self, ord: MemoryOrder) -> i64 {
+        unsafe {
+            return zev_atomic_load_i64(self.cell as *u8, order_code(ord))
+        }
+    }
+
+    pub fn store(self, val: i64, ord: MemoryOrder) {
+        unsafe {
+            zev_atomic_store_i64(self.cell, val, order_code(ord))
+        }
+    }
+
+    pub fn fetch_add(self, delta: i64, ord: MemoryOrder) -> i64 {
+        unsafe {
+            return zev_atomic_add_i64(self.cell, delta, order_code(ord))
+        }
+    }
+
+    pub fn fetch_sub(self, delta: i64, ord: MemoryOrder) -> i64 {
+        unsafe {
+            return zev_atomic_sub_i64(self.cell, delta, order_code(ord))
+        }
+    }
+
+    pub fn swap(self, val: i64, ord: MemoryOrder) -> i64 {
+        unsafe {
+            return zev_atomic_xchg_i64(self.cell, val, order_code(ord))
+        }
+    }
+
+    pub fn compare_exchange(self, expected: i64, desired: i64, succ: MemoryOrder, fail: MemoryOrder) -> bool {
+        unsafe {
+            return zev_atomic_cas_i64(self.cell, expected, desired, order_code(succ), order_code(fail))
+        }
+    }
+}
+
+impl Drop for AtomicI64 {
+    pub fn drop(mut self) {
+        if (self.cell as usize) != 0 {
+            unsafe {
+                free(self.cell)
+                self.cell = 0 as *mut u8
+            }
+        }
+    }
+}
+
+/// Atomic pointer-sized unsigned integer.
+pub struct AtomicUsize {
+    cell: *mut u8
+}
+
+impl AtomicUsize {
+    pub fn new(v: usize) -> Self {
+        unsafe {
+            let p = calloc(1, 8)
+            if (p as usize) == 0 {
+                panic("AtomicUsize out of memory")
+            }
+            zev_atomic_store_i64(p, v as i64, 4)
+            return AtomicUsize { cell: p }
+        }
+    }
+
+    pub fn load(self, ord: MemoryOrder) -> usize {
+        unsafe {
+            return zev_atomic_load_i64(self.cell as *u8, order_code(ord)) as usize
+        }
+    }
+
+    pub fn store(self, val: usize, ord: MemoryOrder) {
+        unsafe {
+            zev_atomic_store_i64(self.cell, val as i64, order_code(ord))
+        }
+    }
+
+    pub fn fetch_add(self, delta: usize, ord: MemoryOrder) -> usize {
+        unsafe {
+            return zev_atomic_add_i64(self.cell, delta as i64, order_code(ord)) as usize
+        }
+    }
+
+    pub fn fetch_sub(self, delta: usize, ord: MemoryOrder) -> usize {
+        unsafe {
+            return zev_atomic_sub_i64(self.cell, delta as i64, order_code(ord)) as usize
+        }
+    }
+
+    pub fn compare_exchange(self, expected: usize, desired: usize, succ: MemoryOrder, fail: MemoryOrder) -> bool {
+        unsafe {
+            return zev_atomic_cas_i64(
+                self.cell,
+                expected as i64,
+                desired as i64,
+                order_code(succ),
+                order_code(fail),
+            )
+        }
+    }
+}
+
+impl Drop for AtomicUsize {
+    pub fn drop(mut self) {
+        if (self.cell as usize) != 0 {
+            unsafe {
+                free(self.cell)
+                self.cell = 0 as *mut u8
+            }
+        }
+    }
+}
+
+/// Atomic boolean.
+pub struct AtomicBool {
+    cell: *mut u8
+}
+
+impl AtomicBool {
+    pub fn new(v: bool) -> Self {
+        unsafe {
+            let p = calloc(1, 8)
+            if (p as usize) == 0 {
+                panic("AtomicBool out of memory")
+            }
+            zev_atomic_store_i64(p, if v { 1_i64 } else { 0_i64 }, 4)
+            return AtomicBool { cell: p }
+        }
+    }
+
+    pub fn load(self, ord: MemoryOrder) -> bool {
+        unsafe {
+            return zev_atomic_load_i64(self.cell as *u8, order_code(ord)) != 0_i64
+        }
+    }
+
+    pub fn store(self, val: bool, ord: MemoryOrder) {
+        unsafe {
+            zev_atomic_store_i64(self.cell, if val { 1_i64 } else { 0_i64 }, order_code(ord))
+        }
+    }
+
+    pub fn swap(self, val: bool, ord: MemoryOrder) -> bool {
+        unsafe {
+            return zev_atomic_xchg_i64(self.cell, if val { 1_i64 } else { 0_i64 }, order_code(ord)) != 0_i64
+        }
+    }
+
+    pub fn compare_exchange(self, expected: bool, desired: bool, succ: MemoryOrder, fail: MemoryOrder) -> bool {
+        unsafe {
+            return zev_atomic_cas_i64(
+                self.cell,
+                if expected { 1_i64 } else { 0_i64 },
+                if desired { 1_i64 } else { 0_i64 },
+                order_code(succ),
+                order_code(fail),
+            )
+        }
+    }
+}
+
+impl Drop for AtomicBool {
+    pub fn drop(mut self) {
+        if (self.cell as usize) != 0 {
+            unsafe {
+                free(self.cell)
+                self.cell = 0 as *mut u8
+            }
+        }
+    }
+}
+
+/// Mutual exclusion lock protecting a heap-stored value `T`.
+pub struct Mutex<T> {
+    mtx: *mut u8
+    val: *mut T
+}
+
+impl Mutex<T> {
+    pub fn new(initial: T) -> Self {
+        unsafe {
+            let m = calloc(1, MUTEX_BUF_BYTES)
+            if (m as usize) == 0 {
+                panic("Mutex out of memory")
+            }
+            if pthread_mutex_init(m, 0 as *u8) != 0 {
+                free(m)
+                panic("pthread_mutex_init failed")
+            }
+            let sz = if sizeof<T>() > 0 { sizeof<T>() } else { 1 }
+            let vp = malloc(sz) as *mut T
+            if (vp as usize) == 0 {
+                let _ = pthread_mutex_destroy(m)
+                free(m)
+                panic("Mutex value out of memory")
+            }
+            if sizeof<T>() > 0 {
+                vp[0] = initial
+            }
+            return Mutex<T> { mtx: m, val: vp }
+        }
+    }
+
+    pub fn lock(self) {
+        unsafe {
+            if pthread_mutex_lock(self.mtx) != 0 {
+                panic("pthread_mutex_lock failed")
+            }
+        }
+    }
+
+    pub fn unlock(self) {
+        unsafe {
+            let _ = pthread_mutex_unlock(self.mtx)
+        }
+    }
+
+    pub fn raw_mutex(self) -> *mut u8 {
+        return self.mtx
+    }
+
+    pub fn get(self) -> T {
+        self.lock()
+        unsafe {
+            let out = self.val[0]
+            self.unlock()
+            return out
+        }
+    }
+
+    pub fn set(self, value: T) {
+        self.lock()
+        if sizeof<T>() > 0 {
+            unsafe {
+                let _old = self.val[0]
+                self.val[0] = value
+            }
+        }
+        self.unlock()
+    }
+}
+
+impl Drop for Mutex<T> {
+    pub fn drop(mut self) {
+        if (self.val as usize) != 0 {
+            unsafe {
+                if sizeof<T>() > 0 {
+                    let _old = self.val[0]
+                }
+                free(self.val as *mut u8)
+                self.val = 0 as *mut T
+            }
+        }
+        if (self.mtx as usize) != 0 {
+            unsafe {
+                let _ = pthread_mutex_destroy(self.mtx)
+                free(self.mtx)
+                self.mtx = 0 as *mut u8
+            }
+        }
+    }
+}
+
+/// Reader-writer lock protecting a value `T`.
+pub struct RwLock<T> {
+    rw: *mut u8
+    val: *mut T
+}
+
+impl RwLock<T> {
+    pub fn new(initial: T) -> Self {
+        unsafe {
+            let r = calloc(1, RWLOCK_BUF_BYTES)
+            if (r as usize) == 0 {
+                panic("RwLock out of memory")
+            }
+            if pthread_rwlock_init(r, 0 as *u8) != 0 {
+                free(r)
+                panic("pthread_rwlock_init failed")
+            }
+            let sz = if sizeof<T>() > 0 { sizeof<T>() } else { 1 }
+            let vp = malloc(sz) as *mut T
+            if (vp as usize) == 0 {
+                let _ = pthread_rwlock_destroy(r)
+                free(r)
+                panic("RwLock value out of memory")
+            }
+            if sizeof<T>() > 0 {
+                vp[0] = initial
+            }
+            return RwLock<T> { rw: r, val: vp }
+        }
+    }
+
+    pub fn read_lock(self) {
+        unsafe {
+            if pthread_rwlock_rdlock(self.rw) != 0 {
+                panic("pthread_rwlock_rdlock failed")
+            }
+        }
+    }
+
+    pub fn write_lock(self) {
+        unsafe {
+            if pthread_rwlock_wrlock(self.rw) != 0 {
+                panic("pthread_rwlock_wrlock failed")
+            }
+        }
+    }
+
+    pub fn unlock(self) {
+        unsafe {
+            let _ = pthread_rwlock_unlock(self.rw)
+        }
+    }
+
+    pub fn get(self) -> T {
+        self.read_lock()
+        unsafe {
+            let out = self.val[0]
+            self.unlock()
+            return out
+        }
+    }
+
+    pub fn set(self, value: T) {
+        self.write_lock()
+        if sizeof<T>() > 0 {
+            unsafe {
+                let _old = self.val[0]
+                self.val[0] = value
+            }
+        }
+        self.unlock()
+    }
+}
+
+impl Drop for RwLock<T> {
+    pub fn drop(mut self) {
+        if (self.val as usize) != 0 {
+            unsafe {
+                if sizeof<T>() > 0 {
+                    let _old = self.val[0]
+                }
+                free(self.val as *mut u8)
+                self.val = 0 as *mut T
+            }
+        }
+        if (self.rw as usize) != 0 {
+            unsafe {
+                let _ = pthread_rwlock_destroy(self.rw)
+                free(self.rw)
+                self.rw = 0 as *mut u8
+            }
+        }
+    }
+}
+
+/// Condition variable for thread signaling with a `Mutex`.
+pub struct Condvar {
+    cond: *mut u8
+}
+
+impl Condvar {
+    pub fn new() -> Self {
+        unsafe {
+            let c = calloc(1, COND_BUF_BYTES)
+            if (c as usize) == 0 {
+                panic("Condvar out of memory")
+            }
+            if pthread_cond_init(c, 0 as *u8) != 0 {
+                free(c)
+                panic("pthread_cond_init failed")
+            }
+            return Condvar { cond: c }
+        }
+    }
+
+    pub fn wait(self, mtx_ptr: *mut u8) {
+        unsafe {
+            let _ = pthread_cond_wait(self.cond, mtx_ptr)
+        }
+    }
+
+    pub fn signal(self) {
+        unsafe {
+            let _ = pthread_cond_signal(self.cond)
+        }
+    }
+
+    pub fn broadcast(self) {
+        unsafe {
+            let _ = pthread_cond_broadcast(self.cond)
+        }
+    }
+}
+
+impl Drop for Condvar {
+    pub fn drop(mut self) {
+        if (self.cond as usize) != 0 {
+            unsafe {
+                let _ = pthread_cond_destroy(self.cond)
+                free(self.cond)
+                self.cond = 0 as *mut u8
+            }
+        }
+    }
+}
+
+@test
+fn test_std_sync_primitives() {
+    let ai = AtomicI64.new(10)
+    assert(ai.load(MemoryOrder.SeqCst) == 10)
+    assert(ai.fetch_add(5, MemoryOrder.AcqRel) == 10)
+    assert(ai.load(MemoryOrder.Acquire) == 15)
+    assert(ai.fetch_sub(3, MemoryOrder.SeqCst) == 15)
+    assert(ai.load(MemoryOrder.Relaxed) == 12)
+    assert(ai.compare_exchange(12, 99, MemoryOrder.SeqCst, MemoryOrder.Relaxed))
+    assert(not ai.compare_exchange(12, 100, MemoryOrder.SeqCst, MemoryOrder.Relaxed))
+    assert(ai.swap(7, MemoryOrder.SeqCst) == 99)
+    assert(ai.load(MemoryOrder.SeqCst) == 7)
+
+    let au = AtomicUsize.new(1)
+    assert(au.fetch_add(4, MemoryOrder.SeqCst) == 1)
+    assert(au.load(MemoryOrder.SeqCst) == 5)
+
+    let ab = AtomicBool.new(false)
+    assert(not ab.load(MemoryOrder.SeqCst))
+    assert(not ab.swap(true, MemoryOrder.SeqCst))
+    assert(ab.load(MemoryOrder.SeqCst))
+
+    let mtx = Mutex<i32>.new(42)
+    assert(mtx.get() == 42)
+    mtx.set(100)
+    assert(mtx.get() == 100)
+
+    let rw = RwLock<i32>.new(7)
+    assert(rw.get() == 7)
+    rw.set(21)
+    assert(rw.get() == 21)
+
+    let cv = Condvar.new()
+    cv.signal()
+    cv.broadcast()
+}
