@@ -22,6 +22,7 @@ pub struct StructInfo {
 
 pub struct Env {
     pub functions: HashMap<String, FnSig>,
+    pub module_functions: HashMap<(String, String), (FnSig, bool)>,
     pub methods: HashMap<(String, String), FnSig>,
     pub consts: HashMap<String, Type>,
     pub type_aliases: HashMap<String, Type>,
@@ -48,6 +49,7 @@ impl Env {
         }
         Self {
             functions: HashMap::new(),
+            module_functions: HashMap::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
             type_aliases: HashMap::new(),

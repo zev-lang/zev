@@ -1327,6 +1327,29 @@ impl<'a> Checker<'a> {
                     );
                     None
                 }
+            } else if let Expr::Ident(m) = obj.as_ref() {
+                if self.env.imported_modules.contains(m)
+                    && self.env.lookup_var(m).is_none()
+                    && !self.env.structs.contains_key(m)
+                    && !self.env.enums.contains_key(m)
+                {
+                    if let Some((msig, is_pub)) =
+                        self.env.module_functions.get(&(m.clone(), name.clone())).cloned()
+                    {
+                        if !is_pub {
+                            self.error(
+                                codes::UNDEFINED_IDENT,
+                                span,
+                                format!("function `{name}` in module `{m}` is private"),
+                            );
+                        }
+                        Some(msig)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
             } else {
                 None
             }

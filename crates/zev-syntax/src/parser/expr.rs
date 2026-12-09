@@ -336,6 +336,8 @@ impl<'a> Parser<'a> {
                         };
                     } else if let Expr::Ident(name) = expr {
                         expr = Expr::GenericRef { name, args };
+                    } else if let Expr::Field { name, .. } = expr {
+                        expr = Expr::GenericRef { name, args };
                     } else {
                         break;
                     }
@@ -363,10 +365,12 @@ impl<'a> Parser<'a> {
         let saved_gt = self.pending_gt;
         let saved_diags = self.diagnostics.len();
         if let Ok(args) = self.parse_type_args() {
-            if matches!(
-                self.peek().kind,
-                TokenKind::LParen | TokenKind::Dot | TokenKind::LBrace
-            ) {
+            if !self.pending_gt
+                && matches!(
+                    self.peek().kind,
+                    TokenKind::LParen | TokenKind::Dot | TokenKind::LBrace
+                )
+            {
                 return Some(args);
             }
         }
@@ -377,6 +381,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_call_args(&mut self) -> Result<Vec<CallArg>, ()> {
+        let prev_struct = self.allow_struct_lit;
+        self.allow_struct_lit = true;
+        let res = self.parse_call_args_inner();
+        self.allow_struct_lit = prev_struct;
+        res
+    }
+
+    fn parse_call_args_inner(&mut self) -> Result<Vec<CallArg>, ()> {
         let mut args = Vec::new();
         while !self.check(TokenKind::RParen) && !self.is_eof() {
             let intent = if self.eat_kw(Keyword::Mut) {
@@ -468,8 +480,10 @@ impl<'a> Parser<'a> {
                 if self.eat(TokenKind::RParen) {
                     return Ok(Expr::Tuple(Vec::new()));
                 }
+                let prev_struct = self.allow_struct_lit;
+                self.allow_struct_lit = true;
                 let first = self.parse_tuple_elem()?;
-                if self.eat(TokenKind::Comma) {
+                let res = if self.eat(TokenKind::Comma) {
                     let mut items = vec![first];
                     while !self.check(TokenKind::RParen) && !self.is_eof() {
                         items.push(self.parse_tuple_elem()?);
@@ -482,10 +496,14 @@ impl<'a> Parser<'a> {
                 } else {
                     self.expect(TokenKind::RParen)?;
                     Ok(first)
-                }
+                };
+                self.allow_struct_lit = prev_struct;
+                res
             }
             TokenKind::LBracket => {
                 self.advance();
+                let prev_struct = self.allow_struct_lit;
+                self.allow_struct_lit = true;
                 let mut items = Vec::new();
                 while !self.check(TokenKind::RBracket) && !self.is_eof() {
                     items.push(self.parse_expr()?);
@@ -494,6 +512,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect(TokenKind::RBracket)?;
+                self.allow_struct_lit = prev_struct;
                 Ok(Expr::Array(items))
             }
             TokenKind::Ident(name) => {

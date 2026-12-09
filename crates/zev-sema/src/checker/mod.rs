@@ -134,7 +134,14 @@ impl<'a> Checker<'a> {
                 }
                 Item::Fn(f) => {
                     let sig = self.build_fn_sig(f, false);
-                    self.env.functions.insert(f.name.clone(), sig);
+                    if let Some(m) = &f.module_name {
+                        self.env
+                            .module_functions
+                            .insert((m.clone(), f.name.clone()), (sig.clone(), f.is_pub));
+                        self.env.functions.entry(f.name.clone()).or_insert(sig);
+                    } else {
+                        self.env.functions.insert(f.name.clone(), sig);
+                    }
                 }
                 Item::ExternBlock { fns, .. } => {
                     for f in fns {

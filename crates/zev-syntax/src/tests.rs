@@ -168,3 +168,36 @@ fn main() -> i32 {
         "unexpected pipeline desugar:\n{formatted}"
     );
 }
+
+#[test]
+fn fixes_radix_underscores_fstring_generics_struct_in_if_and_block_comments() {
+    let src = r#"
+/* keep block comment */
+fn main() {
+    let a = 0x_FF
+    let b = 0x1_a
+    let c = 'x'
+    let s1 = f"{c == '\''}"
+    let s2 = f"\{a}"
+    let cmp = x < y >> (1)
+    let raw = std.Slice<u8>.from_raw(0 as *u8, 0)
+    if check(Point { x: 1 }) {
+        let (single,) = (1,)
+    }
+}
+"#;
+    let prog = parse_ok(src);
+    let formatted = format_program(&prog);
+    assert!(
+        formatted.contains("/* keep block comment */"),
+        "expected block comment preserved:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("let (single,) = (1,)"),
+        "expected 1-tuple pattern trailing comma preserved:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("x < (y >> 1)") || formatted.contains("x < y >> 1"),
+        "expected shift not misparsed as generic call:\n{formatted}"
+    );
+}

@@ -118,6 +118,16 @@ fn load_recursive_with_src(
                     all_comments,
                     all_diags,
                 )?;
+            } else if !matches!(
+                u.path.get(1).map(String::as_str),
+                Some("io" | "task" | "gpu" | "sync")
+            ) {
+                all_diags.push(Diagnostic::from_code(
+                    zev_diag::codes::UNDEFINED_IDENT,
+                    &file_path.display().to_string(),
+                    u.span,
+                    format!("standard library module `{}` not found", u.path.join(".")),
+                ));
             }
             continue;
         }
@@ -138,6 +148,13 @@ fn load_recursive_with_src(
                         all_comments,
                         all_diags,
                     )?;
+                } else {
+                    all_diags.push(Diagnostic::from_code(
+                        zev_diag::codes::UNDEFINED_IDENT,
+                        &file_path.display().to_string(),
+                        u.span,
+                        format!("dependency module `{}` not found", u.path.join(".")),
+                    ));
                 }
                 continue;
             }
@@ -157,6 +174,13 @@ fn load_recursive_with_src(
                 all_comments,
                 all_diags,
             )?;
+        } else {
+            all_diags.push(Diagnostic::from_code(
+                zev_diag::codes::UNDEFINED_IDENT,
+                &file_path.display().to_string(),
+                u.span,
+                format!("module `{}` not found", u.path.join(".")),
+            ));
         }
     }
 

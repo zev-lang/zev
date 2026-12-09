@@ -703,6 +703,9 @@ impl<'a> Formatter<'a> {
                     }
                     self.write_pattern(p);
                 }
+                if pats.len() == 1 {
+                    self.out.push(',');
+                }
                 self.out.push(')');
             }
             Pattern::Variant { path, args } => {

@@ -98,7 +98,9 @@ impl<'a> Lexer<'a> {
             }
 
             if ch == '/' && self.peek_nth(1) == Some('*') {
-                self.skip_block_comment();
+                if let Some(tok) = self.lex_block_comment() {
+                    tokens.push(tok);
+                }
                 continue;
             }
 
@@ -223,15 +225,18 @@ impl<'a> Lexer<'a> {
         )
     }
 
-    fn skip_block_comment(&mut self) {
+    fn lex_block_comment(&mut self) -> Option<Token> {
         let start_line = self.line;
         let start_col = self.col;
         let start = self.pos;
         self.advance();
         self.advance();
+        let mut body = String::new();
         let mut depth = 1usize;
         while !self.is_eof() && depth > 0 {
             if self.peek() == Some('/') && self.peek_nth(1) == Some('*') {
+                body.push('/');
+                body.push('*');
                 self.advance();
                 self.advance();
                 depth += 1;
@@ -239,7 +244,12 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 self.advance();
                 depth -= 1;
-            } else {
+                if depth > 0 {
+                    body.push('*');
+                    body.push('/');
+                }
+            } else if let Some(ch) = self.peek() {
+                body.push(ch);
                 self.advance();
             }
         }
@@ -249,6 +259,12 @@ impl<'a> Lexer<'a> {
                 Span::new(start_line, start_col, start, self.pos),
                 "unterminated block comment",
             );
+            None
+        } else {
+            Some(Token {
+                kind: TokenKind::LineComment(format!("/*{body}*/")),
+                span: Span::new(start_line, start_col, start, self.pos),
+            })
         }
     }
 
@@ -305,7 +321,13 @@ impl<'a> Lexer<'a> {
                     digit_count += 1;
                     self.advance();
                 } else if c == '_' {
-                    if self.peek_nth(1).is_some_and(|n| n.is_ascii_alphabetic()) {
+                    let next_is_digit = self.peek_nth(1).is_some_and(|n| match base {
+                        'x' => n.is_ascii_hexdigit(),
+                        'b' => n == '0' || n == '1',
+                        'o' => ('0'..='7').contains(&n),
+                        _ => false,
+                    });
+                    if !next_is_digit && self.peek_nth(1).is_some_and(|n| n.is_ascii_alphabetic()) {
                         break;
                     }
                     self.advance();
@@ -508,6 +530,7 @@ impl<'a> Lexer<'a> {
         let mut closed = false;
         let mut brace_depth = 0usize;
         let mut in_inner_str = false;
+        let mut in_inner_char = false;
         while let Some(c) = self.peek() {
             if brace_depth > 0 {
                 if in_inner_str {
@@ -523,8 +546,27 @@ impl<'a> Lexer<'a> {
                     }
                     continue;
                 }
+                if in_inner_char {
+                    val.push(c);
+                    self.advance();
+                    if c == '\\' {
+                        if let Some(esc) = self.peek() {
+                            val.push(esc);
+                            self.advance();
+                        }
+                    } else if c == '\'' {
+                        in_inner_char = false;
+                    }
+                    continue;
+                }
                 if c == '"' {
                     in_inner_str = true;
+                    val.push(c);
+                    self.advance();
+                    continue;
+                }
+                if c == '\'' {
+                    in_inner_char = true;
                     val.push(c);
                     self.advance();
                     continue;
@@ -574,6 +616,14 @@ impl<'a> Lexer<'a> {
                         '\\' => val.push('\\'),
                         '"' => val.push('"'),
                         '0' => val.push('\0'),
+                        '{' => {
+                            val.push('{');
+                            val.push('{');
+                        }
+                        '}' => {
+                            val.push('}');
+                            val.push('}');
+                        }
                         other => val.push(other),
                     }
                 }
