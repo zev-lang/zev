@@ -3006,3 +3006,105 @@ fn builds_wasm32_target_with_runtime_shims() {
     let _ = fs::remove_file(&out_wasm);
     assert!(bytes.starts_with(b"\0asm"), "expected valid WASM magic header");
 }
+
+#[test]
+fn release_wrapping_float_neg_u32_zext_u64_lit_try_cast_and_inclusive_max_loop() {
+    let src = r#"
+    fn add_one(x: i32) -> i32 {
+        return x + 1
+    }
+    fn neg_i32(x: i32) -> i32 {
+        return -x
+    }
+    fn neg_f64(x: f64) -> f64 {
+        return -x
+    }
+    fn widen_u32(x: u32) -> u64 {
+        return x as u64
+    }
+    fn cast_u8_or(x: f64, fallback: i32) -> i32 {
+        match try_cast<u8>(x) {
+            ok(v) => return v as i32
+            err(_) => return fallback
+        }
+    }
+    fn main() {
+        io.println(add_one(2147483647))
+        io.println(neg_i32(-2147483647 - 1))
+        io.println(neg_f64(3.5))
+        let max_u32: u32 = 4294967295
+        io.println(widen_u32(max_u32))
+        let big_u64: u64 = 10000000000000000000
+        io.println(big_u64)
+
+        let a = cast_u8_or(42.9, -1)
+        let b = cast_u8_or(300.0, -2)
+        let c = cast_u8_or(-1.0, -3)
+        let nan = 0.0 / 0.0
+        let d = cast_u8_or(nan, -4)
+        io.println(a)
+        io.println(b)
+        io.println(c)
+        io.println(d)
+
+        var count: i32 = 0
+        for i in 2147483647..=2147483647 {
+            let _ = i
+            count = count + 1
+        }
+        io.println(count)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let bin = std::env::temp_dir().join(format!("zev_rel_arith_{}", std::process::id()));
+    let opts = zev_codegen::BuildOptions {
+        release: true,
+        ..Default::default()
+    };
+    zev_codegen::compile_with_options(&prog, &bin, &opts).expect("release build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "-2147483648",
+            "-2147483648",
+            "-3.5",
+            "4294967295",
+            "10000000000000000000",
+            "42",
+            "-2",
+            "-3",
+            "-4",
+            "1",
+        ]
+    );
+}
+
+#[test]
+fn compile_lib_with_options_propagates_release_flag() {
+    let src = r#"
+    pub fn wrap_add(x: i32, y: i32) -> i32 {
+        return x + y
+    }
+    "#;
+    let prog = parse_ok(src);
+    let out_dir = std::env::temp_dir().join(format!("zev_lib_rel_{}", std::process::id()));
+    let opts = zev_codegen::BuildOptions {
+        release: true,
+        pkg_name: Some("mylib".to_string()),
+        pkg_version: Some("0.1.0".to_string()),
+        pkg_module: Some("mylib".to_string()),
+        ..Default::default()
+    };
+    zev_codegen::compile_lib_with_options(&prog, &out_dir, "mylib", &opts)
+        .expect("compile_lib_with_options in release mode failed");
+    let _ = fs::remove_dir_all(&out_dir);
+}

@@ -84,6 +84,16 @@ pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
     emit_llvm_ir_opts(prog, true, None, "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
 }
 
+pub fn emit_llvm_ir_lib_with_options(
+    prog: &Program,
+    debug: bool,
+    overflow_checks: bool,
+    target: Option<&str>,
+    pkg: (&str, &str, &str),
+) -> Result<String, String> {
+    emit_llvm_ir_opts(prog, true, None, "main.zev", debug, overflow_checks, target, pkg, None)
+}
+
 pub fn emit_llvm_ir_for_target(
     prog: &Program,
     source_file: &str,
@@ -936,8 +946,12 @@ impl LlvmEmitter {
             Expr::Call { callee, .. } => {
                 matches!(callee.as_ref(), Expr::Ident(fn_n) if self.unsigned_fns.contains(fn_n))
             }
-            Expr::Binary { left, right, .. } => {
-                self.expr_is_unsigned(left) || self.expr_is_unsigned(right)
+            Expr::Binary { op, left, right } => {
+                if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "and" | "or") {
+                    false
+                } else {
+                    self.expr_is_unsigned(left) || self.expr_is_unsigned(right)
+                }
             }
             _ => false,
         }
@@ -1545,6 +1559,10 @@ impl LlvmEmitter {
 
 
     fn coerce(&mut self, reg: &str, from: &str, to: &str) -> String {
+        self.coerce_signedness(reg, from, to, false)
+    }
+
+    fn coerce_signedness(&mut self, reg: &str, from: &str, to: &str, is_unsigned: bool) -> String {
         if from == to || to == "void" {
             return reg.to_string();
         }
@@ -1559,7 +1577,7 @@ impl LlvmEmitter {
                     for idx in 0..count {
                         let ex = self.next_tmp();
                         let _ = writeln!(self.out, "  {ex} = extractvalue {from} {reg}, {idx}");
-                        let ce = self.coerce(&ex, fe.trim(), te.trim());
+                        let ce = self.coerce_signedness(&ex, fe.trim(), te.trim(), is_unsigned);
                         let ins = self.next_tmp();
                         let _ = writeln!(self.out, "  {ins} = insertvalue {to} {cur}, {} {ce}, {idx}", te.trim());
                         cur = ins;
@@ -1588,16 +1606,27 @@ impl LlvmEmitter {
         }
         let res = self.next_tmp();
         match (from, to) {
-            ("i32", "i64") | ("i16", "i64") | ("i8", "i64") | ("i16", "i32") | ("i8", "i32") => {
-                let _ = writeln!(self.out, "  {res} = sext {from} {reg} to {to}");
+            ("i32", "i64")
+            | ("i16", "i64")
+            | ("i8", "i64")
+            | ("i16", "i32")
+            | ("i8", "i32")
+            | ("i8", "i16") => {
+                let op = if is_unsigned { "zext" } else { "sext" };
+                let _ = writeln!(self.out, "  {res} = {op} {from} {reg} to {to}");
             }
-            ("i1", "i32") | ("i1", "i64") => {
+            ("i1", "i32") | ("i1", "i64") | ("i1", "i16") | ("i1", "i8") => {
                 let _ = writeln!(self.out, "  {res} = zext i1 {reg} to {to}");
             }
-            ("i64", "i32") | ("i64", "i16") | ("i64", "i8") | ("i32", "i16") | ("i32", "i8") => {
+            ("i64", "i32")
+            | ("i64", "i16")
+            | ("i64", "i8")
+            | ("i32", "i16")
+            | ("i32", "i8")
+            | ("i16", "i8") => {
                 let _ = writeln!(self.out, "  {res} = trunc {from} {reg} to {to}");
             }
-            ("i64", "i1") | ("i32", "i1") => {
+            ("i64", "i1") | ("i32", "i1") | ("i16", "i1") | ("i8", "i1") => {
                 let _ = writeln!(self.out, "  {res} = icmp ne {from} {reg}, 0");
             }
             ("ptr", "i64") | ("ptr", "i32") => {
@@ -1612,11 +1641,27 @@ impl LlvmEmitter {
             ("double", "float") => {
                 let _ = writeln!(self.out, "  {res} = fptrunc double {reg} to float");
             }
-            ("i32", "float") | ("i64", "float") | ("i32", "double") | ("i64", "double") => {
-                let _ = writeln!(self.out, "  {res} = sitofp {from} {reg} to {to}");
+            ("i8", "float")
+            | ("i16", "float")
+            | ("i32", "float")
+            | ("i64", "float")
+            | ("i8", "double")
+            | ("i16", "double")
+            | ("i32", "double")
+            | ("i64", "double") => {
+                let op = if is_unsigned { "uitofp" } else { "sitofp" };
+                let _ = writeln!(self.out, "  {res} = {op} {from} {reg} to {to}");
             }
-            ("float", "i32") | ("float", "i64") | ("double", "i32") | ("double", "i64") => {
-                let _ = writeln!(self.out, "  {res} = fptosi {from} {reg} to {to}");
+            ("float", "i8")
+            | ("float", "i16")
+            | ("float", "i32")
+            | ("float", "i64")
+            | ("double", "i8")
+            | ("double", "i16")
+            | ("double", "i32")
+            | ("double", "i64") => {
+                let op = if is_unsigned { "fptoui" } else { "fptosi" };
+                let _ = writeln!(self.out, "  {res} = {op} {from} {reg} to {to}");
             }
             _ => return reg.to_string(),
         }

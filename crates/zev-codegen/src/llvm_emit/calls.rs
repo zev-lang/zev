@@ -1502,13 +1502,67 @@ impl LlvmEmitter {
             "i32" => (false, 32),
             _ => (false, 64),
         };
+        let eu_ty = "{ i1, [1 x i64] }".to_string();
+        let tmp = self.next_tmp();
+        let _ = writeln!(self.out, "  {tmp} = alloca {eu_ty}");
+        let _ = writeln!(self.out, "  store {eu_ty} zeroinitializer, ptr {tmp}");
+        let tp = self.next_tmp();
+        let _ = writeln!(self.out, "  {tp} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 0");
+
+        if st == "float" || st == "double" {
+            let d_reg = if st == "float" {
+                let r = self.next_tmp();
+                let _ = writeln!(self.out, "  {r} = fpext float {sr} to double");
+                r
+            } else {
+                sr.clone()
+            };
+            let (min_lit, max_excl_lit) = match (dst_uns, dst_bits) {
+                (true, 8) => ("0.0", "256.0"),
+                (true, 16) => ("0.0", "65536.0"),
+                (true, 32) => ("0.0", "4294967296.0"),
+                (true, _) => ("0.0", "18446744073709551616.0"),
+                (false, 8) => ("-128.0", "128.0"),
+                (false, 16) => ("-32768.0", "32768.0"),
+                (false, 32) => ("-2147483648.0", "2147483648.0"),
+                (false, _) => ("-9223372036854775808.0", "9223372036854775808.0"),
+            };
+            let ord = self.next_tmp();
+            let _ = writeln!(self.out, "  {ord} = fcmp ord double {d_reg}, 0.0");
+            let ge_min = self.next_tmp();
+            let _ = writeln!(self.out, "  {ge_min} = fcmp oge double {d_reg}, {min_lit}");
+            let lt_max = self.next_tmp();
+            let _ = writeln!(self.out, "  {lt_max} = fcmp olt double {d_reg}, {max_excl_lit}");
+            let in_rng = self.next_tmp();
+            let _ = writeln!(self.out, "  {in_rng} = and i1 {ge_min}, {lt_max}");
+            let fits = self.next_tmp();
+            let _ = writeln!(self.out, "  {fits} = and i1 {ord}, {in_rng}");
+
+            let ok_lbl = self.next_lbl("try_cast_ok");
+            let err_lbl = self.next_lbl("try_cast_err");
+            let done_lbl = self.next_lbl("try_cast_done");
+            let _ = writeln!(self.out, "  br i1 {fits}, label %{ok_lbl}, label %{err_lbl}");
+
+            let _ = writeln!(self.out, "{ok_lbl}:");
+            let dst_val = self.coerce_signedness(&sr, &st, &dst_ty, dst_uns);
+            let _ = writeln!(self.out, "  store i1 false, ptr {tp}");
+            let pp = self.next_tmp();
+            let _ = writeln!(self.out, "  {pp} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 1");
+            let _ = writeln!(self.out, "  store {dst_ty} {dst_val}, ptr {pp}");
+            let _ = writeln!(self.out, "  br label %{done_lbl}");
+
+            let _ = writeln!(self.out, "{err_lbl}:");
+            let _ = writeln!(self.out, "  store i1 true, ptr {tp}");
+            let _ = writeln!(self.out, "  br label %{done_lbl}");
+
+            let _ = writeln!(self.out, "{done_lbl}:");
+            let res = self.next_tmp();
+            let _ = writeln!(self.out, "  {res} = load {eu_ty}, ptr {tmp}");
+            return Ok((res, eu_ty));
+        }
+
         let s64 = if st == "i64" {
             sr.clone()
-        } else if st == "float" || st == "double" {
-            let op = if dst_uns { "fptoui" } else { "fptosi" };
-            let r = self.next_tmp();
-            let _ = writeln!(self.out, "  {r} = {op} {st} {sr} to i64");
-            r
         } else {
             let op = if src_uns { "zext" } else { "sext" };
             let r = self.next_tmp();
@@ -1516,9 +1570,7 @@ impl LlvmEmitter {
             r
         };
 
-        let fits = if st == "float" || st == "double" {
-            "true".to_string()
-        } else if dst_uns {
+        let fits = if dst_uns {
             let max_u: u64 = if dst_bits == 64 {
                 u64::MAX
             } else {
@@ -1571,14 +1623,8 @@ impl LlvmEmitter {
 
         let is_err = self.next_tmp();
         let _ = writeln!(self.out, "  {is_err} = xor i1 {fits}, true");
-        let eu_ty = "{ i1, [1 x i64] }".to_string();
-        let tmp = self.next_tmp();
-        let _ = writeln!(self.out, "  {tmp} = alloca {eu_ty}");
-        let _ = writeln!(self.out, "  store {eu_ty} zeroinitializer, ptr {tmp}");
-        let tp = self.next_tmp();
-        let _ = writeln!(self.out, "  {tp} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 0");
         let _ = writeln!(self.out, "  store i1 {is_err}, ptr {tp}");
-        let dst_val = self.coerce(&sr, &st, &dst_ty);
+        let dst_val = self.coerce_signedness(&sr, &st, &dst_ty, src_uns);
         let pp = self.next_tmp();
         let _ = writeln!(self.out, "  {pp} = getelementptr inbounds {eu_ty}, ptr {tmp}, i32 0, i32 1");
         let _ = writeln!(self.out, "  store {dst_ty} {dst_val}, ptr {pp}");

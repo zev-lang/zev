@@ -53,8 +53,7 @@ impl LlvmEmitter {
                 _ => unreachable!(),
             };
             if !self.overflow_checks {
-                let wrap_flag = if is_unsigned { "nuw" } else { "nsw" };
-                let _ = writeln!(self.out, "  {res} = {kind} {wrap_flag} {ty} {lhs}, {rhs}");
+                let _ = writeln!(self.out, "  {res} = {kind} {ty} {lhs}, {rhs}");
                 return Ok(res);
             }
             let intr = format!("{prefix}{kind}");
@@ -657,6 +656,7 @@ impl LlvmEmitter {
                     let cond_lbl = self.next_lbl("for_cond");
                     let body_lbl = self.next_lbl("for_body");
                     let step_lbl = self.next_lbl("for_step");
+                    let inc_lbl = self.next_lbl("for_inc");
                     let end_lbl = self.next_lbl("for_end");
                     let _ = writeln!(self.out, "  br label %{cond_lbl}");
                     self.emit_lbl(&cond_lbl);
@@ -679,6 +679,15 @@ impl LlvmEmitter {
                     self.emit_lbl(&step_lbl);
                     let cur2 = self.next_tmp();
                     let _ = writeln!(self.out, "  {cur2} = load {idx_ty}, ptr {iv_ptr}");
+                    if *inclusive {
+                        let at_end = self.next_tmp();
+                        let _ = writeln!(self.out, "  {at_end} = icmp eq {idx_ty} {cur2}, {e_val}");
+                        let _ = writeln!(
+                            self.out,
+                            "  br i1 {at_end}, label %{end_lbl}, label %{inc_lbl}"
+                        );
+                        self.emit_lbl(&inc_lbl);
+                    }
                     let nxt = self.next_tmp();
                     let _ = writeln!(self.out, "  {nxt} = add {idx_ty} {cur2}, 1");
                     let _ = writeln!(self.out, "  store {idx_ty} {nxt}, ptr {iv_ptr}");

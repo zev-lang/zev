@@ -672,7 +672,18 @@ pub fn compile_lib_with_options(
         .items
         .retain(|item| !matches!(item, Item::Fn(f) if f.name == "main"));
 
-    let ll_source = llvm_emit::emit_llvm_ir_lib(&lib_prog)?;
+    let overflow_checks = !opts.release && !opts.no_overflow_checks;
+    let ll_source = llvm_emit::emit_llvm_ir_lib_with_options(
+        &lib_prog,
+        opts.debug,
+        overflow_checks,
+        opts.target.as_deref(),
+        (
+            opts.pkg_name.as_deref().unwrap_or("app"),
+            opts.pkg_version.as_deref().unwrap_or("0.0.0"),
+            opts.pkg_module.as_deref().unwrap_or("app"),
+        ),
+    )?;
     let header_source = emit_c_header(&lib_prog);
 
     fs::create_dir_all(out_dir)

@@ -37,9 +37,11 @@ impl LlvmEmitter {
                 } else if let Some(bin) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
                     let v = u64::from_str_radix(bin, 2).unwrap_or(0);
                     (v.to_string(), v > i32::MAX as u64)
-                } else {
-                    let v = clean.parse::<i64>().unwrap_or(0);
+                } else if let Ok(v) = clean.parse::<i64>() {
                     (v.to_string(), v > i32::MAX as i64 || v < i32::MIN as i64)
+                } else {
+                    let v = clean.parse::<u64>().unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u64)
                 };
                 let ty = explicit_ty
                     .unwrap_or(if is_wide { "i64" } else { "i32" })
@@ -369,9 +371,19 @@ impl LlvmEmitter {
                 Ok((val, elem_ty))
             }
             Expr::Cast { expr: inner, ty } => {
+                let is_uns = self.expr_is_unsigned(inner) || Self::is_unsigned_ty(ty);
                 let (r, from) = self.emit_expr(inner)?;
                 let to = self.llvm_ty(ty);
-                Ok((self.coerce(&r, &from, &to), to))
+                let src_uns = self.expr_is_unsigned(inner);
+                let use_uns = if matches!(to.as_str(), "float" | "double" | "half")
+                    || matches!(from.as_str(), "i8" | "i16" | "i32" | "i64")
+                        && matches!(to.as_str(), "i64" | "i32")
+                {
+                    src_uns
+                } else {
+                    is_uns
+                };
+                Ok((self.coerce_signedness(&r, &from, &to, use_uns), to))
             }
             Expr::StructLit { name, fields, .. } => {
                 let fdefs = self
@@ -476,18 +488,27 @@ impl LlvmEmitter {
                 let (r, ty) = self.emit_expr(inner)?;
                 let res = self.next_tmp();
                 if op == "-" {
-                    if let Some(min_lit) = match ty.as_str() {
-                        "i8" => Some("-128"),
-                        "i16" => Some("-32768"),
-                        "i32" => Some("-2147483648"),
-                        "i64" => Some("-9223372036854775808"),
-                        _ => None,
-                    } {
-                        let is_min = self.next_tmp();
-                        let _ = writeln!(self.out, "  {is_min} = icmp eq {ty} {r}, {min_lit}");
-                        self.emit_trap_if(&is_min, true, "ov");
+                    let is_float_ty = matches!(ty.as_str(), "half" | "float" | "double")
+                        || (ty.starts_with('<') && (ty.contains("float") || ty.contains("double") || ty.contains("half")));
+                    if is_float_ty {
+                        let _ = writeln!(self.out, "  {res} = fneg {ty} {r}");
+                        return Ok((res, ty));
                     }
-                    let _ = writeln!(self.out, "  {res} = sub {ty} 0, {r}");
+                    if self.overflow_checks {
+                        if let Some(min_lit) = match ty.as_str() {
+                            "i8" => Some("-128"),
+                            "i16" => Some("-32768"),
+                            "i32" => Some("-2147483648"),
+                            "i64" => Some("-9223372036854775808"),
+                            _ => None,
+                        } {
+                            let is_min = self.next_tmp();
+                            let _ = writeln!(self.out, "  {is_min} = icmp eq {ty} {r}, {min_lit}");
+                            self.emit_trap_if(&is_min, true, "ov");
+                        }
+                    }
+                    let zero = if ty.starts_with('<') { "zeroinitializer" } else { "0" };
+                    let _ = writeln!(self.out, "  {res} = sub {ty} {zero}, {r}");
                     Ok((res, ty))
                 } else if op == "not" || op == "!" {
                     let b = self.coerce(&r, &ty, "i1");
