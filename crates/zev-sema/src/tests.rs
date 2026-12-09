@@ -532,3 +532,78 @@ fn main() {
         "expected 1 E0404 for Uncomparable missing Eq while i32 passes: {d3:?}"
     );
 }
+
+#[test]
+fn enforces_never_return_completeness_unsafe_bitcast_and_contracts() {
+    let missing_ret = r#"
+fn no_ret() -> i32 {
+    let x = 1
+}
+fn bad_never() -> ! {
+    let x = 1
+}
+fn ok_panic(o: Option<i32>) -> i32 {
+    match o {
+        Some(v) => return v,
+        None => panic("missing"),
+    }
+}
+fn main() {}
+"#;
+    let d1 = check_src(missing_ret);
+    assert_eq!(
+        d1.iter().filter(|d| d.code == "E0202").count(),
+        2,
+        "expected 2 E0202 for missing return in no_ret and bad_never: {d1:?}"
+    );
+
+    let unsafe_and_target = r#"
+extern "c" {
+    fn free(p: *mut u8)
+}
+@gpu
+fn kern() {}
+fn bad_ops(p: *i32) {
+    unsafe {
+        *p = 1
+        let _x = bitcast<i64>(1_i32)
+    }
+    let _f = free
+    kern()
+}
+fn main() {}
+"#;
+    let d2 = check_src(unsafe_and_target);
+    assert!(
+        d2.iter().any(|d| d.code == "E0203"),
+        "expected E0203 for write through *i32: {d2:?}"
+    );
+    assert!(
+        d2.iter().any(|d| d.code == "E0202"),
+        "expected E0202 for bitcast<i64>(i32): {d2:?}"
+    );
+    assert!(
+        d2.iter().any(|d| d.code == "E0303"),
+        "expected E0303 for extern fn value outside unsafe: {d2:?}"
+    );
+    assert!(
+        d2.iter().any(|d| d.code == "E0302"),
+        "expected E0302 for @cpu calling @gpu directly: {d2:?}"
+    );
+
+    let contract_move = r#"
+struct Buf { id: i32 }
+fn take(move b: Buf) -> i32 { return b.id }
+fn bad_ensures(move b: Buf) -> i32
+    ensures result == b.id
+{
+    return take(move b)
+}
+fn main() {}
+"#;
+    let d3 = check_src(contract_move);
+    assert!(
+        d3.iter().any(|d| d.code == "E0205"),
+        "expected E0205 when ensures accesses variable moved in body: {d3:?}"
+    );
+}

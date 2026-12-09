@@ -33,10 +33,7 @@ impl Option<T> {
     pub fn unwrap(self) -> T {
         match self {
             Some(v) => return v
-            None => {
-                assert(false)
-                return self.unwrap_or(0 as T)
-            }
+            None => panic("called Option.unwrap() on None")
         }
     }
 }

@@ -16,10 +16,22 @@ impl<'a> Checker<'a> {
                     Type::Int(IntKind::U32)
                 } else if raw.ends_with("_u64") {
                     Type::Int(IntKind::U64)
+                } else if raw.ends_with("_u128") {
+                    Type::Int(IntKind::U128)
                 } else if raw.ends_with("_usize") {
                     Type::Int(IntKind::Usize)
+                } else if raw.ends_with("_i8") {
+                    Type::Int(IntKind::I8)
+                } else if raw.ends_with("_i16") {
+                    Type::Int(IntKind::I16)
+                } else if raw.ends_with("_i32") {
+                    Type::Int(IntKind::I32)
                 } else if raw.ends_with("_i64") {
                     Type::Int(IntKind::I64)
+                } else if raw.ends_with("_i128") {
+                    Type::Int(IntKind::I128)
+                } else if raw.ends_with("_isize") {
+                    Type::Int(IntKind::Isize)
                 } else {
                     Type::IntLit
                 }
@@ -86,8 +98,19 @@ impl<'a> Checker<'a> {
                     info.ty
                 } else if let Some(cty) = self.env.consts.get(name) {
                     cty.clone()
-                } else if self.env.functions.contains_key(name)
-                    || self.env.structs.contains_key(name)
+                } else if let Some(fsig) = self.env.functions.get(name).cloned() {
+                    if fsig.is_extern && !self.in_unsafe {
+                        self.error(
+                            codes::UNSAFE_REQUIRED,
+                            span,
+                            format!("referencing `extern \"c\"` function `{name}` requires an `unsafe` block"),
+                        );
+                    }
+                    Type::Fn {
+                        params: fsig.params.into_iter().map(|p| p.ty).collect(),
+                        ret: Box::new(fsig.ret),
+                    }
+                } else if self.env.structs.contains_key(name)
                     || self.env.enums.contains_key(name)
                     || self.env.imported_modules.contains(name)
                     || matches!(
@@ -266,7 +289,7 @@ impl<'a> Checker<'a> {
                 else_expr,
             } => {
                 let cond_ty = self.check_expr(cond, span);
-                if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                if cond_ty != Type::Bool && cond_ty != Type::Never && cond_ty != Type::Unknown {
                     self.error(
                         codes::TYPE_MISMATCH,
                         span,
@@ -313,7 +336,7 @@ impl<'a> Checker<'a> {
                 let ty = self.check_expr(expr, span);
                 match op.as_str() {
                     "not" => {
-                        if ty != Type::Bool && ty != Type::Unknown {
+                        if ty != Type::Bool && ty != Type::Never && ty != Type::Unknown {
                             self.error(
                                 codes::TYPE_MISMATCH,
                                 span,
@@ -421,12 +444,9 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             Expr::Cast { expr, ty } => {
-                let src_ty = self.check_expr(expr, span);
+                let _src_ty = self.check_expr(expr, span);
                 let dst_ty = self.resolve_type(ty);
-                if matches!(dst_ty, Type::RawPtr { .. })
-                    && !matches!(src_ty, Type::RawPtr { .. } | Type::Unknown)
-                    && !self.in_unsafe
-                {
+                if matches!(dst_ty, Type::RawPtr { .. }) && !self.in_unsafe {
                     self.error(
                         codes::UNSAFE_REQUIRED,
                         span,
@@ -702,7 +722,10 @@ impl<'a> Checker<'a> {
         if self.current_target != Target::Cpu {
             if let Expr::Field { obj, .. } = callee {
                 if let Expr::Ident(mod_name) = obj.as_ref() {
-                    if matches!(mod_name.as_str(), "io" | "fs" | "net" | "Arena" | "task") {
+                    if matches!(
+                        mod_name.as_str(),
+                        "io" | "fs" | "net" | "Arena" | "task" | "os" | "process" | "env" | "console" | "ffi"
+                    ) {
                         self.error(
                             codes::TARGET_ISOLATION,
                             span,
@@ -788,6 +811,26 @@ impl<'a> Checker<'a> {
                     err: Box::new(err_ty),
                 };
             }
+            if fname == "panic" {
+                if args.len() != 1 {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`panic` expects 1 argument, got {}", args.len()),
+                    );
+                }
+                if let Some(a) = args.first() {
+                    let ty = self.check_expr(&a.value, span);
+                    if ty != Type::Str && ty != Type::Unknown {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`panic` expects `str`, found `{ty}`"),
+                        );
+                    }
+                }
+                return Type::Never;
+            }
             if fname == "assert" {
                 for a in args {
                     let ty = self.check_expr(&a.value, span);
@@ -830,16 +873,34 @@ impl<'a> Checker<'a> {
                         "`bitcast` requires an `unsafe` block",
                     );
                 }
-                for a in args {
-                    self.check_expr(&a.value, span);
+                if args.len() != 1 {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`bitcast` expects 1 argument, got {}", args.len()),
+                    );
                 }
-                return gargs
+                let src_ty = args
+                    .first()
+                    .map(|a| self.check_expr(&a.value, span))
+                    .unwrap_or(Type::Unknown);
+                let dst_ty = gargs
                     .first()
                     .and_then(|a| match a {
                         TypeArg::Type(t) => Some(self.resolve_type(t)),
                         _ => None,
                     })
                     .unwrap_or(Type::Unknown);
+                if let (Some(sb), Some(db)) = (type_bit_size(&src_ty), type_bit_size(&dst_ty)) {
+                    if sb != db {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("`bitcast` size mismatch: `{src_ty}` ({sb} bits) vs `{dst_ty}` ({db} bits)"),
+                        );
+                    }
+                }
+                return dst_ty;
             }
             if fname == "try_cast" {
                 for a in args {
@@ -1313,6 +1374,13 @@ impl<'a> Checker<'a> {
                     codes::TARGET_ISOLATION,
                     span,
                     "cannot call `@cpu` function from device kernel",
+                );
+            }
+            if self.current_target == Target::Cpu && fn_sig.target == Target::Gpu {
+                self.error(
+                    codes::TARGET_ISOLATION,
+                    span,
+                    "cannot call `@gpu` kernel directly from `@cpu`; use `gpu.launch`",
                 );
             }
         }
@@ -2059,6 +2127,27 @@ fn subst_type_map(ty: &Type, subst: &std::collections::HashMap<String, Type>) ->
     let names: Vec<String> = subst.keys().cloned().collect();
     let args: Vec<Type> = names.iter().map(|n| subst[n].clone()).collect();
     ty.subst_generics(&names, &args)
+}
+
+fn type_bit_size(ty: &Type) -> Option<usize> {
+    match ty {
+        Type::Bool => Some(8),
+        Type::Char => Some(32),
+        Type::Int(k) => Some(match k {
+            IntKind::I8 | IntKind::U8 => 8,
+            IntKind::I16 | IntKind::U16 => 16,
+            IntKind::I32 | IntKind::U32 => 32,
+            IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize => 64,
+            IntKind::I128 | IntKind::U128 => 128,
+        }),
+        Type::Float(k) => Some(match k {
+            FloatKind::F16 | FloatKind::Bf16 => 16,
+            FloatKind::F32 => 32,
+            FloatKind::F64 => 64,
+        }),
+        Type::RawPtr { .. } | Type::Str => Some(64),
+        _ => None,
+    }
 }
 
 fn intent_str(intent: Intent) -> &'static str {

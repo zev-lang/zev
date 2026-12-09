@@ -1202,6 +1202,18 @@ impl LlvmEmitter {
                             .unwrap_or(8);
                         return Ok((sz.to_string(), "i64".to_string()));
                     }
+                    if fname == "panic" {
+                        self.uses_rt = true;
+                        let msg_ptr = if let Some(a) = args.first() {
+                            let (mr, mt) = self.emit_expr(&a.value)?;
+                            self.coerce(&mr, &mt, "ptr")
+                        } else {
+                            let (g, _) = self.add_global_str("panic");
+                            g
+                        };
+                        let _ = writeln!(self.out, "  call void @zev_panic(ptr {msg_ptr})");
+                        return Ok(("0".to_string(), "void".to_string()));
+                    }
                     if fname == "assert" && !args.is_empty() {
                         let (cr, ct) = self.emit_expr(&args[0].value)?;
                         let cbool = self.coerce(&cr, &ct, "i1");

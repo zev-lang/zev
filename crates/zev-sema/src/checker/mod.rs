@@ -214,6 +214,16 @@ impl<'a> Checker<'a> {
                     self.current_fn_generics = prev_gens;
                     self.current_impl_type = prev_impl;
                 }
+                Item::ExternBlock { fns, .. } => {
+                    for f in fns {
+                        self.check_fn(f);
+                    }
+                }
+                Item::Trait(t) => {
+                    for m in &t.methods {
+                        self.check_fn(m);
+                    }
+                }
                 _ => {}
             }
         }
@@ -533,8 +543,6 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
-        let Some(body) = &f.body else { return };
-
         let prev_gens = std::mem::take(&mut self.current_fn_generics);
         for g in &f.generics {
             match g {
@@ -586,6 +594,41 @@ impl<'a> Checker<'a> {
             );
         }
 
+        let pre_contracts = self.env.snapshot_moved();
+        for c in &f.contracts {
+            if !c.is_ensures {
+                let ty = self.check_expr(&c.expr, c.span);
+                if ty != Type::Bool && ty != Type::Never && ty != Type::Unknown {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        c.span,
+                        format!("contract condition must be `bool`, found `{ty}`"),
+                    );
+                }
+                self.env.restore_moved(&pre_contracts);
+            }
+        }
+
+        if let Some(body) = &f.body {
+            if f.is_const {
+                self.check_const_block(body);
+            }
+            self.check_block(body);
+            let needs_return = self.current_ret != Type::Unit
+                && self.current_ret != Type::Unknown
+                && !matches!(&self.current_ret, Type::ErrorUnion { ok, .. } if **ok == Type::Unit);
+            if needs_return && !Self::block_always_terminates(body) {
+                self.error(
+                    codes::TYPE_MISMATCH,
+                    f.span,
+                    format!(
+                        "missing `return` on all control-flow paths in function returning `{}`",
+                        self.current_ret
+                    ),
+                );
+            }
+        }
+
         for c in &f.contracts {
             if c.is_ensures {
                 self.env.push_scope();
@@ -602,26 +645,64 @@ impl<'a> Checker<'a> {
                         scope_depth: depth,
                     },
                 );
-            }
-            let ty = self.check_expr(&c.expr, c.span);
-            if c.is_ensures {
+                let ty = self.check_expr(&c.expr, c.span);
                 self.env.pop_scope();
-            }
-            if ty != Type::Bool && ty != Type::Unknown {
-                self.error(
-                    codes::TYPE_MISMATCH,
-                    c.span,
-                    format!("contract condition must be `bool`, found `{ty}`"),
-                );
+                if ty != Type::Bool && ty != Type::Never && ty != Type::Unknown {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        c.span,
+                        format!("contract condition must be `bool`, found `{ty}`"),
+                    );
+                }
             }
         }
 
-        self.check_block(body);
         self.env.pop_scope();
 
         self.current_target = prev_target;
         self.current_ret = prev_ret;
         self.current_fn_generics = prev_gens;
+    }
+
+    fn check_const_block(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Unsafe { span, .. } => {
+                    self.error(
+                        codes::UNSAFE_REQUIRED,
+                        *span,
+                        "`unsafe` blocks are not allowed inside `const fn`",
+                    );
+                }
+                Stmt::Region { span, .. } => {
+                    self.error(
+                        codes::TARGET_ISOLATION,
+                        *span,
+                        "`region` arenas are not allowed inside `const fn`",
+                    );
+                }
+                Stmt::If {
+                    then_block,
+                    else_branch,
+                    ..
+                } => {
+                    self.check_const_block(then_block);
+                    if let Some(eb) = else_branch {
+                        if let Stmt::If { .. } = eb.as_ref() {
+                            let b = Block {
+                                stmts: vec![eb.as_ref().clone()],
+                                span: block.span,
+                            };
+                            self.check_const_block(&b);
+                        }
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Loop { body, .. } => {
+                    self.check_const_block(body);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn fn_target(attrs: &[Attr]) -> Target {

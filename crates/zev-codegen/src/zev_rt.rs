@@ -226,6 +226,11 @@ void zev_contract_fail(const char* kind) {
     abort();
 }
 
+void zev_panic(const char* msg) {
+    fprintf(stderr, "zev panic: %s\n", msg ? msg : "(null)");
+    abort();
+}
+
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t work_cv;

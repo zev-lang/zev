@@ -37,10 +37,7 @@ impl<'a> Checker<'a> {
                     result_ty = self.check_expr(tail_expr, *tail_span);
                 } else {
                     self.check_stmt(stmt);
-                    if matches!(
-                        stmt,
-                        Stmt::Return(_, _) | Stmt::Break(_) | Stmt::Continue(_)
-                    ) {
+                    if Self::stmt_terminates(stmt) {
                         result_ty = Type::Never;
                     }
                 }
@@ -186,6 +183,28 @@ impl<'a> Checker<'a> {
                 } else {
                     self.check_expr(target, *span)
                 };
+                if let Expr::Unary { op, expr: ptr_expr } = target {
+                    if op == "*" {
+                        let ptr_ty = self.check_expr(ptr_expr, *span);
+                        if matches!(ptr_ty, Type::RawPtr { is_mut: false, .. }) {
+                            self.error(
+                                codes::MUTATION_ERROR,
+                                *span,
+                                "cannot write through immutable raw pointer `*T`; use `*mut T`",
+                            );
+                        }
+                    }
+                }
+                if let Expr::Index { obj, .. } = target {
+                    let obj_ty = self.check_expr(obj, *span);
+                    if matches!(obj_ty, Type::RawPtr { is_mut: false, .. }) {
+                        self.error(
+                            codes::MUTATION_ERROR,
+                            *span,
+                            "cannot write through immutable raw pointer `*T`; use `*mut T`",
+                        );
+                    }
+                }
                 if is_whole_var && matches!(val_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
                     if let Expr::Ident(bname) = target {
                         self.register_borrow(bname, value, &val_ty, *span);
@@ -269,7 +288,7 @@ impl<'a> Checker<'a> {
                 span,
             } => {
                 let cond_ty = self.check_expr(cond, *span);
-                if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                if cond_ty != Type::Bool && cond_ty != Type::Never && cond_ty != Type::Unknown {
                     self.error(
                         codes::TYPE_MISMATCH,
                         *span,
@@ -343,7 +362,7 @@ impl<'a> Checker<'a> {
                 let outer_depth = self.env.scope_depth();
                 self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
                 let cond_ty = self.check_expr(cond, *span);
-                if cond_ty != Type::Bool && cond_ty != Type::Unknown {
+                if cond_ty != Type::Bool && cond_ty != Type::Never && cond_ty != Type::Unknown {
                     self.error(
                         codes::TYPE_MISMATCH,
                         *span,
@@ -437,22 +456,37 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn block_always_terminates(b: &Block) -> bool {
-        b.stmts.last().is_some_and(|s| match s {
+    pub(super) fn stmt_terminates(s: &Stmt) -> bool {
+        match s {
             Stmt::Return(_, _) | Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::Expr(Expr::Call { callee, .. }, _) => {
+                matches!(callee.as_ref(), Expr::Ident(n) if n == "panic")
+            }
+            Stmt::Loop { .. } => true,
+            Stmt::Unsafe { body, .. } | Stmt::Region { body, .. } => {
+                Self::block_always_terminates(body)
+            }
             Stmt::If {
                 then_block,
                 else_branch: Some(eb),
                 ..
-            } => {
-                Self::block_always_terminates(then_block)
-                    && match eb.as_ref() {
-                        Stmt::If { .. } => true, // conservative check handled below
-                        _ => false,
-                    }
+            } => Self::block_always_terminates(then_block) && Self::stmt_terminates(eb),
+            Stmt::Match { arms, .. } => {
+                !arms.is_empty()
+                    && arms.iter().all(|a| match &a.body {
+                        MatchBody::Expr(Expr::Call { callee, .. }) => {
+                            matches!(callee.as_ref(), Expr::Ident(n) if n == "panic")
+                        }
+                        MatchBody::Expr(_) => false,
+                        MatchBody::Block(b) => Self::block_always_terminates(b),
+                    })
             }
             _ => false,
-        })
+        }
+    }
+
+    pub(super) fn block_always_terminates(b: &Block) -> bool {
+        b.stmts.last().is_some_and(Self::stmt_terminates)
     }
 
     fn register_borrow(&mut self, bname: &str, value: &Expr, borrow_ty: &Type, span: zev_diag::Span) {
@@ -698,10 +732,7 @@ impl<'a> Checker<'a> {
             self.bind_pattern(&arm.pattern, pat_ty, false, scrut_region.clone());
             let cur_arm_ty = match &arm.body {
                 MatchBody::Expr(e) => self.check_expr(e, arm.span),
-                MatchBody::Block(b) => {
-                    self.check_block(b);
-                    Type::Unit
-                }
+                MatchBody::Block(b) => self.check_block_expr(b),
             };
             if let Some(prev_ty) = &arm_ty {
                 if !cur_arm_ty.is_compatible_with(prev_ty) {
@@ -769,7 +800,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        arm_ty.unwrap_or(Type::Unit)
+        arm_ty.unwrap_or(Type::Never)
     }
 
     pub(super) fn bind_pattern(

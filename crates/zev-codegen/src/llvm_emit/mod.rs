@@ -332,6 +332,7 @@ fn emit_llvm_ir_opts(
             "declare i32 @zev_tcp_accept(i32)\n",
             "declare i32 @zev_tcp_connect(ptr, i16)\n",
             "declare void @zev_contract_fail(ptr)\n",
+            "declare void @zev_panic(ptr)\n",
             "declare ptr @zev_chan_new(i64, i64)\n",
             "declare void @zev_chan_send(ptr, ptr)\n",
             "declare void @zev_chan_recv(ptr, ptr)\n",

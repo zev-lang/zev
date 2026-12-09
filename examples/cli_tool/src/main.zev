@@ -34,8 +34,8 @@ fn first_subcommand() -> str {
             i = i + 2
             continue
         }
-        let raw = a as *u8
         unsafe {
+            let raw = a as *u8
             if str.len(a) > 0 and raw[0] != 45_u8 {
                 return a
             }

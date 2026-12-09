@@ -47,8 +47,8 @@ impl<'a> CtfeEnv<'a> {
 
     pub fn eval(&self, expr: &Expr) -> Option<CtfeVal> {
         let mut steps = 0usize;
-        let locals = HashMap::new();
-        self.eval_expr(expr, &locals, 0, &mut steps)
+        let mut locals = HashMap::new();
+        self.eval_expr(expr, &mut locals, 0, &mut steps)
     }
 
     pub fn eval_int(&self, expr: &Expr) -> Option<i64> {
@@ -59,7 +59,17 @@ impl<'a> CtfeEnv<'a> {
     }
 
     fn parse_int_lit(s: &str) -> Option<i64> {
-        let clean = s.split('_').next().unwrap_or(s).replace('_', "");
+        let mut base = s;
+        for suf in [
+            "_i128", "_u128", "_isize", "_usize", "_i64", "_u64", "_i32", "_u32", "_i16", "_u16",
+            "_i8", "_u8",
+        ] {
+            if let Some(stripped) = s.strip_suffix(suf) {
+                base = stripped;
+                break;
+            }
+        }
+        let clean = base.replace('_', "");
         if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
             i64::from_str_radix(hex, 16).ok()
         } else if let Some(bin) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
@@ -74,7 +84,7 @@ impl<'a> CtfeEnv<'a> {
     fn eval_expr(
         &self,
         expr: &Expr,
-        locals: &HashMap<String, CtfeVal>,
+        locals: &mut HashMap<String, CtfeVal>,
         depth: usize,
         steps: &mut usize,
     ) -> Option<CtfeVal> {
@@ -160,17 +170,27 @@ impl<'a> CtfeEnv<'a> {
                 };
                 if c {
                     let mut sub = locals.clone();
-                    let (val, _) = self.eval_block_expr(then_block, &mut sub, depth, steps)?;
+                    let (val, _) = self.eval_block_expr(then_block, &mut sub, depth + 1, steps)?;
+                    for (k, v) in sub {
+                        if locals.contains_key(&k) {
+                            locals.insert(k, v);
+                        }
+                    }
                     val
                 } else if let Some(el) = else_expr {
-                    self.eval_expr(el, locals, depth, steps)
+                    self.eval_expr(el, locals, depth + 1, steps)
                 } else {
                     None
                 }
             }
             Expr::Block(b) => {
                 let mut sub = locals.clone();
-                let (val, _) = self.eval_block_expr(b, &mut sub, depth, steps)?;
+                let (val, _) = self.eval_block_expr(b, &mut sub, depth + 1, steps)?;
+                for (k, v) in sub {
+                    if locals.contains_key(&k) {
+                        locals.insert(k, v);
+                    }
+                }
                 val
             }
             Expr::Call { callee, args, .. } => {
