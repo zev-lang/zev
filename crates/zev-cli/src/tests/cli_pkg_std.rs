@@ -591,3 +591,59 @@ fn compile_lib_with_options_propagates_release_flag() {
     let _ = fs::remove_dir_all(&out_dir);
 }
 
+#[test]
+fn add_multiple_dependencies_and_strict_locked_mode() {
+    let base = std::env::temp_dir().join(format!("zev_multi_add_locked_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let lib1 = base.join("lib1");
+    let lib2 = base.join("lib2");
+    let app = base.join("app");
+    fs::create_dir_all(lib1.join("src")).unwrap();
+    fs::create_dir_all(lib2.join("src")).unwrap();
+    fs::create_dir_all(app.join("src")).unwrap();
+
+    fs::write(
+        lib1.join("zev.mod"),
+        "module lib1\npackage {\n    name: \"lib1\",\n    version: \"0.1.0\",\n}\n",
+    )
+    .unwrap();
+    fs::write(lib1.join("src/lib.zev"), "module lib1\npub fn a() -> i32 { return 1 }\n").unwrap();
+    fs::write(
+        lib2.join("zev.mod"),
+        "module lib2\npackage {\n    name: \"lib2\",\n    version: \"0.1.0\",\n}\n",
+    )
+    .unwrap();
+    fs::write(lib2.join("src/lib.zev"), "module lib2\npub fn b() -> i32 { return 2 }\n").unwrap();
+    fs::write(
+        app.join("zev.mod"),
+        "module app\npackage {\n    name: \"app\",\n    version: \"0.1.0\",\n}\n",
+    )
+    .unwrap();
+    fs::write(app.join("src/main.zev"), "module app\nfn main() {}\n").unwrap();
+
+    assert_eq!(
+        crate::manifest::add_dependency_to_manifest(&app, "../lib1").unwrap(),
+        "lib1"
+    );
+    assert_eq!(
+        crate::manifest::add_dependency_to_manifest(&app, "../lib2").unwrap(),
+        "lib2"
+    );
+
+    let mod_txt = fs::read_to_string(app.join("zev.mod")).unwrap();
+    let parsed = crate::manifest::parse_manifest(&mod_txt).expect("zev.mod should remain valid after two adds");
+    assert_eq!(parsed.deps.len(), 2);
+
+    // Removing zev.lock must fail under --locked
+    fs::remove_file(app.join("zev.lock")).unwrap();
+    let err = crate::manifest::resolve_dependencies_with_mode(&app, &parsed, true, false)
+        .expect_err("locked resolve must fail when zev.lock is missing");
+    assert!(err.contains("zev.lock is missing"));
+
+    // Regenerate zev.lock, then test stale entry detection
+    crate::manifest::resolve_dependencies_with_mode(&app, &parsed, false, true).unwrap();
+    crate::manifest::resolve_dependencies_with_mode(&app, &parsed, true, false).unwrap();
+
+    let _ = fs::remove_dir_all(&base);
+}
+

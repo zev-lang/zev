@@ -187,14 +187,35 @@ pub fn resolve_dependencies_with_mode(
         &mut out,
     )?;
     if locked {
+        if !resolved_hashes.is_empty() && !lock_path.is_file() {
+            return Err("zev.lock is missing (run `zev update` to generate it)".to_string());
+        }
         for (name, actual) in &resolved_hashes {
-            if let Some(expected) = pinned_hashes.get(name) {
-                if expected != actual {
-                    return Err(format!(
-                        "zev.lock checksum mismatch for `{name}`: expected `{expected}`, got `{actual}` (run `zev update` to refresh)"
-                    ));
-                }
+            let Some(expected) = pinned_hashes.get(name) else {
+                return Err(format!(
+                    "zev.lock is missing dependency `{name}` (run `zev update` to refresh)"
+                ));
+            };
+            if expected != actual {
+                return Err(format!(
+                    "zev.lock checksum mismatch for `{name}`: expected `{expected}`, got `{actual}` (run `zev update` to refresh)"
+                ));
             }
+        }
+        for (name, actual_rev) in &resolved_git_revs {
+            let Some(expected_rev) = pinned_revs.get(name) else {
+                return Err(format!(
+                    "zev.lock is missing git revision for `{name}` (run `zev update` to refresh)"
+                ));
+            };
+            if expected_rev != actual_rev {
+                return Err(format!(
+                    "zev.lock git revision mismatch for `{name}`: expected `{expected_rev}`, got `{actual_rev}` (run `zev update` to refresh)"
+                ));
+            }
+        }
+        if pinned_hashes.keys().any(|k| !resolved_hashes.contains_key(k)) {
+            return Err("zev.lock is out of sync with zev.mod (run `zev update` to refresh)".to_string());
         }
     } else {
         let _ = write_lockfile_if_changed(manifest_dir, manifest, &resolved_git_revs, &resolved_hashes);
@@ -251,8 +272,8 @@ pub fn add_dependency_to_manifest(manifest_dir: &Path, spec: &str) -> Result<Str
     }
 
     if let Some(pos) = text.find("dependencies {") {
-        if let Some(rel_end) = text[pos..].find('}') {
-            let insert_at = pos + rel_end;
+        let body_start = pos + "dependencies {".len();
+        if let Some(insert_at) = find_closing_brace(&text, body_start) {
             let prefix = if text[..insert_at].ends_with('\n') { "" } else { "\n" };
             text.insert_str(insert_at, &format!("{prefix}{dep_entry}\n"));
         } else {
@@ -303,9 +324,9 @@ fn resolve_deps_rec(
                 let cache_root = global_deps_cache_dir();
                 fs::create_dir_all(&cache_root)
                     .map_err(|e| format!("failed to create `{}`: {e}", cache_root.display()))?;
-                let target = cache_root.join(&dep.name);
                 let git_ref = tag.as_deref().or(branch.as_deref());
                 let effective_rev = rev.as_deref().or_else(|| pinned_revs.get(&dep.name).map(|s| s.as_str()));
+                let target = cache_root.join(git_cache_dir_name(&dep.name, url, effective_rev.or(git_ref)));
                 if !target.exists() {
                     let mut cmd = Command::new("git");
                     cmd.arg("clone").arg("--depth").arg("1");
@@ -454,4 +475,64 @@ fn global_deps_cache_dir() -> PathBuf {
         }
     }
     std::env::temp_dir().join("zev_deps")
+}
+
+fn find_closing_brace(text: &str, body_start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 1usize;
+    let mut i = body_start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn git_cache_dir_name(name: &str, url: &str, rev_or_ref: Option<&str>) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in url.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= 0xff;
+    h = h.wrapping_mul(0x100000001b3);
+    if let Some(r) = rev_or_ref {
+        for b in r.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{name}-{h:016x}")
 }

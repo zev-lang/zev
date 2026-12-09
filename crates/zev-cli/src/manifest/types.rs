@@ -93,6 +93,13 @@ impl TargetPreset {
         }
     }
 
+    pub fn clang_march(&self) -> Option<&'static str> {
+        match self {
+            Self::X86_64V3 => Some("x86-64-v3"),
+            _ => None,
+        }
+    }
+
     pub(super) fn from_ident(s: &str) -> Option<Self> {
         match s {
             "native" => Some(Self::Native),

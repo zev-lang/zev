@@ -17,7 +17,7 @@ use commands::CliContext;
 
 fn print_usage() {
     eprintln!(
-        "Usage: zev <init|add|update|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [--locked] [-l <lib>] [-o <out>] [--target <triple>] [--emit-llvm] [-- <args...>]"
+        "Usage: zev <init|add|update|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib] [--release|--debug] [--locked] [-l <lib>] [-o <out>] [--target <triple>] [--march <arch>] [--emit-llvm] [-- <args...>]"
     );
 }
 
@@ -25,7 +25,7 @@ fn first_positional_arg(args: &[String]) -> Option<String> {
     let mut i = 2;
     while i < args.len() {
         let a = &args[i];
-        if a == "-l" || a == "-o" || a == "--target" || a == "--bin" {
+        if a == "-l" || a == "-o" || a == "--target" || a == "--march" || a == "--bin" {
             i += 2;
             continue;
         }
@@ -57,7 +57,7 @@ fn split_cli_and_run_args(raw_args: &[String]) -> (Vec<String>, Vec<String>) {
             i += 1;
             continue;
         }
-        if matches!(a.as_str(), "-l" | "-o" | "--target" | "--bin") {
+        if matches!(a.as_str(), "-l" | "-o" | "--target" | "--march" | "--bin") {
             zev_args.push(a.clone());
             if let Some(val) = raw_args.get(i + 1) {
                 zev_args.push(val.clone());
@@ -78,7 +78,7 @@ fn split_cli_and_run_args(raw_args: &[String]) -> (Vec<String>, Vec<String>) {
                 | "--release"
                 | "--debug"
                 | "--locked"
-        ) || a.starts_with("--target=")
+        ) || a.starts_with("--target=") || a.starts_with("--march=")
         {
             zev_args.push(a.clone());
             i += 1;
@@ -143,6 +143,14 @@ fn main() {
         .or_else(|| {
             args.iter()
                 .find_map(|a| a.strip_prefix("--target=").map(|s| s.to_string()))
+        });
+    let mut march = args
+        .windows(2)
+        .find(|w| w[0] == "--march")
+        .map(|w| w[1].clone())
+        .or_else(|| {
+            args.iter()
+                .find_map(|a| a.strip_prefix("--march=").map(|s| s.to_string()))
         });
     let selected_bin = args
         .windows(2)
@@ -298,6 +306,13 @@ fn main() {
                 target = Some(triple);
             }
         }
+        if march.is_none() {
+            march = m
+                .primary_artifact(selected_bin.as_deref())
+                .and_then(|a| a.target)
+                .and_then(|t| t.clang_march().map(|s| s.to_string()))
+                .or_else(|| m.targets.default.clang_march().map(|s| s.to_string()));
+        }
         for lib in m.system_libs() {
             if !link_libs.contains(&lib) {
                 link_libs.push(lib);
@@ -341,6 +356,7 @@ fn main() {
         is_debug,
         link_libs,
         target,
+        march,
         out_flag,
         discovered_manifest,
         dep_roots,

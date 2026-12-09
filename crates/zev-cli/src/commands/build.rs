@@ -177,6 +177,7 @@ fn execute_single_target(
         use_llvm: ctx.use_llvm,
         link_libs,
         target: ctx.target.clone(),
+        march: ctx.march.clone(),
         pkg_name,
         pkg_version,
         pkg_module,

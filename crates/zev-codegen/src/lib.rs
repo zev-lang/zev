@@ -149,6 +149,9 @@ fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
     if let Some(t) = &opts.target {
         h ^= fnv1a_hash(t.as_bytes());
     }
+    if let Some(m) = &opts.march {
+        h ^= fnv1a_hash(m.as_bytes());
+    }
     if let Some(n) = &opts.pkg_name {
         h ^= fnv1a_hash(n.as_bytes());
     }
@@ -212,6 +215,7 @@ pub struct BuildOptions {
     pub use_llvm: bool,
     pub link_libs: Vec<String>,
     pub target: Option<String>,
+    pub march: Option<String>,
     pub pkg_name: Option<String>,
     pub pkg_version: Option<String>,
     pub pkg_module: Option<String>,
@@ -415,8 +419,10 @@ fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
         cmd.arg("-Wl,-s");
     } else if opts.release {
         cmd.arg("-O3").arg("-funroll-loops");
-        if opts.target.is_none() && cfg!(target_arch = "x86_64") {
-            cmd.arg("-march=x86-64-v3");
+        if opts.target.is_none() {
+            if let Some(march) = &opts.march {
+                cmd.arg(format!("-march={march}"));
+            }
         }
     } else if opts.debug {
         cmd.arg("-O0").arg("-g");
