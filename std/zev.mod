@@ -9,7 +9,7 @@ package {
 
 artifacts {
     test "std_tests" {
-        dir: ".",
+        dir: "src",
         opt: debug,
     },
 }

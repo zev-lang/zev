@@ -243,13 +243,28 @@ fn resolve_dep_path(dep_root: &Path, rel: &[String]) -> Option<PathBuf> {
     None
 }
 
+fn resolve_std_in_root(std_root: &Path, rel: &[String]) -> Option<PathBuf> {
+    let src_dir = std_root.join("src");
+    if src_dir.is_dir() {
+        if let Some(found) = resolve_import_path(&src_dir, rel) {
+            return Some(found);
+        }
+    }
+    if std_root.is_dir() {
+        if let Some(found) = resolve_import_path(std_root, rel) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
     if path.len() < 2 {
         return None;
     }
     let rel = &path[1..];
     if let Ok(env_dir) = std::env::var("ZEV_STD_DIR") {
-        if let Some(found) = resolve_import_path(Path::new(&env_dir), rel) {
+        if let Some(found) = resolve_std_in_root(Path::new(&env_dir), rel) {
             return Some(found);
         }
     }
@@ -257,19 +272,15 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
     let mut cur = Some(base_dir);
     while let Some(dir) = cur {
         let candidate = dir.join("std");
-        if candidate.is_dir() {
-            if let Some(found) = resolve_import_path(&candidate, rel) {
-                return Some(found);
-            }
+        if let Some(found) = resolve_std_in_root(&candidate, rel) {
+            return Some(found);
         }
         cur = dir.parent();
     }
 
     let builtin_std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    if builtin_std.is_dir() {
-        if let Some(found) = resolve_import_path(&builtin_std, rel) {
-            return Some(found);
-        }
+    if let Some(found) = resolve_std_in_root(&builtin_std, rel) {
+        return Some(found);
     }
     None
 }
