@@ -425,15 +425,9 @@ impl Parser {
                         format!("zev.mod:{vl}:{vc}: unknown gpu target `{v}` (expected: auto, vulkan, cpu_fallback, none)")
                     })?;
                 }
-                "npu" => {
-                    let (v, vl, vc) = self.expect_ident("npu target")?;
-                    cfg.npu = NpuTarget::from_ident(&v).ok_or_else(|| {
-                        format!("zev.mod:{vl}:{vc}: unknown npu target `{v}` (expected: auto, cpu_fallback, none)")
-                    })?;
-                }
                 other => {
                     return Err(format!(
-                        "zev.mod:{line}:{col}: unknown `targets` field `{other}` (expected: default, supported, gpu, npu)"
+                        "zev.mod:{line}:{col}: unknown `targets` field `{other}` (expected: default, supported, gpu)"
                     ));
                 }
             }

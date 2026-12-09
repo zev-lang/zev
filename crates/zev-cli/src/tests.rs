@@ -82,7 +82,6 @@ fn fmt_roundtrip_examples() {
     let vision_sample = r#"module vision.pipeline
 
 use std.gpu
-use std.npu
 
 @gpu
 fn normalize(rgba: DeviceSlice<u8>, mut out: DeviceSlice<f16>, n: usize) {
@@ -90,11 +89,6 @@ let i = gpu.global_id()
 if i < n {
     out[i] = (rgba[i] as f16) / 255.0_f16
 }
-}
-
-@npu
-fn score(x: Tensor<f16, 1, 64>, w: Tensor<f16, 64, 16>) -> Tensor<f16, 1, 16> {
-return npu.relu(npu.matmul(x, w))
 }
 "#;
     let server_sample = r#"module app.server
@@ -1193,58 +1187,6 @@ fn rejects_incomplete_trait_impl() {
     );
 }
 
-#[test]
-fn builds_and_runs_npu_tensor_matmul_and_relu() {
-    let src = r#"
-    use std.io
-
-    @npu
-    fn linear_relu(a: Tensor<i32, 2, 2>, b: Tensor<i32, 2, 2>) -> Tensor<i32, 2, 2> {
-        let p = npu.matmul(a, b)
-        return npu.relu(p)
-    }
-
-    fn main() {
-        region r = Arena.new(4096) {
-            var sa = r.alloc<i32>(4)
-            sa[0] = 1
-            sa[1] = -2
-            sa[2] = 3
-            sa[3] = 4
-
-            var sb = r.alloc<i32>(4)
-            sb[0] = 2
-            sb[1] = 0
-            sb[2] = 3
-            sb[3] = -1
-
-            let a = Tensor<i32, 2, 2>.from_slice(sa)
-            let b = Tensor<i32, 2, 2>.from_slice(sb)
-            let out = linear_relu(a, b)
-
-            io.println(out.rows())
-            io.println(out.cols())
-            io.println(out[0])
-            io.println(out[1])
-            io.println(out[2])
-            io.println(out[3])
-        }
-    }
-    "#;
-    let prog = parse_ok(src);
-    let diags = check_program("npu_test.zev", &prog);
-    assert!(diags.is_empty(), "sema diags: {diags:?}");
-
-    let bin = std::env::temp_dir().join(format!("zev_npu_bin_{}", std::process::id()));
-    compile_to_native(&prog, &bin, false).expect("npu build failed");
-    let out = Command::new(&bin).output().unwrap();
-    let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "2\n2\n0\n2\n18\n0"
-    );
-}
 
 #[test]
 fn builds_and_runs_generic_trait_bound() {
@@ -1906,7 +1848,7 @@ fn llvm_ir_compiles_and_runs_closures() {
 }
 
 #[test]
-fn vulkan_spirv_supports_u8_f16_bool_shared_and_npu_tensors() {
+fn vulkan_spirv_supports_u8_f16_bool_shared() {
     let src = r#"
     use std.io
 
@@ -1929,10 +1871,7 @@ fn vulkan_spirv_supports_u8_f16_bool_shared_and_npu_tensors() {
     fn main() {
         region r = Arena.new(4096) {
             let a_s = r.alloc<f32>(4)
-            let t = Tensor<f32, 2, 2>.from_slice(a_s)
-            let m = npu.matmul(t, t)
-            let act = npu.relu(m)
-            io.println(act.len)
+            io.println(a_s.len())
         }
     }
     "#;
@@ -1940,15 +1879,11 @@ fn vulkan_spirv_supports_u8_f16_bool_shared_and_npu_tensors() {
     let diags = check_program("vk_expand.zev", &prog);
     assert!(diags.is_empty(), "sema diags: {diags:?}");
 
-    let ll_src = zev_codegen::emit_llvm_ir(&prog).expect("emit_llvm_ir failed");
-    assert!(ll_src.contains("@zev_npu_matmul_f32") || ll_src.contains("@zev_npu_relu_f32"));
     let k = prog.items.iter().find_map(|i| match i {
         ast::Item::Fn(f) if f.name == "byte_half_kernel" => Some(f),
         _ => None,
     }).unwrap();
     assert!(zev_codegen::gpu_vk::compile_gpu_kernel_to_spirv(k).is_some());
-    assert!(zev_codegen::gpu_vk::compile_npu_matmul_to_spirv("float").is_some());
-    assert!(zev_codegen::gpu_vk::compile_npu_relu_to_spirv("float").is_some());
 }
 
 #[test]
@@ -2060,20 +1995,20 @@ fn llvm_tuple_match_patterns() {
 }
 
 #[test]
-fn llvm_target_triple_and_npu_lowering() {
+fn llvm_target_triple_and_gpu_lowering() {
     let src = r#"
     use std.io
 
-    @npu
+    @gpu
     fn scale_bias(inp: DeviceSlice<i32>, mut out: DeviceSlice<i32>, n: usize) {
-        let i = npu.global_id()
+        let i = gpu.global_id()
         if i < n {
             out[i] = inp[i] * 3 + 1
         }
     }
 
     fn main() {
-        let dev = npu.default_device()
+        let dev = gpu.default_device()
         region r = Arena.new(1024) {
             var h_in = r.alloc<i32>(4)
             h_in[0] = 1
@@ -2082,7 +2017,7 @@ fn llvm_target_triple_and_npu_lowering() {
             h_in[3] = 4
             let d_in = dev.upload(h_in)
             var d_out = dev.alloc<i32>(4)
-            npu.launch(scale_bias, 4, d_in, mut d_out, 4)
+            gpu.launch(scale_bias, 4, d_in, mut d_out, 4)
             let h_out = d_out.download(r)
             io.println(h_out[3])
         }
@@ -2091,7 +2026,7 @@ fn llvm_target_triple_and_npu_lowering() {
     let prog = parse_ok(src);
     let cross_ll = zev_codegen::emit_llvm_ir_for_target(
         &prog,
-        "npu_test.zev",
+        "gpu_test.zev",
         false,
         Some("aarch64-unknown-linux-gnu"),
     )
@@ -2100,8 +2035,8 @@ fn llvm_target_triple_and_npu_lowering() {
     assert!(cross_ll.contains("define void @scale_bias(i64 %arg___zev_gid"));
     assert!(cross_ll.contains("@zev_gpu_parallel_for"));
 
-    let bin = std::env::temp_dir().join(format!("zev_npu_{}", std::process::id()));
-    compile_to_native(&prog, &bin, false).expect("npu build failed");
+    let bin = std::env::temp_dir().join(format!("zev_gpu_triple_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("gpu build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());

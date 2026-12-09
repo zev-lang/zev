@@ -292,11 +292,6 @@ impl LlvmEmitter {
                                         name: "Channel".to_string(),
                                         args: gargs.clone(),
                                     })
-                                } else if gname == "Tensor" {
-                                    Some(TypeExpr::Named {
-                                        name: "Tensor".to_string(),
-                                        args: gargs.clone(),
-                                    })
                                 } else {
                                     None
                                 }

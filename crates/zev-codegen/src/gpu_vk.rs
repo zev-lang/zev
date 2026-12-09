@@ -181,56 +181,6 @@ fn compile_glsl_to_spirv(tag: &str, glsl: &str) -> Option<Vec<u32>> {
     )
 }
 
-pub fn compile_npu_matmul_to_spirv(elem_c: &str) -> Option<Vec<u32>> {
-    if elem_c != "float" {
-        return None;
-    }
-    let glsl = r#"#version 450
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(std430, binding = 0) readonly buffer BufA { float data[]; } a;
-layout(std430, binding = 1) readonly buffer BufB { float data[]; } b;
-layout(std430, binding = 2) buffer BufC { float data[]; } c;
-layout(push_constant) uniform Push {
-    uint m;
-    uint k;
-    uint n;
-} pc;
-void main() {
-    uint idx = uint(gl_GlobalInvocationID.x);
-    if (idx >= pc.m * pc.n) return;
-    uint row = idx / pc.n;
-    uint col = idx % pc.n;
-    float acc = 0.0;
-    for (uint i = 0u; i < pc.k; i++) {
-        acc += a.data[row * pc.k + i] * b.data[i * pc.n + col];
-    }
-    c.data[idx] = acc;
-}
-"#;
-    compile_glsl_to_spirv("npu_matmul_f32", glsl)
-}
-
-pub fn compile_npu_relu_to_spirv(elem_c: &str) -> Option<Vec<u32>> {
-    if elem_c != "float" {
-        return None;
-    }
-    let glsl = r#"#version 450
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(std430, binding = 0) readonly buffer BufA { float data[]; } a;
-layout(std430, binding = 1) buffer BufC { float data[]; } c;
-layout(push_constant) uniform Push {
-    uint len;
-} pc;
-void main() {
-    uint idx = uint(gl_GlobalInvocationID.x);
-    if (idx >= pc.len) return;
-    float v = a.data[idx];
-    c.data[idx] = v > 0.0 ? v : 0.0;
-}
-"#;
-    compile_glsl_to_spirv("npu_relu_f32", glsl)
-}
-
 struct GlslCtx<'a> {
     bufs: &'a HashSet<String>,
     scalars: &'a HashSet<String>,

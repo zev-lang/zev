@@ -332,10 +332,6 @@ fn emit_llvm_ir_opts(
             "declare i32 @zev_tcp_accept(i32)\n",
             "declare i32 @zev_tcp_connect(ptr, i16)\n",
             "declare void @zev_contract_fail(ptr)\n",
-            "declare void @zev_npu_matmul_f32(ptr, ptr, ptr)\n",
-            "declare void @zev_npu_relu_f32(ptr, ptr)\n",
-            "declare void @zev_npu_matmul_i32(ptr, ptr, ptr)\n",
-            "declare void @zev_npu_relu_i32(ptr, ptr)\n",
             "declare ptr @zev_chan_new(i64, i64)\n",
             "declare void @zev_chan_send(ptr, ptr)\n",
             "declare void @zev_chan_recv(ptr, ptr)\n",
@@ -448,53 +444,6 @@ fn sema_ty_to_llvm(ty: &zev_sema::types::Type) -> Option<String> {
             parts.map(|ps| format!("{{ {} }}", ps.join(", ")))
         }
         _ => None,
-    }
-}
-
-fn stmt_uses_npu_gid(s: &Stmt) -> bool {
-    match s {
-        Stmt::Binding { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value, _) => {
-            expr_uses_npu_gid(value)
-        }
-        Stmt::Return(Some(e), _) | Stmt::Defer(e, _) => expr_uses_npu_gid(e),
-        Stmt::If {
-            cond,
-            then_block,
-            else_branch,
-            ..
-        } => {
-            expr_uses_npu_gid(cond)
-                || block_uses_npu_gid(then_block)
-                || else_branch.as_deref().is_some_and(stmt_uses_npu_gid)
-        }
-        Stmt::While { cond, body, .. } => expr_uses_npu_gid(cond) || block_uses_npu_gid(body),
-        Stmt::For { iter, body, .. } => expr_uses_npu_gid(iter) || block_uses_npu_gid(body),
-        Stmt::Loop { body, .. } | Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } => {
-            block_uses_npu_gid(body)
-        }
-        _ => false,
-    }
-}
-
-fn block_uses_npu_gid(b: &Block) -> bool {
-    b.stmts.iter().any(stmt_uses_npu_gid)
-}
-
-fn expr_uses_npu_gid(e: &Expr) -> bool {
-    match e {
-        Expr::Call { callee, args, .. } => {
-            if let Expr::Field { obj, name } = callee.as_ref() {
-                if let Expr::Ident(m) = obj.as_ref() {
-                    if m == "npu" && matches!(name.as_str(), "global_id" | "local_id" | "group_id") {
-                        return true;
-                    }
-                }
-            }
-            expr_uses_npu_gid(callee) || args.iter().any(|a| expr_uses_npu_gid(&a.value))
-        }
-        Expr::Binary { left, right, .. } => expr_uses_npu_gid(left) || expr_uses_npu_gid(right),
-        Expr::Unary { expr, .. } => expr_uses_npu_gid(expr),
-        _ => false,
     }
 }
 
@@ -1013,7 +962,6 @@ impl LlvmEmitter {
                         .unwrap_or_else(|| "float".to_string());
                     format!("<{lanes} x {elem}>")
                 }
-                "Tensor" => "{ ptr, i64, i64, i64 }".to_string(),
                 "TcpListener" | "TcpStream" => "i32".to_string(),
                 "File" | "Channel" => "ptr".to_string(),
                 "GpuDevice" => "i64".to_string(),
@@ -1391,8 +1339,7 @@ impl LlvmEmitter {
         };
 
         let is_gpu = f.attrs.iter().any(|a| a.name == "gpu");
-        let is_npu_gid = f.attrs.iter().any(|a| a.name == "npu") && block_uses_npu_gid(body);
-        let is_device_kernel = is_gpu || is_npu_gid;
+        let is_device_kernel = is_gpu;
         let mut sig_params = Vec::new();
         if is_device_kernel {
             sig_params.push("i64 %arg___zev_gid".to_string());

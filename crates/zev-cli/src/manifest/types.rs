@@ -127,25 +127,6 @@ impl GpuTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NpuTarget {
-    #[default]
-    Auto,
-    CpuFallback,
-    None,
-}
-
-impl NpuTarget {
-    pub(super) fn from_ident(s: &str) -> Option<Self> {
-        match s {
-            "auto" => Some(Self::Auto),
-            "cpu_fallback" => Some(Self::CpuFallback),
-            "none" => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageMeta {
     pub name: String,
@@ -165,7 +146,6 @@ pub struct TargetsConfig {
     pub default: TargetPreset,
     pub supported: Vec<TargetPreset>,
     pub gpu: GpuTarget,
-    pub npu: NpuTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

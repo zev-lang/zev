@@ -675,10 +675,8 @@ fn search_block(
 
 fn fn_target_str(attrs: &[Attr]) -> &'static str {
     for a in attrs {
-        match a.name.as_str() {
-            "gpu" => return "gpu",
-            "npu" => return "npu",
-            _ => {}
+        if a.name == "gpu" {
+            return "gpu";
         }
     }
     "cpu"

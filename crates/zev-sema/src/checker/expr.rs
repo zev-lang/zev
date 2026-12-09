@@ -83,7 +83,6 @@ impl<'a> Checker<'a> {
                             | "math"
                             | "str"
                             | "gpu"
-                            | "npu"
                             | "io"
                             | "fs"
                             | "net"
@@ -100,7 +99,6 @@ impl<'a> Checker<'a> {
                             | "TcpListener"
                             | "TcpStream"
                             | "Simd"
-                            | "Tensor"
                             | "GpuDevice"
                             | "Option"
                             | "ok"
@@ -506,7 +504,7 @@ impl<'a> Checker<'a> {
         args: &[CallArg],
         span: Span,
     ) -> Type {
-        // Check target isolation for @gpu / @npu functions
+        // Check target isolation for @gpu functions
         if self.current_target != Target::Cpu {
             if let Expr::Field { obj, .. } = callee {
                 if let Expr::Ident(mod_name) = obj.as_ref() {
@@ -518,7 +516,6 @@ impl<'a> Checker<'a> {
                                 "`{mod_name}` host API cannot be called inside `@{}` function",
                                 match self.current_target {
                                     Target::Gpu => "gpu",
-                                    Target::Npu => "npu",
                                     Target::Cpu => "cpu",
                                 }
                             ),
@@ -988,7 +985,7 @@ impl<'a> Checker<'a> {
                         codes::TARGET_ISOLATION,
                         span,
                         format!(
-                            "host type `{arg_ty}` cannot be passed to device kernel; use `DeviceSlice` or `Tensor`"
+                            "host type `{arg_ty}` cannot be passed to device kernel; use `DeviceSlice`"
                         ),
                     );
                 }

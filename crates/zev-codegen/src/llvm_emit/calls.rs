@@ -98,46 +98,6 @@ impl LlvmEmitter {
                             );
                             return Ok((res, "ptr".to_string()));
                         }
-                        if gname == "Tensor" {
-                            let rows = ty_int_arg(gargs, 1).unwrap_or(1) as i64;
-                            let cols = ty_int_arg(gargs, 2).unwrap_or(1) as i64;
-                            let len = rows * cols;
-                            let elem_ty = gargs
-                                .first()
-                                .and_then(|a| match a {
-                                    TypeArg::Type(t) => Some(self.llvm_ty(t)),
-                                    _ => None,
-                                })
-                                .unwrap_or_else(|| "float".to_string());
-                            let esz = self.llvm_sizeof(&elem_ty);
-                            let data_ptr = self.next_tmp();
-                            let _ = writeln!(
-                                self.out,
-                                "  {data_ptr} = call ptr @calloc(i64 {len}, i64 {esz})"
-                            );
-                            if name == "from_slice" && !args.is_empty() {
-                                let (sr, _) = self.emit_expr(&args[0].value)?;
-                                let sptr = self.next_tmp();
-                                let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {sr}, 0");
-                                let slen = self.next_tmp();
-                                let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {sr}, 1");
-                                let bytes = self.next_tmp();
-                                let _ = writeln!(self.out, "  {bytes} = mul i64 {slen}, {esz}");
-                                let _ = writeln!(
-                                    self.out,
-                                    "  call ptr @memcpy(ptr {data_ptr}, ptr {sptr}, i64 {bytes})"
-                                );
-                            }
-                            let t0 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {t0} = insertvalue {{ ptr, i64, i64, i64 }} undef, ptr {data_ptr}, 0");
-                            let t1 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {t1} = insertvalue {{ ptr, i64, i64, i64 }} {t0}, i64 {rows}, 1");
-                            let t2 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {t2} = insertvalue {{ ptr, i64, i64, i64 }} {t1}, i64 {cols}, 2");
-                            let t3 = self.next_tmp();
-                            let _ = writeln!(self.out, "  {t3} = insertvalue {{ ptr, i64, i64, i64 }} {t2}, i64 {len}, 3");
-                            return Ok((t3, "{ ptr, i64, i64, i64 }".to_string()));
-                        }
                         let targ_types: Vec<TypeExpr> = gargs
                             .iter()
                             .filter_map(|a| match a {
@@ -289,7 +249,7 @@ impl LlvmEmitter {
                             );
                             return Ok(("0".to_string(), "void".to_string()));
                         }
-                        if m == "gpu" || m == "npu" {
+                        if m == "gpu" {
                             match name.as_str() {
                                 "global_id" => return Ok(("%arg___zev_gid".to_string(), "i64".to_string())),
                                 "local_id" => {
@@ -320,7 +280,7 @@ impl LlvmEmitter {
                                 _ => {}
                             }
                         }
-                        if (m == "gpu" || m == "npu" || self.vars.get(m).is_some_and(|(_, t)| t == "i64") || m == "dev")
+                        if (m == "gpu" || self.vars.get(m).is_some_and(|(_, t)| t == "i64") || m == "dev")
                             && name == "launch"
                             && args.len() >= 2
                         {
@@ -550,47 +510,7 @@ impl LlvmEmitter {
                             self.emit_trap_if(&is_null, true, "file_open");
                             return Ok((res, "ptr".to_string()));
                         }
-                        if m == "npu" && name == "matmul" && args.len() >= 2 {
-                            self.uses_rt = true;
-                            let is_i32 = match &args[0].value {
-                                Expr::Ident(vn) => self.var_type_exprs.get(vn).is_some_and(|te| matches!(te, TypeExpr::Named { args, .. } if matches!(args.first(), Some(TypeArg::Type(TypeExpr::Named { name, .. })) if name == "i32"))),
-                                _ => false,
-                            };
-                            let fn_sym = if is_i32 { "zev_npu_matmul_i32" } else { "zev_npu_matmul_f32" };
-                            let (ar, _) = self.emit_expr(&args[0].value)?;
-                            let (br, _) = self.emit_expr(&args[1].value)?;
-                            let ap = self.next_tmp();
-                            let bp = self.next_tmp();
-                            let cp = self.next_tmp();
-                            let _ = writeln!(self.out, "  {ap} = alloca {{ ptr, i64, i64, i64 }}");
-                            let _ = writeln!(self.out, "  store {{ ptr, i64, i64, i64 }} {ar}, ptr {ap}");
-                            let _ = writeln!(self.out, "  {bp} = alloca {{ ptr, i64, i64, i64 }}");
-                            let _ = writeln!(self.out, "  store {{ ptr, i64, i64, i64 }} {br}, ptr {bp}");
-                            let _ = writeln!(self.out, "  {cp} = alloca {{ ptr, i64, i64, i64 }}");
-                            let _ = writeln!(self.out, "  call void @{fn_sym}(ptr {ap}, ptr {bp}, ptr {cp})");
-                            let res = self.next_tmp();
-                            let _ = writeln!(self.out, "  {res} = load {{ ptr, i64, i64, i64 }}, ptr {cp}");
-                            return Ok((res, "{ ptr, i64, i64, i64 }".to_string()));
-                        }
-                        if m == "npu" && name == "relu" && !args.is_empty() {
-                            self.uses_rt = true;
-                            let is_i32 = match &args[0].value {
-                                Expr::Ident(vn) => self.var_type_exprs.get(vn).is_some_and(|te| matches!(te, TypeExpr::Named { args, .. } if matches!(args.first(), Some(TypeArg::Type(TypeExpr::Named { name, .. })) if name == "i32"))),
-                                _ => false,
-                            };
-                            let fn_sym = if is_i32 { "zev_npu_relu_i32" } else { "zev_npu_relu_f32" };
-                            let (ar, _) = self.emit_expr(&args[0].value)?;
-                            let ap = self.next_tmp();
-                            let cp = self.next_tmp();
-                            let _ = writeln!(self.out, "  {ap} = alloca {{ ptr, i64, i64, i64 }}");
-                            let _ = writeln!(self.out, "  store {{ ptr, i64, i64, i64 }} {ar}, ptr {ap}");
-                            let _ = writeln!(self.out, "  {cp} = alloca {{ ptr, i64, i64, i64 }}");
-                            let _ = writeln!(self.out, "  call void @{fn_sym}(ptr {ap}, ptr {cp})");
-                            let res = self.next_tmp();
-                            let _ = writeln!(self.out, "  {res} = load {{ ptr, i64, i64, i64 }}, ptr {cp}");
-                            return Ok((res, "{ ptr, i64, i64, i64 }".to_string()));
-                        }
-                        if (m == "gpu" || m == "npu") && name == "alloc" {
+                        if m == "gpu" && name == "alloc" {
                             // handled below for GpuDevice
                         }
                         if (self.vars.get(m).is_some_and(|(_, t)| t == "i64") || m == "dev")
@@ -639,7 +559,7 @@ impl LlvmEmitter {
                         if self.imported_modules.contains(m)
                             && !matches!(
                                 m.as_str(),
-                                "io" | "env" | "gpu" | "npu" | "task" | "pkg" | "TcpListener" | "TcpStream" | "File"
+                                "io" | "env" | "gpu" | "task" | "pkg" | "TcpListener" | "TcpStream" | "File"
                             )
                             && !(m == "bytes" && name == "split_once")
                             && !self.vars.contains_key(m)

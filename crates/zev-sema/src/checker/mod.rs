@@ -527,10 +527,8 @@ impl<'a> Checker<'a> {
 
     fn fn_target(attrs: &[Attr]) -> Target {
         for a in attrs {
-            match a.name.as_str() {
-                "gpu" => return Target::Gpu,
-                "npu" => return Target::Npu,
-                _ => {}
+            if a.name == "gpu" {
+                return Target::Gpu;
             }
         }
         Target::Cpu
@@ -606,14 +604,6 @@ impl<'a> Checker<'a> {
                         .unwrap_or(Type::Unknown),
                 )),
                 "DeviceSlice" => Type::DeviceSlice(Box::new(
-                    args.first()
-                        .and_then(|a| match a {
-                            TypeArg::Type(t) => Some(self.resolve_type(t)),
-                            _ => None,
-                        })
-                        .unwrap_or(Type::Unknown),
-                )),
-                "Tensor" => Type::Tensor(Box::new(
                     args.first()
                         .and_then(|a| match a {
                             TypeArg::Type(t) => Some(self.resolve_type(t)),

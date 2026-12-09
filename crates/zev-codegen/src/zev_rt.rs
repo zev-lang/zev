@@ -221,78 +221,9 @@ void zev_scope_join(void* raw) {
     free(s);
 }
 
-typedef struct {
-    void* data;
-    int64_t rows;
-    int64_t cols;
-    int64_t len;
-} ZevRtTensor;
-
 void zev_contract_fail(const char* kind) {
     fprintf(stderr, "zev: contract `%s` failed\n", kind);
     abort();
-}
-
-void zev_npu_matmul_f32(const ZevRtTensor* a, const ZevRtTensor* b, ZevRtTensor* out) {
-    if (a->cols != b->rows) {
-        fprintf(stderr, "zev: tensor matmul shape mismatch (%lld vs %lld)\n", (long long)a->cols, (long long)b->rows);
-        abort();
-    }
-    int64_t len = a->rows * b->cols;
-    float* c = (float*)calloc((size_t)(len > 0 ? len : 1), sizeof(float));
-    float* ap = (float*)a->data;
-    float* bp = (float*)b->data;
-    for (int64_t i = 0; i < a->rows; i++) {
-        for (int64_t j = 0; j < b->cols; j++) {
-            float acc = 0.0f;
-            for (int64_t k = 0; k < a->cols; k++) {
-                acc += ap[i * a->cols + k] * bp[k * b->cols + j];
-            }
-            c[i * b->cols + j] = acc;
-        }
-    }
-    *out = (ZevRtTensor){ .data = c, .rows = a->rows, .cols = b->cols, .len = len };
-}
-
-void zev_npu_relu_f32(const ZevRtTensor* a, ZevRtTensor* out) {
-    float* c = (float*)calloc((size_t)(a->len > 0 ? a->len : 1), sizeof(float));
-    float* ap = (float*)a->data;
-    for (int64_t i = 0; i < a->len; i++) {
-        float v = ap[i];
-        c[i] = v > 0.0f ? v : 0.0f;
-    }
-    *out = (ZevRtTensor){ .data = c, .rows = a->rows, .cols = a->cols, .len = a->len };
-}
-
-void zev_npu_matmul_i32(const ZevRtTensor* a, const ZevRtTensor* b, ZevRtTensor* out) {
-    if (a->cols != b->rows) {
-        fprintf(stderr, "zev: tensor matmul shape mismatch (%lld vs %lld)\n", (long long)a->cols, (long long)b->rows);
-        abort();
-    }
-    int64_t len = a->rows * b->cols;
-    int32_t* c = (int32_t*)calloc((size_t)(len > 0 ? len : 1), sizeof(int32_t));
-    int32_t* ap = (int32_t*)a->data;
-    int32_t* bp = (int32_t*)b->data;
-    for (int64_t i = 0; i < a->rows; i++) {
-        for (int64_t j = 0; j < b->cols; j++) {
-            int32_t acc = 0;
-            for (int64_t k = 0; k < a->cols; k++) {
-                acc += ap[i * a->cols + k] * bp[k * b->cols + j];
-            }
-            c[i * b->cols + j] = acc;
-        }
-    }
-    *out = (ZevRtTensor){ .data = c, .rows = a->rows, .cols = b->cols, .len = len };
-}
-
-void zev_npu_relu_i32(const ZevRtTensor* a, ZevRtTensor* out) {
-    int32_t* c = (int32_t*)calloc((size_t)(a->len > 0 ? a->len : 1), sizeof(int32_t));
-    int32_t* ap = (int32_t*)a->data;
-    for (int64_t i = 0; i < a->len; i++) {
-        int32_t v = ap[i];
-        c[i] = v > 0 ? v : 0;
-    }
-    *out = (ZevRtTensor){ .data = c, .rows = a->rows, .cols = a->cols, .len = a->len };
 }
 
 typedef struct {
