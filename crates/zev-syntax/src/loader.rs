@@ -98,7 +98,14 @@ fn load_recursive_with_src(
         *all_comments = prog.comments;
     }
 
-    let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_dir_owned;
+    let base_dir = match file_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => {
+            base_dir_owned = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            &base_dir_owned
+        }
+    };
     for u in &prog.uses {
         if !all_uses.iter().any(|existing| existing.path == u.path) {
             all_uses.push(u.clone());
@@ -264,12 +271,22 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
     }
     let rel = &path[1..];
     if let Ok(env_dir) = std::env::var("ZEV_STD_DIR") {
-        if let Some(found) = resolve_std_in_root(Path::new(&env_dir), rel) {
-            return Some(found);
+        if !env_dir.is_empty() {
+            if let Some(found) = resolve_std_in_root(Path::new(&env_dir), rel) {
+                return Some(found);
+            }
         }
     }
 
-    let mut cur = Some(base_dir);
+    let start_dir_owned;
+    let start_dir = if base_dir.as_os_str().is_empty() {
+        start_dir_owned = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        start_dir_owned.as_path()
+    } else {
+        base_dir
+    };
+
+    let mut cur = Some(start_dir);
     while let Some(dir) = cur {
         let candidate = dir.join("std");
         if let Some(found) = resolve_std_in_root(&candidate, rel) {
@@ -278,9 +295,29 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
         cur = dir.parent();
     }
 
-    let builtin_std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    if let Some(found) = resolve_std_in_root(&builtin_std, rel) {
-        return Some(found);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for rel_std in [
+                "std",
+                "../lib/zev/std",
+                "../share/zev/std",
+                "../../std",
+                "../../../std",
+            ] {
+                let candidate = exe_dir.join(rel_std);
+                if let Some(found) = resolve_std_in_root(&candidate, rel) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let dev_std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+        if let Some(found) = resolve_std_in_root(&dev_std, rel) {
+            return Some(found);
+        }
     }
     None
 }

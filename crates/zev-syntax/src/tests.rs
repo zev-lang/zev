@@ -201,3 +201,18 @@ fn main() {
         "expected shift not misparsed as generic call:\n{formatted}"
     );
 }
+
+#[test]
+fn bare_filename_resolves_std_from_ancestors_or_exe() {
+    let (_prog, diags) = crate::load_program_from_source(
+        std::path::Path::new("main.zev"),
+        "use std.mem\nfn main() -> usize { return mem.kb(1) }\n",
+        &std::collections::HashMap::new(),
+    )
+    .expect("load_program_from_source should succeed");
+    assert!(
+        diags.is_empty(),
+        "unexpected diagnostics for bare filename std import: {:?}",
+        diags
+    );
+}
