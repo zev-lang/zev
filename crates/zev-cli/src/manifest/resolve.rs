@@ -459,22 +459,7 @@ fn resolve_deps_rec(
 }
 
 fn global_deps_cache_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("ZEV_CACHE_DIR") {
-        if !custom.is_empty() {
-            return PathBuf::from(custom).join("deps");
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("zev").join("deps");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home).join(".cache").join("zev").join("deps");
-        }
-    }
-    std::env::temp_dir().join("zev_deps")
+    zev_codegen::cache_subdir("deps")
 }
 
 fn find_closing_brace(text: &str, body_start: usize) -> Option<usize> {
@@ -521,18 +506,10 @@ fn find_closing_brace(text: &str, body_start: usize) -> Option<usize> {
 }
 
 fn git_cache_dir_name(name: &str, url: &str, rev_or_ref: Option<&str>) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in url.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h ^= 0xff;
-    h = h.wrapping_mul(0x100000001b3);
+    let mut h = zev_codegen::fnv1a_hash(url.as_bytes());
+    h = zev_codegen::fnv1a_step(h, &[0xff]);
     if let Some(r) = rev_or_ref {
-        for b in r.as_bytes() {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
+        h = zev_codegen::fnv1a_step(h, r.as_bytes());
     }
     format!("{name}-{h:016x}")
 }

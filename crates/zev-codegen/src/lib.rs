@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod c_header;
+pub mod cache;
 pub mod gpu_vk;
 mod llvm_emit;
 mod monomorph;
@@ -12,67 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use zev_syntax::ast::{Block, Item, Program, TypeExpr};
+use zev_syntax::ast::{Block, Item, Program};
 
+pub use c_header::emit_c_header;
+pub use cache::{cache_dir, cache_subdir, fnv1a_hash, fnv1a_step};
+use cache::{build_cache_key, next_cache_tmp_id, store_cached_bin, try_restore_cached_bin};
 pub use llvm_emit::{emit_llvm_ir, emit_llvm_ir_for_target, emit_llvm_ir_with_debug};
-
-pub fn emit_c_header(prog: &Program) -> String {
-    fn c_hdr_ty(ty: &TypeExpr) -> String {
-        match ty {
-            TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
-            TypeExpr::Named { name, .. } => match name.as_str() {
-                "i8" => "int8_t".to_string(),
-                "i16" => "int16_t".to_string(),
-                "i32" => "int32_t".to_string(),
-                "i64" => "int64_t".to_string(),
-                "isize" => "intptr_t".to_string(),
-                "u8" => "uint8_t".to_string(),
-                "u16" => "uint16_t".to_string(),
-                "u32" => "uint32_t".to_string(),
-                "u64" => "uint64_t".to_string(),
-                "usize" => "size_t".to_string(),
-                "f32" => "float".to_string(),
-                "f64" => "double".to_string(),
-                "bool" => "bool".to_string(),
-                "char" => "char".to_string(),
-                "str" => "const char*".to_string(),
-                other => other.to_string(),
-            },
-            TypeExpr::RawPtr { .. } => "void*".to_string(),
-            _ => "int64_t".to_string(),
-        }
-    }
-    let mut h = String::from("#pragma once\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n");
-    for item in &prog.items {
-        if let Item::Struct(s) = item {
-            if s.is_pub && s.generics.is_empty() {
-                let _ = writeln!(h, "typedef struct {{");
-                for f in &s.fields {
-                    let _ = writeln!(h, "    {} {};", c_hdr_ty(&f.ty), f.name);
-                }
-                let _ = writeln!(h, "}} {};\n", s.name);
-            }
-        }
-    }
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.is_pub && f.generics.is_empty() && f.name != "main" {
-                let ret = f.ret_type.as_ref().map(c_hdr_ty).unwrap_or_else(|| "void".to_string());
-                let params: Vec<String> = f
-                    .params
-                    .iter()
-                    .map(|p| {
-                        let ty = p.ty.as_ref().map(c_hdr_ty).unwrap_or_else(|| "int64_t".to_string());
-                        format!("{ty} {}", p.name)
-                    })
-                    .collect();
-                let sig = if params.is_empty() { "void".to_string() } else { params.join(", ") };
-                let _ = writeln!(h, "{ret} {}({sig});", f.name);
-            }
-        }
-    }
-    h
-}
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
     llvm_emit::emit_llvm_ir_typed(typed)
@@ -102,107 +49,6 @@ pub fn compile_typed_with_options(
         return Ok(());
     }
     compile_llvm_ir_str(&ll, output_bin, opts)
-}
-
-pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(1099511628211);
-    }
-    h
-}
-
-pub fn cache_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("ZEV_CACHE_DIR") {
-        if !custom.is_empty() {
-            return PathBuf::from(custom);
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("zev").join("cache");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home).join(".cache").join("zev").join("cache");
-        }
-    }
-    std::env::temp_dir().join("zev_cache")
-}
-
-fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
-    let mut h = fnv1a_hash(backend.as_bytes()) ^ 0x40;
-    h ^= fnv1a_hash(payload.as_bytes());
-    h ^= if opts.release { 1 } else { 0 };
-    h ^= if opts.debug { 2 } else { 0 };
-    for lib in &opts.link_libs {
-        h ^= fnv1a_hash(lib.as_bytes());
-    }
-    if opts.no_overflow_checks {
-        h ^= 0x10;
-    }
-    if opts.opt_size {
-        h ^= 0x20;
-    }
-    if let Some(t) = &opts.target {
-        h ^= fnv1a_hash(t.as_bytes());
-    }
-    if let Some(m) = &opts.march {
-        h ^= fnv1a_hash(m.as_bytes());
-    }
-    if let Some(n) = &opts.pkg_name {
-        h ^= fnv1a_hash(n.as_bytes());
-    }
-    if let Some(v) = &opts.pkg_version {
-        h ^= fnv1a_hash(v.as_bytes());
-    }
-    if let Some(m) = &opts.pkg_module {
-        h ^= fnv1a_hash(m.as_bytes());
-    }
-    h
-}
-
-fn next_cache_tmp_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
-    let cached = cache_dir().join(format!("bin_{key:016x}"));
-    if cached.exists() {
-        if let Some(parent) = output_bin.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        #[cfg(unix)]
-        {
-            return Command::new("cp")
-                .arg("-f")
-                .arg(&cached)
-                .arg(output_bin)
-                .status()
-                .is_ok_and(|s| s.success());
-        }
-        #[cfg(not(unix))]
-        {
-            return fs::copy(&cached, output_bin).is_ok();
-        }
-    }
-    false
-}
-
-fn store_cached_bin(key: u64, output_bin: &Path) {
-    let dir = cache_dir();
-    if fs::create_dir_all(&dir).is_ok() {
-        let cached = dir.join(format!("bin_{key:016x}"));
-        let tmp = dir.join(format!("bin_{key:016x}.tmp.{}", next_cache_tmp_id()));
-        if fs::copy(output_bin, &tmp).is_ok() {
-            let _ = fs::rename(&tmp, &cached);
-        } else {
-            let _ = fs::remove_file(&tmp);
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

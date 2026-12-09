@@ -28,17 +28,11 @@ pub(crate) fn hash_package_dir(dir: &Path) -> String {
     }
     collect(dir, dir, &mut files);
     files.sort();
-    let mut h: u64 = 0xcbf29ce484222325;
+    let mut h = zev_codegen::cache::FNV1A_OFFSET_BASIS;
     for rel in files {
-        for b in rel.to_string_lossy().as_bytes() {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
+        h = zev_codegen::fnv1a_step(h, rel.to_string_lossy().as_bytes());
         if let Ok(bytes) = fs::read(dir.join(&rel)) {
-            for b in bytes {
-                h ^= b as u64;
-                h = h.wrapping_mul(0x100000001b3);
-            }
+            h = zev_codegen::fnv1a_step(h, &bytes);
         }
     }
     format!("{h:016x}")
