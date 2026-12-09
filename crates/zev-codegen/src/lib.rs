@@ -133,7 +133,7 @@ pub fn cache_dir() -> PathBuf {
 }
 
 fn build_cache_key(backend: &str, payload: &str, opts: &BuildOptions) -> u64 {
-    let mut h = fnv1a_hash(backend.as_bytes());
+    let mut h = fnv1a_hash(backend.as_bytes()) ^ 0x40;
     h ^= fnv1a_hash(payload.as_bytes());
     h ^= if opts.release { 1 } else { 0 };
     h ^= if opts.debug { 2 } else { 0 };
@@ -414,11 +414,16 @@ fn pick_cc() -> &'static str {
 
 fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
     if opts.opt_size {
-        cmd.arg("-Oz");
+        cmd.arg("-Oz")
+            .arg("-ffunction-sections")
+            .arg("-fdata-sections");
         #[cfg(target_os = "linux")]
         cmd.arg("-Wl,-s");
     } else if opts.release {
-        cmd.arg("-O3").arg("-funroll-loops");
+        cmd.arg("-O3")
+            .arg("-funroll-loops")
+            .arg("-ffunction-sections")
+            .arg("-fdata-sections");
         if opts.target.is_none() {
             if let Some(march) = &opts.march {
                 cmd.arg(format!("-march={march}"));
@@ -429,6 +434,19 @@ fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
     } else {
         cmd.arg("-O2");
     }
+}
+
+fn apply_link_gc_flags(cmd: &mut Command, opts: &BuildOptions) {
+    if !(opts.release || opts.opt_size) {
+        return;
+    }
+    if opts.target.as_deref().is_some_and(|t| t.starts_with("wasm32")) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    cmd.arg("-Wl,-dead_strip");
+    #[cfg(not(target_os = "macos"))]
+    cmd.arg("-Wl,--gc-sections");
 }
 
 pub fn compile_with_options(
@@ -486,6 +504,7 @@ pub fn compile_with_options(
                     cmd.arg("-flto=thin");
                 }
             }
+            apply_link_gc_flags(&mut cmd, opts);
             for obj in &obj_paths {
                 cmd.arg(obj);
             }
@@ -641,6 +660,7 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
             cmd.arg("-flto=thin");
         }
     }
+    apply_link_gc_flags(&mut cmd, opts);
     cmd.arg(&obj_path);
     if ll.contains("@zev_") {
         let rt_obj = zev_rt::ensure_rt_object(cc)?;

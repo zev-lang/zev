@@ -672,7 +672,7 @@ void zev_evloop_close(int32_t loop_fd) {
 "#;
 
 pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {
-    let hash = crate::fnv1a_hash(ZEV_RT_C.as_bytes());
+    let hash = crate::fnv1a_hash(ZEV_RT_C.as_bytes()) ^ crate::fnv1a_hash(b"gc_sections_v1");
     let dir = crate::cache_dir();
     let obj_path = dir.join(format!("zev_rt_{hash:016x}.o"));
     if obj_path.exists() {
@@ -690,6 +690,8 @@ pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {
     let status = Command::new(cc)
         .arg("-std=c11")
         .arg("-O2")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg("-c")
         .arg(&tmp_c)
         .arg("-o")
@@ -732,6 +734,8 @@ pub fn ensure_vk_rt_object(cc: &str) -> Result<PathBuf, String> {
     let status = Command::new(cc)
         .arg("-std=c11")
         .arg("-O2")
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         .arg("-c")
         .arg(&tmp_c)
         .arg("-o")

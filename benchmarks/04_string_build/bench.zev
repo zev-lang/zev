@@ -8,11 +8,11 @@ fn main() {
         s.push_str("zev-lang!")
         i = i + 1
     }
-    let raw = s.as_str() as *u8
     let n = s.len()
     var sum: u64 = 0_u64
     var j: usize = 0
     unsafe {
+        let raw = s.as_str() as *u8
         while j < n {
             sum = sum.wrapping_add(raw[j] as u64)
             j = j + 1

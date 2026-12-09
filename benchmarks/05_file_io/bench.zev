@@ -13,9 +13,16 @@ fn main() {
     var total_bytes: u64 = 0_u64
     var round: i64 = 0
     while round < 30 {
-        assert(fs.write_string(path, payload.as_str()))
-        let read_back = fs.read_to_string(path)
-        total_bytes = total_bytes + (read_back.len() as u64)
+        match fs.write_string(path, payload.as_str()) {
+            ok(_) => {}
+            err(_) => assert(false),
+        }
+        match fs.read_to_string(path) {
+            ok(read_back) => {
+                total_bytes = total_bytes + (read_back.len() as u64)
+            }
+            err(_) => assert(false),
+        }
         round = round + 1
     }
     let _ = fs.remove_file(path)

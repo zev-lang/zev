@@ -15,6 +15,9 @@ extern "c" {
     fn fclose(fp: *mut FILE) -> i32
     fn fwrite(ptr: *u8, size: usize, count: usize, fp: *mut FILE) -> usize
     fn fread(ptr: *mut u8, size: usize, count: usize, fp: *mut FILE) -> usize
+    fn fseek(fp: *mut FILE, offset: i64, whence: i32) -> i32
+    fn ftell(fp: *mut FILE) -> i64
+    fn rewind(fp: *mut FILE)
     fn malloc(size: usize) -> *mut u8
     fn realloc(ptr: *mut u8, size: usize) -> *mut u8
     fn free(ptr: *mut u8)
@@ -150,7 +153,35 @@ pub fn read_to_string(path: str) -> String ! FsError {
         if (fp as usize) == 0 {
             return err(FsError.NotFound)
         }
-        var cap: usize = 4096
+        // Fast path for seekable regular files: pre-size buffer in one allocation.
+        if fseek(fp, 0, 2) == 0 {
+            let sz = ftell(fp)
+            if sz >= 0 {
+                rewind(fp)
+                let target = sz as usize
+                let cap = target + 1
+                let buf: *mut u8 = malloc(cap)
+                if (buf as usize) == 0 {
+                    let _ = fclose(fp)
+                    return err(FsError.OutOfMemory)
+                }
+                var len: usize = 0
+                while len < target {
+                    let dst = ((buf as usize) + len) as *mut u8
+                    let got = fread(dst, 1, target - len, fp)
+                    if got == 0 {
+                        break
+                    }
+                    len = len + got
+                }
+                let _ = fclose(fp)
+                buf[len] = 0_u8
+                return ok(String.from_raw(buf, len, cap))
+            }
+        }
+        // Fallback for non-seekable streams (pipes, /proc): 64 KB chunked reads.
+        let chunk: usize = 65536
+        var cap: usize = chunk + 1
         var len: usize = 0
         var buf: *mut u8 = malloc(cap)
         if (buf as usize) == 0 {
@@ -158,7 +189,7 @@ pub fn read_to_string(path: str) -> String ! FsError {
             return err(FsError.OutOfMemory)
         }
         loop {
-            if len + 4096 + 1 > cap {
+            if len + chunk + 1 > cap {
                 let new_cap = cap * 2
                 let nb: *mut u8 = realloc(buf, new_cap)
                 if (nb as usize) == 0 {
@@ -170,9 +201,9 @@ pub fn read_to_string(path: str) -> String ! FsError {
                 cap = new_cap
             }
             let chunk_ptr = ((buf as usize) + len) as *mut u8
-            let got = fread(chunk_ptr, 1, 4096, fp)
+            let got = fread(chunk_ptr, 1, chunk, fp)
             len = len + got
-            if got < 4096 {
+            if got < chunk {
                 break
             }
         }
