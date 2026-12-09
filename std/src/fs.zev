@@ -3,6 +3,9 @@ module std.fs
 use std.ffi
 use std.str
 
+const SEEK_END: i32 = 2
+const FALLBACK_CHUNK_BYTES: usize = 65536
+
 extern "c" {
     fn access(path: str, mode: i32) -> i32
     fn remove(path: str) -> i32
@@ -154,7 +157,7 @@ pub fn read_to_string(path: str) -> String ! FsError {
             return err(FsError.NotFound)
         }
         // Fast path for seekable regular files: pre-size buffer in one allocation.
-        if fseek(fp, 0, 2) == 0 {
+        if fseek(fp, 0, SEEK_END) == 0 {
             let sz = ftell(fp)
             if sz >= 0 {
                 rewind(fp)
@@ -180,7 +183,7 @@ pub fn read_to_string(path: str) -> String ! FsError {
             }
         }
         // Fallback for non-seekable streams (pipes, /proc): 64 KB chunked reads.
-        let chunk: usize = 65536
+        let chunk: usize = FALLBACK_CHUNK_BYTES
         var cap: usize = chunk + 1
         var len: usize = 0
         var buf: *mut u8 = malloc(cap)

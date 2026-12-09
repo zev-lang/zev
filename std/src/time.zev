@@ -1,3 +1,5 @@
+module std.time
+
 extern "c" {
     fn sleep(seconds: u32) -> u32
     fn time(tloc: *u8) -> i64

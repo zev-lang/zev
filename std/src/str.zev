@@ -1,3 +1,5 @@
+module std.str
+
 extern "c" {
     fn strlen(s: str) -> usize
     fn strcmp(a: str, b: str) -> i32

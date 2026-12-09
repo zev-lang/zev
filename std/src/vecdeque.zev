@@ -2,11 +2,14 @@ module std.vecdeque
 
 use std.option
 
+const INITIAL_CAP: usize = 8
+
 extern "c" {
     fn malloc(size: usize) -> *mut u8
     fn free(ptr: *mut u8)
 }
 
+/// Contiguous power-of-two ring buffer supporting `O(1)` push/pop at both ends.
 pub struct VecDeque<T> {
     ptr: *mut T
     head: usize
@@ -30,7 +33,7 @@ impl VecDeque<T> {
         if min_cap == 0 {
             return VecDeque<T>.new()
         }
-        var cap: usize = 8
+        var cap: usize = INITIAL_CAP
         while cap < min_cap {
             if cap > 0xffffffffffffffff_usize / 2 {
                 panic("VecDeque capacity overflow")
@@ -74,7 +77,7 @@ impl VecDeque<T> {
     }
 
     fn grow(mut self) {
-        var new_cap: usize = 8
+        var new_cap: usize = INITIAL_CAP
         if self.cap > 0 {
             if self.cap > 0xffffffffffffffff_usize / 2 {
                 panic("VecDeque capacity overflow")

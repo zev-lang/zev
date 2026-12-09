@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::BuildOptions;
@@ -90,7 +92,19 @@ pub(crate) fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
     if let Some(parent) = output_bin.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::copy(&cached, output_bin).is_ok()
+    #[cfg(unix)]
+    {
+        return Command::new("cp")
+            .arg("-f")
+            .arg(&cached)
+            .arg(output_bin)
+            .status()
+            .is_ok_and(|s| s.success());
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(&cached, output_bin).is_ok()
+    }
 }
 
 pub(crate) fn store_cached_bin(key: u64, output_bin: &Path) {

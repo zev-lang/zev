@@ -1,3 +1,6 @@
+module std.rand
+
+/// Xorshift64 pseudo-random number generator.
 pub struct Rng {
     state: u64
 }

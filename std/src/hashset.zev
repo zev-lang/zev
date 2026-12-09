@@ -1,5 +1,8 @@
+module std.hashset
+
 use std.hashmap
 
+/// Hash set backed by `HashMap<T, u8>` with `O(1)` average membership checks.
 pub struct HashSet<T> {
     inner: HashMap<T, u8>
 }

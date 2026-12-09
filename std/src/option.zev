@@ -1,3 +1,6 @@
+module std.option
+
+/// Optional value representing either `Some(T)` or `None`.
 pub enum Option<T> {
     Some(T),
     None,

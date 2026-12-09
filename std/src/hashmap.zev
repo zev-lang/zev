@@ -1,11 +1,16 @@
+module std.hashmap
+
 use std.hash
 use std.cmp
+
+const INITIAL_CAP: usize = 16
 
 extern "c" {
     fn calloc(count: usize, size: usize) -> *mut u8
     fn free(ptr: *mut u8)
 }
 
+/// Open-addressed hash map (`K: Eq + Hash`) with automatic `Drop`.
 pub struct HashMap<K, V> {
     keys: *mut K
     vals: *mut V
@@ -17,7 +22,7 @@ pub struct HashMap<K, V> {
 
 impl HashMap<K, V> {
     pub fn new() -> Self {
-        let init_cap: usize = 16
+        let init_cap: usize = INITIAL_CAP
         unsafe {
             let k: *mut K = calloc(init_cap, sizeof<K>()) as *mut K
             let v: *mut V = if sizeof<V>() > 0 { calloc(init_cap, sizeof<V>()) as *mut V } else { 0 as *mut V }

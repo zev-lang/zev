@@ -1,4 +1,4 @@
-module cmp
+module std.cmp
 
 use std.str
 
