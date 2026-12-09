@@ -74,16 +74,18 @@ impl IntMap<V> {
 
         let h = ((key as u64).wrapping_mul(0x9e3779b97f4a7c15)) as usize
         var idx = h % self.cap
-        while self.used[idx] != 0 {
-            if self.used[idx] == 1 and self.keys[idx] == key {
-                self.vals[idx] = val
-                return
+        unsafe {
+            while self.used[idx] != 0 {
+                if self.used[idx] == 1 and self.keys[idx] == key {
+                    self.vals[idx] = val
+                    return
+                }
+                idx = (idx + 1) % self.cap
             }
-            idx = (idx + 1) % self.cap
+            self.used[idx] = 1
+            self.keys[idx] = key
+            self.vals[idx] = val
         }
-        self.used[idx] = 1
-        self.keys[idx] = key
-        self.vals[idx] = val
         self.count = self.count + 1
     }
 
@@ -91,16 +93,18 @@ impl IntMap<V> {
         let h = ((key as u64).wrapping_mul(0x9e3779b97f4a7c15)) as usize
         var idx = h % self.cap
         var steps: usize = 0
-        while steps < self.cap {
-            let state = self.used[idx]
-            if state == 0 {
-                return false
+        unsafe {
+            while steps < self.cap {
+                let state = self.used[idx]
+                if state == 0 {
+                    return false
+                }
+                if state == 1 and self.keys[idx] == key {
+                    return true
+                }
+                idx = (idx + 1) % self.cap
+                steps = steps + 1
             }
-            if state == 1 and self.keys[idx] == key {
-                return true
-            }
-            idx = (idx + 1) % self.cap
-            steps = steps + 1
         }
         return false
     }
@@ -109,16 +113,18 @@ impl IntMap<V> {
         let h = ((key as u64).wrapping_mul(0x9e3779b97f4a7c15)) as usize
         var idx = h % self.cap
         var steps: usize = 0
-        while steps < self.cap {
-            let state = self.used[idx]
-            if state == 0 {
-                return fallback
+        unsafe {
+            while steps < self.cap {
+                let state = self.used[idx]
+                if state == 0 {
+                    return fallback
+                }
+                if state == 1 and self.keys[idx] == key {
+                    return self.vals[idx]
+                }
+                idx = (idx + 1) % self.cap
+                steps = steps + 1
             }
-            if state == 1 and self.keys[idx] == key {
-                return self.vals[idx]
-            }
-            idx = (idx + 1) % self.cap
-            steps = steps + 1
         }
         return fallback
     }
@@ -127,18 +133,20 @@ impl IntMap<V> {
         let h = ((key as u64).wrapping_mul(0x9e3779b97f4a7c15)) as usize
         var idx = h % self.cap
         var steps: usize = 0
-        while steps < self.cap {
-            let state = self.used[idx]
-            if state == 0 {
-                return false
+        unsafe {
+            while steps < self.cap {
+                let state = self.used[idx]
+                if state == 0 {
+                    return false
+                }
+                if state == 1 and self.keys[idx] == key {
+                    self.used[idx] = 2
+                    self.count = self.count - 1
+                    return true
+                }
+                idx = (idx + 1) % self.cap
+                steps = steps + 1
             }
-            if state == 1 and self.keys[idx] == key {
-                self.used[idx] = 2
-                self.count = self.count - 1
-                return true
-            }
-            idx = (idx + 1) % self.cap
-            steps = steps + 1
         }
         return false
     }
@@ -149,7 +157,7 @@ impl IntMap<V> {
                 free(self.keys as *mut u8)
                 free(self.vals as *mut u8)
                 free(self.used as *mut u8)
-                self.keys = 0 as *mut usize
+                self.keys = 0 as *mut i64
                 self.vals = 0 as *mut V
                 self.used = 0 as *mut u8
             }
@@ -157,7 +165,9 @@ impl IntMap<V> {
             self.count = 0
         }
     }
+}
 
+impl Drop for IntMap<V> {
     pub fn drop(mut self) {
         self.free_buf()
     }
@@ -278,36 +288,36 @@ impl StrMap<V> {
             }
         }
         var idx = (fnv1a_str(key) as usize) % self.cap
-        while self.used[idx] != 0 {
-            unsafe {
+        unsafe {
+            while self.used[idx] != 0 {
                 if self.used[idx] == 1 and strcmp(self.keys[idx] as str, key) == 0 {
                     self.vals[idx] = val
                     return
                 }
+                idx = (idx + 1) % self.cap
             }
-            idx = (idx + 1) % self.cap
+            self.used[idx] = 1
+            self.keys[idx] = key as usize
+            self.vals[idx] = val
         }
-        self.used[idx] = 1
-        self.keys[idx] = key as usize
-        self.vals[idx] = val
         self.count = self.count + 1
     }
 
     pub fn contains(self, key: str) -> bool {
         var idx = (fnv1a_str(key) as usize) % self.cap
         var steps: usize = 0
-        while steps < self.cap {
-            let state = self.used[idx]
-            if state == 0 {
-                return false
-            }
-            unsafe {
+        unsafe {
+            while steps < self.cap {
+                let state = self.used[idx]
+                if state == 0 {
+                    return false
+                }
                 if state == 1 and strcmp(self.keys[idx] as str, key) == 0 {
                     return true
                 }
+                idx = (idx + 1) % self.cap
+                steps = steps + 1
             }
-            idx = (idx + 1) % self.cap
-            steps = steps + 1
         }
         return false
     }
@@ -315,18 +325,18 @@ impl StrMap<V> {
     pub fn get_or(self, key: str, fallback: V) -> V {
         var idx = (fnv1a_str(key) as usize) % self.cap
         var steps: usize = 0
-        while steps < self.cap {
-            let state = self.used[idx]
-            if state == 0 {
-                return fallback
-            }
-            unsafe {
+        unsafe {
+            while steps < self.cap {
+                let state = self.used[idx]
+                if state == 0 {
+                    return fallback
+                }
                 if state == 1 and strcmp(self.keys[idx] as str, key) == 0 {
                     return self.vals[idx]
                 }
+                idx = (idx + 1) % self.cap
+                steps = steps + 1
             }
-            idx = (idx + 1) % self.cap
-            steps = steps + 1
         }
         return fallback
     }
@@ -334,20 +344,20 @@ impl StrMap<V> {
     pub fn remove(mut self, key: str) -> bool {
         var idx = (fnv1a_str(key) as usize) % self.cap
         var steps: usize = 0
-        while steps < self.cap {
-            let state = self.used[idx]
-            if state == 0 {
-                return false
-            }
-            unsafe {
+        unsafe {
+            while steps < self.cap {
+                let state = self.used[idx]
+                if state == 0 {
+                    return false
+                }
                 if state == 1 and strcmp(self.keys[idx] as str, key) == 0 {
                     self.used[idx] = 2
                     self.count = self.count - 1
                     return true
                 }
+                idx = (idx + 1) % self.cap
+                steps = steps + 1
             }
-            idx = (idx + 1) % self.cap
-            steps = steps + 1
         }
         return false
     }
@@ -366,7 +376,9 @@ impl StrMap<V> {
             self.count = 0
         }
     }
+}
 
+impl Drop for StrMap<V> {
     pub fn drop(mut self) {
         self.free_buf()
     }
@@ -555,7 +567,9 @@ impl Map<K, V> {
             self.count = 0
         }
     }
+}
 
+impl Drop for Map<K, V> {
     pub fn drop(mut self) {
         self.free_buf()
     }

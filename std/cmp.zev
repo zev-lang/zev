@@ -1,0 +1,123 @@
+module cmp
+
+use std.str
+
+pub enum Ordering {
+    Less,
+    Equal,
+    Greater,
+}
+
+pub trait Eq {
+    fn eq(self, other: Self) -> bool
+}
+
+pub trait Ord {
+    fn cmp(self, other: Self) -> Ordering
+}
+
+impl Eq for i32 {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for i32 {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for i64 {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for i64 {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for u32 {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for u32 {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for u64 {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for u64 {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for usize {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for usize {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for u8 {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for u8 {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for bool {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+
+impl Eq for char {
+    pub fn eq(self, other: Self) -> bool { return self == other }
+}
+impl Ord for char {
+    pub fn cmp(self, other: Self) -> Ordering {
+        if self < other { return Ordering.Less }
+        if self > other { return Ordering.Greater }
+        return Ordering.Equal
+    }
+}
+
+impl Eq for str {
+    pub fn eq(self, other: Self) -> bool { return str.eq(self, other) }
+}
+
+impl Eq for String {
+    pub fn eq(self, other: Self) -> bool { return str.eq(self.as_str(), other.as_str()) }
+}
+
+@test
+fn test_cmp_traits() {
+    let a: i32 = 10
+    let b: i32 = 20
+    assert(a.eq(10))
+    assert(not a.eq(b))
+    match a.cmp(b) {
+        Ordering.Less => {},
+        Ordering.Equal => assert(false),
+        Ordering.Greater => assert(false),
+    }
+    assert("zev".eq("zev"))
+    let s1 = String.from_str("abc")
+    let s2 = String.from_str("abc")
+    assert(s1.eq(s2))
+}

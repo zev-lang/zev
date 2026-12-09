@@ -9,10 +9,12 @@ The Zev Standard Library package (`module std`, `version: "0.0.0"`).
 | `std.algo` | Slice search, min/max, and sorting helpers |
 | `std.bytes` | Byte buffer utilities and `ByteSlice` |
 | `std.cli` | Command-line flag and argument parsing |
+| `std.cmp` | `Ordering`, `Eq`, and `Ord` comparison traits |
 | `std.console` | Console stdout/stderr, status helpers (`info`, `success`, `warn`, `error`), and `read_line` |
 | `std.env` | Process environment variable access |
 | `std.ffi` | C ABI type aliases (`c_int`, `c_str`, etc.), null-pointer checks, and allocator helpers |
 | `std.fs` | File & directory operations (`mkdir_all`, `is_dir`, `read_to_string`, `copy_file`, etc.) |
+| `std.hash` | `Hash` trait and implementations for primitives, `str`, and `String` |
 | `std.json` | Lightweight JSON inspection helpers |
 | `std.map` | Hash/string map utilities |
 | `std.math` | Math functions and numeric helpers |

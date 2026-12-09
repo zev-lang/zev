@@ -59,17 +59,10 @@ impl<'a> Checker<'a> {
                     }
                     info.ty
                 } else {
-                    self.current_impl_type
-                        .as_ref()
-                        .map(Type::named_struct)
-                        .unwrap_or(Type::Unknown)
+                    self.resolve_impl_self_type()
                 }
             }
-            Expr::SelfType => self
-                .current_impl_type
-                .as_ref()
-                .map(Type::named_struct)
-                .unwrap_or(Type::Unknown),
+            Expr::SelfType => self.resolve_impl_self_type(),
             Expr::Ident(name) => {
                 if name == "_" {
                     return Type::Unknown;
@@ -576,6 +569,28 @@ impl<'a> Checker<'a> {
                         return Type::Unknown;
                     }
                 }
+                if let Type::Slice(inner) = &obj_ty {
+                    if name == "ptr" {
+                        return Type::RawPtr {
+                            is_mut: false,
+                            inner: inner.clone(),
+                        };
+                    }
+                    if name == "len" {
+                        return Type::Int(IntKind::Usize);
+                    }
+                }
+                if let Type::MutSlice(inner) = &obj_ty {
+                    if name == "ptr" {
+                        return Type::RawPtr {
+                            is_mut: true,
+                            inner: inner.clone(),
+                        };
+                    }
+                    if name == "len" {
+                        return Type::Int(IntKind::Usize);
+                    }
+                }
                 let (struct_name, struct_type_args): (Option<&str>, &[Type]) = match &obj_ty {
                     Type::Struct {
                         name: sname,
@@ -1045,26 +1060,45 @@ impl<'a> Checker<'a> {
             if let Expr::Ident(ename) | Expr::GenericRef { name: ename, .. } = obj.as_ref() {
                 if self.env.lookup_var(ename).is_none() {
                     if let Some(variants) = self.env.enums.get(ename).cloned() {
-                        if !variants.contains(name) {
+                        if variants.contains(name) {
+                            for a in args {
+                                self.check_expr(&a.value, span);
+                            }
+                            if ename == "Option" {
+                                let inner = args
+                                    .first()
+                                    .map(|a| self.check_expr(&a.value, span))
+                                    .unwrap_or(Type::Unknown);
+                                return Type::Option(Box::new(inner));
+                            }
+                            return Type::Enum(ename.clone());
+                        } else if !self.env.methods.contains_key(&(ename.clone(), name.clone())) {
                             self.error(
                                 codes::UNDEFINED_IDENT,
                                 span,
                                 format!("enum `{ename}` has no variant `{name}`"),
                             );
+                            for a in args {
+                                self.check_expr(&a.value, span);
+                            }
+                            return Type::Enum(ename.clone());
                         }
-                        for a in args {
-                            self.check_expr(&a.value, span);
-                        }
-                        return Type::Enum(ename.clone());
                     }
                 }
             }
             let static_struct_name = match obj.as_ref() {
                 Expr::SelfType => self.current_impl_type.clone(),
-                Expr::Ident(sname) if self.env.lookup_var(sname).is_none() && self.env.structs.contains_key(sname) => {
+                Expr::Ident(sname)
+                    if self.env.lookup_var(sname).is_none()
+                        && (self.env.structs.contains_key(sname)
+                            || self.env.enums.contains_key(sname)) =>
+                {
                     Some(sname.clone())
                 }
-                Expr::GenericRef { name: sname, .. } if self.env.structs.contains_key(sname) => {
+                Expr::GenericRef { name: sname, .. }
+                    if self.env.structs.contains_key(sname)
+                        || self.env.enums.contains_key(sname) =>
+                {
                     Some(sname.clone())
                 }
                 _ => None,
@@ -1284,6 +1318,40 @@ impl<'a> Checker<'a> {
         }
 
         let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
+        let mut subst_map: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
+        let (fn_name_opt, eff_type_args): (Option<&str>, Vec<TypeArg>) = match callee {
+            Expr::Ident(fname) => (Some(fname.as_str()), type_args.to_vec()),
+            Expr::GenericRef { name: fname, args: gargs } => (Some(fname.as_str()), gargs.clone()),
+            Expr::Field { obj, name: mname } => {
+                if mname == "drop" {
+                    self.error(
+                        codes::MUTATION_ERROR,
+                        span,
+                        "explicit calls to `.drop()` are forbidden; values are dropped automatically at scope exit",
+                    );
+                }
+                // Seed generic struct type arguments from receiver if available
+                let recv_ty = self.check_expr(obj, span);
+                if let Type::Struct { name: sname, type_args: s_targs, .. } = recv_ty {
+                    if let Some(sinfo) = self.env.structs.get(&sname) {
+                        for (gname, targ) in sinfo.generics.iter().zip(s_targs.iter()) {
+                            subst_map.insert(gname.clone(), targ.clone());
+                        }
+                    }
+                }
+                (Some(mname.as_str()), type_args.to_vec())
+            }
+            _ => (None, Vec::new()),
+        };
+        if let Some(fname) = fn_name_opt {
+            if let Some(gnames) = self.fn_generic_params.get(fname).cloned() {
+                for (gname, targ) in gnames.iter().zip(eff_type_args.iter()) {
+                    if let TypeArg::Type(texpr) = targ {
+                        subst_map.insert(gname.clone(), self.resolve_type(texpr));
+                    }
+                }
+            }
+        }
         let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let (Some(fn_sig), Expr::Field { obj, .. }) = (&sig, callee) {
@@ -1291,14 +1359,16 @@ impl<'a> Checker<'a> {
                 if let Some(obj_info) = self.env.lookup_var(obj_root) {
                     let obj_depth = obj_info.scope_depth;
                     for arg in args {
-                        for origin in Self::collect_region_origins(&arg.value, &Type::Unknown, &self.env) {
-                            if let Some(r_depth) = self.env.region_depth(&origin) {
-                                if obj_depth < r_depth {
-                                    self.error(
-                                        codes::MEMORY_ESCAPE,
-                                        span,
-                                        format!("cannot store value from region `{origin}` into outer `{obj_root}`"),
-                                    );
+                        if arg.intent == Intent::Move {
+                            for origin in Self::collect_region_origins(&arg.value, &Type::Unknown, &self.env) {
+                                if let Some(r_depth) = self.env.region_depth(&origin) {
+                                    if obj_depth < r_depth {
+                                        self.error(
+                                            codes::MEMORY_ESCAPE,
+                                            span,
+                                            format!("cannot store value from region `{origin}` into outer `{obj_root}`"),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1476,14 +1546,15 @@ impl<'a> Checker<'a> {
                 }
                 let param_idx = if fn_sig.has_self { i + 1 } else { i };
                 if let Some(param_sig) = fn_sig.params.get(param_idx) {
-                    if !arg_ty.is_compatible_with(&param_sig.ty) {
+                    unify_generic_ty(&param_sig.ty, &arg_ty, &mut subst_map);
+                    let expected_ty = subst_type_map(&param_sig.ty, &subst_map);
+                    if !arg_ty.is_compatible_with(&expected_ty) {
                         self.error(
                             codes::TYPE_MISMATCH,
                             span,
                             format!(
-                                "argument {} type mismatch: expected `{}`, found `{arg_ty}`",
+                                "argument {} type mismatch: expected `{expected_ty}`, found `{arg_ty}`",
                                 i + 1,
-                                param_sig.ty
                             ),
                         );
                     }
@@ -1492,31 +1563,38 @@ impl<'a> Checker<'a> {
             arg_types.push(arg_ty);
         }
 
-        let (fn_name_opt, eff_type_args): (Option<&str>, Vec<TypeArg>) = match callee {
-            Expr::Ident(fname) => (Some(fname.as_str()), type_args.to_vec()),
-            Expr::GenericRef { name: fname, args: gargs } => (Some(fname.as_str()), gargs.clone()),
-            _ => (None, Vec::new()),
-        };
         if let Some(fname) = fn_name_opt {
             if let Some(bounds_list) = self.fn_generic_bounds.get(fname).cloned() {
-                for (param_idx, bounds) in bounds_list {
-                    let concrete_name = match eff_type_args.get(param_idx) {
-                        Some(TypeArg::Type(TypeExpr::Named { name, .. })) => Some(name.clone()),
-                        _ => arg_types.get(param_idx).and_then(|t| match t {
-                            Type::Struct { name, .. } => Some(name.clone()),
-                            _ => None,
-                        }),
-                    };
-                    if let Some(cname) = concrete_name {
-                        for bound in bounds {
-                            if !self.impl_traits.contains(&(cname.clone(), bound.clone())) {
-                                self.error(
-                                    codes::TRAIT_BOUND_NOT_SATISFIED,
-                                    span,
-                                    format!(
-                                        "type `{cname}` does not implement required trait `{bound}`"
-                                    ),
-                                );
+                for (gname, bounds) in bounds_list {
+                    if let Some(concrete_ty) = subst_map.get(&gname) {
+                        if let Type::GenericParam(caller_g) = concrete_ty {
+                            let caller_bounds = self
+                                .current_fn_generics
+                                .get(caller_g)
+                                .cloned()
+                                .unwrap_or_default();
+                            for bound in bounds {
+                                if !caller_bounds.contains(&bound) {
+                                    self.error(
+                                        codes::TRAIT_BOUND_NOT_SATISFIED,
+                                        span,
+                                        format!(
+                                            "generic type `{caller_g}` does not satisfy required trait bound `{bound}`"
+                                        ),
+                                    );
+                                }
+                            }
+                        } else if let Some(cname) = concrete_ty.trait_impl_name() {
+                            for bound in bounds {
+                                if !self.impl_traits.contains(&(cname.clone(), bound.clone())) {
+                                    self.error(
+                                        codes::TRAIT_BOUND_NOT_SATISFIED,
+                                        span,
+                                        format!(
+                                            "type `{cname}` does not implement required trait `{bound}`"
+                                        ),
+                                    );
+                                }
                             }
                         }
                     }
@@ -1524,7 +1602,8 @@ impl<'a> Checker<'a> {
             }
         }
 
-        sig.map(|s| s.ret).unwrap_or(Type::Unknown)
+        sig.map(|s| subst_type_map(&s.ret, &subst_map))
+            .unwrap_or(Type::Unknown)
     }
 
     fn unwrap_place_expr(expr: &Expr) -> &Expr {
@@ -1648,6 +1727,12 @@ impl<'a> Checker<'a> {
                 self.consume_move(root, span);
             }
             return;
+        }
+        if let Expr::Index { obj, .. } = unwrapped {
+            let obj_ty = self.check_expr(obj, span);
+            if matches!(obj_ty, Type::RawPtr { .. }) {
+                return;
+            }
         }
         let (Some(root), Some(pkey)) = (Self::place_root(unwrapped), Self::place_key(unwrapped)) else {
             return;
@@ -1898,6 +1983,82 @@ fn collect_free_idents_expr(
         }
         _ => {}
     }
+}
+
+fn unify_generic_ty(
+    param_ty: &Type,
+    arg_ty: &Type,
+    subst: &mut std::collections::HashMap<String, Type>,
+) {
+    if *arg_ty == Type::Unknown {
+        return;
+    }
+    match (param_ty, arg_ty) {
+        (Type::GenericParam(g), concrete) => {
+            subst.entry(g.clone()).or_insert_with(|| concrete.clone());
+        }
+        (
+            Type::Struct {
+                name: a,
+                type_args: pa,
+                ..
+            },
+            Type::Struct {
+                name: b,
+                type_args: aa,
+                ..
+            },
+        ) if a == b => {
+            for (p, x) in pa.iter().zip(aa.iter()) {
+                unify_generic_ty(p, x, subst);
+            }
+        }
+        (Type::Tuple(pa), Type::Tuple(aa)) => {
+            for (p, x) in pa.iter().zip(aa.iter()) {
+                unify_generic_ty(p, x, subst);
+            }
+        }
+        (Type::Array(p), Type::Array(x))
+        | (Type::Slice(p), Type::Slice(x))
+        | (Type::MutSlice(p), Type::MutSlice(x))
+        | (Type::MutSlice(p), Type::Slice(x))
+        | (Type::Slice(p), Type::MutSlice(x))
+        | (Type::Option(p), Type::Option(x))
+        | (Type::Channel(p), Type::Channel(x))
+        | (Type::DeviceSlice(p), Type::DeviceSlice(x)) => unify_generic_ty(p, x, subst),
+        (
+            Type::ErrorUnion { ok: po, err: pe },
+            Type::ErrorUnion { ok: ao, err: ae },
+        ) => {
+            unify_generic_ty(po, ao, subst);
+            unify_generic_ty(pe, ae, subst);
+        }
+        (
+            Type::Fn {
+                params: pp,
+                ret: pr,
+            },
+            Type::Fn {
+                params: ap,
+                ret: ar,
+            },
+        ) => {
+            for (p, x) in pp.iter().zip(ap.iter()) {
+                unify_generic_ty(p, x, subst);
+            }
+            unify_generic_ty(pr, ar, subst);
+        }
+        _ => {}
+    }
+}
+
+fn subst_type_map(ty: &Type, subst: &std::collections::HashMap<String, Type>) -> Type {
+    if subst.is_empty() {
+        return ty.clone();
+    }
+    let names: Vec<String> = subst.keys().cloned().collect();
+    let args: Vec<Type> = names.iter().map(|n| subst[n].clone()).collect();
+    ty.subst_generics(&names, &args)
 }
 
 fn intent_str(intent: Intent) -> &'static str {

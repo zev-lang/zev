@@ -139,22 +139,38 @@ impl Type {
     }
 
     pub fn is_copy(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Type::Unit
-                | Type::Never
-                | Type::Bool
-                | Type::Char
-                | Type::Str
-                | Type::Int(_)
-                | Type::IntLit
-                | Type::Float(_)
-                | Type::FloatLit
-                | Type::Slice(_)
-                | Type::RawPtr { .. }
-                | Type::Fn { .. }
-                | Type::Unknown
-        )
+            | Type::Never
+            | Type::Bool
+            | Type::Char
+            | Type::Str
+            | Type::Int(_)
+            | Type::IntLit
+            | Type::Float(_)
+            | Type::FloatLit
+            | Type::Slice(_)
+            | Type::RawPtr { .. }
+            | Type::Fn { .. }
+            | Type::Unknown => true,
+            Type::Tuple(items) => items.iter().all(Type::is_copy),
+            Type::Array(inner) | Type::Option(inner) => inner.is_copy(),
+            Type::ErrorUnion { ok, err } => ok.is_copy() && err.is_copy(),
+            _ => false,
+        }
+    }
+
+    pub fn trait_impl_name(&self) -> Option<String> {
+        match self {
+            Type::Struct { name, .. } | Type::Enum(name) => Some(name.clone()),
+            Type::String => Some("String".to_string()),
+            Type::Str => Some("str".to_string()),
+            Type::Bool => Some("bool".to_string()),
+            Type::Char => Some("char".to_string()),
+            Type::Int(k) => Some(format!("{k:?}").to_lowercase()),
+            Type::Float(k) => Some(format!("{k:?}").to_lowercase()),
+            _ => None,
+        }
     }
 
     pub fn is_numeric(&self) -> bool {
@@ -219,10 +235,8 @@ impl Type {
         if *self == Type::Never || *other == Type::Never {
             return true;
         }
-        if matches!(self, Type::GenericParam(_)) || matches!(other, Type::GenericParam(_)) {
-            return true;
-        }
         match (self, other) {
+            (Type::GenericParam(a), Type::GenericParam(b)) => a == b,
             (Type::IntLit, Type::Int(_)) | (Type::Int(_), Type::IntLit) => true,
             (Type::FloatLit, Type::Float(_)) | (Type::Float(_), Type::FloatLit) => true,
             (
@@ -254,6 +268,9 @@ impl Type {
                 p1.len() == p2.len()
                     && p1.iter().zip(p2).all(|(x, y)| x.is_compatible_with(y))
                     && r1.is_compatible_with(r2)
+            }
+            (Type::Enum(e), Type::Option(_)) | (Type::Option(_), Type::Enum(e)) if e == "Option" => {
+                true
             }
             (
                 Type::Struct { name: a, .. },

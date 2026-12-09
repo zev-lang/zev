@@ -474,3 +474,61 @@ fn main() {
         "expected 2 E0301 Send diagnostics (Channel<PtrBox> and s.spawn nested if): {d2:?}"
     );
 }
+
+#[test]
+fn enforces_capability_traits_explicit_drop_and_generic_substitution() {
+    let copy_and_drop = r#"
+struct Handle { id: i32 }
+impl Copy for Handle {}
+impl Drop for Handle {
+    pub fn drop(mut self) {}
+}
+fn main() {
+    var h = Handle { id: 1 }
+    h.drop()
+}
+"#;
+    let d1 = check_src(copy_and_drop);
+    assert!(
+        d1.iter().any(|d| d.code == "E0403"),
+        "expected E0403 for Copy + Drop mutual exclusion: {d1:?}"
+    );
+    assert!(
+        d1.iter().any(|d| d.code == "E0203"),
+        "expected E0203 for explicit .drop() call: {d1:?}"
+    );
+
+    let generic_mismatch = r#"
+fn id<T>(x: T) -> T { return x }
+fn pair<T>(a: T, b: T) {}
+fn bad_ret() -> str {
+    return id(42_i32)
+}
+fn main() {
+    pair(1_i32, "hello")
+}
+"#;
+    let d2 = check_src(generic_mismatch);
+    assert_eq!(
+        d2.iter().filter(|d| d.code == "E0202").count(),
+        2,
+        "expected 2 E0202 diagnostics for generic type substitution: {d2:?}"
+    );
+
+    let bound_on_prim = r#"
+trait Eq { fn eq(self, other: Self) -> bool }
+impl Eq for i32 { pub fn eq(self, other: Self) -> bool { return self == other } }
+struct Uncomparable { v: i32 }
+fn check_eq<T: Eq>(x: T) {}
+fn main() {
+    check_eq(10_i32)
+    check_eq(Uncomparable { v: 1 })
+}
+"#;
+    let d3 = check_src(bound_on_prim);
+    assert_eq!(
+        d3.iter().filter(|d| d.code == "E0404").count(),
+        1,
+        "expected 1 E0404 for Uncomparable missing Eq while i32 passes: {d3:?}"
+    );
+}

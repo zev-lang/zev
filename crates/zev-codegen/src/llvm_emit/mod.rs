@@ -540,8 +540,13 @@ impl LlvmEmitter {
     fn self_llvm_ty(&self, name: &str) -> String {
         if self.enums.contains_key(name) {
             format!("%enum.{name}")
-        } else {
+        } else if self.structs.contains_key(name) {
             format!("%struct.{name}")
+        } else {
+            self.llvm_ty(&TypeExpr::Named {
+                name: name.to_string(),
+                args: Vec::new(),
+            })
         }
     }
 
@@ -940,6 +945,11 @@ impl LlvmEmitter {
     fn llvm_ty(&self, ty: &TypeExpr) -> String {
         match ty {
             TypeExpr::Unit | TypeExpr::Never => "void".to_string(),
+            TypeExpr::SelfType => self
+                .current_impl_type
+                .as_ref()
+                .map(|n| self.self_llvm_ty(n))
+                .unwrap_or_else(|| "i64".to_string()),
             TypeExpr::Named { name, args } => match name.as_str() {
                 "i8" | "u8" => "i8".to_string(),
                 "i16" | "u16" => "i16".to_string(),
@@ -1001,7 +1011,6 @@ impl LlvmEmitter {
                 let et = self.llvm_ty(elem);
                 format!("[{n} x {et}]")
             }
-            _ => "i64".to_string(),
         }
     }
 

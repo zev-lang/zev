@@ -408,7 +408,9 @@ impl ModFile {
             return str.contains(self.dep_names as str, needle.as_str())
         }
     }
+}
 
+impl Drop for ModFile {
     pub fn drop(mut self) {
         str.free_cstr(self.mod_name)
         str.free_cstr(self.pkg_name)

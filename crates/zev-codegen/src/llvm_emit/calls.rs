@@ -1023,7 +1023,28 @@ impl LlvmEmitter {
                         }
                         return Ok((acc, elem_ty.to_string()));
                     }
-                    if let Some(sname) = ot.strip_prefix("%struct.").or_else(|| ot.strip_prefix("%enum.")) {
+                    let recv_name_opt: Option<String> = ot
+                        .strip_prefix("%struct.")
+                        .or_else(|| ot.strip_prefix("%enum."))
+                        .map(str::to_string)
+                        .or_else(|| {
+                            if let Expr::Ident(vn) = obj.as_ref() {
+                                if let Some(TypeExpr::Named { name: tn, .. }) =
+                                    self.var_type_exprs.get(vn)
+                                {
+                                    return Some(tn.clone());
+                                }
+                            }
+                            match ot.as_str() {
+                                "i1" => Some("bool".to_string()),
+                                "i8" => Some("u8".to_string()),
+                                "i32" => Some("i32".to_string()),
+                                "i64" => Some("i64".to_string()),
+                                "ptr" => Some("str".to_string()),
+                                _ => None,
+                            }
+                        });
+                    if let Some(sname) = recv_name_opt.as_deref() {
                         if let Some(TypeExpr::Fn { params: fp, ret: fr }) = self
                             .struct_field_type_exprs
                             .get(&(sname.to_string(), name.clone()))

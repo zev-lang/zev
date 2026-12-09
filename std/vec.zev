@@ -37,7 +37,7 @@ impl Vec<T> {
             }
             let bytes = new_cap * sizeof<T>()
             unsafe {
-                if self.ptr == 0 {
+                if (self.ptr as usize) == 0 {
                     self.ptr = malloc(bytes) as *mut T
                 } else {
                     self.ptr = realloc(self.ptr as *mut u8, bytes) as *mut T
@@ -88,7 +88,7 @@ impl Vec<T> {
     }
 
     pub fn free_buf(mut self) {
-        if self.ptr != 0 {
+        if (self.ptr as usize) != 0 {
             unsafe {
                 free(self.ptr as *mut u8)
                 self.ptr = 0 as *mut T
@@ -97,7 +97,9 @@ impl Vec<T> {
             self.cap = 0
         }
     }
+}
 
+impl Drop for Vec<T> {
     pub fn drop(mut self) {
         self.free_buf()
     }
@@ -126,13 +128,17 @@ fn test_vec_helpers() {
     }
     assert(v.len() == 11)
 
-    let ro = v.as_slice()
-    assert(ro.len() == 11)
-    assert(ro[0] == 0)
-    assert(ro[5] == 999)
+    if true {
+        let ro = v.as_slice()
+        assert(ro.len() == 11)
+        assert(ro[0] == 0)
+        assert(ro[5] == 999)
+    }
 
-    var rw = v.as_mut_slice()
-    rw[0] = 42
+    if true {
+        var rw = v.as_mut_slice()
+        rw[0] = 42
+    }
     assert(v.get(0) == 42)
 
     v.free_buf()

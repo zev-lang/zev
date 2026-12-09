@@ -1,0 +1,77 @@
+module hash
+
+use std.str
+
+pub trait Hash {
+    fn hash(self) -> u64
+}
+
+fn mix64(x: u64) -> u64 {
+    var h = x
+    h = h ^ (h >> 33)
+    h = h.wrapping_mul(0xff51afd7ed558ccd_u64)
+    h = h ^ (h >> 33)
+    h = h.wrapping_mul(0xc4ceb9fe1a85ec53_u64)
+    h = h ^ (h >> 33)
+    return h
+}
+
+fn fnv1a_cstr(s: str) -> u64 {
+    var h: u64 = 14695981039346656037_u64
+    let n = str.len(s)
+    var i: usize = 0
+    unsafe {
+        let raw = s as *u8
+        while i < n {
+            h = h ^ (raw[i] as u64)
+            h = h.wrapping_mul(1099511628211_u64)
+            i = i + 1
+        }
+    }
+    return h
+}
+
+impl Hash for i32 {
+    pub fn hash(self) -> u64 { return mix64(self as u64) }
+}
+impl Hash for i64 {
+    pub fn hash(self) -> u64 { return mix64(self as u64) }
+}
+impl Hash for u32 {
+    pub fn hash(self) -> u64 { return mix64(self as u64) }
+}
+impl Hash for u64 {
+    pub fn hash(self) -> u64 { return mix64(self) }
+}
+impl Hash for usize {
+    pub fn hash(self) -> u64 { return mix64(self as u64) }
+}
+impl Hash for u8 {
+    pub fn hash(self) -> u64 { return mix64(self as u64) }
+}
+impl Hash for bool {
+    pub fn hash(self) -> u64 {
+        if self { return mix64(1_u64) }
+        return mix64(0_u64)
+    }
+}
+impl Hash for char {
+    pub fn hash(self) -> u64 { return mix64(self as u64) }
+}
+impl Hash for str {
+    pub fn hash(self) -> u64 { return fnv1a_cstr(self) }
+}
+impl Hash for String {
+    pub fn hash(self) -> u64 { return fnv1a_cstr(self.as_str()) }
+}
+
+@test
+fn test_hash_traits() {
+    let x: i32 = 42
+    let y: i32 = 42
+    assert(x.hash() == y.hash())
+    let s1 = String.from_str("hello")
+    let s2 = String.from_str("hello")
+    assert(s1.hash() == s2.hash())
+    assert("hello".hash() == s1.hash())
+}

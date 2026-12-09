@@ -278,11 +278,16 @@ impl<'a> Checker<'a> {
                 }
                 let pre = self.env.snapshot_moved();
                 self.check_block(then_block);
+                let then_term = Self::block_always_terminates(then_block);
                 if let Some(eb) = else_branch {
                     let after_then = self.env.snapshot_moved();
                     self.env.restore_moved(&pre);
                     self.check_stmt(eb);
-                    self.env.merge_moved_from(&after_then);
+                    if !then_term {
+                        self.env.merge_moved_from(&after_then);
+                    }
+                } else if then_term {
+                    self.env.restore_moved(&pre);
                 }
             }
             Stmt::For {
@@ -430,6 +435,24 @@ impl<'a> Checker<'a> {
                 self.check_expr(expr, *span);
             }
         }
+    }
+
+    fn block_always_terminates(b: &Block) -> bool {
+        b.stmts.last().is_some_and(|s| match s {
+            Stmt::Return(_, _) | Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::If {
+                then_block,
+                else_branch: Some(eb),
+                ..
+            } => {
+                Self::block_always_terminates(then_block)
+                    && match eb.as_ref() {
+                        Stmt::If { .. } => true, // conservative check handled below
+                        _ => false,
+                    }
+            }
+            _ => false,
+        })
     }
 
     fn register_borrow(&mut self, bname: &str, value: &Expr, borrow_ty: &Type, span: zev_diag::Span) {

@@ -69,7 +69,9 @@ impl EventLoop {
             self.fd = -1
         }
     }
+}
 
+impl Drop for EventLoop {
     pub fn drop(mut self) {
         self.close()
     }

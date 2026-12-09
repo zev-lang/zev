@@ -24,7 +24,8 @@ pub struct Checker<'a> {
     current_fn_generics: HashMap<String, Vec<String>>,
     traits: HashMap<String, Vec<FnDecl>>,
     impl_traits: HashSet<(String, String)>,
-    fn_generic_bounds: HashMap<String, Vec<(usize, Vec<String>)>>,
+    fn_generic_params: HashMap<String, Vec<String>>,
+    fn_generic_bounds: HashMap<String, Vec<(String, Vec<String>)>>,
     fn_param_type_names: HashMap<String, Vec<Option<String>>>,
 }
 
@@ -52,6 +53,30 @@ impl<'a> Checker<'a> {
                 span: Span::new(0, 0, 0, 0),
             }],
         );
+        for cap_trait in ["Copy", "Send", "Sync"] {
+            traits.insert(cap_trait.to_string(), Vec::new());
+        }
+        traits.insert(
+            "Clone".to_string(),
+            vec![FnDecl {
+                is_pub: true,
+                is_const: false,
+                module_name: None,
+                attrs: Vec::new(),
+                name: "clone".to_string(),
+                generics: Vec::new(),
+                params: vec![Param {
+                    intent: Intent::Borrow,
+                    name: "self".to_string(),
+                    ty: None,
+                    span: Span::new(0, 0, 0, 0),
+                }],
+                ret_type: Some(TypeExpr::SelfType),
+                contracts: Vec::new(),
+                body: None,
+                span: Span::new(0, 0, 0, 0),
+            }],
+        );
         Self {
             file,
             env: Env::new(),
@@ -67,6 +92,7 @@ impl<'a> Checker<'a> {
             current_fn_generics: HashMap::new(),
             traits,
             impl_traits: HashSet::new(),
+            fn_generic_params: HashMap::new(),
             fn_generic_bounds: HashMap::new(),
             fn_param_type_names: HashMap::new(),
         }
@@ -198,6 +224,16 @@ impl<'a> Checker<'a> {
             return;
         };
         if let TypeExpr::Named { name: tname, .. } = &im.target {
+            if (trait_name == "Copy" && self.impl_traits.contains(&(tname.clone(), "Drop".to_string())))
+                || (trait_name == "Drop"
+                    && self.impl_traits.contains(&(tname.clone(), "Copy".to_string())))
+            {
+                self.error(
+                    codes::TRAIT_SIGNATURE_MISMATCH,
+                    im.span,
+                    format!("type `{tname}` cannot implement both `Copy` and `Drop`"),
+                );
+            }
             let is_local_trait = self.traits.contains_key(trait_name);
             let is_local_type =
                 self.env.structs.contains_key(tname) || self.env.enums.contains_key(tname);
@@ -411,17 +447,24 @@ impl<'a> Checker<'a> {
     fn build_fn_sig(&mut self, f: &FnDecl, is_extern: bool) -> FnSig {
         let mut generic_bounds: HashMap<String, Vec<String>> = HashMap::new();
         let mut generic_names: HashSet<String> = HashSet::new();
+        let mut ordered_generic_names: Vec<String> = Vec::new();
         for g in &f.generics {
             match g {
                 GenericParam::Type(n) => {
                     generic_names.insert(n.clone());
+                    ordered_generic_names.push(n.clone());
                 }
                 GenericParam::Bounded { name, bounds } => {
                     generic_names.insert(name.clone());
+                    ordered_generic_names.push(name.clone());
                     generic_bounds.insert(name.clone(), bounds.clone());
                 }
                 GenericParam::Region(_) => {}
             }
+        }
+        if !ordered_generic_names.is_empty() {
+            self.fn_generic_params
+                .insert(f.name.clone(), ordered_generic_names);
         }
         let prev_gens = std::mem::take(&mut self.current_fn_generics);
         for gname in &generic_names {
@@ -431,18 +474,16 @@ impl<'a> Checker<'a> {
             );
         }
 
-        let mut bounds_list = Vec::new();
-        for (p_idx, p) in f.params.iter().enumerate() {
-            if let Some(TypeExpr::Named { name, args }) = &p.ty {
-                if args.is_empty() {
-                    if let Some(bounds) = generic_bounds.get(name) {
-                        if !bounds.is_empty() {
-                            bounds_list.push((p_idx, bounds.clone()));
-                        }
-                    }
+        let bounds_list: Vec<(String, Vec<String>)> = f
+            .generics
+            .iter()
+            .filter_map(|g| match g {
+                GenericParam::Bounded { name, bounds } if !bounds.is_empty() => {
+                    Some((name.clone(), bounds.clone()))
                 }
-            }
-        }
+                _ => None,
+            })
+            .collect();
         if !bounds_list.is_empty() {
             self.fn_generic_bounds.insert(f.name.clone(), bounds_list);
             let pnames: Vec<Option<String>> = f
@@ -467,10 +508,7 @@ impl<'a> Checker<'a> {
                     .map(|t| self.resolve_type(t))
                     .unwrap_or_else(|| {
                         if p.name == "self" {
-                            self.current_impl_type
-                                .as_ref()
-                                .map(Type::named_struct)
-                                .unwrap_or(Type::Unknown)
+                            self.resolve_impl_self_type()
                         } else {
                             Type::Unknown
                         }
@@ -528,10 +566,7 @@ impl<'a> Checker<'a> {
                 .map(|t| self.resolve_type(t))
                 .unwrap_or_else(|| {
                     if p.name == "self" {
-                        self.current_impl_type
-                            .as_ref()
-                            .map(Type::named_struct)
-                            .unwrap_or(Type::Unknown)
+                        self.resolve_impl_self_type()
                     } else {
                         Type::Unknown
                     }
@@ -598,15 +633,23 @@ impl<'a> Checker<'a> {
         Target::Cpu
     }
 
+    pub(super) fn resolve_impl_self_type(&self) -> Type {
+        self.current_impl_type
+            .as_ref()
+            .map(|n| {
+                self.resolve_type(&TypeExpr::Named {
+                    name: n.clone(),
+                    args: Vec::new(),
+                })
+            })
+            .unwrap_or(Type::Unknown)
+    }
+
     pub(super) fn resolve_type(&self, ty: &TypeExpr) -> Type {
         match ty {
             TypeExpr::Unit => Type::Unit,
             TypeExpr::Never => Type::Never,
-            TypeExpr::SelfType => self
-                .current_impl_type
-                .as_ref()
-                .map(Type::named_struct)
-                .unwrap_or(Type::Unknown),
+            TypeExpr::SelfType => self.resolve_impl_self_type(),
             TypeExpr::Tuple(items) => {
                 Type::Tuple(items.iter().map(|t| self.resolve_type(t)).collect())
             }
