@@ -80,15 +80,14 @@ impl<'a> Checker<'a> {
                 self.expected_type = prev_expected;
                 self.consume_expr_moves(value, &val_ty, *span);
 
-                if let Some(expected) = &decl_ty {
-                    if !val_ty.is_compatible_with(expected) {
+                if let Some(expected) = &decl_ty
+                    && !val_ty.is_compatible_with(expected) {
                         self.error(
                             codes::TYPE_MISMATCH,
                             *span,
                             format!("type mismatch: expected `{expected}`, found `{val_ty}`"),
                         );
                     }
-                }
 
                 let final_ty = decl_ty.unwrap_or(val_ty);
                 let region_origins = self.collect_region_origins(value, &final_ty);
@@ -109,10 +108,10 @@ impl<'a> Checker<'a> {
                     Vec::new()
                 };
                 for val_region in &origins {
-                    if let Some(root_name) = Self::place_root_ident(target) {
-                        if let Some(info) = self.env.lookup_var(root_name) {
-                            if let Some(r_depth) = self.env.region_depth(val_region) {
-                                if info.scope_depth < r_depth {
+                    if let Some(root_name) = Self::place_root_ident(target)
+                        && let Some(info) = self.env.lookup_var(root_name)
+                            && let Some(r_depth) = self.env.region_depth(val_region)
+                                && info.scope_depth < r_depth {
                                     self.error(
                                         codes::MEMORY_ESCAPE,
                                         *span,
@@ -121,15 +120,12 @@ impl<'a> Checker<'a> {
                                         ),
                                     );
                                 }
-                            }
-                        }
-                    }
                 }
 
                 let is_whole_var = matches!(target, Expr::Ident(_));
-                if let Some(root_name) = Self::place_root_ident(target) {
-                    if root_name != "_" {
-                        if let Some(info) = self.env.lookup_var(root_name).cloned() {
+                if let Some(root_name) = Self::place_root_ident(target)
+                    && root_name != "_"
+                        && let Some(info) = self.env.lookup_var(root_name).cloned() {
                             let allow_mut_slice_elem = matches!(target, Expr::Index { .. })
                                 && matches!(
                                     info.ty,
@@ -166,8 +162,6 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
-                    }
-                }
 
                 let target_ty = if is_whole_var {
                     if let Expr::Ident(tname) = target {
@@ -182,11 +176,10 @@ impl<'a> Checker<'a> {
                             info.region_origins = origins.clone();
                             info.borrow_source = None;
                             let tty = info.ty.clone();
-                            if matches!(tty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
-                                if let Some(owner) = next_borrow_root {
+                            if matches!(tty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. })
+                                && let Some(owner) = next_borrow_root {
                                     self.register_borrow_on_owner(tname, &owner, &tty, *span);
                                 }
-                            }
                             tty
                         } else {
                             self.check_expr(target, *span)
@@ -197,8 +190,8 @@ impl<'a> Checker<'a> {
                 } else {
                     self.check_expr(target, *span)
                 };
-                if let Expr::Unary { op, expr: ptr_expr } = target {
-                    if op == "*" {
+                if let Expr::Unary { op, expr: ptr_expr } = target
+                    && op == "*" {
                         let ptr_ty = self.check_expr(ptr_expr, *span);
                         if matches!(ptr_ty, Type::RawPtr { is_mut: false, .. }) {
                             self.error(
@@ -208,7 +201,6 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                }
                 if let Expr::Index { obj, .. } = target {
                     let obj_ty = self.check_expr(obj, *span);
                     if matches!(obj_ty, Type::RawPtr { is_mut: false, .. }) {
@@ -219,11 +211,10 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                if is_whole_var && matches!(val_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
-                    if let Expr::Ident(bname) = target {
+                if is_whole_var && matches!(val_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. })
+                    && let Expr::Ident(bname) = target {
                         self.register_borrow(bname, value, &val_ty, *span);
                     }
-                }
                 if let Expr::Index { obj, .. } = target {
                     let obj_ty = self.check_expr(obj, *span);
                     if matches!(obj_ty, Type::Slice(_)) {
@@ -567,11 +558,10 @@ impl<'a> Checker<'a> {
                 }
             }
             Pattern::Variant { args, .. } => {
-                if let Expr::Call { args: call_args, .. } = value {
-                    if args.len() == 1 && call_args.len() == 1 {
+                if let Expr::Call { args: call_args, .. } = value
+                    && args.len() == 1 && call_args.len() == 1 {
                         self.register_pattern_borrows(&args[0], &call_args[0].value, ty, span);
                     }
-                }
             }
             Pattern::Wildcard => {}
         }
@@ -581,13 +571,12 @@ impl<'a> Checker<'a> {
         let mut cur = Self::borrow_source_ident(expr)?;
         let mut hops = 0;
         while hops < 16 {
-            if let Some(info) = self.env.lookup_var(cur) {
-                if let Some(parent) = &info.borrow_source {
+            if let Some(info) = self.env.lookup_var(cur)
+                && let Some(parent) = &info.borrow_source {
                     cur = parent.as_str();
                     hops += 1;
                     continue;
                 }
-            }
             break;
         }
         Some(cur)
@@ -612,24 +601,22 @@ impl<'a> Checker<'a> {
     ) {
         let is_mut_borrow = matches!(borrow_ty, Type::MutSlice(_));
         if is_mut_borrow {
-            if let Some(existing) = self.env.active_borrower(owner) {
-                if existing != bname {
+            if let Some(existing) = self.env.active_borrower(owner)
+                && existing != bname {
                     self.error(
                         codes::MUTATION_ERROR,
                         span,
                         format!("cannot mutably borrow `{owner}` as `{bname}` while already borrowed by `{existing}`"),
                     );
                 }
-            }
-        } else if let Some(existing) = self.env.active_mut_borrower(owner) {
-            if existing != bname {
+        } else if let Some(existing) = self.env.active_mut_borrower(owner)
+            && existing != bname {
                 self.error(
                     codes::MUTATION_ERROR,
                     span,
                     format!("cannot borrow `{owner}` as `{bname}` while mutably borrowed by `{existing}`"),
                 );
             }
-        }
         let mut owner_depth = self.env.scope_depth();
         if let (Some(owner_info), Some(b_info)) = (self.env.lookup_var(owner), self.env.lookup_var(bname)) {
             owner_depth = owner_info.scope_depth;
@@ -660,14 +647,13 @@ impl<'a> Checker<'a> {
                 Self::place_root_ident(obj)
             }
             Expr::Call { callee, .. } => {
-                if let Expr::Field { obj, name } = callee.as_ref() {
-                    if matches!(
+                if let Expr::Field { obj, name } = callee.as_ref()
+                    && matches!(
                         name.as_str(),
                         "as_slice" | "as_mut_slice" | "as_str" | "as_bytes" | "as_view"
                     ) {
                         return Self::place_root_ident(obj);
                     }
-                }
                 None
             }
             Expr::Ident(n) => Some(n.as_str()),
@@ -807,11 +793,10 @@ impl<'a> Checker<'a> {
             }
             Expr::Call { callee, args, .. } => {
                 if let Expr::Field { obj, .. } = callee.as_ref() {
-                    if let Expr::Ident(name) = obj.as_ref() {
-                        if self.env.is_region_active(name) {
+                    if let Expr::Ident(name) = obj.as_ref()
+                        && self.env.is_region_active(name) {
                             out.push(name.clone());
                         }
-                    }
                     out.extend(self.collect_region_origins(obj, &Type::Unknown));
                 }
                 for a in args {

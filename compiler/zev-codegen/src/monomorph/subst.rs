@@ -136,11 +136,10 @@ fn sanitize_ident(s: &str) -> String {
 pub(super) fn subst_type(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> TypeExpr {
     match ty {
         TypeExpr::Named { name, args } => {
-            if args.is_empty() {
-                if let Some(rep) = subst.get(name) {
+            if args.is_empty()
+                && let Some(rep) = subst.get(name) {
                     return rep.clone();
                 }
-            }
             TypeExpr::Named {
                 name: name.clone(),
                 args: args

@@ -7,11 +7,11 @@ use super::{ty_int_arg, LlvmEmitter};
 impl LlvmEmitter {
     pub(super) fn emit_call_expr(
         &mut self,
-        callee: &Box<Expr>,
+        callee: &Expr,
         type_args: &[TypeArg],
         args: &[CallArg],
     ) -> Result<(String, String), String> {
-                if let Expr::Field { obj, name } = callee.as_ref() {
+                if let Expr::Field { obj, name } = callee {
                     if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
                         if (gname == "Slice" || gname == "MutSlice") && name == "from_raw" {
                             let (pr, pt) = if let Some(a) = args.first() {
@@ -753,8 +753,8 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {loaded} = load {ety}, ptr {tmp}");
                             return Ok((loaded, ety));
                         }
-                        if self.structs.contains_key(m) || self.enums.contains_key(m) {
-                            if let Some(minfo) = self.impl_methods.get(&(m.clone(), name.clone())).cloned() {
+                        if (self.structs.contains_key(m) || self.enums.contains_key(m))
+                            && let Some(minfo) = self.impl_methods.get(&(m.clone(), name.clone())).cloned() {
                                 let mut_flags = self.fn_mut_params.get(&minfo.ir_name).cloned().unwrap_or_default();
                                 let param_tys = self.fn_param_types.get(&minfo.ir_name).cloned().unwrap_or_default();
                                 let cargs = self.emit_call_args(args, &mut_flags, &param_tys, false)?;
@@ -773,7 +773,6 @@ impl LlvmEmitter {
                                     return Ok((res, minfo.ret_ty));
                                 }
                             }
-                        }
                         if m == "io" && (name == "println" || name == "print") {
                             let nl = if name == "println" { "\n" } else { "" };
                             if let Some(a) = args.first() {
@@ -1071,13 +1070,12 @@ impl LlvmEmitter {
                         .or_else(|| ot.strip_prefix("%enum."))
                         .map(str::to_string)
                         .or_else(|| {
-                            if let Expr::Ident(vn) = obj.as_ref() {
-                                if let Some(TypeExpr::Named { name: tn, .. }) =
+                            if let Expr::Ident(vn) = obj.as_ref()
+                                && let Some(TypeExpr::Named { name: tn, .. }) =
                                     self.var_type_exprs.get(vn)
                                 {
                                     return Some(tn.clone());
                                 }
-                            }
                             match ot.as_str() {
                                 "i1" => Some("bool".to_string()),
                                 "i8" => Some("u8".to_string()),
@@ -1092,9 +1090,8 @@ impl LlvmEmitter {
                             .struct_field_type_exprs
                             .get(&(sname.to_string(), name.clone()))
                             .cloned()
-                        {
-                            if let Some(fdefs) = self.structs.get(sname) {
-                                if let Some((fidx, _)) = fdefs.iter().enumerate().find(|(_, (fnm, _))| fnm == name) {
+                            && let Some(fdefs) = self.structs.get(sname)
+                                && let Some((fidx, _)) = fdefs.iter().enumerate().find(|(_, (fnm, _))| fnm == name) {
                                     let fn_pair = self.next_tmp();
                                     let _ = writeln!(self.out, "  {fn_pair} = extractvalue {ot} {or}, {fidx}");
                                     let fn_ptr = self.next_tmp();
@@ -1119,10 +1116,8 @@ impl LlvmEmitter {
                                         return Ok((res, rty));
                                     }
                                 }
-                            }
-                        }
-                        if let Some(minfo) = self.impl_methods.get(&(sname.to_string(), name.clone())).cloned() {
-                            if minfo.has_self {
+                        if let Some(minfo) = self.impl_methods.get(&(sname.to_string(), name.clone())).cloned()
+                            && minfo.has_self {
                                 let mut cargs = Vec::new();
                                 if minfo.mut_self {
                                     if let Some((lptr, _)) = self.emit_lvalue_ptr(obj.as_ref())? {
@@ -1150,10 +1145,9 @@ impl LlvmEmitter {
                                     return Ok((res, minfo.ret_ty));
                                 }
                             }
-                        }
                     }
                 }
-                if let Expr::GenericRef { name: fname, args: gargs } = callee.as_ref() {
+                if let Expr::GenericRef { name: fname, args: gargs } = callee {
                     if fname == "bitcast" && !args.is_empty() {
                         let dst_ty = gargs
                             .first()
@@ -1177,11 +1171,10 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "  {res} = {cast_op} {st} {sr} to {dst_ty}");
                         return Ok((res, dst_ty));
                     }
-                    if fname == "try_cast" && !args.is_empty() {
-                        if let Some(TypeArg::Type(dst_te)) = gargs.first() {
+                    if fname == "try_cast" && !args.is_empty()
+                        && let Some(TypeArg::Type(dst_te)) = gargs.first() {
                             return self.emit_try_cast(dst_te, &args[0].value);
                         }
-                    }
                     if fname == "sizeof" {
                         let sz = gargs
                             .first()
@@ -1193,18 +1186,17 @@ impl LlvmEmitter {
                         return Ok((sz.to_string(), "i64".to_string()));
                     }
                 }
-                if let Expr::Ident(fname) = callee.as_ref() {
+                if let Expr::Ident(fname) = callee {
                     if fname == "__zev_scope_join_slot" && !args.is_empty() {
                         self.uses_rt = true;
                         let (sp, _) = self.emit_expr(&args[0].value)?;
                         let _ = writeln!(self.out, "  call void @zev_scope_join(ptr {sp})");
                         return Ok(("0".to_string(), "void".to_string()));
                     }
-                    if fname == "try_cast" && !args.is_empty() {
-                        if let Some(TypeArg::Type(dst_te)) = type_args.first() {
+                    if fname == "try_cast" && !args.is_empty()
+                        && let Some(TypeArg::Type(dst_te)) = type_args.first() {
                             return self.emit_try_cast(dst_te, &args[0].value);
                         }
-                    }
                     if fname == "sizeof" {
                         let sz = type_args
                             .first()
@@ -1267,8 +1259,8 @@ impl LlvmEmitter {
                             return Ok((res, rty));
                         }
                     }
-                    if (fname == "ok" || fname == "err") && args.len() == 1 {
-                        if let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
+                    if (fname == "ok" || fname == "err") && args.len() == 1
+                        && let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
                             let eu_ty = self.llvm_ty(&TypeExpr::ErrorUnion {
                                 ok: ok.clone(),
                                 err: err.clone(),
@@ -1302,7 +1294,6 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {loaded} = load {eu_ty}, ptr {tmp}");
                             return Ok((loaded, eu_ty));
                         }
-                    }
                     if fname == "Some" && args.len() == 1 && !self.fn_sigs.contains_key("Some") {
                         let (vr, vt) = self.emit_expr(&args[0].value)?;
                         return Ok(self.pack_option_enum("1", &vr, &vt, false));

@@ -91,13 +91,11 @@ impl LlvmEmitter {
                                 },
                                 _ => None,
                             };
-                            if let Some(TypeExpr::Named { name: oname, args: oargs }) = scr_te {
-                                if oname == "Option" {
-                                    if let Some(TypeArg::Type(inner_t)) = oargs.first() {
+                            if let Some(TypeExpr::Named { name: oname, args: oargs }) = scr_te
+                                && oname == "Option"
+                                    && let Some(TypeArg::Type(inner_t)) = oargs.first() {
                                         payload_tys = vec![self.llvm_ty(inner_t)];
                                     }
-                                }
-                            }
                         }
                         if let Some((treg, tty)) = &tag_reg {
                             let cmp = self.next_tmp();
@@ -234,8 +232,8 @@ impl LlvmEmitter {
             self.drop_vars.push(Vec::new());
 
             // Bind variant payload variables if any
-            if let Pattern::Variant { args, .. } = &arm.pattern {
-                if !args.is_empty() && !payload_tys.is_empty() {
+            if let Pattern::Variant { args, .. } = &arm.pattern
+                && !args.is_empty() && !payload_tys.is_empty() {
                     let pay_ptr = self.next_tmp();
                     let _ = writeln!(
                         self.out,
@@ -272,7 +270,6 @@ impl LlvmEmitter {
                         }
                     }
                 }
-            }
             if let Pattern::Tuple(elems) = &arm.pattern {
                 let field_tys = split_llvm_struct_fields(&scr_ty);
                 for (idx, elem_pat) in elems.iter().enumerate() {

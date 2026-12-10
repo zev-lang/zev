@@ -23,13 +23,12 @@ impl LlvmEmitter {
                 let mut clean: String = n.chars().filter(|&c| c != '_').collect();
                 let mut explicit_ty: Option<&str> = None;
                 for &(suf, lty) in suffixes {
-                    if let Some(stripped) = clean.strip_suffix(suf) {
-                        if !stripped.is_empty() {
+                    if let Some(stripped) = clean.strip_suffix(suf)
+                        && !stripped.is_empty() {
                             clean = stripped.to_string();
                             explicit_ty = Some(lty);
                             break;
                         }
-                    }
                 }
                 let (val, is_wide) = if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
                     let v = u64::from_str_radix(hex, 16).unwrap_or(0);
@@ -108,12 +107,11 @@ impl LlvmEmitter {
                     let (g, _) = self.add_global_str("");
                     return Ok((g, "ptr".to_string()));
                 }
-                if parts.len() == 1 {
-                    if let FStringPart::Literal(s) = &parts[0] {
+                if parts.len() == 1
+                    && let FStringPart::Literal(s) = &parts[0] {
                         let (g, _) = self.add_global_str(s);
                         return Ok((g, "ptr".to_string()));
                     }
-                }
                 self.uses_rt = true;
                 let n = parts.len();
                 let parts_arr = self.next_tmp();
@@ -192,14 +190,13 @@ impl LlvmEmitter {
                     .ok_or_else(|| "self used outside impl in LLVM IR".to_string())?;
                 let r = self.next_tmp();
                 let _ = writeln!(self.out, "  {r} = load {ty}, ptr {ptr}");
-                if self.mut_vars.contains("self") {
-                    if let Some(tname) = &self.current_impl_type {
+                if self.mut_vars.contains("self")
+                    && let Some(tname) = &self.current_impl_type {
                         let sty = format!("%struct.{tname}");
                         let deref = self.next_tmp();
                         let _ = writeln!(self.out, "  {deref} = load {sty}, ptr {r}");
                         return Ok((deref, sty));
                     }
-                }
                 Ok((r, ty))
             }
             Expr::Ident(n) => {
@@ -410,8 +407,8 @@ impl LlvmEmitter {
                 Ok((cur, sty))
             }
             Expr::Field { obj, name } => {
-                if let Expr::Ident(ename) = obj.as_ref() {
-                    if let Some(vinfo) = self
+                if let Expr::Ident(ename) = obj.as_ref()
+                    && let Some(vinfo) = self
                         .enums
                         .get(ename)
                         .and_then(|vs| vs.iter().find(|v| v.name == *name))
@@ -426,10 +423,9 @@ impl LlvmEmitter {
                         );
                         return Ok((res, ety));
                     }
-                }
                 let (or, ot) = self.emit_expr(obj)?;
-                if let Ok(idx) = name.parse::<usize>() {
-                    if ot.starts_with('{') {
+                if let Ok(idx) = name.parse::<usize>()
+                    && ot.starts_with('{') {
                         let parts: Vec<&str> = ot
                             .trim_start_matches('{')
                             .trim_end_matches('}')
@@ -442,7 +438,6 @@ impl LlvmEmitter {
                             return Ok((res, (*fty).to_string()));
                         }
                     }
-                }
                 if ot == "{ ptr, i64, i64, i64 }" {
                     let idx = match name.as_str() {
                         "rows" => Some(1),
@@ -468,9 +463,9 @@ impl LlvmEmitter {
                         return Ok((res, "i64".to_string()));
                     }
                 }
-                if let Some(sname) = ot.strip_prefix("%struct.") {
-                    if let Some(fdefs) = self.structs.get(sname).cloned() {
-                        if let Some((idx, (_, fty))) =
+                if let Some(sname) = ot.strip_prefix("%struct.")
+                    && let Some(fdefs) = self.structs.get(sname).cloned()
+                        && let Some((idx, (_, fty))) =
                             fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
                         {
                             let res = self.next_tmp();
@@ -480,8 +475,6 @@ impl LlvmEmitter {
                             );
                             return Ok((res, fty.clone()));
                         }
-                    }
-                }
                 Err(format!("unsupported field `{name}` on `{ot}` in LLVM IR"))
             }
             Expr::Unary { op, expr: inner } => {
@@ -494,8 +487,8 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "  {res} = fneg {ty} {r}");
                         return Ok((res, ty));
                     }
-                    if self.overflow_checks {
-                        if let Some(min_lit) = match ty.as_str() {
+                    if self.overflow_checks
+                        && let Some(min_lit) = match ty.as_str() {
                             "i8" => Some("-128"),
                             "i16" => Some("-32768"),
                             "i32" => Some("-2147483648"),
@@ -506,7 +499,6 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {is_min} = icmp eq {ty} {r}, {min_lit}");
                             self.emit_trap_if(&is_min, true, "ov");
                         }
-                    }
                     let zero = if ty.starts_with('<') { "zeroinitializer" } else { "0" };
                     let _ = writeln!(self.out, "  {res} = sub {ty} {zero}, {r}");
                     Ok((res, ty))
@@ -874,13 +866,12 @@ impl LlvmEmitter {
         let mut tail_val = None;
         let len = block.stmts.len();
         for (idx, s) in block.stmts.iter().enumerate() {
-            if idx + 1 == len {
-                if let Stmt::Expr(tail, _) = s {
+            if idx + 1 == len
+                && let Stmt::Expr(tail, _) = s {
                     self.mark_expr_moved(tail);
                     tail_val = Some(self.emit_expr(tail)?);
                     break;
                 }
-            }
             if self.emit_stmt(s, &fn_ret)? {
                 terminated = true;
                 break;
@@ -903,11 +894,10 @@ impl LlvmEmitter {
         let current_vars = std::mem::replace(&mut self.vars, saved_vars);
         let current_drop_flags = std::mem::replace(&mut self.drop_flags, saved_drop_flags);
         for (k, old_binding) in &self.vars {
-            if current_vars.get(k) == Some(old_binding) {
-                if let Some(df) = current_drop_flags.get(k) {
+            if current_vars.get(k) == Some(old_binding)
+                && let Some(df) = current_drop_flags.get(k) {
                     self.drop_flags.insert(k.clone(), df.clone());
                 }
-            }
         }
         self.unsigned_vars = saved_unsigned;
         self.mut_vars = saved_mut;

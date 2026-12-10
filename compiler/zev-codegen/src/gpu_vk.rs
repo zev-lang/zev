@@ -132,16 +132,15 @@ pub fn compile_gpu_kernel_to_spirv(f: &FnDecl) -> Option<VkKernelArtifact> {
 fn compile_glsl_to_spirv(tag: &str, glsl: &str) -> Option<Vec<u32>> {
     let hash = crate::fnv1a_hash(glsl.as_bytes());
     let cache_path = crate::cache_dir().join(format!("{tag}_{hash:016x}.spv"));
-    if let Ok(cached_bytes) = fs::read(&cache_path) {
-        if !cached_bytes.is_empty() && cached_bytes.len() % 4 == 0 {
+    if let Ok(cached_bytes) = fs::read(&cache_path)
+        && !cached_bytes.is_empty() && cached_bytes.len() % 4 == 0 {
             return Some(
                 cached_bytes
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect(),
             );
         }
-    }
 
     if !glslang_available() {
         return None;
@@ -179,7 +178,7 @@ fn compile_glsl_to_spirv(tag: &str, glsl: &str) -> Option<Vec<u32>> {
     let _ = fs::write(&cache_path, &bytes);
     Some(
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
     )
@@ -196,9 +195,9 @@ struct GlslCtx<'a> {
 }
 
 fn device_slice_elem_glsl(ty: &TypeExpr) -> Option<&'static str> {
-    if let TypeExpr::Named { name, args } = ty {
-        if name == "DeviceSlice" {
-            if let Some(TypeArg::Type(TypeExpr::Named { name: elem, .. })) = args.first() {
+    if let TypeExpr::Named { name, args } = ty
+        && name == "DeviceSlice"
+            && let Some(TypeArg::Type(TypeExpr::Named { name: elem, .. })) = args.first() {
                 return match elem.as_str() {
                     "u8" => Some("uint8_t"),
                     "i32" => Some("int"),
@@ -208,8 +207,6 @@ fn device_slice_elem_glsl(ty: &TypeExpr) -> Option<&'static str> {
                     _ => None,
                 };
             }
-        }
-    }
     None
 }
 
@@ -256,9 +253,8 @@ fn emit_glsl_stmt(
             if let Expr::Call {
                 callee, type_args, ..
             } = value
-            {
-                if let Expr::Field { obj, name: mname } = callee.as_ref() {
-                    if matches!(obj.as_ref(), Expr::Ident(m) if m == "gpu") && mname == "shared" {
+                && let Expr::Field { obj, name: mname } = callee.as_ref()
+                    && matches!(obj.as_ref(), Expr::Ident(m) if m == "gpu") && mname == "shared" {
                         let elem_ty = type_args.first().and_then(|a| match a {
                             TypeArg::Type(t) => scalar_glsl_and_c(t).map(|(g, _, _)| g),
                             _ => None,
@@ -276,8 +272,6 @@ fn emit_glsl_stmt(
                         ctx.shared_arrays.insert(name.clone());
                         return Some(());
                     }
-                }
-            }
             let gty = ty
                 .as_ref()
                 .and_then(|t| scalar_glsl_and_c(t).map(|(g, _, is_b)| if is_b { "bool" } else { g }))
@@ -361,14 +355,12 @@ fn emit_glsl_stmt(
             Some(())
         }
         Stmt::Expr(e, _) => {
-            if let Expr::Call { callee, .. } = e {
-                if let Expr::Field { obj, name } = callee.as_ref() {
-                    if matches!(obj.as_ref(), Expr::Ident(m) if m == "gpu") && name == "barrier" {
+            if let Expr::Call { callee, .. } = e
+                && let Expr::Field { obj, name } = callee.as_ref()
+                    && matches!(obj.as_ref(), Expr::Ident(m) if m == "gpu") && name == "barrier" {
                         let _ = writeln!(out, "{pad}barrier(); memoryBarrierShared();");
                         return Some(());
                     }
-                }
-            }
             let es = emit_glsl_expr(e, ctx)?;
             let _ = writeln!(out, "{pad}{es};");
             Some(())
@@ -421,18 +413,17 @@ fn emit_glsl_expr(expr: &Expr, ctx: &mut GlslCtx) -> Option<String> {
         }
         Expr::Index { obj, index } => {
             let i = emit_glsl_expr(index, ctx)?;
-            if let Expr::Ident(n) = obj.as_ref() {
-                if ctx.shared_arrays.contains(n) {
+            if let Expr::Ident(n) = obj.as_ref()
+                && ctx.shared_arrays.contains(n) {
                     return Some(format!("{n}[{i}]"));
                 }
-            }
             let o = emit_glsl_expr(obj, ctx)?;
             Some(format!("{o}.data[{i}]"))
         }
         Expr::Call { callee, .. } => {
-            if let Expr::Field { obj, name } = callee.as_ref() {
-                if let Expr::Ident(m) = obj.as_ref() {
-                    if m == "gpu" {
+            if let Expr::Field { obj, name } = callee.as_ref()
+                && let Expr::Ident(m) = obj.as_ref()
+                    && m == "gpu" {
                         return match name.as_str() {
                             "global_id" => Some("uint(gl_GlobalInvocationID.x)".to_string()),
                             "local_id" => Some("uint(gl_LocalInvocationID.x)".to_string()),
@@ -440,8 +431,6 @@ fn emit_glsl_expr(expr: &Expr, ctx: &mut GlslCtx) -> Option<String> {
                             _ => None,
                         };
                     }
-                }
-            }
             None
         }
         _ => None,

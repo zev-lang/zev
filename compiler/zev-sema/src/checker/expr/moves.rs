@@ -56,15 +56,14 @@ impl<'a> Checker<'a> {
             return true;
         }
         // Handle dynamic index wildcard `arr[]` vs literal index `arr[0]`
-        if let (Some((pa, ra)), Some((pb, rb))) = (a.split_once('['), b.split_once('[')) {
-            if pa == pb {
+        if let (Some((pa, ra)), Some((pb, rb))) = (a.split_once('['), b.split_once('['))
+            && pa == pb {
                 let ia = ra.split(']').next().unwrap_or("");
                 let ib = rb.split(']').next().unwrap_or("");
                 if ia.is_empty() || ib.is_empty() {
                     return true;
                 }
             }
-        }
         false
     }
 
@@ -177,15 +176,14 @@ impl<'a> Checker<'a> {
                 );
             } else {
                 info.moved_places.insert(pkey.clone());
-                if let Some(ld) = loop_depth {
-                    if info.scope_depth <= ld {
+                if let Some(ld) = loop_depth
+                    && info.scope_depth <= ld {
                         self.error(
                             codes::USE_AFTER_MOVE,
                             span,
                             format!("cannot move outer place `{pkey}` inside a loop"),
                         );
                     }
-                }
             }
         }
     }
@@ -217,15 +215,14 @@ impl<'a> Checker<'a> {
                     span,
                     format!("cannot move `{name}`: value was already moved"),
                 );
-            } else if let Some(ld) = loop_depth {
-                if scope_depth <= ld && !is_copy_var {
+            } else if let Some(ld) = loop_depth
+                && scope_depth <= ld && !is_copy_var {
                     self.error(
                         codes::USE_AFTER_MOVE,
                         span,
                         format!("cannot move outer variable `{name}` inside a loop"),
                     );
                 }
-            }
             return ty;
         }
         Type::Unknown

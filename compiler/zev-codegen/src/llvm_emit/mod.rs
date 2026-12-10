@@ -160,6 +160,7 @@ pub fn emit_module_llvm_ir_for_target_opts(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_llvm_ir_opts(
     prog: &Program,
     c_abi_exports: bool,
@@ -638,8 +639,8 @@ impl LlvmEmitter {
             .map(|(k, v)| (k.clone(), (*v).clone()))
             .collect();
         for item in &prog.items {
-            if let Item::Const { name, ty, value, .. } = item {
-                if let Some(val) = ctfe.eval(value) {
+            if let Item::Const { name, ty, value, .. } = item
+                && let Some(val) = ctfe.eval(value) {
                     let pair = match val {
                         zev_syntax::ctfe::CtfeVal::Int(n) => {
                             let lt = ty
@@ -659,7 +660,6 @@ impl LlvmEmitter {
                     };
                     self.constants.insert(name.clone(), pair);
                 }
-            }
         }
         for u in &prog.uses {
             if let Some(last) = u.path.last() {
@@ -787,8 +787,8 @@ impl LlvmEmitter {
                 if f.is_pub && f.name != "main" {
                     self.pub_fns.insert(ir_name);
                 }
-                if f.attrs.iter().any(|a| a.name == "gpu") {
-                    if let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
+                if f.attrs.iter().any(|a| a.name == "gpu")
+                    && let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
                         let words: Vec<String> =
                             vk.spirv_words.iter().map(|w| format!("i32 {}", *w as i32)).collect();
                         let _ = writeln!(
@@ -800,7 +800,6 @@ impl LlvmEmitter {
                         );
                         self.vk_kernels.insert(f.name.clone(), vk);
                     }
-                }
             } else if let Item::ExternBlock { fns, .. } = item {
                 for f in fns {
                     let ret = f
@@ -819,8 +818,8 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
                     }
                 }
-            } else if let Item::Impl(im) = item {
-                if let TypeExpr::Named { name: target_name, .. } = &im.target {
+            } else if let Item::Impl(im) = item
+                && let TypeExpr::Named { name: target_name, .. } = &im.target {
                     for m in &im.methods {
                         let ir_name = format!("{target_name}_{}", m.name);
                         let has_self = m.params.first().is_some_and(|p| p.name == "self");
@@ -870,7 +869,6 @@ impl LlvmEmitter {
                         );
                     }
                 }
-            }
         }
 
         let filter_owned = self.module_filter.clone();
@@ -888,8 +886,8 @@ impl LlvmEmitter {
                 } else if f.body.is_some() {
                     self.emit_fn_declare(f, &ir_name, None);
                 }
-            } else if let Item::Impl(im) = item {
-                if let TypeExpr::Named { name: target_name, .. } = &im.target {
+            } else if let Item::Impl(im) = item
+                && let TypeExpr::Named { name: target_name, .. } = &im.target {
                     let should_emit = match &filter_owned {
                         None => true,
                         Some(target_mod) => target_mod.is_none(),
@@ -910,7 +908,6 @@ impl LlvmEmitter {
                         }
                     }
                 }
-            }
         }
         Ok(())
     }

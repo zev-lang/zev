@@ -152,11 +152,10 @@ impl<'a> Lexer<'a> {
                             self.delim_stack.pop();
                         }
                     }
-                    TokenKind::RBrace => {
-                        if self.delim_stack.last() == Some(&'{') {
+                    TokenKind::RBrace
+                        if self.delim_stack.last() == Some(&'{') => {
                             self.delim_stack.pop();
                         }
-                    }
                     _ => {}
                 }
                 tokens.push(tok);

@@ -22,25 +22,22 @@ pub fn fnv1a_hash(bytes: &[u8]) -> u64 {
 }
 
 pub fn cache_subdir(subdir: &str) -> PathBuf {
-    if let Ok(custom) = std::env::var("ZEV_CACHE_DIR") {
-        if !custom.is_empty() {
+    if let Ok(custom) = std::env::var("ZEV_CACHE_DIR")
+        && !custom.is_empty() {
             return if subdir == "cache" {
                 PathBuf::from(custom)
             } else {
                 PathBuf::from(custom).join(subdir)
             };
         }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty() {
             return PathBuf::from(xdg).join("zev").join(subdir);
         }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty() {
             return PathBuf::from(home).join(".cache").join("zev").join(subdir);
         }
-    }
     let fallback = if subdir == "cache" {
         "zev_cache".to_string()
     } else {
@@ -94,12 +91,12 @@ pub(crate) fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        return Command::new("cp")
+        Command::new("cp")
             .arg("-f")
             .arg(&cached)
             .arg(output_bin)
             .status()
-            .is_ok_and(|s| s.success());
+            .is_ok_and(|s| s.success())
     }
     #[cfg(not(unix))]
     {

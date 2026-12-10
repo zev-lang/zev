@@ -49,8 +49,8 @@ impl<'a> Formatter<'a> {
     }
 
     pub(super) fn emit_trailing_comment(&mut self, line: usize) {
-        if let Some(c) = self.comments.get(self.comment_idx) {
-            if c.line == line {
+        if let Some(c) = self.comments.get(self.comment_idx)
+            && c.line == line {
                 self.out.push_str(if c.is_doc { " ///" } else { " //" });
                 if !c.text.is_empty() {
                     self.out.push(' ');
@@ -58,7 +58,6 @@ impl<'a> Formatter<'a> {
                 }
                 self.comment_idx += 1;
             }
-        }
     }
 
     fn flush_remaining_comments(&mut self) {

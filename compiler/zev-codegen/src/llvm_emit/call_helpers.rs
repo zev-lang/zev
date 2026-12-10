@@ -16,13 +16,11 @@ impl LlvmEmitter {
             .get(kernel_name)
             .and_then(|ps| ps.get(idx))
             .is_some_and(|(t, _)| t == "ptr");
-        if is_mut {
-            if let Expr::Ident(vname) = &arg.value {
-                if let Some((ptr, _)) = self.vars.get(vname) {
+        if is_mut
+            && let Expr::Ident(vname) = &arg.value
+                && let Some((ptr, _)) = self.vars.get(vname) {
                     return Ok(Some((ptr.clone(), "ptr".to_string())));
                 }
-            }
-        }
         let (r, t) = self.emit_expr(&arg.value)?;
         let expected = self
             .gpu_fn_params
@@ -286,10 +284,10 @@ impl LlvmEmitter {
                 }
             }
             Expr::Field { obj, name } => {
-                if let Some((base_ptr, base_ty)) = self.emit_lvalue_ptr(obj)? {
-                    if let Some(sname) = base_ty.strip_prefix("%struct.") {
-                        if let Some(fdefs) = self.structs.get(sname).cloned() {
-                            if let Some((idx, (_, fty))) =
+                if let Some((base_ptr, base_ty)) = self.emit_lvalue_ptr(obj)?
+                    && let Some(sname) = base_ty.strip_prefix("%struct.")
+                        && let Some(fdefs) = self.structs.get(sname).cloned()
+                            && let Some((idx, (_, fty))) =
                                 fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
                             {
                                 let gep = self.next_tmp();
@@ -299,17 +297,14 @@ impl LlvmEmitter {
                                 );
                                 return Ok(Some((gep, fty.clone())));
                             }
-                        }
-                    }
-                }
                 Ok(None)
             }
             Expr::Index { obj, index } => {
                 let (ir, it) = self.emit_expr(index)?;
                 let i64_reg = self.coerce(&ir, &it, "i64");
-                if let Some((arr_ptr, arr_ty)) = self.emit_lvalue_ptr(obj)? {
-                    if arr_ty.starts_with('[') && arr_ty.ends_with(']') {
-                        if let Some((n_str, elem_ty)) = arr_ty[1..arr_ty.len() - 1].split_once(" x ") {
+                if let Some((arr_ptr, arr_ty)) = self.emit_lvalue_ptr(obj)?
+                    && arr_ty.starts_with('[') && arr_ty.ends_with(']')
+                        && let Some((n_str, elem_ty)) = arr_ty[1..arr_ty.len() - 1].split_once(" x ") {
                             let len_val: i64 = n_str.trim().parse().unwrap_or(1);
                             let oob = self.next_tmp();
                             let _ = writeln!(self.out, "  {oob} = icmp uge i64 {i64_reg}, {len_val}");
@@ -321,8 +316,6 @@ impl LlvmEmitter {
                             );
                             return Ok(Some((gep, elem_ty.trim().to_string())));
                         }
-                    }
-                }
                 let (sr, st) = self.emit_expr(obj)?;
                 let (elem_ty, sptr) = if st == "ptr" {
                     (self.infer_ptr_elem(obj), sr)
@@ -359,12 +352,11 @@ impl LlvmEmitter {
                 self.mark_expr_moved(&a.value);
             }
             let is_mut = mut_flags.get(idx).copied().unwrap_or(false) || a.intent == Intent::Mut;
-            if is_mut {
-                if let Some((lptr, _)) = self.emit_lvalue_ptr(&a.value)? {
+            if is_mut
+                && let Some((lptr, _)) = self.emit_lvalue_ptr(&a.value)? {
                     cargs.push(format!("ptr {lptr}"));
                     continue;
                 }
-            }
             let (ar, at) = self.emit_expr(&a.value)?;
             if pack_c_abi
                 && at.starts_with("%struct.")

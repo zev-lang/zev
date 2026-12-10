@@ -88,7 +88,7 @@ fn load_recursive_with_src(
         }
     };
 
-    let (tokens, lex_diags) = Lexer::new(&file_str, &src).tokenize();
+    let (tokens, lex_diags) = Lexer::new(&file_str, src).tokenize();
     all_diags.extend(lex_diags);
     let (prog, parse_diags) = Parser::new(&file_str, &tokens).parse_program();
     all_diags.extend(parse_diags);
@@ -131,7 +131,7 @@ fn load_recursive_with_src(
             ) {
                 all_diags.push(Diagnostic::from_code(
                     zev_diag::codes::UNDEFINED_IDENT,
-                    &file_path.display().to_string(),
+                    file_path.display().to_string(),
                     u.span,
                     format!("standard library module `{}` not found", u.path.join(".")),
                 ));
@@ -139,8 +139,8 @@ fn load_recursive_with_src(
             continue;
         }
 
-        if let Some(dep_name) = u.path.first() {
-            if let Some(dep_root) = deps.get(dep_name) {
+        if let Some(dep_name) = u.path.first()
+            && let Some(dep_root) = deps.get(dep_name) {
                 if let Some(dep_file) = resolve_dep_path(dep_root, &u.path[1..]) {
                     load_recursive_with_src(
                         &dep_file,
@@ -158,14 +158,13 @@ fn load_recursive_with_src(
                 } else {
                     all_diags.push(Diagnostic::from_code(
                         zev_diag::codes::UNDEFINED_IDENT,
-                        &file_path.display().to_string(),
+                        file_path.display().to_string(),
                         u.span,
                         format!("dependency module `{}` not found", u.path.join(".")),
                     ));
                 }
                 continue;
             }
-        }
 
         if let Some(target_file) = resolve_import_path(base_dir, &u.path) {
             load_recursive_with_src(
@@ -184,7 +183,7 @@ fn load_recursive_with_src(
         } else {
             all_diags.push(Diagnostic::from_code(
                 zev_diag::codes::UNDEFINED_IDENT,
-                &file_path.display().to_string(),
+                file_path.display().to_string(),
                 u.span,
                 format!("module `{}` not found", u.path.join(".")),
             ));
@@ -252,16 +251,14 @@ fn resolve_dep_path(dep_root: &Path, rel: &[String]) -> Option<PathBuf> {
 
 fn resolve_std_in_root(std_root: &Path, rel: &[String]) -> Option<PathBuf> {
     let src_dir = std_root.join("src");
-    if src_dir.is_dir() {
-        if let Some(found) = resolve_import_path(&src_dir, rel) {
+    if src_dir.is_dir()
+        && let Some(found) = resolve_import_path(&src_dir, rel) {
             return Some(found);
         }
-    }
-    if std_root.is_dir() {
-        if let Some(found) = resolve_import_path(std_root, rel) {
+    if std_root.is_dir()
+        && let Some(found) = resolve_import_path(std_root, rel) {
             return Some(found);
         }
-    }
     None
 }
 
@@ -270,13 +267,11 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
         return None;
     }
     let rel = &path[1..];
-    if let Ok(env_dir) = std::env::var("ZEV_STD_DIR") {
-        if !env_dir.is_empty() {
-            if let Some(found) = resolve_std_in_root(Path::new(&env_dir), rel) {
+    if let Ok(env_dir) = std::env::var("ZEV_STD_DIR")
+        && !env_dir.is_empty()
+            && let Some(found) = resolve_std_in_root(Path::new(&env_dir), rel) {
                 return Some(found);
             }
-        }
-    }
 
     let start_dir_owned;
     let start_dir = if base_dir.as_os_str().is_empty() {
@@ -295,8 +290,8 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
         cur = dir.parent();
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent() {
             for rel_std in [
                 "std",
                 "../lib/zev/std",
@@ -310,7 +305,6 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
                 }
             }
         }
-    }
 
     #[cfg(debug_assertions)]
     {

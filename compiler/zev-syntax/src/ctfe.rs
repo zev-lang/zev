@@ -29,18 +29,16 @@ impl<'a> CtfeEnv<'a> {
             consts: HashMap::new(),
         };
         for item in &prog.items {
-            if let Item::Fn(f) = item {
-                if f.is_const && f.body.is_some() {
+            if let Item::Fn(f) = item
+                && f.is_const && f.body.is_some() {
                     env.const_fns.insert(f.name.clone(), f);
                 }
-            }
         }
         for item in &prog.items {
-            if let Item::Const { name, value, .. } = item {
-                if let Some(v) = env.eval(value) {
+            if let Item::Const { name, value, .. } = item
+                && let Some(v) = env.eval(value) {
                     env.consts.insert(name.clone(), v);
                 }
-            }
         }
         env
     }
@@ -230,12 +228,11 @@ impl<'a> CtfeEnv<'a> {
             if *steps > MAX_STEPS {
                 return None;
             }
-            if idx + 1 == len {
-                if let Stmt::Expr(tail, _) = s {
+            if idx + 1 == len
+                && let Stmt::Expr(tail, _) = s {
                     let v = self.eval_expr(tail, locals, depth, steps)?;
                     return Some((Some(v), Flow::None));
                 }
-            }
             match self.eval_stmt(s, locals, depth, steps)? {
                 Flow::None => {}
                 Flow::Return(v) => return Some((Some(v.clone()), Flow::Return(v))),

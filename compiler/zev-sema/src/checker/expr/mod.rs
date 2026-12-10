@@ -367,15 +367,14 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Unary { op, expr } => {
-                if op == "move" {
-                    if let Some(root) = Self::place_root(expr) {
+                if op == "move"
+                    && let Some(root) = Self::place_root(expr) {
                         let ty = self.check_expr(expr, span);
                         if !self.is_type_copy(&ty) {
                             self.consume_move(root, span);
                         }
                         return ty;
                     }
-                }
                 let ty = self.check_expr(expr, span);
                 match op.as_str() {
                     "not" => {
@@ -403,8 +402,8 @@ impl<'a> Checker<'a> {
                     }
                     "-" | "~" => ty,
                     "mut" => {
-                        if let Some(root) = Self::place_root(expr) {
-                            if let Some(info) = self.env.lookup_var(root) {
+                        if let Some(root) = Self::place_root(expr)
+                            && let Some(info) = self.env.lookup_var(root) {
                                 if !info.is_mut {
                                     self.error(
                                         codes::MUTATION_ERROR,
@@ -420,7 +419,6 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                             }
-                        }
                         ty
                     }
                     _ => ty,
@@ -620,9 +618,9 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Field { obj, name } => {
-                if let Expr::Ident(ename) = obj.as_ref() {
-                    if self.env.lookup_var(ename).is_none() {
-                        if let Some(variants) = self.env.enums.get(ename) {
+                if let Expr::Ident(ename) = obj.as_ref()
+                    && self.env.lookup_var(ename).is_none()
+                        && let Some(variants) = self.env.enums.get(ename) {
                             if variants.contains(name) {
                                 return Type::Enum(ename.clone());
                             }
@@ -633,8 +631,6 @@ impl<'a> Checker<'a> {
                             );
                             return Type::Unknown;
                         }
-                    }
-                }
                 let obj_ty = if let Expr::Ident(base_name) = obj.as_ref() {
                     if let Some(info) = self.env.lookup_var(base_name).cloned() {
                         if info.moved {
@@ -653,18 +649,17 @@ impl<'a> Checker<'a> {
                 };
                 if let (Some(root), Some(pkey)) = (Self::place_root(obj), Self::place_key(obj)) {
                     let full_key = format!("{pkey}.{name}");
-                    if let Some(info) = self.env.lookup_var(root) {
-                        if info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &full_key)) {
+                    if let Some(info) = self.env.lookup_var(root)
+                        && info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &full_key)) {
                             self.error(
                                 codes::USE_AFTER_MOVE,
                                 span,
                                 format!("use of moved field `{full_key}`"),
                             );
                         }
-                    }
                 }
-                if let Type::Tuple(items) = &obj_ty {
-                    if let Ok(idx) = name.parse::<usize>() {
+                if let Type::Tuple(items) = &obj_ty
+                    && let Ok(idx) = name.parse::<usize>() {
                         if let Some(elem) = items.get(idx) {
                             return elem.clone();
                         }
@@ -675,7 +670,6 @@ impl<'a> Checker<'a> {
                         );
                         return Type::Unknown;
                     }
-                }
                 if let Type::Slice(inner) = &obj_ty {
                     if name == "ptr" {
                         return Type::RawPtr {
@@ -750,15 +744,14 @@ impl<'a> Checker<'a> {
                 let idx_ty = self.check_expr(index, span);
                 if let (Some(root), Some(pkey)) = (Self::place_root(obj), Self::place_key(obj)) {
                     let full_key = format!("{pkey}[]");
-                    if let Some(info) = self.env.lookup_var(root) {
-                        if info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &full_key)) {
+                    if let Some(info) = self.env.lookup_var(root)
+                        && info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &full_key)) {
                             self.error(
                                 codes::USE_AFTER_MOVE,
                                 span,
                                 format!("use of moved element `{full_key}`"),
                             );
                         }
-                    }
                 }
                 if matches!(obj_ty, Type::RawPtr { .. }) && !self.in_unsafe {
                     self.error(

@@ -9,6 +9,8 @@ use zev_syntax::ast::*;
 use crate::env::{Env, StructInfo, VarInfo};
 use crate::types::{FloatKind, FnParamSig, FnSig, IntKind, Target, Type};
 
+type FnGenericBoundsMap = HashMap<(Option<String>, String), Vec<(String, Vec<String>)>>;
+
 pub struct Checker<'a> {
     file: &'a str,
     pub env: Env,
@@ -27,7 +29,7 @@ pub struct Checker<'a> {
     traits: HashMap<String, Vec<FnDecl>>,
     impl_traits: HashSet<(String, String)>,
     fn_generic_params: HashMap<(Option<String>, String), Vec<String>>,
-    fn_generic_bounds: HashMap<(Option<String>, String), Vec<(String, Vec<String>)>>,
+    fn_generic_bounds: FnGenericBoundsMap,
     fn_param_type_names: HashMap<String, Vec<Option<String>>>,
     block_region_origins: HashMap<usize, Vec<String>>,
     expr_region_origins: HashMap<usize, Vec<String>>,
@@ -162,15 +164,14 @@ impl<'a> Checker<'a> {
                         TypeExpr::Named { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    if let (Some(trait_name), Some(tname)) = (&im.trait_name, &target_name) {
-                        if !self.impl_traits.insert((tname.clone(), trait_name.clone())) {
+                    if let (Some(trait_name), Some(tname)) = (&im.trait_name, &target_name)
+                        && !self.impl_traits.insert((tname.clone(), trait_name.clone())) {
                             self.error(
                                 codes::TRAIT_SIGNATURE_MISMATCH,
                                 im.span,
                                 format!("duplicate `impl {trait_name} for {tname}`"),
                             );
                         }
-                    }
                     let prev_impl = self.current_impl_type.clone();
                     let prev_impl_args = self.current_impl_args.clone();
                     let prev_gens = self.push_impl_generics(&im.target);
@@ -297,8 +298,8 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-            } else if trait_name == "Send" {
-                if let Some(sinfo) = self.env.structs.get(tname).cloned() {
+            } else if trait_name == "Send"
+                && let Some(sinfo) = self.env.structs.get(tname).cloned() {
                     for (fname, fty) in &sinfo.fields {
                         if !self.is_type_send(fty) {
                             self.error(
@@ -311,7 +312,6 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-            }
         }
         let Some(req_methods) = self.traits.get(trait_name).cloned() else {
             self.error(
@@ -362,8 +362,8 @@ impl<'a> Checker<'a> {
                                 ),
                             );
                         }
-                        if mp.name != "self" && rp.name != "self" {
-                            if let (Some(mt), Some(rt)) = (&mp.ty, &rp.ty) {
+                        if mp.name != "self" && rp.name != "self"
+                            && let (Some(mt), Some(rt)) = (&mp.ty, &rp.ty) {
                                 let mty = self.resolve_type(mt);
                                 let rty = self.resolve_type(rt);
                                 if mty != Type::Unknown
@@ -381,7 +381,6 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                             }
-                        }
                     }
                     let mret = m
                         .ret_type
@@ -412,8 +411,8 @@ impl<'a> Checker<'a> {
         let prev = self.current_fn_generics.clone();
         if let TypeExpr::Named { args, .. } = target {
             for arg in args {
-                if let TypeArg::Type(TypeExpr::Named { name, args: inner }) = arg {
-                    if inner.is_empty()
+                if let TypeArg::Type(TypeExpr::Named { name, args: inner }) = arg
+                    && inner.is_empty()
                         && !matches!(
                             name.as_str(),
                             "bool"
@@ -443,7 +442,6 @@ impl<'a> Checker<'a> {
                     {
                         self.current_fn_generics.entry(name.clone()).or_default();
                     }
-                }
             }
         }
         prev
@@ -751,15 +749,14 @@ impl<'a> Checker<'a> {
                     ..
                 } => {
                     self.check_const_block(then_block);
-                    if let Some(eb) = else_branch {
-                        if let Stmt::If { .. } = eb.as_ref() {
+                    if let Some(eb) = else_branch
+                        && let Stmt::If { .. } = eb.as_ref() {
                             let b = Block {
                                 stmts: vec![eb.as_ref().clone()],
                                 span: block.span,
                             };
                             self.check_const_block(&b);
                         }
-                    }
                 }
                 Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Loop { body, .. } => {
                     self.check_const_block(body);

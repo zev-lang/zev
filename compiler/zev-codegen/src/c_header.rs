@@ -33,19 +33,18 @@ pub fn emit_c_header(prog: &Program) -> String {
         "#pragma once\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n",
     );
     for item in &prog.items {
-        if let Item::Struct(s) = item {
-            if s.is_pub && s.generics.is_empty() {
+        if let Item::Struct(s) = item
+            && s.is_pub && s.generics.is_empty() {
                 let _ = writeln!(h, "typedef struct {{");
                 for f in &s.fields {
                     let _ = writeln!(h, "    {} {};", c_hdr_ty(&f.ty), f.name);
                 }
                 let _ = writeln!(h, "}} {};\n", s.name);
             }
-        }
     }
     for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.is_pub && f.generics.is_empty() && f.name != "main" {
+        if let Item::Fn(f) = item
+            && f.is_pub && f.generics.is_empty() && f.name != "main" {
                 let ret = f
                     .ret_type
                     .as_ref()
@@ -70,7 +69,6 @@ pub fn emit_c_header(prog: &Program) -> String {
                 };
                 let _ = writeln!(h, "{ret} {}({sig});", f.name);
             }
-        }
     }
     h
 }

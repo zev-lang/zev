@@ -20,6 +20,8 @@ pub struct StructInfo {
     pub fields: HashMap<String, Type>,
 }
 
+pub type ActiveBorrowsMap = HashMap<(String, usize), Vec<(String, usize, bool)>>;
+
 pub struct Env {
     pub functions: HashMap<String, FnSig>,
     pub module_functions: HashMap<(String, String), (FnSig, bool)>,
@@ -31,7 +33,7 @@ pub struct Env {
     pub imported_modules: HashSet<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
     pub active_regions: Vec<(String, usize)>,
-    pub active_borrows: HashMap<(String, usize), Vec<(String, usize, bool)>>,
+    pub active_borrows: ActiveBorrowsMap,
 }
 
 impl Env {
@@ -182,5 +184,11 @@ impl Env {
                 }
             }
         }
+    }
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Self::new()
     }
 }

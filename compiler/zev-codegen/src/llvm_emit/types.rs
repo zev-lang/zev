@@ -100,16 +100,15 @@ impl LlvmEmitter {
                     if name == "as_bytes" {
                         return Some("i8".to_string());
                     }
-                    if name == "upload" {
-                        if let Some(a) = args.first() {
+                    if name == "upload"
+                        && let Some(a) = args.first() {
                             return self.infer_slice_elem_expr(&a.value);
                         }
-                    }
                     if name == "download" {
                         return self.infer_slice_elem_expr(obj);
                     }
-                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
-                        if matches!(gname.as_str(), "Slice" | "MutSlice" | "DeviceSlice") && name == "from_raw" {
+                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref()
+                        && matches!(gname.as_str(), "Slice" | "MutSlice" | "DeviceSlice") && name == "from_raw" {
                             let elem = gargs
                                 .first()
                                 .and_then(|a| match a {
@@ -119,9 +118,8 @@ impl LlvmEmitter {
                                 .unwrap_or_else(|| "i8".to_string());
                             return Some(elem);
                         }
-                    }
-                    if let Expr::Ident(rname) = obj.as_ref() {
-                        if name == "alloc" && self.regions.contains_key(rname) {
+                    if let Expr::Ident(rname) = obj.as_ref()
+                        && name == "alloc" && self.regions.contains_key(rname) {
                             let elem_ty = type_args
                                 .first()
                                 .and_then(|a| match a {
@@ -131,7 +129,6 @@ impl LlvmEmitter {
                                 .unwrap_or_else(|| "i8".to_string());
                             return Some(elem_ty);
                         }
-                    }
                     let owner = match obj.as_ref() {
                         Expr::SelfVal => self.current_impl_type.clone(),
                         Expr::Ident(vn) => self.vars.get(vn).and_then(|(_, t)| {
@@ -139,13 +136,11 @@ impl LlvmEmitter {
                         }),
                         _ => None,
                     };
-                    if let Some(owner) = owner {
-                        if let Some(info) = self.impl_methods.get(&(owner, name.clone())) {
-                            if let Some(te) = &info.ret_type_expr {
+                    if let Some(owner) = owner
+                        && let Some(info) = self.impl_methods.get(&(owner, name.clone()))
+                            && let Some(te) = &info.ret_type_expr {
                                 return self.slice_elem_llvm(te);
                             }
-                        }
-                    }
                 }
                 None
             }
@@ -154,8 +149,8 @@ impl LlvmEmitter {
     }
 
     pub(super) fn slice_elem_llvm(&self, ty: &TypeExpr) -> Option<String> {
-        if let TypeExpr::Named { name, args } = ty {
-            if matches!(name.as_str(), "Slice" | "MutSlice" | "DeviceSlice") {
+        if let TypeExpr::Named { name, args } = ty
+            && matches!(name.as_str(), "Slice" | "MutSlice" | "DeviceSlice") {
                 let elem = args
                     .first()
                     .and_then(|a| match a {
@@ -165,7 +160,6 @@ impl LlvmEmitter {
                     .unwrap_or_else(|| "i8".to_string());
                 return Some(elem);
             }
-        }
         None
     }
 
@@ -183,7 +177,7 @@ impl LlvmEmitter {
                         .split_once(" x ")
                         .and_then(|(n, _)| n.trim().parse().ok())
                         .unwrap_or(4);
-                    (lanes * self.llvm_sizeof(elem.trim())).min(64).max(4)
+                    (lanes * self.llvm_sizeof(elem.trim())).clamp(4, 64)
                 } else {
                     16
                 }
@@ -527,12 +521,12 @@ impl LlvmEmitter {
         if from == to || to == "void" {
             return reg.to_string();
         }
-        if from.starts_with('[') && from.ends_with(']') && to.starts_with('[') && to.ends_with(']') {
-            if let (Some((fn_s, fe)), Some((tn_s, te))) = (
+        if from.starts_with('[') && from.ends_with(']') && to.starts_with('[') && to.ends_with(']')
+            && let (Some((fn_s, fe)), Some((tn_s, te))) = (
                 from[1..from.len() - 1].split_once(" x "),
                 to[1..to.len() - 1].split_once(" x "),
-            ) {
-                if fn_s.trim() == tn_s.trim() {
+            )
+                && fn_s.trim() == tn_s.trim() {
                     let count: usize = fn_s.trim().parse().unwrap_or(0);
                     let mut cur = "undef".to_string();
                     for idx in 0..count {
@@ -545,8 +539,6 @@ impl LlvmEmitter {
                     }
                     return cur;
                 }
-            }
-        }
         if (from.starts_with("%enum.Option") || from.starts_with("{ i32, ["))
             && (to.starts_with("%enum.Option") || to.starts_with("{ i32, ["))
         {

@@ -102,11 +102,10 @@ impl LlvmEmitter {
     ) {
         match expr {
             Expr::Ident(n) => {
-                if !bound.contains(n) && seen.insert(n.clone()) {
-                    if let Some((_, ty)) = self.vars.get(n) {
+                if !bound.contains(n) && seen.insert(n.clone())
+                    && let Some((_, ty)) = self.vars.get(n) {
                         out.push((n.clone(), ty.clone()));
                     }
-                }
             }
             Expr::Binary { left, right, .. } => {
                 self.collect_captures_expr(left, bound, seen, out);
@@ -309,8 +308,8 @@ impl LlvmEmitter {
         let mut terminated = false;
         let len = body.stmts.len();
         for (i, s) in body.stmts.iter().enumerate() {
-            if i + 1 == len && ret_ty != "void" {
-                if let Stmt::Expr(e, _) = s {
+            if i + 1 == len && ret_ty != "void"
+                && let Stmt::Expr(e, _) = s {
                     self.mark_expr_moved(e);
                     let (vr, vt) = self.emit_expr(e)?;
                     let c = self.coerce(&vr, &vt, &ret_ty);
@@ -319,7 +318,6 @@ impl LlvmEmitter {
                     terminated = true;
                     break;
                 }
-            }
             if self.emit_stmt(s, &ret_ty)? {
                 terminated = true;
                 break;

@@ -114,13 +114,12 @@ pub fn compile_tests_with_options(
     let span = zev_diag::Span::new(1, 1, 0, 0);
     let mut test_has_err = std::collections::HashSet::new();
     for item in &test_prog.items {
-        if let Item::Fn(f) = item {
-            if f.attrs.iter().any(|a| a.name == "test")
+        if let Item::Fn(f) = item
+            && f.attrs.iter().any(|a| a.name == "test")
                 && matches!(f.ret_type, Some(zev_syntax::ast::TypeExpr::ErrorUnion { .. }))
             {
                 test_has_err.insert(f.name.clone());
             }
-        }
     }
     for t in &tests {
         let call_expr = zev_syntax::ast::Expr::Call {
@@ -274,11 +273,10 @@ fn apply_opt_flags(cmd: &mut Command, opts: &BuildOptions) {
             .arg("-funroll-loops")
             .arg("-ffunction-sections")
             .arg("-fdata-sections");
-        if opts.target.is_none() {
-            if let Some(march) = &opts.march {
+        if opts.target.is_none()
+            && let Some(march) = &opts.march {
                 cmd.arg(format!("-march={march}"));
             }
-        }
     } else if opts.debug {
         cmd.arg("-O0").arg("-g");
     } else {
@@ -316,11 +314,10 @@ pub fn compile_with_options(
     if !opts.emit_llvm_only && opts.target.is_none() {
         let mut mods: Vec<Option<String>> = Vec::new();
         for item in &program.items {
-            if let zev_syntax::ast::Item::Fn(f) = item {
-                if f.body.is_some() && !mods.contains(&f.module_name) {
+            if let zev_syntax::ast::Item::Fn(f) = item
+                && f.body.is_some() && !mods.contains(&f.module_name) {
                     mods.push(f.module_name.clone());
                 }
-            }
         }
         if mods.len() > 1 && mods.iter().any(|m| m.is_none()) {
             let cc = pick_cc();

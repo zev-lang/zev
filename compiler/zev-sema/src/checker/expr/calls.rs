@@ -15,10 +15,10 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Type {
         // Check target isolation for @gpu functions
-        if self.current_target != Target::Cpu {
-            if let Expr::Field { obj, .. } = callee {
-                if let Expr::Ident(mod_name) = obj.as_ref() {
-                    if matches!(
+        if self.current_target != Target::Cpu
+            && let Expr::Field { obj, .. } = callee
+                && let Expr::Ident(mod_name) = obj.as_ref()
+                    && matches!(
                         mod_name.as_str(),
                         "io" | "fs" | "net" | "Arena" | "task" | "os" | "process" | "env" | "console" | "ffi"
                     ) {
@@ -34,9 +34,6 @@ impl<'a> Checker<'a> {
                             ),
                         );
                     }
-                }
-            }
-        }
 
         let sig = if let Expr::Ident(fname) = callee {
             if fname == "Some" || fname == "some" {
@@ -193,15 +190,14 @@ impl<'a> Checker<'a> {
                         _ => None,
                     })
                     .unwrap_or(Type::Unknown);
-                if let (Some(sb), Some(db)) = (type_bit_size(&src_ty), type_bit_size(&dst_ty)) {
-                    if sb != db {
+                if let (Some(sb), Some(db)) = (type_bit_size(&src_ty), type_bit_size(&dst_ty))
+                    && sb != db {
                         self.error(
                             codes::TYPE_MISMATCH,
                             span,
                             format!("`bitcast` size mismatch: `{src_ty}` ({sb} bits) vs `{dst_ty}` ({db} bits)"),
                         );
                     }
-                }
                 return dst_ty;
             }
             if fname == "try_cast" {
@@ -245,8 +241,8 @@ impl<'a> Checker<'a> {
                 }
             }
         } else if let Expr::Field { obj, name } = callee {
-            if let Expr::Ident(rname) = obj.as_ref() {
-                if self.env.is_region_active(rname) && name == "alloc" {
+            if let Expr::Ident(rname) = obj.as_ref()
+                && self.env.is_region_active(rname) && name == "alloc" {
                     for a in args {
                         self.check_expr(&a.value, span);
                     }
@@ -259,9 +255,8 @@ impl<'a> Checker<'a> {
                         .unwrap_or(Type::Unknown);
                     return Type::MutSlice(Box::new(elem_ty));
                 }
-            }
-            if let Expr::Ident(m) = obj.as_ref() {
-                if m == "Arena" && name == "new" {
+            if let Expr::Ident(m) = obj.as_ref()
+                && m == "Arena" && name == "new" {
                     for a in args {
                         self.check_expr(&a.value, span);
                     }
@@ -270,7 +265,6 @@ impl<'a> Checker<'a> {
                         err: Box::new(Type::named_struct("AllocError")),
                     };
                 }
-            }
             if let Expr::GenericRef { name: tn, args: ta } = obj.as_ref() {
                 if (tn == "Slice" || tn == "MutSlice") && name == "from_raw" {
                     if !self.in_unsafe {
@@ -318,39 +312,35 @@ impl<'a> Checker<'a> {
                     return Type::Channel(Box::new(elem_ty));
                 }
             }
-            if name == "spawn" {
-                if let Some(first_arg) = args.first() {
+            if name == "spawn"
+                && let Some(first_arg) = args.first() {
                     if let Expr::Closure { params, body, .. } = &first_arg.value {
                         let mut bound: std::collections::HashSet<String> =
                             params.iter().map(|p| p.name.clone()).collect();
                         let mut captured = Vec::new();
                         collect_free_idents_block(body, &mut bound, &mut captured);
                         for cname in captured {
-                            if let Some(vinfo) = self.env.lookup_var(&cname) {
-                                if !vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty) {
+                            if let Some(vinfo) = self.env.lookup_var(&cname)
+                                && (!vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty)) {
                                     self.error(
                                         codes::MEMORY_ESCAPE,
                                         span,
                                         format!("cannot capture `{cname}` (non-Send or region-bound) in `task.scope` spawn"),
                                     );
                                 }
-                            }
                         }
-                    } else if let Some(vname) = Self::place_root(&first_arg.value) {
-                        if let Some(vinfo) = self.env.lookup_var(vname) {
-                            if !vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty) {
+                    } else if let Some(vname) = Self::place_root(&first_arg.value)
+                        && let Some(vinfo) = self.env.lookup_var(vname)
+                            && (!vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty)) {
                                 self.error(
                                     codes::MEMORY_ESCAPE,
                                     span,
                                     format!("cannot pass `{vname}` (non-Send or region-bound) to `task.scope` spawn"),
                                 );
                             }
-                        }
-                    }
                 }
-            }
-            if let Expr::Ident(rname) = obj.as_ref() {
-                if self.env.is_region_active(rname) && name == "alloc" {
+            if let Expr::Ident(rname) = obj.as_ref()
+                && self.env.is_region_active(rname) && name == "alloc" {
                     for a in args {
                         self.check_expr(&a.value, span);
                     }
@@ -363,7 +353,6 @@ impl<'a> Checker<'a> {
                         .unwrap_or(Type::Unknown);
                     return Type::MutSlice(Box::new(elem_ty));
                 }
-            }
             if let Expr::Ident(m) = obj.as_ref() {
                 if m == "pkg" && matches!(name.as_str(), "name" | "version" | "module" | "target") {
                     if !args.is_empty() {
@@ -424,9 +413,9 @@ impl<'a> Checker<'a> {
                     return Type::Unit;
                 }
             }
-            if let Expr::Ident(ename) | Expr::GenericRef { name: ename, .. } = obj.as_ref() {
-                if self.env.lookup_var(ename).is_none() {
-                    if let Some(variants) = self.env.enums.get(ename).cloned() {
+            if let Expr::Ident(ename) | Expr::GenericRef { name: ename, .. } = obj.as_ref()
+                && self.env.lookup_var(ename).is_none()
+                    && let Some(variants) = self.env.enums.get(ename).cloned() {
                         if variants.contains(name) {
                             for a in args {
                                 self.check_expr(&a.value, span);
@@ -451,8 +440,6 @@ impl<'a> Checker<'a> {
                             return Type::Enum(ename.clone());
                         }
                     }
-                }
-            }
             let static_struct_name = match obj.as_ref() {
                 Expr::SelfType => self.current_impl_type.clone(),
                 Expr::Ident(sname)
@@ -509,9 +496,9 @@ impl<'a> Checker<'a> {
                     _ => Type::Unknown,
                 };
             }
-            if name == "alloc" && args.len() == 1 && !type_args.is_empty() {
-                if let Expr::Ident(m) = obj.as_ref() {
-                    if !self.env.is_region_active(m) {
+            if name == "alloc" && args.len() == 1 && !type_args.is_empty()
+                && let Expr::Ident(m) = obj.as_ref()
+                    && !self.env.is_region_active(m) {
                         self.check_expr(&args[0].value, span);
                         let elem_ty = type_args
                             .first()
@@ -522,8 +509,6 @@ impl<'a> Checker<'a> {
                             .unwrap_or(Type::Unknown);
                         return Type::DeviceSlice(Box::new(elem_ty));
                     }
-                }
-            }
             if name == "upload" && args.len() == 1 {
                 let arg_ty = self.check_expr(&args[0].value, span);
                 let elem_ty = match arg_ty {
@@ -605,10 +590,9 @@ impl<'a> Checker<'a> {
             if let Some(sname) = sname_opt {
                 if name == "get"
                     && matches!(sname.as_str(), "Vec" | "VecDeque" | "Mutex" | "RwLock")
-                {
-                    if let Type::Struct { type_args, .. } = &obj_ty {
-                        if let Some(elem_ty) = type_args.first() {
-                            if !matches!(elem_ty, Type::Unknown) && !self.is_type_copy(elem_ty) {
+                    && let Type::Struct { type_args, .. } = &obj_ty
+                        && let Some(elem_ty) = type_args.first()
+                            && !matches!(elem_ty, Type::Unknown) && !self.is_type_copy(elem_ty) {
                                 self.error(
                                     codes::TYPE_MISMATCH,
                                     span,
@@ -617,9 +601,6 @@ impl<'a> Checker<'a> {
                                     ),
                                 );
                             }
-                        }
-                    }
-                }
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
                     Some(msig)
                 } else if let Some(Type::Fn {
@@ -807,33 +788,31 @@ impl<'a> Checker<'a> {
         let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let (Some(fn_sig), Expr::Field { obj, .. }) = (&sig, callee) {
-            if let Some(obj_root) = Self::place_root(obj) {
-                if let Some(obj_info) = self.env.lookup_var(obj_root) {
+            if let Some(obj_root) = Self::place_root(obj)
+                && let Some(obj_info) = self.env.lookup_var(obj_root) {
                     let obj_depth = obj_info.scope_depth;
                     for arg in args {
                         if arg.intent == Intent::Move {
                             for origin in self.collect_region_origins(&arg.value, &Type::Unknown) {
-                                if let Some(r_depth) = self.env.region_depth(&origin) {
-                                    if obj_depth < r_depth {
+                                if let Some(r_depth) = self.env.region_depth(&origin)
+                                    && obj_depth < r_depth {
                                         self.error(
                                             codes::MEMORY_ESCAPE,
                                             span,
                                             format!("cannot store value from region `{origin}` into outer `{obj_root}`"),
                                         );
                                     }
-                                }
                             }
                         }
                     }
                 }
-            }
-            if fn_sig.has_self {
-                if let Some(self_param) = fn_sig.params.first() {
-                    if let Some(pkey) = Self::place_key(obj) {
+            if fn_sig.has_self
+                && let Some(self_param) = fn_sig.params.first()
+                    && let Some(pkey) = Self::place_key(obj) {
                         match self_param.intent {
                             Intent::Mut => {
-                                if let Some(name) = Self::place_root(obj) {
-                                    if let Some(info) = self.env.lookup_var(name) {
+                                if let Some(name) = Self::place_root(obj)
+                                    && let Some(info) = self.env.lookup_var(name) {
                                         if !info.is_mut {
                                             let diag = self
                                                 .diag(
@@ -853,7 +832,6 @@ impl<'a> Checker<'a> {
                                             );
                                         }
                                     }
-                                }
                                 mut_borrowed.insert(pkey);
                             }
                             Intent::Move => {
@@ -870,8 +848,6 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                }
-            }
         }
         for (i, arg) in args.iter().enumerate() {
             if let Some(pkey) = Self::place_key(&arg.value) {
@@ -913,9 +889,9 @@ impl<'a> Checker<'a> {
                 }
             }
             // Check mutability if passing `mut <place>`
-            if arg.intent == Intent::Mut {
-                if let Some(name) = Self::place_root(&arg.value) {
-                    if let Some(info) = self.env.lookup_var(name) {
+            if arg.intent == Intent::Mut
+                && let Some(name) = Self::place_root(&arg.value)
+                    && let Some(info) = self.env.lookup_var(name) {
                         let allow_mut_slice = matches!(arg.value, Expr::Index { .. })
                             && matches!(info.ty, Type::MutSlice(_) | Type::DeviceSlice(_));
                         if !info.is_mut && !allow_mut_slice {
@@ -937,14 +913,12 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                }
-            }
 
             // Check call-site intent against known function signature
             if let Some(fn_sig) = &sig {
                 let param_idx = if fn_sig.has_self { i + 1 } else { i };
-                if let Some(param_sig) = fn_sig.params.get(param_idx) {
-                    if arg.intent != param_sig.intent {
+                if let Some(param_sig) = fn_sig.params.get(param_idx)
+                    && arg.intent != param_sig.intent {
                         let patch_code = match (&arg.value, param_sig.intent) {
                             (Expr::Ident(n), Intent::Mut) => format!("mut {n}"),
                             (Expr::Ident(n), Intent::Move) => format!("move {n}"),
@@ -965,7 +939,6 @@ impl<'a> Checker<'a> {
                             .with_patch("update_intent", patch_code);
                         self.diagnostics.push(diag);
                     }
-                }
             }
 
             let arg_ty = if arg.intent == Intent::Move {

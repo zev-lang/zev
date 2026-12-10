@@ -364,8 +364,8 @@ impl<'a> Parser<'a> {
         let saved_pos = self.pos;
         let saved_gt = self.pending_gt;
         let saved_diags = self.diagnostics.len();
-        if let Ok(args) = self.parse_type_args() {
-            if !self.pending_gt
+        if let Ok(args) = self.parse_type_args()
+            && !self.pending_gt
                 && matches!(
                     self.peek().kind,
                     TokenKind::LParen | TokenKind::Dot | TokenKind::LBrace
@@ -373,7 +373,6 @@ impl<'a> Parser<'a> {
             {
                 return Some(args);
             }
-        }
         self.pos = saved_pos;
         self.pending_gt = saved_gt;
         self.diagnostics.truncate(saved_diags);
@@ -518,11 +517,10 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) => {
                 self.advance();
                 let mut args = Vec::new();
-                if self.check(TokenKind::Lt) {
-                    if let Some(parsed_args) = self.try_parse_expr_type_args() {
+                if self.check(TokenKind::Lt)
+                    && let Some(parsed_args) = self.try_parse_expr_type_args() {
                         args = parsed_args;
                     }
-                }
                 if self.allow_struct_lit && self.check(TokenKind::LBrace) {
                     self.advance();
                     self.skip_sep();
@@ -568,8 +566,8 @@ impl<'a> Parser<'a> {
 
     fn parse_closure(&mut self) -> Result<Expr, ()> {
         let mut params = Vec::new();
-        if self.eat(TokenKind::Pipe) {
-            if !self.eat(TokenKind::Pipe) {
+        if self.eat(TokenKind::Pipe)
+            && !self.eat(TokenKind::Pipe) {
                 while !self.check(TokenKind::Pipe) && !self.is_eof() {
                     let span = self.peek().span;
                     let intent = if self.eat_kw(Keyword::Mut) {
@@ -597,7 +595,6 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(TokenKind::Pipe)?;
             }
-        }
 
         let ret = if self.eat(TokenKind::Arrow) {
             Some(self.parse_type()?)

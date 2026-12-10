@@ -74,8 +74,8 @@ impl LlvmEmitter {
             let is_zero = self.next_tmp();
             let _ = writeln!(self.out, "  {is_zero} = icmp eq {ty} {rhs}, 0");
             self.emit_trap_if(&is_zero, true, "div0");
-            if !is_unsigned {
-                if let Some(min_lit) = match ty {
+            if !is_unsigned
+                && let Some(min_lit) = match ty {
                     "i8" => Some("-128"),
                     "i16" => Some("-32768"),
                     "i32" => Some("-2147483648"),
@@ -90,7 +90,6 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  {both} = and i1 {is_min}, {is_neg1}");
                     self.emit_trap_if(&both, true, "ov");
                 }
-            }
             let llvm_op = match (op, is_unsigned) {
                 ("/", true) => "udiv",
                 ("/", false) => "sdiv",
@@ -146,11 +145,10 @@ impl LlvmEmitter {
         let current_vars = std::mem::replace(&mut self.vars, saved_vars);
         let current_drop_flags = std::mem::replace(&mut self.drop_flags, saved_drop_flags);
         for (k, old_binding) in &self.vars {
-            if current_vars.get(k) == Some(old_binding) {
-                if let Some(df) = current_drop_flags.get(k) {
+            if current_vars.get(k) == Some(old_binding)
+                && let Some(df) = current_drop_flags.get(k) {
                     self.drop_flags.insert(k.clone(), df.clone());
                 }
-            }
         }
         self.unsigned_vars = saved_unsigned;
         self.mut_vars = saved_mut;
@@ -234,11 +232,10 @@ impl LlvmEmitter {
         }
         if let Some(fields) = self.structs.get(sname) {
             for (_, fty) in fields {
-                if let Some(fsname) = fty.strip_prefix("%struct.") {
-                    if self.struct_needs_drop_inner(fsname, visited) {
+                if let Some(fsname) = fty.strip_prefix("%struct.")
+                    && self.struct_needs_drop_inner(fsname, visited) {
                         return true;
                     }
-                }
             }
         }
         false
@@ -259,8 +256,8 @@ impl LlvmEmitter {
         }
         if let Some(fields) = self.structs.get(sname).cloned() {
             for (idx, (_, fty)) in fields.iter().enumerate() {
-                if let Some(fsname) = fty.strip_prefix("%struct.") {
-                    if self.struct_needs_drop(fsname) {
+                if let Some(fsname) = fty.strip_prefix("%struct.")
+                    && self.struct_needs_drop(fsname) {
                         let gep = self.next_tmp();
                         let _ = writeln!(
                             self.out,
@@ -268,14 +265,13 @@ impl LlvmEmitter {
                         );
                         self.emit_drop_value(&gep, fsname);
                     }
-                }
             }
         }
     }
 
     pub(super) fn register_drop_var(&mut self, name: &str, ptr: &str, target_ty: &str) {
-        if let Some(sname) = target_ty.strip_prefix("%struct.") {
-            if self.struct_needs_drop(sname) {
+        if let Some(sname) = target_ty.strip_prefix("%struct.")
+            && self.struct_needs_drop(sname) {
                 let df = self.next_tmp();
                 let _ = writeln!(self.out, "  {df} = alloca i1");
                 let _ = writeln!(self.out, "  store i1 1, ptr {df}");
@@ -284,7 +280,6 @@ impl LlvmEmitter {
                     top_d.push((name.to_string(), ptr.to_string(), sname.to_string(), df));
                 }
             }
-        }
     }
 
     pub(super) fn emit_drop_if_alive(&mut self, vptr: &str, sname: &str, df_ptr: &str) {
@@ -348,8 +343,8 @@ impl LlvmEmitter {
                 let _ = writeln!(self.out, "  store {target_ty} {coerced}, ptr {ptr}");
                 self.vars.insert(name.clone(), (ptr.clone(), target_ty.clone()));
                 self.mark_expr_moved(value);
-                if let Some(sname) = target_ty.strip_prefix("%struct.") {
-                    if self.struct_needs_drop(sname) {
+                if let Some(sname) = target_ty.strip_prefix("%struct.")
+                    && self.struct_needs_drop(sname) {
                         let df = self.next_tmp();
                         let _ = writeln!(self.out, "  {df} = alloca i1");
                         let _ = writeln!(self.out, "  store i1 1, ptr {df}");
@@ -358,14 +353,12 @@ impl LlvmEmitter {
                             top_d.push((name.clone(), ptr, sname.to_string(), df));
                         }
                     }
-                }
                 if let Some(TypeExpr::RawPtr { inner, .. }) = ty.as_ref() {
                     self.var_ptr_elems.insert(name.clone(), self.llvm_ty(inner));
-                } else if let Expr::Cast { ty: cty, .. } = value {
-                    if let TypeExpr::RawPtr { inner, .. } = cty {
+                } else if let Expr::Cast { ty: cty, .. } = value
+                    && let TypeExpr::RawPtr { inner, .. } = cty {
                         self.var_ptr_elems.insert(name.clone(), self.llvm_ty(inner));
                     }
-                }
                 if let Some(te) = ty.clone().or_else(|| match value {
                     Expr::Call { callee, .. } => {
                         if let Expr::Ident(fname) = callee.as_ref() {
@@ -519,10 +512,10 @@ impl LlvmEmitter {
                         }),
                         _ => None,
                     };
-                    if let Some((ptr, vty)) = obj_ptr_and_ty {
-                        if let Some(sname) = vty.strip_prefix("%struct.") {
-                            if let Some(fdefs) = self.structs.get(sname).cloned() {
-                                if let Some((idx, (_, fty))) =
+                    if let Some((ptr, vty)) = obj_ptr_and_ty
+                        && let Some(sname) = vty.strip_prefix("%struct.")
+                            && let Some(fdefs) = self.structs.get(sname).cloned()
+                                && let Some((idx, (_, fty))) =
                                     fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
                                 {
                                     let gep = self.next_tmp();
@@ -543,9 +536,6 @@ impl LlvmEmitter {
                                     }
                                     return Ok(false);
                                 }
-                            }
-                        }
-                    }
                 }
                 let Expr::Ident(name) = target else {
                     return Err("LLVM IR emitter supports variable/index/field assignment only".into());
@@ -572,11 +562,10 @@ impl LlvmEmitter {
                 if op == "=" {
                     self.mark_expr_moved(value);
                     if let Some(df_ptr) = self.drop_flags.get(name).cloned() {
-                        if let Some(sname) = var_ty.strip_prefix("%struct.") {
-                            if self.struct_needs_drop(sname) {
+                        if let Some(sname) = var_ty.strip_prefix("%struct.")
+                            && self.struct_needs_drop(sname) {
                                 self.emit_drop_if_alive(&ptr, sname, &df_ptr);
                             }
-                        }
                         let _ = writeln!(self.out, "  store i1 1, ptr {df_ptr}");
                     }
                     let _ = writeln!(self.out, "  store {var_ty} {rhs}, ptr {ptr}");
@@ -595,8 +584,8 @@ impl LlvmEmitter {
                     self.mark_expr_moved(e);
                     let (r, t) = self.emit_expr(e)?;
                     let mut c = self.coerce(&r, &t, ret_ty);
-                    if ret_ty.starts_with("{ i1, [") && t != ret_ty {
-                        if let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
+                    if ret_ty.starts_with("{ i1, [") && t != ret_ty
+                        && let Some(TypeExpr::ErrorUnion { ok, err }) = self.current_ret_type_expr.clone() {
                             let ok_llvm = self.llvm_ty(&ok);
                             let err_llvm = self.llvm_ty(&err);
                             let is_explicit_err = matches!(
@@ -630,7 +619,6 @@ impl LlvmEmitter {
                             let _ = writeln!(self.out, "  {lv} = load {ret_ty}, ptr {tmp}");
                             c = lv;
                         }
-                    }
                     self.emit_ensures_checks(&c, ret_ty)?;
                     self.emit_all_defers(ret_ty)?;
                     let _ = writeln!(self.out, "  ret {ret_ty} {c}");
