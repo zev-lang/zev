@@ -31,7 +31,7 @@ pub struct Env {
     pub imported_modules: HashSet<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
     pub active_regions: Vec<(String, usize)>,
-    pub active_borrows: HashMap<String, Vec<(String, usize, bool)>>,
+    pub active_borrows: HashMap<(String, usize), Vec<(String, usize, bool)>>,
 }
 
 impl Env {
@@ -79,11 +79,18 @@ impl Env {
         self.active_borrows.retain(|_, list| !list.is_empty());
     }
 
-    pub fn add_borrow(&mut self, owner: String, borrower: String, depth: usize, is_mut: bool) {
+    pub fn add_borrow(
+        &mut self,
+        owner: String,
+        owner_depth: usize,
+        borrower: String,
+        borrower_depth: usize,
+        is_mut: bool,
+    ) {
         self.active_borrows
-            .entry(owner)
+            .entry((owner, owner_depth))
             .or_default()
-            .push((borrower, depth, is_mut));
+            .push((borrower, borrower_depth, is_mut));
     }
 
     pub fn release_borrower(&mut self, borrower: &str) {
@@ -94,14 +101,16 @@ impl Env {
     }
 
     pub fn active_borrower(&self, owner: &str) -> Option<&str> {
+        let owner_depth = self.lookup_var(owner)?.scope_depth;
         self.active_borrows
-            .get(owner)
+            .get(&(owner.to_string(), owner_depth))
             .and_then(|v| v.first().map(|(b, _, _)| b.as_str()))
     }
 
     pub fn active_mut_borrower(&self, owner: &str) -> Option<&str> {
+        let owner_depth = self.lookup_var(owner)?.scope_depth;
         self.active_borrows
-            .get(owner)
+            .get(&(owner.to_string(), owner_depth))
             .and_then(|v| v.iter().find(|(_, _, m)| *m).map(|(b, _, _)| b.as_str()))
     }
 

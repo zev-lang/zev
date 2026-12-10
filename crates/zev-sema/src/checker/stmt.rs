@@ -87,12 +87,8 @@ impl<'a> Checker<'a> {
 
                 let final_ty = decl_ty.unwrap_or(val_ty);
                 let region_origins = self.collect_region_origins(value, &final_ty);
-                if matches!(final_ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
-                    if let Pattern::Ident(bname) = pattern {
-                        self.register_borrow(bname, value, &final_ty, *span);
-                    }
-                }
-                self.bind_pattern(pattern, final_ty, *is_var, region_origins);
+                self.bind_pattern(pattern, final_ty.clone(), *is_var, region_origins);
+                self.register_pattern_borrows(pattern, value, &final_ty, *span);
             }
             Stmt::Assign {
                 target,
@@ -170,12 +166,23 @@ impl<'a> Checker<'a> {
 
                 let target_ty = if is_whole_var {
                     if let Expr::Ident(tname) = target {
+                        let next_borrow_root = self
+                            .resolve_borrow_root(value)
+                            .map(str::to_string)
+                            .filter(|r| r != tname);
                         self.env.release_borrower(tname);
                         if let Some(info) = self.env.lookup_var_mut(tname) {
                             info.moved = false;
                             info.moved_places.clear();
                             info.region_origins = origins.clone();
-                            info.ty.clone()
+                            info.borrow_source = None;
+                            let tty = info.ty.clone();
+                            if matches!(tty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
+                                if let Some(owner) = next_borrow_root {
+                                    self.register_borrow_on_owner(tname, &owner, &tty, *span);
+                                }
+                            }
+                            tty
                         } else {
                             self.check_expr(target, *span)
                         }
@@ -492,10 +499,77 @@ impl<'a> Checker<'a> {
         b.stmts.last().is_some_and(Self::stmt_terminates)
     }
 
+    fn register_pattern_borrows(
+        &mut self,
+        pat: &Pattern,
+        value: &Expr,
+        ty: &Type,
+        span: zev_diag::Span,
+    ) {
+        match pat {
+            Pattern::Ident(bname) => {
+                if matches!(ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. }) {
+                    self.register_borrow(bname, value, ty, span);
+                }
+            }
+            Pattern::Tuple(pats) => {
+                let elem_tys = match ty {
+                    Type::Tuple(ts) => Some(ts.as_slice()),
+                    _ => None,
+                };
+                if let Expr::Tuple(vals) = value {
+                    for (i, p) in pats.iter().enumerate() {
+                        if let Some(v) = vals.get(i) {
+                            let sub_ty = elem_tys.and_then(|ts| ts.get(i)).unwrap_or(&Type::Unknown);
+                            self.register_pattern_borrows(p, v, sub_ty, span);
+                        }
+                    }
+                }
+            }
+            Pattern::Variant { args, .. } => {
+                if let Expr::Call { args: call_args, .. } = value {
+                    if args.len() == 1 && call_args.len() == 1 {
+                        self.register_pattern_borrows(&args[0], &call_args[0].value, ty, span);
+                    }
+                }
+            }
+            Pattern::Wildcard => {}
+        }
+    }
+
+    fn resolve_borrow_root<'b>(&'b self, expr: &'b Expr) -> Option<&'b str> {
+        let mut cur = Self::borrow_source_ident(expr)?;
+        let mut hops = 0;
+        while hops < 16 {
+            if let Some(info) = self.env.lookup_var(cur) {
+                if let Some(parent) = &info.borrow_source {
+                    cur = parent.as_str();
+                    hops += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        Some(cur)
+    }
+
     fn register_borrow(&mut self, bname: &str, value: &Expr, borrow_ty: &Type, span: zev_diag::Span) {
-        let Some(owner) = Self::borrow_source_ident(value) else {
+        let Some(owner) = self.resolve_borrow_root(value).map(str::to_string) else {
             return;
         };
+        if owner == bname {
+            return;
+        }
+        self.register_borrow_on_owner(bname, &owner, borrow_ty, span);
+    }
+
+    fn register_borrow_on_owner(
+        &mut self,
+        bname: &str,
+        owner: &str,
+        borrow_ty: &Type,
+        span: zev_diag::Span,
+    ) {
         let is_mut_borrow = matches!(borrow_ty, Type::MutSlice(_));
         if is_mut_borrow {
             if let Some(existing) = self.env.active_borrower(owner) {
@@ -516,7 +590,9 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        let mut owner_depth = self.env.scope_depth();
         if let (Some(owner_info), Some(b_info)) = (self.env.lookup_var(owner), self.env.lookup_var(bname)) {
+            owner_depth = owner_info.scope_depth;
             if owner_info.scope_depth > b_info.scope_depth {
                 self.error(
                     codes::MEMORY_ESCAPE,
@@ -525,8 +601,17 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        if let Some(b_info) = self.env.lookup_var_mut(bname) {
+            b_info.borrow_source = Some(owner.to_string());
+        }
         let depth = self.env.scope_depth();
-        self.env.add_borrow(owner.to_string(), bname.to_string(), depth, is_mut_borrow);
+        self.env.add_borrow(
+            owner.to_string(),
+            owner_depth,
+            bname.to_string(),
+            depth,
+            is_mut_borrow,
+        );
     }
 
     fn borrow_source_ident(expr: &Expr) -> Option<&str> {

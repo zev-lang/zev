@@ -246,6 +246,32 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Closure { params, ret, body } => {
+                let mut bound: std::collections::HashSet<String> =
+                    params.iter().map(|p| p.name.clone()).collect();
+                let mut captured = Vec::new();
+                collect_free_idents_block(body, &mut bound, &mut captured);
+                let capture_depth = self.env.scope_depth();
+                for cname in &captured {
+                    if let Some(info) = self.env.lookup_var(cname).cloned() {
+                        if info.moved {
+                            self.error(
+                                codes::USE_AFTER_MOVE,
+                                span,
+                                format!("cannot capture moved value `{cname}` in closure"),
+                            );
+                        } else if !self.is_type_copy(&info.ty)
+                            || matches!(info.ty, Type::Slice(_) | Type::MutSlice(_) | Type::View { .. })
+                        {
+                            self.env.add_borrow(
+                                cname.clone(),
+                                info.scope_depth,
+                                format!("<closure@{}:{}>", span.line, span.col),
+                                capture_depth,
+                                false,
+                            );
+                        }
+                    }
+                }
                 self.env.push_scope();
                 let depth = self.env.scope_depth();
                 let mut param_tys = Vec::with_capacity(params.len());

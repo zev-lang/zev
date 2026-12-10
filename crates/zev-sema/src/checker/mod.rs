@@ -267,6 +267,35 @@ impl<'a> Checker<'a> {
                     ),
                 );
             }
+            if trait_name == "Copy" {
+                if let Some(sinfo) = self.env.structs.get(tname).cloned() {
+                    for (fname, fty) in &sinfo.fields {
+                        if !self.is_type_copy(fty) {
+                            self.error(
+                                codes::TRAIT_SIGNATURE_MISMATCH,
+                                im.span,
+                                format!(
+                                    "cannot implement `Copy` for `{tname}`: field `{fname}` (`{fty}`) is not `Copy`"
+                                ),
+                            );
+                        }
+                    }
+                }
+            } else if trait_name == "Send" {
+                if let Some(sinfo) = self.env.structs.get(tname).cloned() {
+                    for (fname, fty) in &sinfo.fields {
+                        if !self.is_type_send(fty) {
+                            self.error(
+                                codes::TRAIT_SIGNATURE_MISMATCH,
+                                im.span,
+                                format!(
+                                    "cannot implement `Send` for `{tname}`: field `{fname}` (`{fty}`) is not `Send`"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
         }
         let Some(req_methods) = self.traits.get(trait_name).cloned() else {
             self.error(

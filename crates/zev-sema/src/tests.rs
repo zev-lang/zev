@@ -772,3 +772,80 @@ fn main() {
         "expected E0205 when matching non-Copy Option twice by value: {d5:?}"
     );
 }
+
+#[test]
+fn checks_closure_captures_destructured_borrows_shadowing_reslice_and_copy_send_impls() {
+    let closure_moved = r#"
+struct Buf { x: i32 }
+fn take(move b: Buf) {}
+fn main() {
+    let b = Buf { x: 1 }
+    take(move b)
+    let _f = || { let _y = b.x }
+}
+"#;
+    let d1 = check_src(closure_moved);
+    assert!(
+        d1.iter().any(|d| d.code == "E0205"),
+        "expected E0205 when capturing moved var in closure: {d1:?}"
+    );
+
+    let destructured_borrow = r#"
+fn bad(mut arr: Slice<i32>, other: Slice<i32>) {
+    let (s, _) = (arr[0..2], 1)
+    arr = other
+    let _x = s[0]
+}
+fn main() {}
+"#;
+    let d2 = check_src(destructured_borrow);
+    assert!(
+        d2.iter().any(|d| d.code == "E0203"),
+        "expected E0203 when mutating arr borrowed via destructured tuple: {d2:?}"
+    );
+
+    let shadow_ok = r#"
+fn main(arr: Slice<i32>, other: Slice<i32>) {
+    let _s = arr[0..2]
+    if true {
+        var arr = other
+        arr = other
+    }
+}
+"#;
+    let d3 = check_src(shadow_ok);
+    assert!(
+        d3.is_empty(),
+        "inner shadowed `arr` must not inherit outer borrow: {d3:?}"
+    );
+
+    let reslice_borrow = r#"
+fn bad(mut arr: Slice<i32>, other: Slice<i32>) {
+    var s = arr[0..4]
+    s = s[1..3]
+    arr = other
+    let _x = s[0]
+}
+fn main() {}
+"#;
+    let d4 = check_src(reslice_borrow);
+    assert!(
+        d4.iter().any(|d| d.code == "E0203"),
+        "expected E0203 when mutating arr after `s = s[1..3]`: {d4:?}"
+    );
+
+    let bad_copy_send = r#"
+struct NonCopy { a: i32 }
+struct BadCopy { inner: NonCopy }
+impl Copy for BadCopy {}
+struct BadSend { ptr: *mut u8 }
+impl Send for BadSend {}
+fn main() {}
+"#;
+    let d5 = check_src(bad_copy_send);
+    assert_eq!(
+        d5.iter().filter(|d| d.code == "E0403").count(),
+        2,
+        "expected two E0403 diagnostics for invalid impl Copy and impl Send: {d5:?}"
+    );
+}
