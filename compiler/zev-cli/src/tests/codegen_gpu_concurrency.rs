@@ -29,7 +29,12 @@ fn llvm_debug_info_emits_dwarf() {
     zev_codegen::compile_with_options(&prog, &bin, &opts).expect("debug build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
 }
 
@@ -148,7 +153,12 @@ fn builds_and_runs_gpu_kernel_cpu_fallback() {
     compile_to_native(&prog, &bin, false).expect("gpu build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         super::norm_stdout(&out.stdout),
         "7\n13\n19\n25"
@@ -209,7 +219,12 @@ fn incremental_cache_writes_and_reuses_artifacts() {
     let out = Command::new(&bin2).output().unwrap();
     let _ = fs::remove_file(&bin1);
     let _ = fs::remove_file(&bin2);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "77");
 }
 
@@ -245,7 +260,12 @@ fn gpu_cpu_fallback_runs_multithreaded_for_large_dispatch() {
     compile_to_native(&prog, &bin, false).expect("gpu mt build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(super::norm_stdout(&out.stdout), "0\n1024\n2046");
 }
 
@@ -294,7 +314,12 @@ fn llvm_target_triple_and_gpu_lowering() {
     compile_to_native(&prog, &bin, false).expect("gpu build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "13");
 }
 
@@ -346,7 +371,12 @@ fn builds_and_runs_task_scope_and_gpu_error_propagation() {
     compile_to_native(&prog, &bin, false).expect("scope_err build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "SCOPE_ERR_OK");
 }
 
@@ -372,6 +402,8 @@ fn builds_and_runs_gpu_upload_download_device_error() {
             var h_in = r.alloc<i32>(4)
             h_in[0] = 3
             h_in[1] = 4
+            h_in[2] = 0
+            h_in[3] = 0
             let d_in = dev.upload(h_in)?
             let d_out = dev.alloc<i32>(4)
             gpu.launch(scale_i32, 4, d_out, d_in, 3)?
@@ -393,7 +425,12 @@ fn builds_and_runs_gpu_upload_download_device_error() {
     compile_to_native(&prog, &bin, false).expect("gpu upload/download DeviceError build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12");
 }
 
@@ -419,7 +456,12 @@ fn builds_and_runs_release_thinlto_mode() {
     zev_codegen::compile_with_options(&prog, &bin, &opts).expect("release build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "30");
 }
 
@@ -522,7 +564,12 @@ fn debug_dwarf_compiles_err_main() {
     compile_with_options(&prog, &bin, &opts).expect("-g DWARF build on main() ! E failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
 }
 
