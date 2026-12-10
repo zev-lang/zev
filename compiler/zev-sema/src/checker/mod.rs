@@ -27,6 +27,7 @@ pub struct Checker<'a> {
     current_impl_args: Vec<TypeArg>,
     current_fn_generics: HashMap<String, Vec<String>>,
     traits: HashMap<String, Vec<FnDecl>>,
+    trait_generics: HashMap<String, Vec<GenericParam>>,
     impl_traits: HashSet<(String, String)>,
     fn_generic_params: HashMap<(Option<String>, String), Vec<String>>,
     fn_generic_bounds: FnGenericBoundsMap,
@@ -99,6 +100,7 @@ impl<'a> Checker<'a> {
             current_impl_args: Vec::new(),
             current_fn_generics: HashMap::new(),
             traits,
+            trait_generics: HashMap::new(),
             impl_traits: HashSet::new(),
             fn_generic_params: HashMap::new(),
             fn_generic_bounds: HashMap::new(),
@@ -137,6 +139,7 @@ impl<'a> Checker<'a> {
                 Item::Struct(s) => self.collect_struct(s),
                 Item::Trait(t) => {
                     self.traits.insert(t.name.clone(), t.methods.clone());
+                    self.trait_generics.insert(t.name.clone(), t.generics.clone());
                 }
                 Item::Enum(e) => {
                     let vnames: Vec<String> = e.variants.iter().map(|v| v.name.clone()).collect();
@@ -248,9 +251,22 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Item::Trait(t) => {
+                    let prev_gens = self.current_fn_generics.clone();
+                    for g in &t.generics {
+                        match g {
+                            GenericParam::Type(name) => {
+                                self.current_fn_generics.insert(name.clone(), Vec::new());
+                            }
+                            GenericParam::Bounded { name, bounds } => {
+                                self.current_fn_generics.insert(name.clone(), bounds.clone());
+                            }
+                            GenericParam::Region(_) => {}
+                        }
+                    }
                     for m in &t.methods {
                         self.check_fn(m);
                     }
+                    self.current_fn_generics = prev_gens;
                 }
                 _ => {}
             }
@@ -321,6 +337,35 @@ impl<'a> Checker<'a> {
             );
             return;
         };
+        let trait_gens = self
+            .trait_generics
+            .get(trait_name)
+            .cloned()
+            .unwrap_or_default();
+        let mut trait_subst: HashMap<String, Type> = HashMap::new();
+        for (gp, arg) in trait_gens.iter().zip(im.trait_args.iter()) {
+            let gname = match gp {
+                GenericParam::Type(n) | GenericParam::Bounded { name: n, .. } => Some(n.clone()),
+                GenericParam::Region(_) => None,
+            };
+            if let (Some(gname), TypeArg::Type(te)) = (gname, arg) {
+                trait_subst.insert(gname, self.resolve_type(te));
+            }
+        }
+        let prev_gens_for_trait = self.current_fn_generics.clone();
+        for gp in &trait_gens {
+            match gp {
+                GenericParam::Type(n) => {
+                    self.current_fn_generics.entry(n.clone()).or_default();
+                }
+                GenericParam::Bounded { name, bounds } => {
+                    self.current_fn_generics
+                        .entry(name.clone())
+                        .or_insert_with(|| bounds.clone());
+                }
+                GenericParam::Region(_) => {}
+            }
+        }
         for req in &req_methods {
             let found = im.methods.iter().find(|m| m.name == req.name);
             match found {
@@ -365,7 +410,8 @@ impl<'a> Checker<'a> {
                         if mp.name != "self" && rp.name != "self"
                             && let (Some(mt), Some(rt)) = (&mp.ty, &rp.ty) {
                                 let mty = self.resolve_type(mt);
-                                let rty = self.resolve_type(rt);
+                                let raw_rty = self.resolve_type(rt);
+                                let rty = expr::calls::subst_type_map(&raw_rty, &trait_subst);
                                 if mty != Type::Unknown
                                     && rty != Type::Unknown
                                     && !mty.is_compatible_with(&rty)
@@ -387,11 +433,12 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .map(|t| self.resolve_type(t))
                         .unwrap_or(Type::Unit);
-                    let rret = req
+                    let raw_rret = req
                         .ret_type
                         .as_ref()
                         .map(|t| self.resolve_type(t))
                         .unwrap_or(Type::Unit);
+                    let rret = expr::calls::subst_type_map(&raw_rret, &trait_subst);
                     if mret != Type::Unknown && rret != Type::Unknown && !mret.is_compatible_with(&rret) {
                         self.error(
                             codes::TRAIT_SIGNATURE_MISMATCH,
@@ -405,6 +452,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        self.current_fn_generics = prev_gens_for_trait;
     }
 
     fn push_impl_generics(&mut self, target: &TypeExpr) -> HashMap<String, Vec<String>> {

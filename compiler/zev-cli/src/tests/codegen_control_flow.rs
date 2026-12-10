@@ -1012,4 +1012,112 @@ fn tuple_drop_if_move_and_shadowed_region_restore() {
     );
 }
 
+#[test]
+fn iterator_protocol_custom_and_std_collections() {
+    let dir = std::env::temp_dir().join(format!("zev_iter_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("main.zev");
+    fs::write(
+        &entry,
+        r#"
+use std.io
+use std.option
+use std.vec
+use std.vecdeque
+use std.hashmap
+use std.hashset
+
+struct StepIter {
+    cur: i64,
+    end: i64,
+    step: i64,
+}
+
+impl StepIter {
+    fn next(mut self) -> Option<i64> {
+        if self.cur >= self.end {
+            return None
+        }
+        let v = self.cur
+        self.cur += self.step
+        return Some(v)
+    }
+}
+
+fn main() {
+    var sum_custom: i64 = 0
+    let it = StepIter { cur: 0, end: 10, step: 2 }
+    for x in it {
+        if x == 4 {
+            continue
+        }
+        if x == 8 {
+            break
+        }
+        sum_custom += x
+    }
+    io.println(sum_custom)
+
+    var v = Vec<i64>.new()
+    v.push(10)
+    v.push(20)
+    v.push(30)
+    var sum_vec: i64 = 0
+    for x in v {
+        sum_vec += x
+    }
+    io.println(sum_vec)
+
+    var dq = VecDeque<i64>.new()
+    dq.push_back(2)
+    dq.push_front(1)
+    dq.push_back(3)
+    var sum_dq: i64 = 0
+    for x in dq {
+        sum_dq += x
+    }
+    io.println(sum_dq)
+
+    var hm = HashMap<str, i64>.new()
+    hm.insert("a", 5)
+    hm.insert("b", 7)
+    var sum_hm: i64 = 0
+    for kv in hm {
+        sum_hm += kv.value
+    }
+    io.println(sum_hm)
+
+    var hs = HashSet<i64>.new()
+    hs.insert(11)
+    hs.insert(13)
+    var sum_hs: i64 = 0
+    for item in hs {
+        sum_hs += item
+    }
+    io.println(sum_hs)
+}
+"#,
+    )
+    .unwrap();
+    let (prog, load_diags) = load_program_with_imports(&entry).unwrap();
+    assert!(load_diags.is_empty(), "load diags: {load_diags:?}");
+    let diags = check_program("iter_test.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = dir.join("iter_bin");
+    compile_to_native(&prog, &bin, false).expect("iter build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        super::norm_stdout(&out.stdout),
+        "8\n60\n6\n12\n24"
+    );
+}
+
 

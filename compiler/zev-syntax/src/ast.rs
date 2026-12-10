@@ -149,6 +149,7 @@ pub struct EnumDecl {
 pub struct TraitDecl {
     pub is_pub: bool,
     pub name: String,
+    pub generics: Vec<GenericParam>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -156,6 +157,7 @@ pub struct TraitDecl {
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
     pub trait_name: Option<String>,
+    pub trait_args: Vec<TypeArg>,
     pub target: TypeExpr,
     pub methods: Vec<FnDecl>,
     pub span: Span,

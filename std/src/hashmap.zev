@@ -2,6 +2,8 @@ module std.hashmap
 
 use std.hash
 use std.cmp
+use std.option
+use std.iter
 
 const INITIAL_CAP: usize = 16
 
@@ -301,11 +303,53 @@ impl HashMap<K, V> {
             self.tombs = 0
         }
     }
+    pub fn iter(self) -> HashMapIter<K, V> {
+        return HashMapIter<K, V> {
+            keys: self.keys,
+            vals: self.vals,
+            used: self.used,
+            idx: 0,
+            cap: self.cap,
+        }
+    }
 }
 
 impl Drop for HashMap<K, V> {
     pub fn drop(mut self) {
         self.free_buf()
+    }
+}
+
+/// Key-value pair yielded by `HashMapIter<K, V>`.
+pub struct MapEntry<K, V> {
+    pub key: K
+    pub value: V
+}
+
+/// Iterator over occupied entries in a `HashMap<K, V>`.
+pub struct HashMapIter<K, V> {
+    keys: *mut K
+    vals: *mut V
+    used: *mut u8
+    idx: usize
+    cap: usize
+}
+
+impl Iterator<MapEntry<K, V>> for HashMapIter<K, V> {
+    pub fn next(mut self) -> Option<MapEntry<K, V>> {
+        while self.idx < self.cap {
+            let i = self.idx
+            self.idx = i + 1
+            unsafe {
+                if self.used[i] == 1_u8 {
+                    return Some(MapEntry<K, V> {
+                        key: self.keys[i],
+                        value: self.vals[i],
+                    })
+                }
+            }
+        }
+        return None
     }
 }
 

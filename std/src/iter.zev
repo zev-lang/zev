@@ -1,0 +1,35 @@
+module std.iter
+
+use std.option
+
+/// Trait for types that yield a sequence of elements of type `T`.
+pub trait Iterator<T> {
+    fn next(mut self) -> Option<T>
+}
+
+struct RangeStep {
+    cur: i64,
+    end: i64,
+    step: i64,
+}
+
+impl Iterator<i64> for RangeStep {
+    pub fn next(mut self) -> Option<i64> {
+        if self.cur >= self.end {
+            return None
+        }
+        let v = self.cur
+        self.cur += self.step
+        return Some(v)
+    }
+}
+
+@test
+fn test_iterator_trait() {
+    let it = RangeStep { cur: 1, end: 8, step: 2 }
+    var sum: i64 = 0
+    for x in it {
+        sum += x
+    }
+    assert(sum == 16)
+}

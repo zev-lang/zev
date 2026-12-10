@@ -1,6 +1,7 @@
 module std.vecdeque
 
 use std.option
+use std.iter
 
 const INITIAL_CAP: usize = 8
 
@@ -229,6 +230,16 @@ impl VecDeque<T> {
         self.len = 0
     }
 
+    pub fn iter(self) -> VecDequeIter<T> {
+        return VecDequeIter<T> {
+            ptr: self.ptr,
+            head: self.head,
+            idx: 0,
+            len: self.len,
+            cap: self.cap,
+        }
+    }
+
     pub fn free_buf(mut self) {
         self.clear()
         if (self.ptr as usize) != 0 {
@@ -244,6 +255,29 @@ impl VecDeque<T> {
 impl Drop for VecDeque<T> {
     pub fn drop(mut self) {
         self.free_buf()
+    }
+}
+
+/// Iterator over elements of a `VecDeque<T>`.
+pub struct VecDequeIter<T> {
+    ptr: *mut T
+    head: usize
+    idx: usize
+    len: usize
+    cap: usize
+}
+
+impl Iterator<T> for VecDequeIter<T> {
+    pub fn next(mut self) -> Option<T> {
+        if self.idx >= self.len {
+            return None
+        }
+        let mask = self.cap - 1
+        let phys = (self.head + self.idx) & mask
+        self.idx = self.idx + 1
+        unsafe {
+            return Some(self.ptr[phys])
+        }
     }
 }
 

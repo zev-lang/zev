@@ -1,6 +1,8 @@
 module std.hashset
 
 use std.hashmap
+use std.option
+use std.iter
 
 /// Hash set backed by `HashMap<T, u8>` with `O(1)` average membership checks.
 pub struct HashSet<T> {
@@ -52,6 +54,15 @@ impl HashSet<T> {
         return self.inner.remove(val)
     }
 
+    pub fn iter(self) -> HashSetIter<T> {
+        return HashSetIter<T> {
+            keys: self.inner.keys,
+            used: self.inner.used,
+            idx: 0,
+            cap: self.inner.cap,
+        }
+    }
+
     pub fn free_buf(mut self) {
         self.inner.free_buf()
     }
@@ -60,6 +71,29 @@ impl HashSet<T> {
 impl Drop for HashSet<T> {
     pub fn drop(mut self) {
         self.free_buf()
+    }
+}
+
+/// Iterator over elements in a `HashSet<T>`.
+pub struct HashSetIter<T> {
+    keys: *mut T
+    used: *mut u8
+    idx: usize
+    cap: usize
+}
+
+impl Iterator<T> for HashSetIter<T> {
+    pub fn next(mut self) -> Option<T> {
+        while self.idx < self.cap {
+            let i = self.idx
+            self.idx = i + 1
+            unsafe {
+                if self.used[i] == 1_u8 {
+                    return Some(self.keys[i])
+                }
+            }
+        }
+        return None
     }
 }
 

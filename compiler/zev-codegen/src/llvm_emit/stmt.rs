@@ -869,10 +869,145 @@ impl LlvmEmitter {
                     self.emit_lbl(&end_lbl);
                     Ok(false)
                 } else {
+                    let (mut recv_reg, mut recv_ty) = self.emit_expr(iter)?;
+                    if let Some(sname) = recv_ty.strip_prefix("%struct.").map(str::to_string) {
+                        if let Some(iter_info) =
+                            self.impl_methods.get(&(sname.clone(), "iter".to_string())).cloned()
+                        {
+                            let by_ptr = iter_info.mut_self;
+                            let it_val = self.next_tmp();
+                            if by_ptr {
+                                let rp = self.next_tmp();
+                                let _ = writeln!(self.out, "  {rp} = alloca {recv_ty}");
+                                let _ = writeln!(self.out, "  store {recv_ty} {recv_reg}, ptr {rp}");
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {it_val} = call {} @{}(ptr {rp})",
+                                    iter_info.ret_ty, iter_info.ir_name
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {it_val} = call {} @{}({recv_ty} {recv_reg})",
+                                    iter_info.ret_ty, iter_info.ir_name
+                                );
+                            }
+                            recv_reg = it_val;
+                            recv_ty = iter_info.ret_ty;
+                        }
+                        if let Some(it_sname) = recv_ty.strip_prefix("%struct.").map(str::to_string)
+                            && let Some(next_info) =
+                                self.impl_methods.get(&(it_sname, "next".to_string())).cloned()
+                        {
+                            let elem_te = next_info.ret_type_expr.as_ref().and_then(|te| match te {
+                                TypeExpr::Named { name, args } if name == "Option" => {
+                                    args.first().and_then(|a| match a {
+                                        TypeArg::Type(t) => Some(t.clone()),
+                                        _ => None,
+                                    })
+                                }
+                                _ => None,
+                            });
+                            let opt_ty = next_info.ret_ty.clone();
+                            let elem_ty = elem_te
+                                .as_ref()
+                                .map(|t| self.llvm_ty(t))
+                                .or_else(|| {
+                                    opt_ty
+                                        .strip_prefix("%enum.")
+                                        .and_then(|ename| self.enums.get(ename))
+                                        .and_then(|vs| vs.iter().find(|v| v.name == "Some"))
+                                        .and_then(|v| v.payload_tys.first().cloned())
+                                })
+                                .unwrap_or_else(|| "i64".to_string());
+                            let elem_te = elem_te.or_else(|| {
+                                elem_ty.strip_prefix("%struct.").map(|s| TypeExpr::Named {
+                                    name: s.to_string(),
+                                    args: Vec::new(),
+                                })
+                            });
+                            let it_ptr = self.next_tmp();
+                            let _ = writeln!(self.out, "  {it_ptr} = alloca {recv_ty}");
+                            let _ = writeln!(self.out, "  store {recv_ty} {recv_reg}, ptr {it_ptr}");
+                            let elem_ptr = self.next_tmp();
+                            let _ = writeln!(self.out, "  {elem_ptr} = alloca {elem_ty}");
+
+                            let saved_vars = self.vars.clone();
+                            let saved_var_te = self.var_type_exprs.clone();
+                            self.vars
+                                .insert(var_name.clone(), (elem_ptr.clone(), elem_ty.clone()));
+                            if let Some(ete) = elem_te {
+                                self.var_type_exprs.insert(var_name.clone(), ete);
+                            }
+
+                            let next_by_ptr = next_info.mut_self;
+
+                            let cond_lbl = self.next_lbl("for_it_cond");
+                            let body_lbl = self.next_lbl("for_it_body");
+                            let end_lbl = self.next_lbl("for_it_end");
+                            let _ = writeln!(self.out, "  br label %{cond_lbl}");
+                            self.emit_lbl(&cond_lbl);
+
+                            let opt_reg = self.next_tmp();
+                            if next_by_ptr {
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {opt_reg} = call {opt_ty} @{}(ptr {it_ptr})",
+                                    next_info.ir_name
+                                );
+                            } else {
+                                let it_val = self.next_tmp();
+                                let _ = writeln!(self.out, "  {it_val} = load {recv_ty}, ptr {it_ptr}");
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {opt_reg} = call {opt_ty} @{}({recv_ty} {it_val})",
+                                    next_info.ir_name
+                                );
+                            }
+                            let tag_reg = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {tag_reg} = extractvalue {opt_ty} {opt_reg}, 0"
+                            );
+                            let has_val = self.next_tmp();
+                            let _ = writeln!(self.out, "  {has_val} = icmp eq i32 {tag_reg}, 0");
+                            let _ = writeln!(
+                                self.out,
+                                "  br i1 {has_val}, label %{body_lbl}, label %{end_lbl}"
+                            );
+
+                            self.emit_lbl(&body_lbl);
+                            let opt_ptr = self.next_tmp();
+                            let _ = writeln!(self.out, "  {opt_ptr} = alloca {opt_ty}");
+                            let _ = writeln!(self.out, "  store {opt_ty} {opt_reg}, ptr {opt_ptr}");
+                            let pay_ptr = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {pay_ptr} = getelementptr inbounds {opt_ty}, ptr {opt_ptr}, i32 0, i32 1"
+                            );
+                            let item = self.next_tmp();
+                            let _ = writeln!(self.out, "  {item} = load {elem_ty}, ptr {pay_ptr}");
+                            let _ = writeln!(self.out, "  store {elem_ty} {item}, ptr {elem_ptr}");
+
+                            let loop_depth = self.defer_stack.len();
+                            self.loop_stack
+                                .push((cond_lbl.clone(), end_lbl.clone(), loop_depth));
+                            let term = self.emit_block(body, ret_ty)?;
+                            self.loop_stack.pop();
+                            self.vars = saved_vars;
+                            self.var_type_exprs = saved_var_te;
+                            if !term {
+                                let _ = writeln!(self.out, "  br label %{cond_lbl}");
+                            }
+                            self.emit_lbl(&end_lbl);
+                            return Ok(false);
+                        }
+                    }
+
                     let elem_ty = self
                         .infer_slice_elem_expr(iter)
                         .unwrap_or_else(|| "i8".to_string());
-                    let (sr, _) = self.emit_expr(iter)?;
+                    let sr = recv_reg;
                     let sptr = self.next_tmp();
                     let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {sr}, 0");
                     let slen = self.next_tmp();

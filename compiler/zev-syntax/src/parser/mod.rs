@@ -428,6 +428,7 @@ impl<'a> Parser<'a> {
         let span = self.peek().span;
         self.expect_kw(Keyword::Trait)?;
         let name = self.expect_ident()?;
+        let generics = self.parse_generic_params()?;
         self.expect(TokenKind::LBrace)?;
         self.skip_sep();
         let mut methods = Vec::new();
@@ -441,6 +442,7 @@ impl<'a> Parser<'a> {
         Ok(TraitDecl {
             is_pub,
             name,
+            generics,
             methods,
             span,
         })
@@ -450,17 +452,17 @@ impl<'a> Parser<'a> {
         let span = self.peek().span;
         self.expect_kw(Keyword::Impl)?;
         let first = self.parse_type()?;
-        let (trait_name, target) = if self.eat_kw(Keyword::For) {
-            let name = match first {
-                TypeExpr::Named { name, .. } => name,
+        let (trait_name, trait_args, target) = if self.eat_kw(Keyword::For) {
+            let (name, args) = match first {
+                TypeExpr::Named { name, args } => (name, args),
                 _ => {
                     self.error_here(codes::EXPECTED_TRAIT_NAME, "expected trait name before `for`");
                     return Err(());
                 }
             };
-            (Some(name), self.parse_type()?)
+            (Some(name), args, self.parse_type()?)
         } else {
-            (None, first)
+            (None, Vec::new(), first)
         };
 
         self.expect(TokenKind::LBrace)?;
@@ -476,6 +478,7 @@ impl<'a> Parser<'a> {
 
         Ok(ImplDecl {
             trait_name,
+            trait_args,
             target,
             methods,
             span,

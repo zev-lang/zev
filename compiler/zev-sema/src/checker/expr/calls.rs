@@ -1106,7 +1106,7 @@ fn unify_generic_ty(
     }
 }
 
-fn subst_type_map(ty: &Type, subst: &std::collections::HashMap<String, Type>) -> Type {
+pub(crate) fn subst_type_map(ty: &Type, subst: &std::collections::HashMap<String, Type>) -> Type {
     if subst.is_empty() {
         return ty.clone();
     }

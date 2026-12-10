@@ -1,0 +1,11 @@
+// Auto-generated lockfile for Zev package `iterators`
+lock_version: "1"
+
+package {
+    name: "iterators",
+    module: "examples.iterators",
+    version: "0.1.0",
+}
+
+dependencies {
+}

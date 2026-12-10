@@ -363,6 +363,9 @@ impl<'a> Formatter<'a> {
         }
         self.out.push_str("trait ");
         self.out.push_str(&t.name);
+        if !t.generics.is_empty() {
+            self.write_generic_params(&t.generics);
+        }
         self.out.push_str(" {\n");
         self.indent += 1;
         for (i, m) in t.methods.iter().enumerate() {
@@ -381,6 +384,9 @@ impl<'a> Formatter<'a> {
         self.out.push_str("impl ");
         if let Some(tr) = &im.trait_name {
             self.out.push_str(tr);
+            if !im.trait_args.is_empty() {
+                self.write_type_args(&im.trait_args);
+            }
             self.out.push_str(" for ");
         }
         self.write_type(&im.target);

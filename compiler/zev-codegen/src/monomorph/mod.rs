@@ -294,6 +294,14 @@ impl Monomorphizer {
                 .collect();
             self.extra_items.push(Item::Impl(ImplDecl {
                 trait_name: im.trait_name,
+                trait_args: im
+                    .trait_args
+                    .into_iter()
+                    .map(|a| match a {
+                        TypeArg::Type(t) => TypeArg::Type(subst_type(&t, &subst)),
+                        other => other,
+                    })
+                    .collect(),
                 target: TypeExpr::Named {
                     name: mangled.to_string(),
                     args: Vec::new(),
@@ -462,6 +470,18 @@ impl Monomorphizer {
                 }
             }
             Stmt::For { iter, body, .. } => {
+                if let Expr::Ident(vn) = iter
+                    && let Some(TypeExpr::Named { name, args }) = self.var_types.get(vn).cloned()
+                {
+                    let concrete: Vec<TypeExpr> = args
+                        .into_iter()
+                        .filter_map(|a| match a {
+                            TypeArg::Type(t) => Some(t),
+                            _ => None,
+                        })
+                        .collect();
+                    self.instantiate_struct(&name, &concrete);
+                }
                 self.rewrite_expr(iter);
                 self.rewrite_block(body);
             }

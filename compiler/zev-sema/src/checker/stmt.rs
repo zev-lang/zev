@@ -6,6 +6,48 @@ use crate::env::VarInfo;
 use crate::types::{Target, Type};
 
 impl<'a> Checker<'a> {
+    fn resolve_method_ret(&self, recv_ty: &Type, method: &str) -> Option<Type> {
+        let Type::Struct {
+            name, type_args, ..
+        } = recv_ty
+        else {
+            return None;
+        };
+        let msig = self.env.methods.get(&(name.clone(), method.to_string()))?;
+        let mut subst = std::collections::HashMap::new();
+        if let Some(sinfo) = self.env.structs.get(name) {
+            for (gp, arg) in sinfo.generics.iter().zip(type_args.iter()) {
+                subst.insert(gp.clone(), arg.clone());
+            }
+        }
+        Some(super::expr::calls::subst_type_map(&msig.ret, &subst))
+    }
+
+    fn extract_option_inner(ty: &Type) -> Option<Type> {
+        match ty {
+            Type::Option(inner) => Some((**inner).clone()),
+            Type::Struct {
+                name, type_args, ..
+            } if name == "Option" && type_args.len() == 1 => Some(type_args[0].clone()),
+            _ => None,
+        }
+    }
+
+    fn resolve_for_elem_ty(&self, iter_ty: &Type) -> Option<Type> {
+        if let Some(next_ret) = self.resolve_method_ret(iter_ty, "next")
+            && let Some(inner) = Self::extract_option_inner(&next_ret)
+        {
+            return Some(inner);
+        }
+        if let Some(it_ty) = self.resolve_method_ret(iter_ty, "iter")
+            && let Some(next_ret) = self.resolve_method_ret(&it_ty, "next")
+            && let Some(inner) = Self::extract_option_inner(&next_ret)
+        {
+            return Some(inner);
+        }
+        None
+    }
+
     pub(super) fn check_block(&mut self, block: &Block) {
         self.env.push_scope();
         let mut defers: Vec<(&Expr, zev_diag::Span)> = Vec::new();
@@ -331,13 +373,14 @@ impl<'a> Checker<'a> {
             } => {
                 let iter_ty = self.check_expr(iter, *span);
                 self.consume_expr_moves(iter, &iter_ty, *span);
-                let elem_ty = match iter_ty {
+                let elem_ty = match &iter_ty {
                     Type::Slice(t)
                     | Type::MutSlice(t)
                     | Type::DeviceSlice(t)
-                    | Type::Array(t) => *t,
+                    | Type::Array(t) => (**t).clone(),
                     _ if matches!(iter, Expr::Range { .. }) => Type::IntLit,
-                    _ => Type::Unknown,
+                    Type::Channel(t) => (**t).clone(),
+                    _ => self.resolve_for_elem_ty(&iter_ty).unwrap_or(Type::Unknown),
                 };
                 let prev_loop = self.loop_entry_depth;
                 let outer_depth = self.env.scope_depth();

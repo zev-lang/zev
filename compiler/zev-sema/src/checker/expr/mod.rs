@@ -1,4 +1,4 @@
-mod calls;
+pub(in crate::checker) mod calls;
 mod moves;
 
 pub(in crate::checker) use moves::collect_free_idents_block;
