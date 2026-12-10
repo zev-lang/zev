@@ -724,6 +724,10 @@ bool zev_atomic_cas_i64(_Atomic(int64_t)* p, int64_t expected, int64_t desired, 
     int64_t exp = expected;
     return atomic_compare_exchange_strong_explicit(p, &exp, desired, zev_map_order(succ_ord), zev_map_order(fail_ord));
 }
+
+size_t zev_pthread_mutex_size(void) { return sizeof(pthread_mutex_t); }
+size_t zev_pthread_rwlock_size(void) { return sizeof(pthread_rwlock_t); }
+size_t zev_pthread_cond_size(void) { return sizeof(pthread_cond_t); }
 "#;
 
 pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {

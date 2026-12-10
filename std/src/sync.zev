@@ -28,11 +28,11 @@ extern "c" {
     fn pthread_cond_wait(cond: *mut u8, mtx: *mut u8) -> i32
     fn pthread_cond_signal(cond: *mut u8) -> i32
     fn pthread_cond_broadcast(cond: *mut u8) -> i32
-}
 
-const MUTEX_BUF_BYTES: usize = 64
-const RWLOCK_BUF_BYTES: usize = 256
-const COND_BUF_BYTES: usize = 64
+    fn zev_pthread_mutex_size() -> usize
+    fn zev_pthread_rwlock_size() -> usize
+    fn zev_pthread_cond_size() -> usize
+}
 
 /// Memory ordering constraints for atomic operations.
 pub enum MemoryOrder {
@@ -251,7 +251,7 @@ pub struct Mutex<T> {
 impl Mutex<T> {
     pub fn new(initial: T) -> Self {
         unsafe {
-            let m = calloc(1, MUTEX_BUF_BYTES)
+            let m = calloc(1, zev_pthread_mutex_size())
             if (m as usize) == 0 {
                 panic("Mutex out of memory")
             }
@@ -342,7 +342,7 @@ pub struct RwLock<T> {
 impl RwLock<T> {
     pub fn new(initial: T) -> Self {
         unsafe {
-            let r = calloc(1, RWLOCK_BUF_BYTES)
+            let r = calloc(1, zev_pthread_rwlock_size())
             if (r as usize) == 0 {
                 panic("RwLock out of memory")
             }
@@ -436,7 +436,7 @@ pub struct Condvar {
 impl Condvar {
     pub fn new() -> Self {
         unsafe {
-            let c = calloc(1, COND_BUF_BYTES)
+            let c = calloc(1, zev_pthread_cond_size())
             if (c as usize) == 0 {
                 panic("Condvar out of memory")
             }
