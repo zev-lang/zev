@@ -114,6 +114,7 @@ impl<'a> Checker<'a> {
                     Type::Fn {
                         params: fsig.params.into_iter().map(|p| p.ty).collect(),
                         ret: Box::new(fsig.ret),
+                        is_unsafe: fsig.is_extern,
                     }
                 } else if self.env.structs.contains_key(name)
                     || self.env.enums.contains_key(name)
@@ -310,6 +311,7 @@ impl<'a> Checker<'a> {
                 Type::Fn {
                     params: param_tys,
                     ret: Box::new(closure_ret),
+                    is_unsafe: false,
                 }
             }
             Expr::Match { scrutinee, arms } => self.check_match_arms(scrutinee, arms, span),
@@ -345,11 +347,7 @@ impl<'a> Checker<'a> {
                             format!("`if` branches have incompatible types: `{then_ty}` vs `{else_ty}`"),
                         );
                     }
-                    if then_ty != Type::Unknown && then_ty != Type::Never {
-                        then_ty
-                    } else {
-                        else_ty
-                    }
+                    Self::join_branch_type(then_ty, else_ty)
                 } else {
                     Type::Unit
                 }
@@ -775,5 +773,43 @@ pub(super) fn type_bit_size(ty: &Type) -> Option<usize> {
         }),
         Type::RawPtr { .. } | Type::Str => Some(64),
         _ => None,
+    }
+}
+
+impl<'a> Checker<'a> {
+    pub(super) fn join_branch_type(a: Type, b: Type) -> Type {
+        if a == Type::Unknown || a == Type::Never {
+            return b;
+        }
+        if b == Type::Unknown || b == Type::Never {
+            return a;
+        }
+        match (a, b) {
+            (Type::MutSlice(x), Type::Slice(_)) | (Type::Slice(x), Type::MutSlice(_)) => {
+                Type::Slice(x)
+            }
+            (
+                Type::RawPtr { is_mut: m1, inner },
+                Type::RawPtr { is_mut: m2, .. },
+            ) => Type::RawPtr {
+                is_mut: m1 && m2,
+                inner,
+            },
+            (Type::IntLit, Type::Int(k)) | (Type::Int(k), Type::IntLit) => Type::Int(k),
+            (Type::FloatLit, Type::Float(k)) | (Type::Float(k), Type::FloatLit) => Type::Float(k),
+            (
+                Type::Fn {
+                    params,
+                    ret,
+                    is_unsafe: u1,
+                },
+                Type::Fn { is_unsafe: u2, .. },
+            ) => Type::Fn {
+                params,
+                ret,
+                is_unsafe: u1 || u2,
+            },
+            (left, _) => left,
+        }
     }
 }

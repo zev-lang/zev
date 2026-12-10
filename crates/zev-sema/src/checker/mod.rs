@@ -793,6 +793,7 @@ impl<'a> Checker<'a> {
             TypeExpr::Fn { params, ret } => Type::Fn {
                 params: params.iter().map(|p| self.resolve_type(p)).collect(),
                 ret: Box::new(self.resolve_type(ret)),
+                is_unsafe: false,
             },
             TypeExpr::Named { name, args } => match name.as_str() {
                 "bool" => Type::Bool,

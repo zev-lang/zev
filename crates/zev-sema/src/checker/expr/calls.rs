@@ -144,9 +144,13 @@ impl<'a> Checker<'a> {
                 Some(sig_found)
             } else {
                 match self.check_expr(callee, span) {
-                    Type::Fn { params, ret } => Some(FnSig {
+                    Type::Fn {
+                        params,
+                        ret,
+                        is_unsafe,
+                    } => Some(FnSig {
                         target: Target::Cpu,
-                        is_extern: false,
+                        is_extern: is_unsafe,
                         has_self: false,
                         params: params
                             .into_iter()
@@ -218,9 +222,13 @@ impl<'a> Checker<'a> {
                 Some(sig_found)
             } else {
                 match self.check_expr(callee, span) {
-                    Type::Fn { params, ret } => Some(FnSig {
+                    Type::Fn {
+                        params,
+                        ret,
+                        is_unsafe,
+                    } => Some(FnSig {
                         target: Target::Cpu,
-                        is_extern: false,
+                        is_extern: is_unsafe,
                         has_self: false,
                         params: params
                             .into_iter()
@@ -612,7 +620,11 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
                     Some(msig)
-                } else if let Some(Type::Fn { params, ret }) = self
+                } else if let Some(Type::Fn {
+                    params,
+                    ret,
+                    is_unsafe,
+                }) = self
                     .env
                     .structs
                     .get(&sname)
@@ -621,7 +633,7 @@ impl<'a> Checker<'a> {
                 {
                     Some(FnSig {
                         target: Target::Cpu,
-                        is_extern: false,
+                        is_extern: is_unsafe,
                         has_self: false,
                         params: params
                             .into_iter()
@@ -669,9 +681,13 @@ impl<'a> Checker<'a> {
             }
         } else {
             match self.check_expr(callee, span) {
-                Type::Fn { params, ret } => Some(FnSig {
+                Type::Fn {
+                    params,
+                    ret,
+                    is_unsafe,
+                } => Some(FnSig {
                     target: Target::Cpu,
-                    is_extern: false,
+                    is_extern: is_unsafe,
                     has_self: false,
                     params: params
                         .into_iter()
@@ -1063,10 +1079,12 @@ fn unify_generic_ty(
             Type::Fn {
                 params: pp,
                 ret: pr,
+                ..
             },
             Type::Fn {
                 params: ap,
                 ret: ar,
+                ..
             },
         ) => {
             for (p, x) in pp.iter().zip(ap.iter()) {

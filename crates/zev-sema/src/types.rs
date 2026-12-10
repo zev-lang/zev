@@ -48,6 +48,7 @@ pub enum Type {
     Fn {
         params: Vec<Type>,
         ret: Box<Type>,
+        is_unsafe: bool,
     },
     GenericParam(String),
     Unknown,
@@ -118,9 +119,14 @@ impl Type {
                 ok: Box::new(ok.subst_generics(names, args)),
                 err: Box::new(err.subst_generics(names, args)),
             },
-            Type::Fn { params, ret } => Type::Fn {
+            Type::Fn {
+                params,
+                ret,
+                is_unsafe,
+            } => Type::Fn {
                 params: params.iter().map(|p| p.subst_generics(names, args)).collect(),
                 ret: Box::new(ret.subst_generics(names, args)),
+                is_unsafe: *is_unsafe,
             },
             Type::Struct {
                 name,
@@ -269,10 +275,19 @@ impl Type {
                 a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.is_compatible_with(y))
             }
             (
-                Type::Fn { params: p1, ret: r1 },
-                Type::Fn { params: p2, ret: r2 },
+                Type::Fn {
+                    params: p1,
+                    ret: r1,
+                    is_unsafe: u1,
+                },
+                Type::Fn {
+                    params: p2,
+                    ret: r2,
+                    is_unsafe: u2,
+                },
             ) => {
-                p1.len() == p2.len()
+                (!*u1 || *u2)
+                    && p1.len() == p2.len()
                     && p1.iter().zip(p2).all(|(x, y)| x.is_compatible_with(y))
                     && r1.is_compatible_with(r2)
             }
@@ -367,7 +382,14 @@ impl fmt::Display for Type {
                     write!(f, "*{inner}")
                 }
             }
-            Type::Fn { params, ret } => {
+            Type::Fn {
+                params,
+                ret,
+                is_unsafe,
+            } => {
+                if *is_unsafe {
+                    write!(f, "unsafe ")?;
+                }
                 write!(f, "fn(")?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {

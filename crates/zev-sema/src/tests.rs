@@ -849,3 +849,38 @@ fn main() {}
         "expected two E0403 diagnostics for invalid impl Copy and impl Send: {d5:?}"
     );
 }
+
+#[test]
+fn closes_unsafe_fn_pointer_and_if_mutability_upgrade_leaks() {
+    let extern_fn_escape = r#"
+extern "c" {
+    fn c_free(p: *mut u8)
+}
+fn main() {
+    var f = c_free
+    unsafe { f = c_free }
+    f(0 as *mut u8)
+}
+"#;
+    let d1 = check_src(extern_fn_escape);
+    assert!(
+        d1.iter().filter(|d| d.code == "E0303").count() >= 2,
+        "expected E0303 when calling extern fn pointer outside unsafe: {d1:?}"
+    );
+
+    let if_slice_upgrade = r#"
+fn bad(cond: bool, mut a: MutSlice<u8>, b: Slice<u8>) {
+    let _s: MutSlice<u8> = if cond { a } else { b }
+}
+fn bad_ptr(cond: bool, a: *mut u8, b: *u8) {
+    let _p: *mut u8 = if cond { a } else { b }
+}
+fn main() {}
+"#;
+    let d2 = check_src(if_slice_upgrade);
+    assert_eq!(
+        d2.iter().filter(|d| d.code == "E0202").count(),
+        2,
+        "expected E0202 when assigning joined Slice/*u8 to MutSlice/*mut u8: {d2:?}"
+    );
+}
