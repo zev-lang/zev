@@ -7,3 +7,8 @@ members = [
     "crates/zev-sema",
     "crates/zev-codegen",
 ]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
