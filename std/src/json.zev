@@ -10,58 +10,99 @@ fn is_delim(b: u8) -> bool {
     return is_ws(b) or b == 44 or b == 125 or b == 93
 }
 
-fn find_value_pos(json: Slice<u8>, key: str) -> isize {
+fn json_str_eq_key(json: Slice<u8>, start: usize, end: usize, key: str) -> bool {
     unsafe {
         let klen = str.len(key)
-        let jlen = json.len()
-        var i: usize = 0
-        while i < jlen {
-            if json[i] == 34 {
-                let str_start = i + 1
-                var end = str_start
-                var escaped = false
-                while end < jlen {
-                    let ch = json[end]
-                    if escaped {
-                        escaped = false
-                    } else if ch == 92 {
-                        escaped = true
-                    } else if ch == 34 {
-                        break
-                    }
-                    end = end + 1
-                }
-                if end >= jlen {
-                    return -1
-                }
-                if end - str_start == klen {
-                    var matched = true
-                    var k: usize = 0
-                    while k < klen {
-                        if json[str_start + k] != (key as *u8)[k] {
-                            matched = false
-                            break
-                        }
-                        k = k + 1
-                    }
-                    if matched {
-                        var pos = end + 1
-                        while pos < jlen and is_ws(json[pos]) {
-                            pos = pos + 1
-                        }
-                        if pos < jlen and json[pos] == 58 {
-                            pos = pos + 1
-                            while pos < jlen and is_ws(json[pos]) {
-                                pos = pos + 1
-                            }
-                            return pos as isize
-                        }
-                    }
-                }
-                i = end + 1
-            } else {
-                i = i + 1
+        let kp = key as *u8
+        var i = start
+        var ki: usize = 0
+        while i < end {
+            if ki >= klen {
+                return false
             }
+            let b = json[i]
+            var decoded = b
+            if b == 92 {
+                i = i + 1
+                if i >= end {
+                    return false
+                }
+                let esc = json[i]
+                if esc == 34 {
+                    decoded = 34_u8
+                } else if esc == 92 {
+                    decoded = 92_u8
+                } else if esc == 47 {
+                    decoded = 47_u8
+                } else if esc == 98 {
+                    decoded = 8_u8
+                } else if esc == 102 {
+                    decoded = 12_u8
+                } else if esc == 110 {
+                    decoded = 10_u8
+                } else if esc == 114 {
+                    decoded = 13_u8
+                } else if esc == 116 {
+                    decoded = 9_u8
+                } else {
+                    return false
+                }
+            }
+            if decoded != kp[ki] {
+                return false
+            }
+            ki = ki + 1
+            i = i + 1
+        }
+        return ki == klen
+    }
+}
+
+fn find_value_pos(json: Slice<u8>, key: str) -> isize {
+    let jlen = json.len()
+    var depth: usize = 0
+    var i: usize = 0
+    while i < jlen {
+        let b = json[i]
+        if b == 34 {
+            let str_start = i + 1
+            var end = str_start
+            var escaped = false
+            while end < jlen {
+                let ch = json[end]
+                if escaped {
+                    escaped = false
+                } else if ch == 92 {
+                    escaped = true
+                } else if ch == 34 {
+                    break
+                }
+                end = end + 1
+            }
+            if end >= jlen {
+                return -1
+            }
+            if depth == 1 and json_str_eq_key(json, str_start, end, key) {
+                var pos = end + 1
+                while pos < jlen and is_ws(json[pos]) {
+                    pos = pos + 1
+                }
+                if pos < jlen and json[pos] == 58 {
+                    pos = pos + 1
+                    while pos < jlen and is_ws(json[pos]) {
+                        pos = pos + 1
+                    }
+                    return pos as isize
+                }
+            }
+            i = end + 1
+        } else {
+            if b == 123 or b == 91 {
+                depth = depth + 1
+            } else if (b == 125 or b == 93) and depth > 0 {
+                depth = depth - 1
+            }
+            i = i + 1
         }
     }
     return -1
@@ -184,5 +225,9 @@ fn test_json_helpers() -> () ! JsonError {
         ok(_) => assert(false)
         err(_) => {}
     }
+    // Nested key must not shadow top-level key; escaped key must match.
+    let nested = "{\"nested\":{\"port\":1},\"port\":2,\"a\\\"b\":99}".as_bytes()
+    assert(get_int(nested, "port")? == 2)
+    assert(get_int(nested, "a\"b")? == 99)
     return ok(())
 }
