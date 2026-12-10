@@ -41,9 +41,7 @@ pub fn run_bench(ctx: &CliContext, start: Instant) -> ! {
             diags.extend(check_program(&bf_str, &program));
         }
         if !diags.is_empty() {
-            for d in &diags {
-                eprint!("{d}");
-            }
+            zev_diag::render_diagnostics(&diags);
             process::exit(1);
         }
         let bench_bin = std::env::temp_dir().join(format!(
@@ -134,9 +132,7 @@ pub fn run_test(ctx: &CliContext, start: Instant) -> ! {
                     program.items.len(),
                 ));
             } else {
-                for d in &diags {
-                    eprint!("{d}");
-                }
+                zev_diag::render_diagnostics(&diags);
             }
             continue;
         }

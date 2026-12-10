@@ -154,9 +154,7 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                     elapsed_ms
                 );
             } else {
-                for d in &diags {
-                    eprint!("{d}");
-                }
+                zev_diag::render_diagnostics(&diags);
             }
             process::exit(if diags.is_empty() { 0 } else { 1 });
         }
@@ -168,9 +166,7 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                         format_diagnostics_json(&ctx.file, &diags, elapsed_ms, program.items.len())
                     );
                 } else {
-                    for d in &diags {
-                        eprint!("{d}");
-                    }
+                    zev_diag::render_diagnostics(&diags);
                 }
                 process::exit(1);
             }

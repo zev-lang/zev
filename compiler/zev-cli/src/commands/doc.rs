@@ -33,9 +33,7 @@ pub fn run_doc(ctx: &CliContext, start: Instant) -> ! {
             }
         };
         if !diags.is_empty() {
-            for d in &diags {
-                eprint!("{d}");
-            }
+            zev_diag::render_diagnostics(&diags);
             process::exit(1);
         }
         // Parse the target file directly so imported `std/*` types aren't mixed into its docs.

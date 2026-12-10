@@ -90,9 +90,7 @@ fn execute_single_target(
                 elapsed_ms
             );
         } else {
-            for d in &diags {
-                eprint!("{d}");
-            }
+            zev_diag::render_diagnostics(&diags);
         }
         return diags.is_empty();
     }
@@ -105,9 +103,7 @@ fn execute_single_target(
                 format_diagnostics_json(file, &diags, elapsed_ms, program.items.len())
             );
         } else {
-            for d in &diags {
-                eprint!("{d}");
-            }
+            zev_diag::render_diagnostics(&diags);
         }
         return false;
     }

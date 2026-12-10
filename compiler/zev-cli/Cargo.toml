@@ -11,6 +11,7 @@ name = "zev"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4.5", features = ["derive"] }
 zev-codegen = { path = "../zev-codegen" }
 zev-diag = { path = "../zev-diag" }
 zev-sema = { path = "../zev-sema" }
