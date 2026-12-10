@@ -29,7 +29,17 @@ fn host_target_triple() -> &'static str {
 }
 
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
+    emit_llvm_ir_opts(
+        prog,
+        false,
+        None,
+        "main.zev",
+        false,
+        true,
+        None,
+        ("app", "0.0.0", "app"),
+        None,
+    )
 }
 
 pub fn emit_llvm_ir_with_debug(
@@ -37,11 +47,31 @@ pub fn emit_llvm_ir_with_debug(
     source_file: &str,
     debug_info: bool,
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, false, None, source_file, debug_info, true, None, ("app", "0.0.0", "app"), None)
+    emit_llvm_ir_opts(
+        prog,
+        false,
+        None,
+        source_file,
+        debug_info,
+        true,
+        None,
+        ("app", "0.0.0", "app"),
+        None,
+    )
 }
 
 pub fn emit_llvm_ir_typed(typed: &zev_sema::TypedProgram) -> Result<String, String> {
-    emit_llvm_ir_opts(&typed.program, false, Some(typed), "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
+    emit_llvm_ir_opts(
+        &typed.program,
+        false,
+        Some(typed),
+        "main.zev",
+        false,
+        true,
+        None,
+        ("app", "0.0.0", "app"),
+        None,
+    )
 }
 
 pub fn emit_llvm_ir_typed_opts(
@@ -85,7 +115,17 @@ pub fn emit_llvm_ir_typed_with_pkg(
 }
 
 pub fn emit_llvm_ir_lib(prog: &Program) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true, None, "main.zev", false, true, None, ("app", "0.0.0", "app"), None)
+    emit_llvm_ir_opts(
+        prog,
+        true,
+        None,
+        "main.zev",
+        false,
+        true,
+        None,
+        ("app", "0.0.0", "app"),
+        None,
+    )
 }
 
 pub fn emit_llvm_ir_lib_with_options(
@@ -95,7 +135,17 @@ pub fn emit_llvm_ir_lib_with_options(
     target: Option<&str>,
     pkg: (&str, &str, &str),
 ) -> Result<String, String> {
-    emit_llvm_ir_opts(prog, true, None, "main.zev", debug, overflow_checks, target, pkg, None)
+    emit_llvm_ir_opts(
+        prog,
+        true,
+        None,
+        "main.zev",
+        debug,
+        overflow_checks,
+        target,
+        pkg,
+        None,
+    )
 }
 
 pub fn emit_llvm_ir_for_target(
@@ -263,9 +313,13 @@ fn emit_llvm_ir_opts(
     }
     e.emit_program(&mono)?;
     let mut rt_decls = match module_filter {
-        Some(Some(_)) => String::from("@__zev_argc = external global i32\n@__zev_argv = external global ptr\n"),
+        Some(Some(_)) => {
+            String::from("@__zev_argc = external global i32\n@__zev_argv = external global ptr\n")
+        }
         Some(None) => String::from("@__zev_argc = global i32 0\n@__zev_argv = global ptr null\n"),
-        None => String::from("@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n"),
+        None => String::from(
+            "@__zev_argc = internal global i32 0\n@__zev_argv = internal global ptr null\n",
+        ),
     };
     let is_wasm = target_triple.is_some_and(|t| t.starts_with("wasm32"));
     if is_wasm {
@@ -383,7 +437,8 @@ fn emit_llvm_ir_opts(
         }
     }
     if e.uses_vk {
-        rt_decls.push_str("declare zeroext i1 @zev_vk_dispatch(ptr, i64, i32, ptr, i32, ptr, i32)\n");
+        rt_decls
+            .push_str("declare zeroext i1 @zev_vk_dispatch(ptr, i64, i32, ptr, i32, ptr, i32)\n");
     }
     let triple = target_triple.unwrap_or_else(|| host_target_triple());
     let dbg_section = if e.debug_info {
@@ -450,8 +505,8 @@ struct LlvmEmitter {
     unsigned_fns: HashSet<String>,
     mut_vars: HashSet<String>,
     mut_var_types: HashMap<String, String>,
-    fn_sigs: HashMap<String, String>,          // fn_name -> llvm_ret_ty
-    bare_fn_targets: HashMap<String, String>,  // bare_name -> ir_name
+    fn_sigs: HashMap<String, String>, // fn_name -> llvm_ret_ty
+    bare_fn_targets: HashMap<String, String>, // bare_name -> ir_name
     pub_fns: HashSet<String>,
     fn_mut_params: HashMap<String, Vec<bool>>,
     fn_param_types: HashMap<String, Vec<String>>,
@@ -472,7 +527,7 @@ struct LlvmEmitter {
     regions: HashMap<String, (String, String, String)>, // region_name -> (buf_ptr_reg, off_alloca, cap_reg)
     region_frees: Vec<Vec<String>>,
     drop_vars: Vec<Vec<(String, String, String, String)>>, // (var_name, alloca_ptr, drop_fn_ir, drop_flag_ptr)
-    drop_flags: HashMap<String, String>,                  // var_name -> drop_flag_ptr (alloca i1)
+    drop_flags: HashMap<String, String>,                   // var_name -> drop_flag_ptr (alloca i1)
     moved_vars: HashSet<String>,
     current_impl_type: Option<String>,
     current_module: Option<String>,
@@ -481,7 +536,7 @@ struct LlvmEmitter {
     current_ret_type_expr: Option<TypeExpr>,
     current_ensures: Vec<Expr>,
     current_lbl: String,
-    loop_stack: Vec<(String, String, usize)>,  // (cond_lbl, end_lbl, defer_depth)
+    loop_stack: Vec<(String, String, usize)>, // (cond_lbl, end_lbl, defer_depth)
     defer_stack: Vec<Vec<Stmt>>,
     uses_rt: bool,
     uses_vk: bool,
@@ -559,9 +614,15 @@ impl LlvmEmitter {
         let ok_lbl = self.next_lbl(&format!("{prefix}_ok"));
         let trap_lbl = self.next_lbl(&format!("{prefix}_trap"));
         if trap_if_true {
-            let _ = writeln!(self.out, "  br i1 {cond_reg}, label %{trap_lbl}, label %{ok_lbl}");
+            let _ = writeln!(
+                self.out,
+                "  br i1 {cond_reg}, label %{trap_lbl}, label %{ok_lbl}"
+            );
         } else {
-            let _ = writeln!(self.out, "  br i1 {cond_reg}, label %{ok_lbl}, label %{trap_lbl}");
+            let _ = writeln!(
+                self.out,
+                "  br i1 {cond_reg}, label %{ok_lbl}, label %{trap_lbl}"
+            );
         }
         self.emit_lbl(&trap_lbl);
         self.out.push_str("  call void @abort()\n  unreachable\n");
@@ -596,7 +657,12 @@ impl LlvmEmitter {
         self.emit_trap_if(&ok, false, "sb");
     }
 
-    pub(super) fn emit_slice_range_check(&mut self, slice_reg: &str, start_i64: &str, end_i64: &str) {
+    pub(super) fn emit_slice_range_check(
+        &mut self,
+        slice_reg: &str,
+        start_i64: &str,
+        end_i64: &str,
+    ) {
         let slen = self.next_tmp();
         let _ = writeln!(
             self.out,
@@ -642,27 +708,29 @@ impl LlvmEmitter {
             .map(|(k, v)| (k.clone(), (*v).clone()))
             .collect();
         for item in &prog.items {
-            if let Item::Const { name, ty, value, .. } = item
-                && let Some(val) = ctfe.eval(value) {
-                    let pair = match val {
-                        zev_syntax::ctfe::CtfeVal::Int(n) => {
-                            let lt = ty
-                                .as_ref()
-                                .map(|t| self.llvm_ty(t))
-                                .unwrap_or_else(|| "i64".to_string());
-                            (n.to_string(), lt)
-                        }
-                        zev_syntax::ctfe::CtfeVal::Bool(b) => (
-                            if b { "1" } else { "0" }.to_string(),
-                            "i1".to_string(),
-                        ),
-                        zev_syntax::ctfe::CtfeVal::Str(s) => {
-                            let (g, _) = self.add_global_str(&s);
-                            (g, "ptr".to_string())
-                        }
-                    };
-                    self.constants.insert(name.clone(), pair);
-                }
+            if let Item::Const {
+                name, ty, value, ..
+            } = item
+                && let Some(val) = ctfe.eval(value)
+            {
+                let pair = match val {
+                    zev_syntax::ctfe::CtfeVal::Int(n) => {
+                        let lt = ty
+                            .as_ref()
+                            .map(|t| self.llvm_ty(t))
+                            .unwrap_or_else(|| "i64".to_string());
+                        (n.to_string(), lt)
+                    }
+                    zev_syntax::ctfe::CtfeVal::Bool(b) => {
+                        (if b { "1" } else { "0" }.to_string(), "i1".to_string())
+                    }
+                    zev_syntax::ctfe::CtfeVal::Str(s) => {
+                        let (g, _) = self.add_global_str(&s);
+                        (g, "ptr".to_string())
+                    }
+                };
+                self.constants.insert(name.clone(), pair);
+            }
         }
         for u in &prog.uses {
             if let Some(last) = u.path.last() {
@@ -729,11 +797,7 @@ impl LlvmEmitter {
                     let _ = writeln!(self.globals, "%enum.{} = type {{ i32 }}", e.name);
                 } else {
                     let storage = Self::payload_storage_ty(max_bytes, max_align);
-                    let _ = writeln!(
-                        self.globals,
-                        "%enum.{} = type {{ i32, {storage} }}",
-                        e.name
-                    );
+                    let _ = writeln!(self.globals, "%enum.{} = type {{ i32, {storage} }}", e.name);
                 }
                 self.enums.insert(e.name.clone(), variants);
             }
@@ -771,13 +835,9 @@ impl LlvmEmitter {
                     })
                     .collect();
                 self.fn_mut_params.insert(ir_name.clone(), mflags.clone());
-                self.fn_mut_params
-                    .entry(f.name.clone())
-                    .or_insert(mflags);
+                self.fn_mut_params.entry(f.name.clone()).or_insert(mflags);
                 self.fn_param_types.insert(ir_name.clone(), ptys.clone());
-                self.fn_param_types
-                    .entry(f.name.clone())
-                    .or_insert(ptys);
+                self.fn_param_types.entry(f.name.clone()).or_insert(ptys);
                 self.fn_sigs.insert(ir_name.clone(), ret.clone());
                 self.fn_sigs.entry(f.name.clone()).or_insert(ret);
                 if f.module_name.is_none() {
@@ -791,18 +851,22 @@ impl LlvmEmitter {
                     self.pub_fns.insert(ir_name);
                 }
                 if f.attrs.iter().any(|a| a.name == "gpu")
-                    && let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f) {
-                        let words: Vec<String> =
-                            vk.spirv_words.iter().map(|w| format!("i32 {}", *w as i32)).collect();
-                        let _ = writeln!(
-                            self.globals,
-                            "@__zev_spv_{} = internal constant [{} x i32] [ {} ]",
-                            f.name,
-                            vk.spirv_words.len(),
-                            words.join(", ")
-                        );
-                        self.vk_kernels.insert(f.name.clone(), vk);
-                    }
+                    && let Some(vk) = crate::gpu_vk::compile_gpu_kernel_to_spirv(f)
+                {
+                    let words: Vec<String> = vk
+                        .spirv_words
+                        .iter()
+                        .map(|w| format!("i32 {}", *w as i32))
+                        .collect();
+                    let _ = writeln!(
+                        self.globals,
+                        "@__zev_spv_{} = internal constant [{} x i32] [ {} ]",
+                        f.name,
+                        vk.spirv_words.len(),
+                        words.join(", ")
+                    );
+                    self.vk_kernels.insert(f.name.clone(), vk);
+                }
             } else if let Item::ExternBlock { fns, .. } = item {
                 for f in fns {
                     let ret = f
@@ -814,64 +878,76 @@ impl LlvmEmitter {
                     let params: Vec<String> = f
                         .params
                         .iter()
-                        .map(|p| p.ty.as_ref().map(|t| self.llvm_ty(t)).unwrap_or_else(|| "i64".to_string()))
+                        .map(|p| {
+                            p.ty.as_ref()
+                                .map(|t| self.llvm_ty(t))
+                                .unwrap_or_else(|| "i64".to_string())
+                        })
                         .collect();
                     self.fn_param_types.insert(f.name.clone(), params.clone());
                     if self.declared_externs.insert(f.name.clone()) {
-                        let _ = writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
+                        let _ =
+                            writeln!(self.out, "declare {ret} @{}({})", f.name, params.join(", "));
                     }
                 }
             } else if let Item::Impl(im) = item
-                && let TypeExpr::Named { name: target_name, .. } = &im.target {
-                    for m in &im.methods {
-                        let ir_name = format!("{target_name}_{}", m.name);
-                        let has_self = m.params.first().is_some_and(|p| p.name == "self");
-                        let mut_self = m
-                            .params
-                            .first()
-                            .is_some_and(|p| p.name == "self" && p.intent == Intent::Mut);
-                        let ret_ty = m
-                            .ret_type
-                            .as_ref()
-                            .map(|t| match t {
-                                TypeExpr::SelfType => self.self_llvm_ty(target_name),
-                                other => self.llvm_ty(other),
-                            })
-                            .unwrap_or_else(|| "void".to_string());
-                        let non_self_params = if has_self { &m.params[1..] } else { &m.params[..] };
-                        let mflags: Vec<bool> = non_self_params
-                            .iter()
-                            .map(|p| p.intent == Intent::Mut)
-                            .collect();
-                        let ptys: Vec<String> = non_self_params
-                            .iter()
-                            .map(|p| {
-                                if p.intent == Intent::Mut {
-                                    "ptr".to_string()
-                                } else {
-                                    p.ty.as_ref()
-                                        .map(|t| match t {
-                                            TypeExpr::SelfType => self.self_llvm_ty(target_name),
-                                            other => self.llvm_ty(other),
-                                        })
-                                        .unwrap_or_else(|| "i64".to_string())
-                                }
-                            })
-                            .collect();
-                        self.fn_mut_params.insert(ir_name.clone(), mflags);
-                        self.fn_param_types.insert(ir_name.clone(), ptys);
-                        self.impl_methods.insert(
-                            (target_name.clone(), m.name.clone()),
-                            LlvmImplInfo {
-                                ir_name,
-                                has_self,
-                                mut_self,
-                                ret_ty,
-                                ret_type_expr: m.ret_type.clone(),
-                            },
-                        );
-                    }
+                && let TypeExpr::Named {
+                    name: target_name, ..
+                } = &im.target
+            {
+                for m in &im.methods {
+                    let ir_name = format!("{target_name}_{}", m.name);
+                    let has_self = m.params.first().is_some_and(|p| p.name == "self");
+                    let mut_self = m
+                        .params
+                        .first()
+                        .is_some_and(|p| p.name == "self" && p.intent == Intent::Mut);
+                    let ret_ty = m
+                        .ret_type
+                        .as_ref()
+                        .map(|t| match t {
+                            TypeExpr::SelfType => self.self_llvm_ty(target_name),
+                            other => self.llvm_ty(other),
+                        })
+                        .unwrap_or_else(|| "void".to_string());
+                    let non_self_params = if has_self {
+                        &m.params[1..]
+                    } else {
+                        &m.params[..]
+                    };
+                    let mflags: Vec<bool> = non_self_params
+                        .iter()
+                        .map(|p| p.intent == Intent::Mut)
+                        .collect();
+                    let ptys: Vec<String> = non_self_params
+                        .iter()
+                        .map(|p| {
+                            if p.intent == Intent::Mut {
+                                "ptr".to_string()
+                            } else {
+                                p.ty.as_ref()
+                                    .map(|t| match t {
+                                        TypeExpr::SelfType => self.self_llvm_ty(target_name),
+                                        other => self.llvm_ty(other),
+                                    })
+                                    .unwrap_or_else(|| "i64".to_string())
+                            }
+                        })
+                        .collect();
+                    self.fn_mut_params.insert(ir_name.clone(), mflags);
+                    self.fn_param_types.insert(ir_name.clone(), ptys);
+                    self.impl_methods.insert(
+                        (target_name.clone(), m.name.clone()),
+                        LlvmImplInfo {
+                            ir_name,
+                            has_self,
+                            mut_self,
+                            ret_ty,
+                            ret_type_expr: m.ret_type.clone(),
+                        },
+                    );
                 }
+            }
         }
 
         let filter_owned = self.module_filter.clone();
@@ -890,27 +966,30 @@ impl LlvmEmitter {
                     self.emit_fn_declare(f, &ir_name, None);
                 }
             } else if let Item::Impl(im) = item
-                && let TypeExpr::Named { name: target_name, .. } = &im.target {
-                    let should_emit = match &filter_owned {
-                        None => true,
-                        Some(target_mod) => target_mod.is_none(),
-                    };
-                    if should_emit {
-                        self.current_impl_type = Some(target_name.clone());
-                        for m in &im.methods {
+                && let TypeExpr::Named {
+                    name: target_name, ..
+                } = &im.target
+            {
+                let should_emit = match &filter_owned {
+                    None => true,
+                    Some(target_mod) => target_mod.is_none(),
+                };
+                if should_emit {
+                    self.current_impl_type = Some(target_name.clone());
+                    for m in &im.methods {
+                        let ir_name = format!("{target_name}_{}", m.name);
+                        self.emit_fn(m, Some(&ir_name))?;
+                    }
+                    self.current_impl_type = None;
+                } else {
+                    for m in &im.methods {
+                        if m.body.is_some() {
                             let ir_name = format!("{target_name}_{}", m.name);
-                            self.emit_fn(m, Some(&ir_name))?;
-                        }
-                        self.current_impl_type = None;
-                    } else {
-                        for m in &im.methods {
-                            if m.body.is_some() {
-                                let ir_name = format!("{target_name}_{}", m.name);
-                                self.emit_fn_declare(m, &ir_name, Some(target_name));
-                            }
+                            self.emit_fn_declare(m, &ir_name, Some(target_name));
                         }
                     }
                 }
+            }
         }
         Ok(())
     }
@@ -941,8 +1020,7 @@ impl LlvmEmitter {
                     .map(|tn| self.self_llvm_ty(tn))
                     .unwrap_or_else(|| "i64".to_string())
             } else {
-                p.ty
-                    .as_ref()
+                p.ty.as_ref()
                     .map(|t| self.llvm_ty(t))
                     .unwrap_or_else(|| "i64".to_string())
             };
@@ -989,8 +1067,8 @@ impl LlvmEmitter {
             .collect();
 
         let raw_name = override_name.unwrap_or(&f.name);
-        let is_err_main = raw_name == "main"
-            && matches!(f.ret_type, Some(TypeExpr::ErrorUnion { .. }));
+        let is_err_main =
+            raw_name == "main" && matches!(f.ret_type, Some(TypeExpr::ErrorUnion { .. }));
         let ir_name = if is_err_main {
             "__zev_user_main"
         } else {
@@ -1038,9 +1116,14 @@ impl LlvmEmitter {
                     .unwrap_or_else(|| "i64".to_string())
             };
             gpu_ptys.push((ty.clone(), p.name.clone()));
-            let sig_ty = if self.c_abi_exports && f.is_pub && !is_main && ty.starts_with("%struct.") {
+            let sig_ty = if self.c_abi_exports && f.is_pub && !is_main && ty.starts_with("%struct.")
+            {
                 if let Some(sname) = ty.strip_prefix("%struct.") {
-                    if self.structs.get(sname).is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32")) {
+                    if self
+                        .structs
+                        .get(sname)
+                        .is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32"))
+                    {
                         "i64".to_string()
                     } else {
                         ty.clone()
@@ -1122,7 +1205,15 @@ impl LlvmEmitter {
             };
             let ptr = self.next_tmp();
             let _ = writeln!(self.out, "  {ptr} = alloca {ty}");
-            if self.c_abi_exports && f.is_pub && !is_main && ty.starts_with("%struct.") && self.structs.get(ty.strip_prefix("%struct.").unwrap_or("")).is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32")) {
+            if self.c_abi_exports
+                && f.is_pub
+                && !is_main
+                && ty.starts_with("%struct.")
+                && self
+                    .structs
+                    .get(ty.strip_prefix("%struct.").unwrap_or(""))
+                    .is_some_and(|fs| fs.len() == 2 && fs.iter().all(|(_, ft)| ft == "i32"))
+            {
                 let x = self.next_tmp();
                 let _ = writeln!(self.out, "  {x} = trunc i64 %arg_{} to i32", p.name);
                 let sh = self.next_tmp();
@@ -1149,7 +1240,11 @@ impl LlvmEmitter {
                 if let Some(elem) = self.slice_elem_llvm(pty) {
                     self.var_slice_elems.insert(p.name.clone(), elem);
                 }
-                if let TypeExpr::Fn { params: fp, ret: fr } = pty {
+                if let TypeExpr::Fn {
+                    params: fp,
+                    ret: fr,
+                } = pty
+                {
                     let ptys: Vec<String> = fp.iter().map(|t| self.llvm_ty(t)).collect();
                     let rty = self.llvm_ty(fr);
                     self.fn_var_sigs.insert(p.name.clone(), (ptys, rty));
@@ -1164,7 +1259,10 @@ impl LlvmEmitter {
                 let cbool = self.coerce(&cr, &ct, "i1");
                 let ok_lbl = self.next_lbl("req_ok");
                 let fail_lbl = self.next_lbl("req_fail");
-                let _ = writeln!(self.out, "  br i1 {cbool}, label %{ok_lbl}, label %{fail_lbl}");
+                let _ = writeln!(
+                    self.out,
+                    "  br i1 {cbool}, label %{ok_lbl}, label %{fail_lbl}"
+                );
                 self.emit_lbl(&fail_lbl);
                 let (gmsg, _) = self.add_global_str("requires");
                 let _ = writeln!(self.out, "  call void @zev_contract_fail(ptr {gmsg})");
@@ -1227,6 +1325,4 @@ impl LlvmEmitter {
         self.in_unchecked = prev_unchecked;
         Ok(())
     }
-
-
 }

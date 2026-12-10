@@ -1,10 +1,68 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use zev_syntax::ast::*;
 
 use super::LlvmEmitter;
 
+struct ArmScopeSnapshot {
+    vars: HashMap<String, (String, String)>,
+    var_type_exprs: HashMap<String, TypeExpr>,
+    var_slice_elems: HashMap<String, String>,
+    var_ptr_elems: HashMap<String, String>,
+    fn_var_sigs: HashMap<String, (Vec<String>, String)>,
+    unsigned_vars: HashSet<String>,
+    mut_vars: HashSet<String>,
+    mut_var_types: HashMap<String, String>,
+    drop_flags: HashMap<String, String>,
+}
+
 impl LlvmEmitter {
+    fn save_arm_scope(&self) -> ArmScopeSnapshot {
+        ArmScopeSnapshot {
+            vars: self.vars.clone(),
+            var_type_exprs: self.var_type_exprs.clone(),
+            var_slice_elems: self.var_slice_elems.clone(),
+            var_ptr_elems: self.var_ptr_elems.clone(),
+            fn_var_sigs: self.fn_var_sigs.clone(),
+            unsigned_vars: self.unsigned_vars.clone(),
+            mut_vars: self.mut_vars.clone(),
+            mut_var_types: self.mut_var_types.clone(),
+            drop_flags: self.drop_flags.clone(),
+        }
+    }
+
+    fn restore_arm_scope(&mut self, snap: ArmScopeSnapshot) {
+        let current_vars = std::mem::replace(&mut self.vars, snap.vars);
+        let current_drop_flags = std::mem::replace(&mut self.drop_flags, snap.drop_flags);
+        for (k, old_binding) in &self.vars {
+            if current_vars.get(k) == Some(old_binding)
+                && let Some(df) = current_drop_flags.get(k)
+            {
+                self.drop_flags.insert(k.clone(), df.clone());
+            }
+        }
+        self.var_type_exprs = snap.var_type_exprs;
+        self.var_slice_elems = snap.var_slice_elems;
+        self.var_ptr_elems = snap.var_ptr_elems;
+        self.fn_var_sigs = snap.fn_var_sigs;
+        self.unsigned_vars = snap.unsigned_vars;
+        self.mut_vars = snap.mut_vars;
+        self.mut_var_types = snap.mut_var_types;
+    }
+
+    fn current_block_terminated(&self) -> bool {
+        let Some(last_line) = self.out.lines().rev().find(|l| !l.trim().is_empty()) else {
+            return false;
+        };
+        let t = last_line.trim_start();
+        t.starts_with("ret ")
+            || t == "ret void"
+            || t.starts_with("br ")
+            || t == "unreachable"
+            || t.starts_with("switch ")
+    }
+
     pub(super) fn emit_match(
         &mut self,
         scrutinee: &Expr,
@@ -37,12 +95,14 @@ impl LlvmEmitter {
 
         let merge_lbl = self.next_lbl("match_end");
         let mut incoming: Vec<(String, String, String)> = Vec::new();
+        let mut target_phi_ty: Option<String> = None;
         let mut all_term = !arms.is_empty();
         let mut fell_through = false;
 
         for (i, arm) in arms.iter().enumerate() {
             let arm_lbl = self.next_lbl(&format!("arm_{i}"));
             let next_lbl = self.next_lbl(&format!("chk_{i}"));
+            let arm_snap = self.save_arm_scope();
 
             let mut payload_tys: Vec<String> = Vec::new();
             let mut is_catchall = false;
@@ -93,9 +153,10 @@ impl LlvmEmitter {
                             };
                             if let Some(TypeExpr::Named { name: oname, args: oargs }) = scr_te
                                 && oname == "Option"
-                                    && let Some(TypeArg::Type(inner_t)) = oargs.first() {
-                                        payload_tys = vec![self.llvm_ty(inner_t)];
-                                    }
+                                && let Some(TypeArg::Type(inner_t)) = oargs.first()
+                            {
+                                payload_tys = vec![self.llvm_ty(inner_t)];
+                            }
                         }
                         if let Some((treg, tty)) = &tag_reg {
                             let cmp = self.next_tmp();
@@ -228,48 +289,49 @@ impl LlvmEmitter {
             }
 
             self.emit_lbl(&arm_lbl);
-            let saved_arm_drop_flags = self.drop_flags.clone();
             self.drop_vars.push(Vec::new());
 
             // Bind variant payload variables if any
             if let Pattern::Variant { args, .. } = &arm.pattern
-                && !args.is_empty() && !payload_tys.is_empty() {
-                    let pay_ptr = self.next_tmp();
-                    let _ = writeln!(
-                        self.out,
-                        "  {pay_ptr} = getelementptr inbounds {scr_ty}, ptr {scr_ptr}, i32 0, i32 1"
-                    );
-                    if payload_tys.len() == 1 {
-                        let pty = &payload_tys[0];
-                        let loaded = self.next_tmp();
-                        let _ = writeln!(self.out, "  {loaded} = load {pty}, ptr {pay_ptr}");
-                        if let Pattern::Ident(bname) = &args[0] {
+                && !args.is_empty()
+                && !payload_tys.is_empty()
+            {
+                let pay_ptr = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {pay_ptr} = getelementptr inbounds {scr_ty}, ptr {scr_ptr}, i32 0, i32 1"
+                );
+                if payload_tys.len() == 1 {
+                    let pty = &payload_tys[0];
+                    let loaded = self.next_tmp();
+                    let _ = writeln!(self.out, "  {loaded} = load {pty}, ptr {pay_ptr}");
+                    if let Pattern::Ident(bname) = &args[0] {
+                        let bptr = self.next_tmp();
+                        let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
+                        let _ = writeln!(self.out, "  store {pty} {loaded}, ptr {bptr}");
+                        self.vars.insert(bname.clone(), (bptr.clone(), pty.clone()));
+                        self.register_drop_var(bname, &bptr, pty);
+                    }
+                } else {
+                    let pack_ty = format!("{{ {} }}", payload_tys.join(", "));
+                    let loaded = self.next_tmp();
+                    let _ = writeln!(self.out, "  {loaded} = load {pack_ty}, ptr {pay_ptr}");
+                    for (idx, pat) in args.iter().enumerate() {
+                        if let (Pattern::Ident(bname), Some(pty)) = (pat, payload_tys.get(idx)) {
+                            let ext = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {ext} = extractvalue {pack_ty} {loaded}, {idx}"
+                            );
                             let bptr = self.next_tmp();
                             let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
-                            let _ = writeln!(self.out, "  store {pty} {loaded}, ptr {bptr}");
+                            let _ = writeln!(self.out, "  store {pty} {ext}, ptr {bptr}");
                             self.vars.insert(bname.clone(), (bptr.clone(), pty.clone()));
                             self.register_drop_var(bname, &bptr, pty);
                         }
-                    } else {
-                        let pack_ty = format!("{{ {} }}", payload_tys.join(", "));
-                        let loaded = self.next_tmp();
-                        let _ = writeln!(self.out, "  {loaded} = load {pack_ty}, ptr {pay_ptr}");
-                        for (idx, pat) in args.iter().enumerate() {
-                            if let (Pattern::Ident(bname), Some(pty)) = (pat, payload_tys.get(idx)) {
-                                let ext = self.next_tmp();
-                                let _ = writeln!(
-                                    self.out,
-                                    "  {ext} = extractvalue {pack_ty} {loaded}, {idx}"
-                                );
-                                let bptr = self.next_tmp();
-                                let _ = writeln!(self.out, "  {bptr} = alloca {pty}");
-                                let _ = writeln!(self.out, "  store {pty} {ext}, ptr {bptr}");
-                                self.vars.insert(bname.clone(), (bptr.clone(), pty.clone()));
-                                self.register_drop_var(bname, &bptr, pty);
-                            }
-                        }
                     }
                 }
+            }
             if let Pattern::Tuple(elems) = &arm.pattern {
                 let field_tys = split_llvm_struct_fields(&scr_ty);
                 for (idx, elem_pat) in elems.iter().enumerate() {
@@ -281,40 +343,74 @@ impl LlvmEmitter {
                 }
             }
 
-            let mut arm_term = false;
             match &arm.body {
                 MatchBody::Expr(e) => {
                     if expect_value {
                         self.mark_expr_moved(e);
                     }
-                    let (vr, vt) = self.emit_expr(e)?;
-                    if expect_value {
-                        incoming.push((vr, vt, self.current_lbl.clone()));
-                    }
-                    let arm_drops = self.drop_vars.pop().unwrap_or_default();
-                    for (_vname, vptr, dfn, df_ptr) in arm_drops.iter().rev() {
-                        self.emit_drop_if_alive(vptr, dfn, df_ptr);
-                    }
-                    self.drop_flags = saved_arm_drop_flags;
-                    let _ = writeln!(self.out, "  br label %{merge_lbl}");
-                    all_term = false;
-                }
-                MatchBody::Block(b) => {
-                    arm_term = self.emit_block(b, ret_ty)?;
+                    let (mut vr, mut vt) = self.emit_expr(e)?;
+                    let arm_term = self.current_block_terminated();
                     let arm_drops = self.drop_vars.pop().unwrap_or_default();
                     if !arm_term {
                         for (_vname, vptr, dfn, df_ptr) in arm_drops.iter().rev() {
                             self.emit_drop_if_alive(vptr, dfn, df_ptr);
                         }
-                        if expect_value {
-                            incoming.push(("0".to_string(), "i64".to_string(), self.current_lbl.clone()));
+                        if expect_value && vt != "void" {
+                            if let Some(ref target_ty) = target_phi_ty {
+                                if &vt != target_ty {
+                                    vr = self.coerce(&vr, &vt, target_ty);
+                                    vt = target_ty.clone();
+                                }
+                            } else {
+                                target_phi_ty = Some(vt.clone());
+                            }
+                            incoming.push((vr, vt, self.current_lbl.clone()));
                         }
                         let _ = writeln!(self.out, "  br label %{merge_lbl}");
                         all_term = false;
                     }
-                    self.drop_flags = saved_arm_drop_flags;
+                }
+                MatchBody::Block(b) => {
+                    if expect_value {
+                        let (val_opt, term) = self.emit_block_expr(b, ret_ty)?;
+                        let arm_term = term || self.current_block_terminated();
+                        let arm_drops = self.drop_vars.pop().unwrap_or_default();
+                        if !arm_term {
+                            for (_vname, vptr, dfn, df_ptr) in arm_drops.iter().rev() {
+                                self.emit_drop_if_alive(vptr, dfn, df_ptr);
+                            }
+                            if let Some((mut vr, mut vt)) = val_opt
+                                && vt != "void"
+                            {
+                                if let Some(ref target_ty) = target_phi_ty {
+                                    if &vt != target_ty {
+                                        vr = self.coerce(&vr, &vt, target_ty);
+                                        vt = target_ty.clone();
+                                    }
+                                } else {
+                                    target_phi_ty = Some(vt.clone());
+                                }
+                                incoming.push((vr, vt, self.current_lbl.clone()));
+                            }
+                            let _ = writeln!(self.out, "  br label %{merge_lbl}");
+                            all_term = false;
+                        }
+                    } else {
+                        let arm_term =
+                            self.emit_block(b, ret_ty)? || self.current_block_terminated();
+                        let arm_drops = self.drop_vars.pop().unwrap_or_default();
+                        if !arm_term {
+                            for (_vname, vptr, dfn, df_ptr) in arm_drops.iter().rev() {
+                                self.emit_drop_if_alive(vptr, dfn, df_ptr);
+                            }
+                            let _ = writeln!(self.out, "  br label %{merge_lbl}");
+                            all_term = false;
+                        }
+                    }
                 }
             }
+
+            self.restore_arm_scope(arm_snap);
 
             if !is_catchall {
                 self.emit_lbl(&next_lbl);
@@ -322,17 +418,12 @@ impl LlvmEmitter {
                     fell_through = true;
                 }
             } else {
-                let _ = arm_term;
                 break;
             }
         }
 
         if fell_through {
-            if expect_value {
-                let fallback_ty = incoming
-                    .first()
-                    .map(|(_, t, _)| t.clone())
-                    .unwrap_or_else(|| "i64".to_string());
+            if expect_value && let Some(fallback_ty) = target_phi_ty.clone() {
                 let zero = if fallback_ty.starts_with('%') || fallback_ty.starts_with('{') {
                     "zeroinitializer".to_string()
                 } else {

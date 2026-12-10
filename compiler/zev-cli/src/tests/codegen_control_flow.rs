@@ -812,3 +812,62 @@ fn forward_struct_type_alias_call_coercion_compound_mut_receiver_and_monomorph_s
     assert_eq!(lines, vec!["40", "15", "10", "32", "7"]);
 }
 
+#[test]
+fn match_expr_block_diverging_shadow_and_phi_coercion() {
+    let src = r#"
+    use std.io
+
+    enum Choice {
+        Small(i32),
+        Big(i64),
+        Fail,
+    }
+
+    fn eval_choice(c: Choice) -> i64 {
+        let v: i64 = 100
+        let out = match c {
+            Choice.Small(x) => {
+                let v: i32 = x + 1
+                v as i64
+            },
+            Choice.Big(v) => v + 2,
+            Choice.Fail => panic("unexpected fail"),
+        }
+        return out + v
+    }
+
+    fn mix_widths(flag: bool) -> i32 {
+        let c = if flag { Choice.Small(5) } else { Choice.Big(20) }
+        return match c {
+            Choice.Small(x) => x,
+            Choice.Big(y) => y as i32,
+            Choice.Fail => 0,
+        }
+    }
+
+    fn main() {
+        io.println(eval_choice(Choice.Small(9)))
+        io.println(eval_choice(Choice.Big(50)))
+        io.println(mix_widths(true))
+        io.println(mix_widths(false))
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("match_fix.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = std::env::temp_dir().join(format!("zev_match_fix_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("match_fix build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        super::norm_stdout(&out.stdout),
+        "110\n152\n5\n20"
+    );
+}
+
+
