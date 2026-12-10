@@ -11,6 +11,8 @@ impl LlvmEmitter {
                 let suffixes: &[(&str, &str)] = &[
                     ("usize", "i64"),
                     ("isize", "i64"),
+                    ("u128", "i128"),
+                    ("i128", "i128"),
                     ("u64", "i64"),
                     ("i64", "i64"),
                     ("u32", "i32"),
@@ -31,16 +33,16 @@ impl LlvmEmitter {
                         }
                 }
                 let (val, is_wide) = if let Some(hex) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
-                    let v = u64::from_str_radix(hex, 16).unwrap_or(0);
-                    (v.to_string(), v > i32::MAX as u64)
+                    let v = u128::from_str_radix(hex, 16).unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u128)
                 } else if let Some(bin) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
-                    let v = u64::from_str_radix(bin, 2).unwrap_or(0);
-                    (v.to_string(), v > i32::MAX as u64)
-                } else if let Ok(v) = clean.parse::<i64>() {
-                    (v.to_string(), v > i32::MAX as i64 || v < i32::MIN as i64)
+                    let v = u128::from_str_radix(bin, 2).unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u128)
+                } else if let Ok(v) = clean.parse::<i128>() {
+                    (v.to_string(), v > i32::MAX as i128 || v < i32::MIN as i128)
                 } else {
-                    let v = clean.parse::<u64>().unwrap_or(0);
-                    (v.to_string(), v > i32::MAX as u64)
+                    let v = clean.parse::<u128>().unwrap_or(0);
+                    (v.to_string(), v > i32::MAX as u128)
                 };
                 let ty = explicit_ty
                     .unwrap_or(if is_wide { "i64" } else { "i32" })
@@ -574,6 +576,8 @@ impl LlvmEmitter {
                 }
                 if lt.starts_with('<') && lt == rt {
                     let is_vec_float = lt.contains("float") || lt.contains("double");
+                    let is_vec_uns = !is_vec_float
+                        && (self.expr_is_unsigned(left) || self.expr_is_unsigned(right));
                     let vop = match (op.as_str(), is_vec_float) {
                         ("+", true) => "fadd",
                         ("-", true) => "fsub",
@@ -582,7 +586,7 @@ impl LlvmEmitter {
                         ("+", false) => "add",
                         ("-", false) => "sub",
                         ("*", false) => "mul",
-                        ("/", false) => "sdiv",
+                        ("/", false) => if is_vec_uns { "udiv" } else { "sdiv" },
                         _ => return Err(format!("unsupported vector op `{op}` in LLVM IR")),
                     };
                     let res = self.next_tmp();
@@ -590,20 +594,32 @@ impl LlvmEmitter {
                     return Ok((res, lt));
                 }
                 let is_float = lt == "double" || rt == "double" || lt == "float" || rt == "float";
-                let is_unsigned = self.expr_is_unsigned(left) || self.expr_is_unsigned(right);
+                let left_uns = self.expr_is_unsigned(left);
+                let right_uns = self.expr_is_unsigned(right);
+                let is_unsigned = left_uns || right_uns;
+                let int_rank = |t: &str| -> u8 {
+                    match t {
+                        "i128" => 5,
+                        "i64" => 4,
+                        "i32" => 3,
+                        "i16" => 2,
+                        "i8" => 1,
+                        _ => 0,
+                    }
+                };
                 let common = if is_float {
                     if lt == "double" || rt == "double" {
                         "double"
                     } else {
                         "float"
                     }
-                } else if lt == "i64" || rt == "i64" {
-                    "i64"
+                } else if int_rank(&rt) > int_rank(&lt) {
+                    &rt
                 } else {
                     &lt
                 };
-                let l = self.coerce(&lr, &lt, common);
-                let r = self.coerce(&rr, &rt, common);
+                let l = self.coerce_signedness(&lr, &lt, common, left_uns);
+                let r = self.coerce_signedness(&rr, &rt, common, right_uns);
                 let res = self.next_tmp();
                 if is_float {
                     match op.as_str() {

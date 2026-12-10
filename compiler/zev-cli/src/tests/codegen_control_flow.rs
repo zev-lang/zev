@@ -1120,4 +1120,65 @@ fn main() {
     );
 }
 
+#[test]
+fn compound_index_nested_field_widening_i128_and_unsigned_simd() {
+    let src = r#"
+use std.io
+
+struct Inner {
+    val: u32,
+}
+
+struct Outer {
+    inner: Inner,
+}
+
+fn main() {
+    var arr: [u32; 3] = [10_u32, 20_u32, 30_u32]
+    arr[1] += 5_u32
+    arr[2] /= 2_u32
+    io.println(arr[1])
+    io.println(arr[2])
+
+    var o = Outer { inner: Inner { val: 4000000000_u32 } }
+    o.inner.val /= 2_u32
+    io.println(o.inner.val)
+
+    let a_u32: u32 = 4000000000_u32
+    io.println((a_u32 as i64) + 10_i64)
+
+    let s_i8: i8 = -5_i8
+    io.println(s_i8 + 100)
+
+    let x128: i128 = 100_i128
+    let y128: i128 = 23_i128
+    io.println((x128 + y128) as i64)
+
+    let va = Simd<4, u32>.splat(4000000000_u32)
+    let vb = Simd<4, u32>.splat(2_u32)
+    let vd = va / vb
+    io.println(vd.reduce_min())
+    io.println(vd.reduce_max())
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("zev_phase1_3_a_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("main.zev");
+    fs::write(&entry, src).unwrap();
+    let (prog, load_diags) = load_program_with_imports(&entry).unwrap();
+    assert!(load_diags.is_empty(), "load diags: {load_diags:?}");
+    let diags = check_program("phase1_3_a.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = dir.join("bin");
+    compile_to_native(&prog, &bin, false).expect("build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "run failed: {}", out.status);
+    assert_eq!(
+        super::norm_stdout(&out.stdout),
+        "25\n15\n2000000000\n4000000010\n95\n123\n2000000000\n2000000000"
+    );
+}
+
 

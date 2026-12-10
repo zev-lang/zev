@@ -1292,10 +1292,13 @@ impl LlvmEmitter {
                     let nxt = self.next_tmp();
                     if name == "reduce_max" || name == "reduce_min" {
                         let cmp = self.next_tmp();
-                        let pred = match (name.as_str(), is_f) {
-                            ("reduce_max", true) => "fcmp ogt",
-                            ("reduce_min", true) => "fcmp olt",
-                            ("reduce_max", false) => "icmp sgt",
+                        let is_vec_uns = !is_f && self.expr_is_unsigned(obj);
+                        let pred = match (name.as_str(), is_f, is_vec_uns) {
+                            ("reduce_max", true, _) => "fcmp ogt",
+                            ("reduce_min", true, _) => "fcmp olt",
+                            ("reduce_max", false, true) => "icmp ugt",
+                            ("reduce_min", false, true) => "icmp ult",
+                            ("reduce_max", false, false) => "icmp sgt",
                             _ => "icmp slt",
                         };
                         let _ = writeln!(self.out, "  {cmp} = {pred} {elem_ty} {e}, {acc}");

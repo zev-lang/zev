@@ -44,7 +44,7 @@ impl LlvmEmitter {
         is_unsigned: bool,
     ) -> Result<String, String> {
         let res = self.next_tmp();
-        if matches!(op, "+" | "-" | "*") && matches!(ty, "i8" | "i16" | "i32" | "i64") {
+        if matches!(op, "+" | "-" | "*") && matches!(ty, "i8" | "i16" | "i32" | "i64" | "i128") {
             let prefix = if is_unsigned { "u" } else { "s" };
             let kind = match op {
                 "+" => "add",
@@ -80,6 +80,7 @@ impl LlvmEmitter {
                     "i16" => Some("-32768"),
                     "i32" => Some("-2147483648"),
                     "i64" => Some("-9223372036854775808"),
+                    "i128" => Some("-170141183460469231731687303715884105728"),
                     _ => None,
                 } {
                     let is_min = self.next_tmp();
@@ -484,84 +485,23 @@ impl LlvmEmitter {
             Stmt::Assign {
                 target, op, value, ..
             } => {
-                if let Expr::Index { obj, index } = target {
-                    let (sr, st) = self.emit_expr(obj)?;
-                    let (elem_ty, sptr) = if st == "ptr" {
-                        (self.infer_ptr_elem(obj), sr.clone())
-                    } else {
-                        let et = self
-                            .infer_slice_elem_expr(obj)
-                            .unwrap_or_else(|| "i32".to_string());
-                        let p = self.next_tmp();
-                        let _ = writeln!(self.out, "  {p} = extractvalue {{ ptr, i64 }} {sr}, 0");
-                        (et, p)
-                    };
-                    let (ir, it) = self.emit_expr(index)?;
-                    let i64_reg = self.coerce(&ir, &it, "i64");
-                    if st != "ptr" {
-                        self.emit_slice_bounds_check(&sr, &i64_reg);
-                    }
-                    let gep = self.next_tmp();
-                    let _ = writeln!(
-                        self.out,
-                        "  {gep} = getelementptr inbounds {elem_ty}, ptr {sptr}, i64 {i64_reg}"
-                    );
+                if matches!(target, Expr::Index { .. } | Expr::Field { .. })
+                    && let Some((gep, elem_ty)) = self.emit_lvalue_ptr(target)?
+                {
                     let (vr, vt) = self.emit_expr(value)?;
-                    let coerced = self.coerce(&vr, &vt, &elem_ty);
-                    let _ = writeln!(self.out, "  store {elem_ty} {coerced}, ptr {gep}");
+                    let rhs = self.coerce_signedness(&vr, &vt, &elem_ty, self.expr_is_unsigned(value));
+                    if op == "=" {
+                        self.mark_expr_moved(value);
+                        let _ = writeln!(self.out, "  store {elem_ty} {rhs}, ptr {gep}");
+                    } else {
+                        let cur = self.next_tmp();
+                        let _ = writeln!(self.out, "  {cur} = load {elem_ty}, ptr {gep}");
+                        let base_op = op.trim_end_matches('=');
+                        let is_uns = self.expr_is_unsigned(target);
+                        let res = self.emit_checked_int_op(base_op, &elem_ty, &cur, &rhs, is_uns)?;
+                        let _ = writeln!(self.out, "  store {elem_ty} {res}, ptr {gep}");
+                    }
                     return Ok(false);
-                }
-                if let Expr::Field { obj, name } = target {
-                    let obj_ptr_and_ty = match obj.as_ref() {
-                        Expr::SelfVal => self.vars.get("self").cloned().and_then(|(p, t)| {
-                            if self.mut_vars.contains("self") {
-                                let loaded = self.next_tmp();
-                                let _ = writeln!(self.out, "  {loaded} = load {t}, ptr {p}");
-                                self.current_impl_type
-                                    .as_ref()
-                                    .map(|sn| (loaded, format!("%struct.{sn}")))
-                            } else {
-                                Some((p, t))
-                            }
-                        }),
-                        Expr::Ident(vname) => self.vars.get(vname).cloned().and_then(|(p, t)| {
-                            if self.mut_vars.contains(vname) && t == "ptr" {
-                                let loaded = self.next_tmp();
-                                let _ = writeln!(self.out, "  {loaded} = load ptr, ptr {p}");
-                                self.mut_var_types
-                                    .get(vname)
-                                    .cloned()
-                                    .map(|it| (loaded, it))
-                            } else {
-                                Some((p, t))
-                            }
-                        }),
-                        _ => None,
-                    };
-                    if let Some((ptr, vty)) = obj_ptr_and_ty
-                        && let Some(sname) = vty.strip_prefix("%struct.")
-                            && let Some(fdefs) = self.structs.get(sname).cloned()
-                                && let Some((idx, (_, fty))) =
-                                    fdefs.iter().enumerate().find(|(_, (n, _))| n == name)
-                                {
-                                    let gep = self.next_tmp();
-                                    let _ = writeln!(
-                                        self.out,
-                                        "  {gep} = getelementptr inbounds {vty}, ptr {ptr}, i32 0, i32 {idx}"
-                                    );
-                                    let (vr, vt) = self.emit_expr(value)?;
-                                    let rhs = self.coerce(&vr, &vt, fty);
-                                    if op == "=" {
-                                        let _ = writeln!(self.out, "  store {fty} {rhs}, ptr {gep}");
-                                    } else {
-                                        let cur = self.next_tmp();
-                                        let _ = writeln!(self.out, "  {cur} = load {fty}, ptr {gep}");
-                                        let base_op = op.trim_end_matches('=');
-                                        let res = self.emit_checked_int_op(base_op, fty, &cur, &rhs, false)?;
-                                        let _ = writeln!(self.out, "  store {fty} {res}, ptr {gep}");
-                                    }
-                                    return Ok(false);
-                                }
                 }
                 let Expr::Ident(name) = target else {
                     return Err("LLVM IR emitter supports variable/index/field assignment only".into());

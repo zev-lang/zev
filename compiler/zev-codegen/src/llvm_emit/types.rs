@@ -321,11 +321,64 @@ impl LlvmEmitter {
     }
 
     pub(super) fn is_unsigned_ty(ty: &TypeExpr) -> bool {
-        matches!(
-            ty,
-            TypeExpr::Named { name, .. }
-                if matches!(name.as_str(), "u8" | "u16" | "u32" | "u64" | "usize")
-        )
+        match ty {
+            TypeExpr::Named { name, args } => {
+                if matches!(
+                    name.as_str(),
+                    "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+                ) {
+                    return true;
+                }
+                if name == "Simd"
+                    && let Some(TypeArg::Type(elem)) = args.get(1)
+                {
+                    return Self::is_unsigned_ty(elem);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn infer_expr_type_expr(&self, expr: &Expr) -> Option<TypeExpr> {
+        match expr {
+            Expr::SelfVal => self.current_impl_type.as_ref().map(|s| TypeExpr::Named {
+                name: s.clone(),
+                args: Vec::new(),
+            }),
+            Expr::Ident(n) => self.var_type_exprs.get(n).cloned().or_else(|| {
+                let llvm_t = if self.mut_vars.contains(n) {
+                    self.mut_var_types
+                        .get(n)
+                        .or_else(|| self.vars.get(n).map(|(_, t)| t))?
+                } else {
+                    &self.vars.get(n)?.1
+                };
+                llvm_t.strip_prefix("%struct.").map(|s| TypeExpr::Named {
+                    name: s.to_string(),
+                    args: Vec::new(),
+                })
+            }),
+            Expr::Field { obj, name } => {
+                let owner = self.infer_expr_type_expr(obj).and_then(|te| match te {
+                    TypeExpr::Named { name, .. } => Some(name),
+                    _ => None,
+                })?;
+                self.struct_field_type_exprs.get(&(owner, name.clone())).cloned()
+            }
+            Expr::Index { obj, .. } => match self.infer_expr_type_expr(obj)? {
+                TypeExpr::Array { elem, .. } | TypeExpr::RawPtr { inner: elem, .. } => Some(*elem),
+                TypeExpr::Named { name, args } if name == "Slice" || name == "MutSlice" => {
+                    args.first().and_then(|a| match a {
+                        TypeArg::Type(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            },
+            Expr::Try(inner) => self.infer_expr_type_expr(inner),
+            _ => None,
+        }
     }
 
     pub(super) fn infer_ptr_elem(&self, obj: &Expr) -> String {
@@ -356,20 +409,21 @@ impl LlvmEmitter {
                     || raw.ends_with("_u16")
                     || raw.ends_with("_u32")
                     || raw.ends_with("_u64")
+                    || raw.ends_with("_u128")
                     || raw.ends_with("_usize")
             }
             Expr::Try(inner) => self.expr_is_unsigned(inner),
-            Expr::Ident(n) => self.unsigned_vars.contains(n),
-            Expr::Field { obj, name } => {
-                let owner = match obj.as_ref() {
-                    Expr::SelfVal => self.current_impl_type.clone(),
-                    Expr::Ident(vn) => self.vars.get(vn).and_then(|(_, t)| t.strip_prefix("%struct.").map(|s| s.to_string())),
-                    _ => None,
-                };
-                owner
-                    .and_then(|o| self.struct_field_type_exprs.get(&(o, name.clone())))
-                    .is_some_and(Self::is_unsigned_ty)
+            Expr::Ident(n) => {
+                self.unsigned_vars.contains(n)
+                    || self
+                        .var_type_exprs
+                        .get(n)
+                        .is_some_and(Self::is_unsigned_ty)
             }
+            Expr::Field { .. } | Expr::Index { .. } => self
+                .infer_expr_type_expr(expr)
+                .as_ref()
+                .is_some_and(Self::is_unsigned_ty),
             Expr::Cast { ty, .. } => Self::is_unsigned_ty(ty),
             Expr::Call { callee, type_args, .. } => match callee.as_ref() {
                 Expr::Ident(fn_n) if fn_n == "try_cast" => {
@@ -389,6 +443,12 @@ impl LlvmEmitter {
                 {
                     self.expr_is_unsigned(obj)
                 }
+                Expr::Field { obj, .. } => match obj.as_ref() {
+                    Expr::GenericRef { name: gname, args: gargs } if gname == "Simd" => {
+                        matches!(gargs.get(1), Some(TypeArg::Type(t)) if Self::is_unsigned_ty(t))
+                    }
+                    _ => false,
+                },
                 _ => false,
             },
             Expr::Binary { op, left, right } => {
@@ -559,7 +619,11 @@ impl LlvmEmitter {
         }
         let res = self.next_tmp();
         match (from, to) {
-            ("i32", "i64")
+            ("i64", "i128")
+            | ("i32", "i128")
+            | ("i16", "i128")
+            | ("i8", "i128")
+            | ("i32", "i64")
             | ("i16", "i64")
             | ("i8", "i64")
             | ("i16", "i32")
@@ -568,10 +632,14 @@ impl LlvmEmitter {
                 let op = if is_unsigned { "zext" } else { "sext" };
                 let _ = writeln!(self.out, "  {res} = {op} {from} {reg} to {to}");
             }
-            ("i1", "i32") | ("i1", "i64") | ("i1", "i16") | ("i1", "i8") => {
+            ("i1", "i128") | ("i1", "i32") | ("i1", "i64") | ("i1", "i16") | ("i1", "i8") => {
                 let _ = writeln!(self.out, "  {res} = zext i1 {reg} to {to}");
             }
-            ("i64", "i32")
+            ("i128", "i64")
+            | ("i128", "i32")
+            | ("i128", "i16")
+            | ("i128", "i8")
+            | ("i64", "i32")
             | ("i64", "i16")
             | ("i64", "i8")
             | ("i32", "i16")
@@ -579,7 +647,7 @@ impl LlvmEmitter {
             | ("i16", "i8") => {
                 let _ = writeln!(self.out, "  {res} = trunc {from} {reg} to {to}");
             }
-            ("i64", "i1") | ("i32", "i1") | ("i16", "i1") | ("i8", "i1") => {
+            ("i128", "i1") | ("i64", "i1") | ("i32", "i1") | ("i16", "i1") | ("i8", "i1") => {
                 let _ = writeln!(self.out, "  {res} = icmp ne {from} {reg}, 0");
             }
             ("ptr", "i64") | ("ptr", "i32") => {
