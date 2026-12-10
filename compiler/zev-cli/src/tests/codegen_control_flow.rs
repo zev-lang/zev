@@ -32,6 +32,7 @@ fn llvm_slice_bounds_check_aborts_on_oob() {
 fn llvm_tuple_match_patterns() {
     let src = r#"
     use std.io
+use std.vec
 
     enum Flag {
         On
@@ -82,6 +83,7 @@ fn llvm_debug_overflow_aborts() {
 fn llvm_as_bytes_subslice_and_range_oob_aborts() {
     let ok_src = r#"
     use std.io
+use std.vec
 
     fn main() {
         let s = "hello-zev".as_bytes()
@@ -119,6 +121,7 @@ fn llvm_as_bytes_subslice_and_range_oob_aborts() {
 fn llvm_defer_lifo_and_try_cleanup() {
     let src = r#"
     use std.io
+use std.vec
 
     fn step(fail_it: bool) -> i32 ! i32 {
         defer io.println("d1")
@@ -153,6 +156,7 @@ fn llvm_defer_lifo_and_try_cleanup() {
 fn llvm_big_struct_in_error_union_and_enum_and_closure() {
     let src = r#"
     use std.io
+use std.vec
 
     struct Big { a: i64, b: i64, c: i64, d: i64 }
 
@@ -184,6 +188,7 @@ fn llvm_big_struct_in_error_union_and_enum_and_closure() {
 fn llvm_defer_runs_on_try_propagation_and_break() {
     let src = r#"
     use std.io
+use std.vec
 
     fn inner_fail() -> i32 ! i32 {
         return err(7)
@@ -224,6 +229,7 @@ fn llvm_defer_runs_on_try_propagation_and_break() {
 fn llvm_logical_and_or_short_circuits() {
     let src = r#"
     use std.io
+use std.vec
 
     fn boom() -> bool {
         io.println("BOOM")
@@ -253,6 +259,7 @@ fn llvm_logical_and_or_short_circuits() {
 fn builds_and_runs_checked_saturating_try_cast_and_channel_iter() {
     let src = r#"
     use std.io
+use std.vec
     use std.sync.Channel
 
     fn main() -> () ! CastError {
@@ -672,6 +679,7 @@ fn release_wrapping_float_neg_u32_zext_u64_lit_try_cast_and_inclusive_max_loop()
 fn loop_break_continue_region_defer_drop_reassign_and_shadowing() {
     let src = r#"
     use std.io
+use std.vec
 
     struct Tag { id: i32 }
     impl Drop for Tag {
@@ -737,6 +745,7 @@ fn loop_break_continue_region_defer_drop_reassign_and_shadowing() {
 fn forward_struct_type_alias_call_coercion_compound_mut_receiver_and_monomorph_self() {
     let src = r#"
     use std.io
+use std.vec
 
     type BigInt = i64
 
@@ -816,6 +825,7 @@ fn forward_struct_type_alias_call_coercion_compound_mut_receiver_and_monomorph_s
 fn match_expr_block_diverging_shadow_and_phi_coercion() {
     let src = r#"
     use std.io
+use std.vec
 
     enum Choice {
         Small(i32),
@@ -874,6 +884,7 @@ fn match_expr_block_diverging_shadow_and_phi_coercion() {
 fn char_i32_unicode_and_scientific_float_literals() {
     let src = r#"
     use std.io
+use std.vec
 
     fn main() {
         let ch: char = 'λ'
@@ -908,6 +919,7 @@ fn char_i32_unicode_and_scientific_float_literals() {
 fn closure_mut_capture_pattern_bindings_and_env_drop() {
     let src = r#"
     use std.io
+use std.vec
 
     enum BoxVal {
         Some(i64),
@@ -962,6 +974,7 @@ fn closure_mut_capture_pattern_bindings_and_env_drop() {
 fn tuple_drop_if_move_and_shadowed_region_restore() {
     let src = r#"
     use std.io
+use std.vec
 
     struct Guard {
         id: i64
@@ -1022,6 +1035,7 @@ fn iterator_protocol_custom_and_std_collections() {
         &entry,
         r#"
 use std.io
+use std.vec
 use std.option
 use std.vec
 use std.vecdeque
@@ -1124,6 +1138,7 @@ fn main() {
 fn compound_index_nested_field_widening_i128_and_unsigned_simd() {
     let src = r#"
 use std.io
+use std.vec
 
 struct Inner {
     val: u32,
@@ -1139,6 +1154,13 @@ fn main() {
     arr[2] /= 2_u32
     io.println(arr[1])
     io.println(arr[2])
+
+    var slice_vec = Vec<i32>.new()
+    slice_vec.push(3)
+    slice_vec.push(7)
+    var ms = slice_vec.as_mut_slice()
+    ms[1] += 13
+    io.println(ms[1])
 
     var o = Outer { inner: Inner { val: 4000000000_u32 } }
     o.inner.val /= 2_u32
@@ -1161,14 +1183,14 @@ fn main() {
     io.println(vd.reduce_max())
 }
 "#;
-    let dir = std::env::temp_dir().join(format!("zev_phase1_3_a_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("zev_compound_assign_simd_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let entry = dir.join("main.zev");
     fs::write(&entry, src).unwrap();
     let (prog, load_diags) = load_program_with_imports(&entry).unwrap();
     assert!(load_diags.is_empty(), "load diags: {load_diags:?}");
-    let diags = check_program("phase1_3_a.zev", &prog);
+    let diags = check_program("compound_assign_simd.zev", &prog);
     assert!(diags.is_empty(), "sema diags: {diags:?}");
     let bin = dir.join("bin");
     compile_to_native(&prog, &bin, false).expect("build failed");
@@ -1177,7 +1199,7 @@ fn main() {
     assert!(out.status.success(), "run failed: {}", out.status);
     assert_eq!(
         super::norm_stdout(&out.stdout),
-        "25\n15\n2000000000\n4000000010\n95\n123\n2000000000\n2000000000"
+        "25\n15\n20\n2000000000\n4000000010\n95\n123\n2000000000\n2000000000"
     );
 }
 

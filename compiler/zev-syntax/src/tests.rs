@@ -242,7 +242,7 @@ fn grouped_and_symbol_imports_resolve_with_module_name() {
 }
 
 #[test]
-fn syntax_fmt_edge_cases_in_phase_1_4() {
+fn lexer_fstring_generic_receiver_and_fmt_comments() {
     // 1. Multi-char literal produces a single clean error
     let (_toks, lex_diags) = crate::lexer::Lexer::new("test.zev", "'ab'").tokenize();
     assert_eq!(lex_diags.len(), 1, "expected 1 diag for 'ab': {lex_diags:?}");

@@ -627,7 +627,9 @@ fn bad(v: Vec<Owned>, vi: Vec<i32>) {
 "#;
     let diags = check_src(bad);
     assert!(
-        diags.iter().any(|d| d.code == "E0202" && d.message.contains("Copy")),
+        diags
+            .iter()
+            .any(|d| d.code == "E0202" && d.message.contains("Copy")),
         "expected E0202 requiring Copy for Vec.get on Drop type: {diags:?}"
     );
     assert_eq!(
@@ -904,7 +906,8 @@ fn main() {
 "#;
     let d1 = check_src(inferred_self_targs);
     assert!(
-        d1.iter().any(|d| d.code == "E0202" && d.message.contains("Copy")),
+        d1.iter()
+            .any(|d| d.code == "E0202" && d.message.contains("Copy")),
         "expected E0202 from inferred Vec<Owned>.new() Self type args: {d1:?}"
     );
 
@@ -945,7 +948,10 @@ fn main() {
 }
 "#;
     let d1 = check_src(ok_local_ctx);
-    assert!(d1.is_empty(), "expected valid local ok/err and tail closure: {d1:?}");
+    assert!(
+        d1.is_empty(),
+        "expected valid local ok/err and tail closure: {d1:?}"
+    );
 
     let bad_cases = r#"
 fn ambig() -> i32 ! i32 {
@@ -968,5 +974,49 @@ fn main() {
         d2.iter().filter(|d| d.code == "E0202").count(),
         6,
         "expected 6 E0202 diagnostics for ambig return, loop break, bad ok, bad closure, float bitwise, invalid cast: {d2:?}"
+    );
+}
+
+#[test]
+fn generic_trait_impl_checks_substituted_signatures() {
+    let ok_src = r#"
+trait Transform<T, U> {
+    fn apply(self, x: T) -> U
+}
+
+struct Scale {
+    factor: i32,
+}
+
+impl Transform<i32, i32> for Scale {
+    pub fn apply(self, x: i32) -> i32 {
+        return x * self.factor
+    }
+}
+"#;
+    let d_ok = check_src(ok_src);
+    assert!(
+        d_ok.is_empty(),
+        "expected valid generic trait impl: {d_ok:?}"
+    );
+
+    let bad_src = r#"
+trait Transform<T, U> {
+    fn apply(self, x: T) -> U
+}
+
+struct BadScale {}
+
+impl Transform<i32, str> for BadScale {
+    pub fn apply(self, x: bool) -> i32 {
+        return 0
+    }
+}
+"#;
+    let d_bad = check_src(bad_src);
+    assert_eq!(
+        d_bad.iter().filter(|d| d.code == "E0403").count(),
+        2,
+        "expected 2 E0403 diagnostics for param and return type mismatch: {d_bad:?}"
     );
 }
