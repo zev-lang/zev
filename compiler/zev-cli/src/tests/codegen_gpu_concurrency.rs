@@ -150,7 +150,7 @@ fn builds_and_runs_gpu_kernel_cpu_fallback() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "7\n13\n19\n25"
     );
 }

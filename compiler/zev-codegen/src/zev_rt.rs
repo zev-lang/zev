@@ -21,22 +21,22 @@ pub const ZEV_RT_C: &str = r#"
 #include <windows.h>
 #include <stdatomic.h>
 #include <io.h>
-typedef CRITICAL_SECTION pthread_mutex_t;
+typedef SRWLOCK pthread_mutex_t;
 typedef CONDITION_VARIABLE pthread_cond_t;
 typedef SRWLOCK pthread_rwlock_t;
 typedef HANDLE pthread_t;
 typedef INIT_ONCE pthread_once_t;
-#define PTHREAD_MUTEX_INITIALIZER {0}
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
 #define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
 #define PTHREAD_ONCE_INIT INIT_ONCE_STATIC_INIT
-static inline int pthread_mutex_init(pthread_mutex_t* m, const void* a) { (void)a; InitializeCriticalSection(m); return 0; }
-static inline int pthread_mutex_destroy(pthread_mutex_t* m) { DeleteCriticalSection(m); return 0; }
-static inline int pthread_mutex_lock(pthread_mutex_t* m) { EnterCriticalSection(m); return 0; }
-static inline int pthread_mutex_trylock(pthread_mutex_t* m) { return TryEnterCriticalSection(m) ? 0 : 1; }
-static inline int pthread_mutex_unlock(pthread_mutex_t* m) { LeaveCriticalSection(m); return 0; }
+static inline int pthread_mutex_init(pthread_mutex_t* m, const void* a) { (void)a; InitializeSRWLock(m); return 0; }
+static inline int pthread_mutex_destroy(pthread_mutex_t* m) { (void)m; return 0; }
+static inline int pthread_mutex_lock(pthread_mutex_t* m) { AcquireSRWLockExclusive(m); return 0; }
+static inline int pthread_mutex_trylock(pthread_mutex_t* m) { return TryAcquireSRWLockExclusive(m) ? 0 : 1; }
+static inline int pthread_mutex_unlock(pthread_mutex_t* m) { ReleaseSRWLockExclusive(m); return 0; }
 static inline int pthread_cond_init(pthread_cond_t* c, const void* a) { (void)a; InitializeConditionVariable(c); return 0; }
 static inline int pthread_cond_destroy(pthread_cond_t* c) { (void)c; return 0; }
-static inline int pthread_cond_wait(pthread_cond_t* c, pthread_mutex_t* m) { SleepConditionVariableCS(c, m, INFINITE); return 0; }
+static inline int pthread_cond_wait(pthread_cond_t* c, pthread_mutex_t* m) { SleepConditionVariableSRW(c, m, INFINITE, 0); return 0; }
 static inline int pthread_cond_signal(pthread_cond_t* c) { WakeConditionVariable(c); return 0; }
 static inline int pthread_cond_broadcast(pthread_cond_t* c) { WakeAllConditionVariable(c); return 0; }
 typedef struct { void* (*fn)(void*); void* arg; } zev_win_thread_arg_t;
@@ -65,8 +65,12 @@ static inline int pthread_atfork(void (*a)(void), void (*b)(void), void (*c)(voi
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <time.h>
 #ifdef __linux__
 #include <sys/epoll.h>
+#elif defined(__APPLE__)
+#include <sys/event.h>
+#include <sys/time.h>
 #else
 #include <poll.h>
 #endif
@@ -111,7 +115,31 @@ uint16_t zev_tcp_local_port(int32_t fd) {
 }
 
 int32_t zev_tcp_accept(int32_t fd) {
-    return accept(fd, NULL, NULL);
+    return (int32_t)accept(fd, NULL, NULL);
+}
+
+int64_t zev_tcp_read(int32_t fd, void* buf, int64_t len) {
+#ifdef _WIN32
+    return (int64_t)recv((SOCKET)fd, (char*)buf, (int)len, 0);
+#else
+    return (int64_t)read(fd, buf, (size_t)len);
+#endif
+}
+
+int64_t zev_tcp_write(int32_t fd, const void* buf, int64_t len) {
+#ifdef _WIN32
+    return (int64_t)send((SOCKET)fd, (const char*)buf, (int)len, 0);
+#else
+    return (int64_t)write(fd, buf, (size_t)len);
+#endif
+}
+
+int32_t zev_tcp_close(int32_t fd) {
+#ifdef _WIN32
+    return closesocket((SOCKET)fd);
+#else
+    return close(fd);
+#endif
 }
 
 int32_t zev_tcp_connect(const char* host, uint16_t port) {
@@ -735,6 +763,8 @@ int32_t zev_net_set_nonblocking(int32_t fd) {
 int32_t zev_evloop_new(void) {
 #ifdef __linux__
     return epoll_create1(0);
+#elif defined(__APPLE__)
+    return kqueue();
 #else
     return -1;
 #endif
@@ -748,6 +778,13 @@ int32_t zev_evloop_add(int32_t loop_fd, int32_t fd, uint32_t events) {
     if (events & 2u) ev.events |= EPOLLOUT;
     ev.data.fd = fd;
     return epoll_ctl(loop_fd, EPOLL_CTL_ADD, fd, &ev);
+#elif defined(__APPLE__)
+    struct kevent evs[2];
+    int n = 0;
+    if (events & 1u) EV_SET(&evs[n++], (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
+    if (events & 2u) EV_SET(&evs[n++], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, NULL);
+    if (n == 0) return 0;
+    return kevent(loop_fd, evs, n, NULL, 0, NULL);
 #else
     (void)loop_fd; (void)fd; (void)events;
     return -1;
@@ -762,6 +799,11 @@ int32_t zev_evloop_mod(int32_t loop_fd, int32_t fd, uint32_t events) {
     if (events & 2u) ev.events |= EPOLLOUT;
     ev.data.fd = fd;
     return epoll_ctl(loop_fd, EPOLL_CTL_MOD, fd, &ev);
+#elif defined(__APPLE__)
+    struct kevent evs[2];
+    EV_SET(&evs[0], (uintptr_t)fd, EVFILT_READ, (events & 1u) ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0, 0, NULL);
+    EV_SET(&evs[1], (uintptr_t)fd, EVFILT_WRITE, (events & 2u) ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0, 0, NULL);
+    return kevent(loop_fd, evs, 2, NULL, 0, NULL);
 #else
     (void)loop_fd; (void)fd; (void)events;
     return -1;
@@ -771,6 +813,12 @@ int32_t zev_evloop_mod(int32_t loop_fd, int32_t fd, uint32_t events) {
 int32_t zev_evloop_del(int32_t loop_fd, int32_t fd) {
 #ifdef __linux__
     return epoll_ctl(loop_fd, EPOLL_CTL_DEL, fd, NULL);
+#elif defined(__APPLE__)
+    struct kevent evs[2];
+    EV_SET(&evs[0], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    EV_SET(&evs[1], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+    kevent(loop_fd, evs, 2, NULL, 0, NULL);
+    return 0;
 #else
     (void)loop_fd; (void)fd;
     return -1;
@@ -793,6 +841,28 @@ int32_t zev_evloop_wait(int32_t loop_fd, int32_t* out_fds, uint32_t* out_events,
         out_events[i] = mask;
     }
     return n;
+#elif defined(__APPLE__)
+    if (max_events <= 0) return 0;
+    if (max_events > 256) max_events = 256;
+    struct kevent evs[256];
+    struct timespec ts;
+    struct timespec* tsp = NULL;
+    if (timeout_ms >= 0) {
+        ts.tv_sec = timeout_ms / 1000;
+        ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+        tsp = &ts;
+    }
+    int n = kevent(loop_fd, NULL, 0, evs, max_events, tsp);
+    if (n <= 0) return n;
+    for (int i = 0; i < n; i++) {
+        out_fds[i] = (int32_t)evs[i].ident;
+        uint32_t mask = 0;
+        if (evs[i].filter == EVFILT_READ) mask |= 1u;
+        if (evs[i].filter == EVFILT_WRITE) mask |= 2u;
+        if (evs[i].flags & (EV_EOF | EV_ERROR)) mask |= 4u;
+        out_events[i] = mask;
+    }
+    return n;
 #else
     (void)loop_fd; (void)out_fds; (void)out_events; (void)max_events; (void)timeout_ms;
     return -1;
@@ -800,7 +870,51 @@ int32_t zev_evloop_wait(int32_t loop_fd, int32_t* out_fds, uint32_t* out_events,
 }
 
 void zev_evloop_close(int32_t loop_fd) {
+#ifdef _WIN32
+    (void)loop_fd;
+#else
     if (loop_fd >= 0) close(loop_fd);
+#endif
+}
+
+int64_t zev_time_realtime_ns(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    const uint64_t EPOCH_DIFF_100NS = 116444736000000000ULL;
+    if (t < EPOCH_DIFF_100NS) return -1;
+    return (int64_t)((t - EPOCH_DIFF_100NS) * 100ULL);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+}
+
+int64_t zev_time_monotonic_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER freq, cnt;
+    if (!QueryPerformanceFrequency(&freq) || !QueryPerformanceCounter(&cnt) || freq.QuadPart == 0) return -1;
+    return (int64_t)(((double)cnt.QuadPart / (double)freq.QuadPart) * 1000000000.0);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+}
+
+void zev_time_sleep_ms(uint64_t ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec req, rem;
+    req.tv_sec = (time_t)(ms / 1000);
+    req.tv_nsec = (long)((ms % 1000) * 1000000ULL);
+    while (nanosleep(&req, &rem) != 0) {
+        req = rem;
+    }
+#endif
 }
 
 static memory_order zev_map_order(int32_t ord) {

@@ -909,7 +909,8 @@ impl LlvmEmitter {
                                 let blen = self.next_tmp();
                                 let _ = writeln!(self.out, "  {blen} = extractvalue {{ ptr, i64 }} {br}, 1");
                                 let res = self.next_tmp();
-                                let _ = writeln!(self.out, "  {res} = call i64 @read(i32 {or}, ptr {bptr}, i64 {blen})");
+                                self.uses_rt = true;
+                                let _ = writeln!(self.out, "  {res} = call i64 @zev_tcp_read(i32 {or}, ptr {bptr}, i64 {blen})");
                                 return Ok((res, "i64".to_string()));
                             }
                             "write_all" if !args.is_empty() => {
@@ -917,11 +918,13 @@ impl LlvmEmitter {
                                 let dlen = self.next_tmp();
                                 let _ = writeln!(self.out, "  {dlen} = call i64 @strlen(ptr {dr})");
                                 let res = self.next_tmp();
-                                let _ = writeln!(self.out, "  {res} = call i64 @write(i32 {or}, ptr {dr}, i64 {dlen})");
+                                self.uses_rt = true;
+                                let _ = writeln!(self.out, "  {res} = call i64 @zev_tcp_write(i32 {or}, ptr {dr}, i64 {dlen})");
                                 return Ok((res, "i64".to_string()));
                             }
                             "close" => {
-                                let _ = writeln!(self.out, "  call i32 @close(i32 {or})");
+                                self.uses_rt = true;
+                                let _ = writeln!(self.out, "  call i32 @zev_tcp_close(i32 {or})");
                                 return Ok(("0".to_string(), "void".to_string()));
                             }
                             _ => {}

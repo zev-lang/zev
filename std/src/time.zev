@@ -1,10 +1,9 @@
 module std.time
 
 extern "c" {
-    fn sleep(seconds: u32) -> u32
-    fn time(tloc: *u8) -> i64
-    fn clock_gettime(clk_id: i32, tp: *mut i64) -> i32
-    fn nanosleep(req: *i64, rem: *mut i64) -> i32
+    fn zev_time_realtime_ns() -> i64
+    fn zev_time_monotonic_ns() -> i64
+    fn zev_time_sleep_ms(ms: u64)
 }
 
 pub enum TimeError {
@@ -12,51 +11,27 @@ pub enum TimeError {
 }
 
 pub fn sleep_s(seconds: u32) {
-    unsafe {
-        var rem = seconds
-        while rem > 0 {
-            rem = sleep(rem)
+    if seconds > 0 {
+        unsafe {
+            zev_time_sleep_ms((seconds as u64) * 1000_u64)
         }
     }
 }
 
 pub fn sleep_ms(ms: u64) {
-    region r = Arena.new(64) {
-        var req = r.alloc<i64>(2)
-        var rem = r.alloc<i64>(2)
-        req[0] = (ms / 1000) as i64
-        req[1] = ((ms % 1000) * 1000000) as i64
-        rem[0] = 0_i64
-        rem[1] = 0_i64
-        unsafe {
-            while nanosleep(req.ptr as *i64, rem.ptr) != 0 {
-                req[0] = rem[0]
-                req[1] = rem[1]
-            }
-        }
+    unsafe {
+        zev_time_sleep_ms(ms)
     }
 }
 
 pub fn now_ns() -> i64 ! TimeError {
-    var total: i64 = 0
-    var failed = false
-    region r = Arena.new(64) {
-        var ts = r.alloc<i64>(2)
-        ts[0] = 0_i64
-        ts[1] = 0_i64
-        unsafe {
-            if clock_gettime(0, ts.ptr) != 0 {
-                failed = true
-            }
+    unsafe {
+        let ns = zev_time_realtime_ns()
+        if ns < 0 {
+            return err(TimeError.ClockFailed)
         }
-        if not failed {
-            total = ts[0] * 1000000000 + ts[1]
-        }
+        return ok(ns)
     }
-    if failed {
-        return err(TimeError.ClockFailed)
-    }
-    return ok(total)
 }
 
 /// Monotonic timestamp for measuring elapsed durations.
@@ -66,26 +41,13 @@ pub struct Instant {
 
 impl Instant {
     pub fn now() -> Instant ! TimeError {
-        var total: i64 = 0
-        var failed = false
-        region r = Arena.new(64) {
-            var ts = r.alloc<i64>(2)
-            ts[0] = 0_i64
-            ts[1] = 0_i64
-            unsafe {
-                // CLOCK_MONOTONIC = 1 on Linux/macOS
-                if clock_gettime(1, ts.ptr) != 0 {
-                    failed = true
-                }
+        unsafe {
+            let ns = zev_time_monotonic_ns()
+            if ns < 0 {
+                return err(TimeError.ClockFailed)
             }
-            if not failed {
-                total = ts[0] * 1000000000 + ts[1]
-            }
+            return ok(Instant { ns: ns })
         }
-        if failed {
-            return err(TimeError.ClockFailed)
-        }
-        return ok(Instant { ns: total })
     }
 
     pub fn elapsed_ns(self) -> i64 ! TimeError {
@@ -100,13 +62,8 @@ impl Instant {
 }
 
 pub fn now_unix_s() -> i64 ! TimeError {
-    unsafe {
-        let t = time(0 as *u8)
-        if t < 0 {
-            return err(TimeError.ClockFailed)
-        }
-        return ok(t)
-    }
+    let ns = now_ns()?
+    return ok(ns / 1000000000)
 }
 
 @test
