@@ -21,11 +21,12 @@ pub struct Checker<'a> {
     in_region_escape_check: Option<String>,
     loop_entry_depth: Option<usize>,
     current_impl_type: Option<String>,
+    current_impl_args: Vec<TypeArg>,
     current_fn_generics: HashMap<String, Vec<String>>,
     traits: HashMap<String, Vec<FnDecl>>,
     impl_traits: HashSet<(String, String)>,
-    fn_generic_params: HashMap<String, Vec<String>>,
-    fn_generic_bounds: HashMap<String, Vec<(String, Vec<String>)>>,
+    fn_generic_params: HashMap<(Option<String>, String), Vec<String>>,
+    fn_generic_bounds: HashMap<(Option<String>, String), Vec<(String, Vec<String>)>>,
     fn_param_type_names: HashMap<String, Vec<Option<String>>>,
     block_region_origins: HashMap<usize, Vec<String>>,
     expr_region_origins: HashMap<usize, Vec<String>>,
@@ -91,6 +92,7 @@ impl<'a> Checker<'a> {
             in_region_escape_check: None,
             loop_entry_depth: None,
             current_impl_type: None,
+            current_impl_args: Vec::new(),
             current_fn_generics: HashMap::new(),
             traits,
             impl_traits: HashSet::new(),
@@ -168,8 +170,13 @@ impl<'a> Checker<'a> {
                         }
                     }
                     let prev_impl = self.current_impl_type.clone();
+                    let prev_impl_args = self.current_impl_args.clone();
                     let prev_gens = self.push_impl_generics(&im.target);
                     self.current_impl_type = target_name.clone();
+                    self.current_impl_args = match &im.target {
+                        TypeExpr::Named { args, .. } => args.clone(),
+                        _ => Vec::new(),
+                    };
                     for m in &im.methods {
                         let sig = self.build_fn_sig(m, false);
                         if let Some(tname) = &target_name {
@@ -181,6 +188,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     self.current_fn_generics = prev_gens;
+                    self.current_impl_args = prev_impl_args;
                     self.current_impl_type = prev_impl;
                 }
             }
@@ -213,16 +221,22 @@ impl<'a> Checker<'a> {
                 Item::Fn(f) => self.check_fn(f),
                 Item::Impl(im) => {
                     let prev_impl = self.current_impl_type.clone();
+                    let prev_impl_args = self.current_impl_args.clone();
                     let prev_gens = self.push_impl_generics(&im.target);
                     self.current_impl_type = match &im.target {
                         TypeExpr::Named { name, .. } => Some(name.clone()),
                         _ => None,
+                    };
+                    self.current_impl_args = match &im.target {
+                        TypeExpr::Named { args, .. } => args.clone(),
+                        _ => Vec::new(),
                     };
                     self.check_impl_trait(im);
                     for m in &im.methods {
                         self.check_fn(m);
                     }
                     self.current_fn_generics = prev_gens;
+                    self.current_impl_args = prev_impl_args;
                     self.current_impl_type = prev_impl;
                 }
                 Item::ExternBlock { fns, .. } => {
@@ -512,11 +526,15 @@ impl<'a> Checker<'a> {
                 GenericParam::Region(_) => {}
             }
         }
+        let fn_qual = self
+            .current_impl_type
+            .clone()
+            .or_else(|| f.module_name.clone());
         if !ordered_generic_names.is_empty() {
             self.fn_generic_params
-                .insert(f.name.clone(), ordered_generic_names);
+                .insert((fn_qual.clone(), f.name.clone()), ordered_generic_names);
         }
-        let prev_gens = std::mem::take(&mut self.current_fn_generics);
+        let prev_gens = self.current_fn_generics.clone();
         for gname in &generic_names {
             self.current_fn_generics.insert(
                 gname.clone(),
@@ -535,7 +553,8 @@ impl<'a> Checker<'a> {
             })
             .collect();
         if !bounds_list.is_empty() {
-            self.fn_generic_bounds.insert(f.name.clone(), bounds_list);
+            self.fn_generic_bounds
+                .insert((fn_qual, f.name.clone()), bounds_list);
             let pnames: Vec<Option<String>> = f
                 .params
                 .iter()
@@ -583,7 +602,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn(&mut self, f: &FnDecl) {
-        let prev_gens = std::mem::take(&mut self.current_fn_generics);
+        let prev_gens = self.current_fn_generics.clone();
         for g in &f.generics {
             match g {
                 GenericParam::Type(n) => {
@@ -763,7 +782,7 @@ impl<'a> Checker<'a> {
             .map(|n| {
                 self.resolve_type(&TypeExpr::Named {
                     name: n.clone(),
-                    args: Vec::new(),
+                    args: self.current_impl_args.clone(),
                 })
             })
             .unwrap_or(Type::Unknown)

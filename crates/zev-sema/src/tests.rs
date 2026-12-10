@@ -884,3 +884,53 @@ fn main() {}
         "expected E0202 when assigning joined Slice/*u8 to MutSlice/*mut u8: {d2:?}"
     );
 }
+
+#[test]
+fn preserves_impl_generics_self_type_args_and_qualified_generic_method_bounds() {
+    let inferred_self_targs = r#"
+struct Vec<T> { len: usize }
+impl Vec<T> {
+    pub fn new() -> Self { return Vec<T> { len: 0 } }
+    pub fn get(self, idx: usize) -> T { panic("x") }
+}
+struct Owned { x: i32 }
+impl Drop for Owned {
+    pub fn drop(mut self) {}
+}
+fn main() {
+    let v = Vec<Owned>.new()
+    let _o = v.get(0)
+}
+"#;
+    let d1 = check_src(inferred_self_targs);
+    assert!(
+        d1.iter().any(|d| d.code == "E0202" && d.message.contains("Copy")),
+        "expected E0202 from inferred Vec<Owned>.new() Self type args: {d1:?}"
+    );
+
+    let qualified_bounds = r#"
+trait Marker {}
+struct Good {}
+impl Marker for Good {}
+struct Bad {}
+
+struct A {}
+impl A {
+    pub fn run<T: Marker>(x: T) {}
+}
+struct B {}
+impl B {
+    pub fn run<U>(x: U) {}
+}
+fn main() {
+    A.run<Bad>(Bad {})
+    B.run<Bad>(Bad {})
+}
+"#;
+    let d2 = check_src(qualified_bounds);
+    assert_eq!(
+        d2.iter().filter(|d| d.code == "E0404").count(),
+        1,
+        "expected exactly one E0404 for A.run<Bad> (not overwritten by B.run): {d2:?}"
+    );
+}

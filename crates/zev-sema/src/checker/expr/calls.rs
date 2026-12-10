@@ -739,32 +739,62 @@ impl<'a> Checker<'a> {
 
         let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
         let mut subst_map: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
-        let (fn_name_opt, eff_type_args): (Option<&str>, Vec<TypeArg>) = match callee {
-            Expr::Ident(fname) => (Some(fname.as_str()), type_args.to_vec()),
-            Expr::GenericRef { name: fname, args: gargs } => (Some(fname.as_str()), gargs.clone()),
-            Expr::Field { obj, name: mname } => {
-                if mname == "drop" {
-                    self.error(
-                        codes::MUTATION_ERROR,
-                        span,
-                        "explicit calls to `.drop()` are forbidden; values are dropped automatically at scope exit",
-                    );
+        let (fn_key_opt, eff_type_args): (Option<(Option<String>, String)>, Vec<TypeArg>) =
+            match callee {
+                Expr::Ident(fname) => (Some((None, fname.clone())), type_args.to_vec()),
+                Expr::GenericRef { name: fname, args: gargs } => {
+                    (Some((None, fname.clone())), gargs.clone())
                 }
-                // Seed generic struct type arguments from receiver if available
-                let recv_ty = self.check_expr(obj, span);
-                if let Type::Struct { name: sname, type_args: s_targs, .. } = recv_ty {
-                    if let Some(sinfo) = self.env.structs.get(&sname) {
-                        for (gname, targ) in sinfo.generics.iter().zip(s_targs.iter()) {
-                            subst_map.insert(gname.clone(), targ.clone());
+                Expr::Field { obj, name: mname } => {
+                    if mname == "drop" {
+                        self.error(
+                            codes::MUTATION_ERROR,
+                            span,
+                            "explicit calls to `.drop()` are forbidden; values are dropped automatically at scope exit",
+                        );
+                    }
+                    let mut qual: Option<String> = None;
+                    match obj.as_ref() {
+                        Expr::GenericRef { name: sname, args: gargs } => {
+                            qual = Some(sname.clone());
+                            if let Some(sinfo) = self.env.structs.get(sname) {
+                                for (gname, targ) in sinfo.generics.iter().zip(gargs.iter()) {
+                                    if let TypeArg::Type(texpr) = targ {
+                                        subst_map.insert(gname.clone(), self.resolve_type(texpr));
+                                    }
+                                }
+                            }
+                        }
+                        Expr::Ident(sname)
+                            if self.env.structs.contains_key(sname)
+                                || self.env.enums.contains_key(sname)
+                                || self.env.imported_modules.contains(sname) =>
+                        {
+                            qual = Some(sname.clone());
+                        }
+                        _ => {
+                            let recv_ty = self.check_expr(obj, span);
+                            if let Type::Struct { name: sname, type_args: s_targs, .. } = recv_ty {
+                                qual = Some(sname.clone());
+                                if let Some(sinfo) = self.env.structs.get(&sname) {
+                                    for (gname, targ) in sinfo.generics.iter().zip(s_targs.iter()) {
+                                        subst_map.insert(gname.clone(), targ.clone());
+                                    }
+                                }
+                            }
                         }
                     }
+                    (Some((qual, mname.clone())), type_args.to_vec())
                 }
-                (Some(mname.as_str()), type_args.to_vec())
-            }
-            _ => (None, Vec::new()),
-        };
-        if let Some(fname) = fn_name_opt {
-            if let Some(gnames) = self.fn_generic_params.get(fname).cloned() {
+                _ => (None, Vec::new()),
+            };
+        if let Some((qual, fname)) = &fn_key_opt {
+            let gnames_opt = self
+                .fn_generic_params
+                .get(&(qual.clone(), fname.clone()))
+                .or_else(|| self.fn_generic_params.get(&(None, fname.clone())))
+                .cloned();
+            if let Some(gnames) = gnames_opt {
                 for (gname, targ) in gnames.iter().zip(eff_type_args.iter()) {
                     if let TypeArg::Type(texpr) = targ {
                         subst_map.insert(gname.clone(), self.resolve_type(texpr));
@@ -983,8 +1013,13 @@ impl<'a> Checker<'a> {
             arg_types.push(arg_ty);
         }
 
-        if let Some(fname) = fn_name_opt {
-            if let Some(bounds_list) = self.fn_generic_bounds.get(fname).cloned() {
+        if let Some((qual, fname)) = &fn_key_opt {
+            let bounds_opt = self
+                .fn_generic_bounds
+                .get(&(qual.clone(), fname.clone()))
+                .or_else(|| self.fn_generic_bounds.get(&(None, fname.clone())))
+                .cloned();
+            if let Some(bounds_list) = bounds_opt {
                 for (gname, bounds) in bounds_list {
                     if let Some(concrete_ty) = subst_map.get(&gname) {
                         if let Type::GenericParam(caller_g) = concrete_ty {
