@@ -27,6 +27,9 @@ impl HashMap<K, V> {
 
     pub fn with_capacity(min_cap: usize) -> Self {
         var init_cap: usize = INITIAL_CAP
+        if min_cap > 0x8000000000000000_usize {
+            panic("HashMap capacity overflow")
+        }
         while init_cap < min_cap {
             init_cap = init_cap * 2
         }
@@ -35,6 +38,9 @@ impl HashMap<K, V> {
             let v: *mut V = if sizeof<V>() > 0 { calloc(init_cap, sizeof<V>()) as *mut V } else { 0 as *mut V }
             let u: *mut u8 = calloc(init_cap, 1) as *mut u8
             if (k as usize) == 0 or (u as usize) == 0 or (sizeof<V>() > 0 and (v as usize) == 0) {
+                if (k as usize) != 0 { free(k as *mut u8) }
+                if (v as usize) != 0 { free(v as *mut u8) }
+                if (u as usize) != 0 { free(u) }
                 panic("HashMap out of memory")
             }
             return HashMap<K, V> {
@@ -99,8 +105,14 @@ impl HashMap<K, V> {
     pub fn insert(mut self, key: K, val: V) {
         if self.cap == 0 {
             self.rehash(16)
-        } else if (self.count + self.tombs + 1) * 2 > self.cap {
-            let next_cap = if self.tombs > self.count { self.cap } else { self.cap * 2 }
+        } else if self.count + self.tombs + 1 > self.cap / 2 {
+            var next_cap = self.cap
+            if self.tombs <= self.count {
+                if self.cap > 0x4000000000000000_usize {
+                    panic("HashMap capacity overflow")
+                }
+                next_cap = self.cap * 2
+            }
             self.rehash(next_cap)
         }
         unsafe {
@@ -218,12 +230,21 @@ impl HashMap<K, V> {
         if additional == 0 {
             return
         }
+        if additional > 0xffffffffffffffff_usize - self.count {
+            panic("HashMap capacity overflow")
+        }
         let target_count = self.count + additional
-        if self.cap > 0 and (target_count + self.tombs) * 10 < self.cap * 7 {
+        if target_count > 0xffffffffffffffff_usize / 10 {
+            panic("HashMap capacity overflow")
+        }
+        if self.cap > 0 and (target_count + self.tombs) <= (self.cap / 10) * 7 {
             return
         }
         var new_cap: usize = if self.cap > 0 { self.cap } else { INITIAL_CAP }
-        while target_count * 10 >= new_cap * 7 {
+        while target_count * 10 >= (new_cap / 10) * 70 {
+            if new_cap > 0x4000000000000000_usize {
+                panic("HashMap capacity overflow")
+            }
             new_cap = new_cap * 2
         }
         self.rehash(new_cap)

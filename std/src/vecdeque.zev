@@ -149,6 +149,12 @@ impl VecDeque<T> {
         if idx >= self.len {
             panic("VecDeque index out of bounds")
         }
+        if sizeof<T>() == 0 {
+            unsafe {
+                let p = "x".as_bytes().ptr as *T
+                return p[0]
+            }
+        }
         let mask = self.cap - 1
         let phys = (self.head + idx) & mask
         unsafe {
@@ -178,6 +184,12 @@ impl VecDeque<T> {
         let mask = self.cap - 1
         self.head = (self.head + 1) & mask
         self.len = self.len - 1
+        if sizeof<T>() == 0 {
+            unsafe {
+                let p = "x".as_bytes().ptr as *T
+                return Some(p[0])
+            }
+        }
         unsafe {
             return Some(self.ptr[phys])
         }
@@ -188,6 +200,12 @@ impl VecDeque<T> {
             return None
         }
         self.len = self.len - 1
+        if sizeof<T>() == 0 {
+            unsafe {
+                let p = "x".as_bytes().ptr as *T
+                return Some(p[0])
+            }
+        }
         let mask = self.cap - 1
         let phys = (self.head + self.len) & mask
         unsafe {

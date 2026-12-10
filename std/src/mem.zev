@@ -1,10 +1,16 @@
 module std.mem
 
 pub fn kb(n: usize) -> usize {
+    if n > 0xffffffffffffffff_usize / 1024 {
+        panic("kb overflow")
+    }
     return n * 1024
 }
 
 pub fn mb(n: usize) -> usize {
+    if n > 0xffffffffffffffff_usize / (1024 * 1024) {
+        panic("mb overflow")
+    }
     return n * 1024 * 1024
 }
 

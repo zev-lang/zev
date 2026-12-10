@@ -258,6 +258,9 @@ impl String {
     }
 
     pub fn with_capacity(min_cap: usize) -> Self {
+        if min_cap >= 0xffffffffffffffff_usize {
+            panic("String capacity overflow")
+        }
         let alloc_cap: usize = if min_cap < 16 { 16 } else { min_cap + 1 }
         unsafe {
             let p = malloc(alloc_cap)
@@ -338,12 +341,19 @@ impl String {
     }
 
     fn reserve_extra(mut self, extra: usize) {
+        if extra > 0xffffffffffffffff_usize - self.len - 1 {
+            panic("String capacity overflow")
+        }
         let needed = self.len + extra + 1
         if needed <= self.cap {
             return
         }
         var new_cap: usize = if self.cap > 0 { self.cap } else { 16 }
         while new_cap < needed {
+            if new_cap > 0xffffffffffffffff_usize / 2 {
+                new_cap = needed
+                break
+            }
             new_cap = new_cap * 2
         }
         unsafe {
@@ -401,14 +411,14 @@ impl String {
     }
 
     pub fn free_buf(mut self) {
-        if self.cap > 0 {
+        if (self.ptr as usize) != 0 {
             unsafe {
                 free(self.ptr)
                 self.ptr = 0 as *mut u8
             }
-            self.len = 0
-            self.cap = 0
         }
+        self.len = 0
+        self.cap = 0
     }
 }
 

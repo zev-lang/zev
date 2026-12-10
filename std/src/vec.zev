@@ -36,12 +36,19 @@ impl Vec<T> {
         if additional == 0 {
             return
         }
+        if additional > 0xffffffffffffffff_usize - self.len {
+            panic("Vec capacity overflow")
+        }
         let needed = self.len + additional
         if needed <= self.cap {
             return
         }
         var new_cap: usize = if self.cap > 0 { self.cap } else { INITIAL_CAP }
         while new_cap < needed {
+            if new_cap > 0xffffffffffffffff_usize / 2 {
+                new_cap = needed
+                break
+            }
             new_cap = new_cap * 2
         }
         let elem_sz = sizeof<T>()
