@@ -904,4 +904,58 @@ fn char_i32_unicode_and_scientific_float_literals() {
     );
 }
 
+#[test]
+fn closure_mut_capture_pattern_bindings_and_env_drop() {
+    let src = r#"
+    use std.io
+
+    enum BoxVal {
+        Some(i64),
+        Empty,
+    }
+
+    fn make_adder(base: i64) -> fn(i64) -> i64 {
+        let f = |x: i64| -> i64 { return base + x }
+        return f
+    }
+
+    fn main() {
+        var count: i64 = 10
+        let bump = || -> i64 {
+            let (a, b) = (2, 3)
+            let bv = BoxVal.Some(4)
+            let extra = match bv {
+                BoxVal.Some(v) => v,
+                BoxVal.Empty => 0,
+            }
+            count += a + b + extra
+            return count
+        }
+        io.println(bump())
+        io.println(bump())
+        io.println(count)
+
+        let add5 = make_adder(5)
+        io.println(add5(7))
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("closure_mut_drop.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = std::env::temp_dir().join(format!("zev_closure_mut_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("closure_mut build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        super::norm_stdout(&out.stdout),
+        "19\n28\n28\n12"
+    );
+}
+
 

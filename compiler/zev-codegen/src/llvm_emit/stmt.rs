@@ -247,6 +247,14 @@ impl LlvmEmitter {
     }
 
     fn emit_drop_value(&mut self, vptr: &str, sname: &str) {
+        if sname == "__zev_closure_env" {
+            let pair = self.next_tmp();
+            let _ = writeln!(self.out, "  {pair} = load {{ ptr, ptr }}, ptr {vptr}");
+            let env = self.next_tmp();
+            let _ = writeln!(self.out, "  {env} = extractvalue {{ ptr, ptr }} {pair}, 1");
+            let _ = writeln!(self.out, "  call void @free(ptr {env})");
+            return;
+        }
         if let Some(dinfo) = self
             .impl_methods
             .get(&(sname.to_string(), "drop".to_string()))
@@ -350,9 +358,21 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "  store i1 1, ptr {df}");
                         self.drop_flags.insert(name.clone(), df.clone());
                         if let Some(top_d) = self.drop_vars.last_mut() {
-                            top_d.push((name.clone(), ptr, sname.to_string(), df));
+                            top_d.push((name.clone(), ptr.clone(), sname.to_string(), df));
                         }
+                    } else if target_ty == "{ ptr, ptr }"
+                    && (matches!(value, Expr::Closure { .. })
+                        || matches!(ty.as_ref(), Some(TypeExpr::Fn { .. }))
+                        || matches!(value, Expr::Ident(v) if self.fn_var_sigs.contains_key(v)))
+                {
+                    let df = self.next_tmp();
+                    let _ = writeln!(self.out, "  {df} = alloca i1");
+                    let _ = writeln!(self.out, "  store i1 1, ptr {df}");
+                    self.drop_flags.insert(name.clone(), df.clone());
+                    if let Some(top_d) = self.drop_vars.last_mut() {
+                        top_d.push((name.clone(), ptr, "__zev_closure_env".to_string(), df));
                     }
+                }
                 if let Some(TypeExpr::RawPtr { inner, .. }) = ty.as_ref() {
                     self.var_ptr_elems.insert(name.clone(), self.llvm_ty(inner));
                 } else if let Expr::Cast { ty: cty, .. } = value

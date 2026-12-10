@@ -6,6 +6,25 @@ use zev_syntax::ast::*;
 use super::LlvmEmitter;
 
 impl LlvmEmitter {
+    fn collect_pattern_bound(pat: &Pattern, bound: &mut HashSet<String>) {
+        match pat {
+            Pattern::Ident(n) => {
+                bound.insert(n.clone());
+            }
+            Pattern::Tuple(elems) => {
+                for elem in elems {
+                    Self::collect_pattern_bound(elem, bound);
+                }
+            }
+            Pattern::Variant { args, .. } => {
+                for arg in args {
+                    Self::collect_pattern_bound(arg, bound);
+                }
+            }
+            Pattern::Wildcard => {}
+        }
+    }
+
     fn collect_captures_block(
         &self,
         block: &Block,
@@ -13,8 +32,9 @@ impl LlvmEmitter {
         seen: &mut HashSet<String>,
         out: &mut Vec<(String, String)>,
     ) {
+        let mut block_bound = bound.clone();
         for s in &block.stmts {
-            self.collect_captures_stmt(s, bound, seen, out);
+            self.collect_captures_stmt(s, &mut block_bound, seen, out);
         }
     }
 
@@ -28,9 +48,7 @@ impl LlvmEmitter {
         match stmt {
             Stmt::Binding { pattern, value, .. } => {
                 self.collect_captures_expr(value, bound, seen, out);
-                if let Pattern::Ident(n) = pattern {
-                    bound.insert(n.clone());
-                }
+                Self::collect_pattern_bound(pattern, bound);
             }
             Stmt::Assign { target, value, .. } => {
                 self.collect_captures_expr(target, bound, seen, out);
@@ -62,8 +80,9 @@ impl LlvmEmitter {
                 ..
             } => {
                 self.collect_captures_expr(iter, bound, seen, out);
-                bound.insert(var_name.clone());
-                self.collect_captures_block(body, bound, seen, out);
+                let mut loop_bound = bound.clone();
+                loop_bound.insert(var_name.clone());
+                self.collect_captures_block(body, &mut loop_bound, seen, out);
             }
             Stmt::Loop { body: b, .. } | Stmt::Unsafe { body: b, .. } => {
                 self.collect_captures_block(b, bound, seen, out);
@@ -72,8 +91,9 @@ impl LlvmEmitter {
                 name, init, body, ..
             } => {
                 self.collect_captures_expr(init, bound, seen, out);
-                bound.insert(name.clone());
-                self.collect_captures_block(body, bound, seen, out);
+                let mut reg_bound = bound.clone();
+                reg_bound.insert(name.clone());
+                self.collect_captures_block(body, &mut reg_bound, seen, out);
             }
             Stmt::Defer(e, _) => {
                 self.collect_captures_expr(e, bound, seen, out);
@@ -83,9 +103,11 @@ impl LlvmEmitter {
             } => {
                 self.collect_captures_expr(scrutinee, bound, seen, out);
                 for arm in arms {
+                    let mut arm_bound = bound.clone();
+                    Self::collect_pattern_bound(&arm.pattern, &mut arm_bound);
                     match &arm.body {
-                        MatchBody::Expr(e) => self.collect_captures_expr(e, bound, seen, out),
-                        MatchBody::Block(b) => self.collect_captures_block(b, bound, seen, out),
+                        MatchBody::Expr(e) => self.collect_captures_expr(e, &mut arm_bound, seen, out),
+                        MatchBody::Block(b) => self.collect_captures_block(b, &mut arm_bound, seen, out),
                     }
                 }
             }
@@ -151,9 +173,11 @@ impl LlvmEmitter {
             Expr::Match { scrutinee, arms } => {
                 self.collect_captures_expr(scrutinee, bound, seen, out);
                 for arm in arms {
+                    let mut arm_bound = bound.clone();
+                    Self::collect_pattern_bound(&arm.pattern, &mut arm_bound);
                     match &arm.body {
-                        MatchBody::Expr(e) => self.collect_captures_expr(e, bound, seen, out),
-                        MatchBody::Block(b) => self.collect_captures_block(b, bound, seen, out),
+                        MatchBody::Expr(e) => self.collect_captures_expr(e, &mut arm_bound, seen, out),
+                        MatchBody::Block(b) => self.collect_captures_block(b, &mut arm_bound, seen, out),
                     }
                 }
             }
@@ -180,6 +204,107 @@ impl LlvmEmitter {
         }
     }
 
+    fn root_ident_of_lvalue(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Ident(n) => Some(n.as_str()),
+            Expr::Field { obj, .. } | Expr::Index { obj, .. } => Self::root_ident_of_lvalue(obj),
+            _ => None,
+        }
+    }
+
+    fn collect_mut_captures_block(&self, block: &Block, out: &mut HashSet<String>) {
+        for s in &block.stmts {
+            self.collect_mut_captures_stmt(s, out);
+        }
+    }
+
+    fn collect_mut_captures_stmt(&self, stmt: &Stmt, out: &mut HashSet<String>) {
+        match stmt {
+            Stmt::Assign { target, value, .. } => {
+                if let Some(root) = Self::root_ident_of_lvalue(target) {
+                    out.insert(root.to_string());
+                }
+                self.collect_mut_captures_expr(value, out);
+            }
+            Stmt::Binding { value, .. } | Stmt::Return(Some(value), _) | Stmt::Expr(value, _) | Stmt::Defer(value, _) => {
+                self.collect_mut_captures_expr(value, out);
+            }
+            Stmt::If { cond, then_block, else_branch, .. } => {
+                self.collect_mut_captures_expr(cond, out);
+                self.collect_mut_captures_block(then_block, out);
+                if let Some(eb) = else_branch {
+                    self.collect_mut_captures_stmt(eb, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.collect_mut_captures_expr(cond, out);
+                self.collect_mut_captures_block(body, out);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.collect_mut_captures_expr(iter, out);
+                self.collect_mut_captures_block(body, out);
+            }
+            Stmt::Loop { body: b, .. } | Stmt::Unsafe { body: b, .. } => {
+                self.collect_mut_captures_block(b, out);
+            }
+            Stmt::Region { init, body, .. } => {
+                self.collect_mut_captures_expr(init, out);
+                self.collect_mut_captures_block(body, out);
+            }
+            Stmt::Match { scrutinee, arms, .. } => {
+                self.collect_mut_captures_expr(scrutinee, out);
+                for arm in arms {
+                    match &arm.body {
+                        MatchBody::Expr(e) => self.collect_mut_captures_expr(e, out),
+                        MatchBody::Block(b) => self.collect_mut_captures_block(b, out),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_mut_captures_expr(&self, expr: &Expr, out: &mut HashSet<String>) {
+        match expr {
+            Expr::Call { callee, args, .. } => {
+                self.collect_mut_captures_expr(callee, out);
+                for a in args {
+                    if a.intent == Intent::Mut
+                        && let Some(root) = Self::root_ident_of_lvalue(&a.value)
+                    {
+                        out.insert(root.to_string());
+                    }
+                    self.collect_mut_captures_expr(&a.value, out);
+                }
+            }
+            Expr::Binary { left, right, .. } | Expr::Index { obj: left, index: right } | Expr::Range { start: left, end: right, .. } => {
+                self.collect_mut_captures_expr(left, out);
+                self.collect_mut_captures_expr(right, out);
+            }
+            Expr::Unary { expr: inner, .. } | Expr::Cast { expr: inner, .. } | Expr::Try(inner) | Expr::Field { obj: inner, .. } => {
+                self.collect_mut_captures_expr(inner, out);
+            }
+            Expr::Block(b) | Expr::Closure { body: b, .. } => self.collect_mut_captures_block(b, out),
+            Expr::If { cond, then_block, else_expr } => {
+                self.collect_mut_captures_expr(cond, out);
+                self.collect_mut_captures_block(then_block, out);
+                if let Some(el) = else_expr {
+                    self.collect_mut_captures_expr(el, out);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.collect_mut_captures_expr(scrutinee, out);
+                for arm in arms {
+                    match &arm.body {
+                        MatchBody::Expr(e) => self.collect_mut_captures_expr(e, out),
+                        MatchBody::Block(b) => self.collect_mut_captures_block(b, out),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn emit_closure_expr(
         &mut self,
         params: &[Param],
@@ -196,26 +321,47 @@ impl LlvmEmitter {
         let fn_name = format!("__zev_closure_{cid}");
         let env_struct = format!("%env.{cid}");
 
+        let mut mut_caps = HashSet::new();
+        self.collect_mut_captures_block(body, &mut mut_caps);
+        let cap_is_mut: Vec<bool> = captures
+            .iter()
+            .map(|(cname, _)| mut_caps.contains(cname) || self.mut_vars.contains(cname))
+            .collect();
+
         // Allocate and populate environment struct in the caller if there are captures
         let env_ptr = if captures.is_empty() {
             "null".to_string()
         } else {
-            let cap_tys: Vec<String> = captures.iter().map(|(_, t)| t.clone()).collect();
+            let cap_tys: Vec<String> = captures
+                .iter()
+                .zip(cap_is_mut.iter())
+                .map(|((_, t), &is_mut)| if is_mut { "ptr".to_string() } else { t.clone() })
+                .collect();
             let env_struct_ty = format!("{{ {} }}", cap_tys.join(", "));
             let _ = writeln!(self.globals, "{env_struct} = type {env_struct_ty}");
             let alloc_sz = self.llvm_sizeof(&env_struct_ty).max(1);
             let ep = self.next_tmp();
             let _ = writeln!(self.out, "  {ep} = call ptr @malloc(i64 {alloc_sz})");
-            for (idx, (cname, cty)) in captures.iter().enumerate() {
-                let (vptr, _) = self.vars.get(cname).cloned().unwrap();
-                let val = self.next_tmp();
-                let _ = writeln!(self.out, "  {val} = load {cty}, ptr {vptr}");
+            for (idx, ((cname, cty), &is_mut)) in captures.iter().zip(cap_is_mut.iter()).enumerate() {
+                let (vptr, vty) = self.vars.get(cname).cloned().unwrap();
                 let gep = self.next_tmp();
                 let _ = writeln!(
                     self.out,
                     "  {gep} = getelementptr inbounds {env_struct}, ptr {ep}, i32 0, i32 {idx}"
                 );
-                let _ = writeln!(self.out, "  store {cty} {val}, ptr {gep}");
+                if is_mut {
+                    if self.mut_vars.contains(cname) && vty == "ptr" {
+                        let inner_ptr = self.next_tmp();
+                        let _ = writeln!(self.out, "  {inner_ptr} = load ptr, ptr {vptr}");
+                        let _ = writeln!(self.out, "  store ptr {inner_ptr}, ptr {gep}");
+                    } else {
+                        let _ = writeln!(self.out, "  store ptr {vptr}, ptr {gep}");
+                    }
+                } else {
+                    let val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {val} = load {cty}, ptr {vptr}");
+                    let _ = writeln!(self.out, "  store {cty} {val}, ptr {gep}");
+                }
             }
             ep
         };
@@ -284,18 +430,24 @@ impl LlvmEmitter {
             sig_params.join(", ")
         );
 
-        for (idx, (cname, cty)) in captures.iter().enumerate() {
+        for (idx, ((cname, cty), &is_mut)) in captures.iter().zip(cap_is_mut.iter()).enumerate() {
             let gep = self.next_tmp();
             let _ = writeln!(
                 self.out,
                 "  {gep} = getelementptr inbounds {env_struct}, ptr %__zev_env, i32 0, i32 {idx}"
             );
-            let loaded = self.next_tmp();
-            let _ = writeln!(self.out, "  {loaded} = load {cty}, ptr {gep}");
-            let aptr = self.next_tmp();
-            let _ = writeln!(self.out, "  {aptr} = alloca {cty}");
-            let _ = writeln!(self.out, "  store {cty} {loaded}, ptr {aptr}");
-            self.vars.insert(cname.clone(), (aptr, cty.clone()));
+            if is_mut {
+                let cap_ptr = self.next_tmp();
+                let _ = writeln!(self.out, "  {cap_ptr} = load ptr, ptr {gep}");
+                self.vars.insert(cname.clone(), (cap_ptr, cty.clone()));
+            } else {
+                let loaded = self.next_tmp();
+                let _ = writeln!(self.out, "  {loaded} = load {cty}, ptr {gep}");
+                let aptr = self.next_tmp();
+                let _ = writeln!(self.out, "  {aptr} = alloca {cty}");
+                let _ = writeln!(self.out, "  store {cty} {loaded}, ptr {aptr}");
+                self.vars.insert(cname.clone(), (aptr, cty.clone()));
+            }
         }
 
         for (p, pty) in params.iter().zip(param_tys.iter()) {
