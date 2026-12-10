@@ -8,7 +8,7 @@ pub struct VarInfo {
     pub is_mut: bool,
     pub moved: bool,
     pub moved_places: HashSet<String>,
-    pub region_origin: Option<String>,
+    pub region_origins: Vec<String>,
     pub borrow_source: Option<String>,
     pub scope_depth: usize,
 }

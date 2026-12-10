@@ -636,3 +636,56 @@ fn bad(v: Vec<Owned>, vi: Vec<i32>) {
         "Vec<i32>.get should be allowed: {diags:?}"
     );
 }
+
+#[test]
+fn closes_block_multi_region_and_generic_struct_view_escapes() {
+    let block_escape = r#"
+fn main() {
+    region outer = Arena.new(1024) {
+        var out = outer.alloc<u8>(8)
+        region inner = Arena.new(1024) {
+            out = {
+                let tmp = inner.alloc<u8>(8)
+                tmp
+            }
+        }
+    }
+}
+"#;
+    let d1 = check_src(block_escape);
+    assert!(
+        d1.iter().any(|d| d.code == "E0301"),
+        "expected E0301 when region view escapes via block tail: {d1:?}"
+    );
+
+    let multi_region = r#"
+fn main() {
+    region r1 = Arena.new(1024) {
+        var outer = r1.alloc<u8>(4)
+        var pair = (outer, outer)
+        region r2 = Arena.new(1024) {
+            let a = r1.alloc<u8>(4)
+            let b = r2.alloc<u8>(4)
+            let both = (a, b)
+            pair = both
+        }
+    }
+}
+"#;
+    let d2 = check_src(multi_region);
+    assert!(
+        d2.iter().any(|d| d.code == "E0301"),
+        "expected E0301 when secondary region in tuple escapes: {d2:?}"
+    );
+
+    let generic_struct_view = r#"
+struct Box<T> { val: T }
+struct Bad { b: Box<view<r> u8> }
+fn main() {}
+"#;
+    let d3 = check_src(generic_struct_view);
+    assert!(
+        d3.iter().any(|d| d.code == "E0301"),
+        "expected E0301 for generic struct wrapping view<r> without <region R>: {d3:?}"
+    );
+}

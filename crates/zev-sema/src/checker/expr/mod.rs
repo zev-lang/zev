@@ -263,7 +263,7 @@ impl<'a> Checker<'a> {
                             is_mut: p.intent == Intent::Mut,
                             moved: false,
                             moved_places: std::collections::HashSet::new(),
-                            region_origin: None,
+                            region_origins: Vec::new(),
                             borrow_source: None,
                             scope_depth: depth,
                         },
@@ -481,7 +481,7 @@ impl<'a> Checker<'a> {
                     _ => false,
                 };
                 if err_can_carry {
-                    for origin in Self::collect_region_origins(inner, &ty, &self.env) {
+                    for origin in self.collect_region_origins(inner, &ty) {
                         if self.env.is_region_active(&origin) {
                             self.error(
                                 codes::MEMORY_ESCAPE,

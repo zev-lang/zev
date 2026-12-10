@@ -151,8 +151,7 @@ impl Type {
             | Type::FloatLit
             | Type::Slice(_)
             | Type::RawPtr { .. }
-            | Type::Fn { .. }
-            | Type::Unknown => true,
+            | Type::Fn { .. } => true,
             Type::Tuple(items) => items.iter().all(Type::is_copy),
             Type::Array(inner) | Type::Option(inner) => inner.is_copy(),
             Type::ErrorUnion { ok, err } => ok.is_copy() && err.is_copy(),
@@ -188,9 +187,10 @@ impl Type {
         match self {
             Type::View { .. } => true,
             Type::Struct {
-                region_bound: Some(_),
+                region_bound,
+                type_args,
                 ..
-            } => true,
+            } => region_bound.is_some() || type_args.iter().any(Type::is_view),
             Type::Tuple(items) => items.iter().any(Type::is_view),
             Type::Array(inner) | Type::Option(inner) | Type::Slice(inner) | Type::MutSlice(inner) => {
                 inner.is_view()
@@ -204,9 +204,10 @@ impl Type {
         match self {
             Type::RawPtr { .. } | Type::View { .. } | Type::MutSlice(_) | Type::Fn { .. } => false,
             Type::Struct {
-                region_bound: Some(_),
+                region_bound,
+                type_args,
                 ..
-            } => false,
+            } => region_bound.is_none() && type_args.iter().all(Type::is_send),
             Type::Tuple(items) => items.iter().all(Type::is_send),
             Type::Array(inner) | Type::Slice(inner) | Type::Option(inner) => inner.is_send(),
             Type::ErrorUnion { ok, err } => ok.is_send() && err.is_send(),
@@ -217,7 +218,13 @@ impl Type {
     pub fn view_region(&self) -> Option<&str> {
         match self {
             Type::View { region, inner } => region.as_deref().or_else(|| inner.view_region()),
-            Type::Struct { region_bound, .. } => region_bound.as_deref(),
+            Type::Struct {
+                region_bound,
+                type_args,
+                ..
+            } => region_bound
+                .as_deref()
+                .or_else(|| type_args.iter().find_map(Type::view_region)),
             Type::Tuple(items) => items.iter().find_map(Type::view_region),
             Type::Array(inner)
             | Type::Option(inner)

@@ -27,6 +27,8 @@ pub struct Checker<'a> {
     fn_generic_params: HashMap<String, Vec<String>>,
     fn_generic_bounds: HashMap<String, Vec<(String, Vec<String>)>>,
     fn_param_type_names: HashMap<String, Vec<Option<String>>>,
+    block_region_origins: HashMap<usize, Vec<String>>,
+    expr_region_origins: HashMap<usize, Vec<String>>,
 }
 
 impl<'a> Checker<'a> {
@@ -95,6 +97,8 @@ impl<'a> Checker<'a> {
             fn_generic_params: HashMap::new(),
             fn_generic_bounds: HashMap::new(),
             fn_param_type_names: HashMap::new(),
+            block_region_origins: HashMap::new(),
+            expr_region_origins: HashMap::new(),
         }
     }
 
@@ -586,7 +590,10 @@ impl<'a> Checker<'a> {
                         Type::Unknown
                     }
                 });
-            let region_origin = ty.view_region().map(str::to_string);
+            let region_origins = ty
+                .view_region()
+                .map(|r| vec![r.to_string()])
+                .unwrap_or_default();
             self.env.define_var(
                 p.name.clone(),
                 VarInfo {
@@ -594,7 +601,7 @@ impl<'a> Checker<'a> {
                     is_mut: p.intent == Intent::Mut,
                     moved: false,
                     moved_places: HashSet::new(),
-                    region_origin,
+                    region_origins,
                     borrow_source: None,
                     scope_depth: depth,
                 },
@@ -647,7 +654,7 @@ impl<'a> Checker<'a> {
                         is_mut: false,
                         moved: false,
                         moved_places: HashSet::new(),
-                        region_origin: None,
+                        region_origins: Vec::new(),
                         borrow_source: None,
                         scope_depth: depth,
                     },

@@ -317,7 +317,7 @@ impl<'a> Checker<'a> {
                         collect_free_idents_block(body, &mut bound, &mut captured);
                         for cname in captured {
                             if let Some(vinfo) = self.env.lookup_var(&cname) {
-                                if vinfo.region_origin.is_some() || !self.is_type_send(&vinfo.ty) {
+                                if !vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty) {
                                     self.error(
                                         codes::MEMORY_ESCAPE,
                                         span,
@@ -328,7 +328,7 @@ impl<'a> Checker<'a> {
                         }
                     } else if let Some(vname) = Self::place_root(&first_arg.value) {
                         if let Some(vinfo) = self.env.lookup_var(vname) {
-                            if vinfo.region_origin.is_some() || !self.is_type_send(&vinfo.ty) {
+                            if !vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty) {
                                 self.error(
                                     codes::MEMORY_ESCAPE,
                                     span,
@@ -393,7 +393,7 @@ impl<'a> Checker<'a> {
                                         is_mut: p.intent == Intent::Mut,
                                         moved: false,
                                         moved_places: std::collections::HashSet::new(),
-                                        region_origin: None,
+                                        region_origins: Vec::new(),
                                         borrow_source: None,
                                         scope_depth: depth,
                                     },
@@ -764,7 +764,7 @@ impl<'a> Checker<'a> {
                     let obj_depth = obj_info.scope_depth;
                     for arg in args {
                         if arg.intent == Intent::Move {
-                            for origin in Self::collect_region_origins(&arg.value, &Type::Unknown, &self.env) {
+                            for origin in self.collect_region_origins(&arg.value, &Type::Unknown) {
                                 if let Some(r_depth) = self.env.region_depth(&origin) {
                                     if obj_depth < r_depth {
                                         self.error(
