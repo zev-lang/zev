@@ -958,4 +958,58 @@ fn closure_mut_capture_pattern_bindings_and_env_drop() {
     );
 }
 
+#[test]
+fn tuple_drop_if_move_and_shadowed_region_restore() {
+    let src = r#"
+    use std.io
+
+    struct Guard {
+        id: i64
+    }
+
+    impl Drop for Guard {
+        fn drop(mut self) {
+            io.println(self.id)
+        }
+    }
+
+    fn run_guards(flag: bool) {
+        let (a, b) = (Guard { id: 10 }, Guard { id: 20 })
+        let moved = if flag { a } else { b }
+        io.println(moved.id)
+    }
+
+    fn main() {
+        run_guards(true)
+        region r = Arena.new(1024) {
+            region r = Arena.new(512) {
+                var inner = r.alloc<i32>(2)
+                inner[0] = 7
+                io.println(inner[0])
+            }
+            var outer = r.alloc<i32>(2)
+            outer[1] = 99
+            io.println(outer[1])
+        }
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("tuple_drop_region.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = std::env::temp_dir().join(format!("zev_tuple_drop_reg_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("tuple_drop_region build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        super::norm_stdout(&out.stdout),
+        "10\n10\n20\n7\n99"
+    );
+}
+
 

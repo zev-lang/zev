@@ -309,7 +309,8 @@ impl LlvmEmitter {
                 let ptr = self.next_tmp();
                 let _ = writeln!(self.out, "  {ptr} = alloca {val_ty}");
                 let _ = writeln!(self.out, "  store {val_ty} {val_reg}, ptr {ptr}");
-                self.vars.insert(name.clone(), (ptr, val_ty.to_string()));
+                self.vars.insert(name.clone(), (ptr.clone(), val_ty.to_string()));
+                self.register_drop_var(name, &ptr, val_ty);
                 if val_ty == "{ ptr, i64 }" {
                     self.var_slice_elems.insert(name.clone(), "i8".to_string());
                 }
@@ -340,6 +341,7 @@ impl LlvmEmitter {
                     Pattern::Wildcard => return Ok(false),
                     Pattern::Tuple(_) => {
                         self.bind_tuple_pattern(pattern, &coerced, &target_ty);
+                        self.mark_expr_moved(value);
                         return Ok(false);
                     }
                     Pattern::Variant { .. } => {
@@ -459,7 +461,7 @@ impl LlvmEmitter {
                 let off = self.next_tmp();
                 let _ = writeln!(self.out, "  {off} = alloca i64");
                 let _ = writeln!(self.out, "  store i64 0, ptr {off}");
-                self.regions.insert(name.clone(), (buf.clone(), off, sz_reg));
+                let prev_region = self.regions.insert(name.clone(), (buf.clone(), off, sz_reg));
                 self.defer_stack.push(Vec::new());
                 self.region_frees.push(vec![buf]);
                 self.drop_vars.push(Vec::new());
@@ -472,7 +474,11 @@ impl LlvmEmitter {
                         let _ = writeln!(self.out, "  call void @free(ptr {rbuf})");
                     }
                 }
-                self.regions.remove(name);
+                if let Some(prev) = prev_region {
+                    self.regions.insert(name.clone(), prev);
+                } else {
+                    self.regions.remove(name);
+                }
                 Ok(term)
             }
             Stmt::Assign {
