@@ -870,4 +870,38 @@ fn match_expr_block_diverging_shadow_and_phi_coercion() {
     );
 }
 
+#[test]
+fn char_i32_unicode_and_scientific_float_literals() {
+    let src = r#"
+    use std.io
+
+    fn main() {
+        let ch: char = 'λ'
+        let cp = ch as i32
+        let f1: f64 = 1e5
+        let f2: f64 = 2.5e-2
+        io.println(cp)
+        io.println(f1 as i64)
+        io.println((f2 * 100.0) as i64)
+    }
+    "#;
+    let prog = parse_ok(src);
+    let diags = check_program("char_float.zev", &prog);
+    assert!(diags.is_empty(), "sema diags: {diags:?}");
+    let bin = std::env::temp_dir().join(format!("zev_char_float_{}", std::process::id()));
+    compile_to_native(&prog, &bin, false).expect("char_float build failed");
+    let out = Command::new(&bin).output().unwrap();
+    let _ = fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "binary failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        super::norm_stdout(&out.stdout),
+        "955\n100000\n2"
+    );
+}
+
 

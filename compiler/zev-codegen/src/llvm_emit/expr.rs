@@ -48,15 +48,11 @@ impl LlvmEmitter {
                 Ok((val, ty))
             }
             Expr::Float(f) => {
-                let norm = if f.contains('.') {
-                    f.clone()
-                } else {
-                    format!("{f}.0")
-                };
-                Ok((norm, "double".to_string()))
+                let (norm, ty) = format_llvm_float_literal(f);
+                Ok((norm, ty))
             }
             Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.to_string(), "i1".to_string())),
-            Expr::Char(c) => Ok(((*c as u8).to_string(), "i8".to_string())),
+            Expr::Char(c) => Ok(((*c as u32).to_string(), "i32".to_string())),
             Expr::Tuple(items) => {
                 let mut vals = Vec::with_capacity(items.len());
                 let mut tys = Vec::with_capacity(items.len());
@@ -982,4 +978,36 @@ impl LlvmEmitter {
             _ => Ok(("0".to_string(), "i64".to_string())),
         }
     }
+}
+
+fn format_llvm_float_literal(raw: &str) -> (String, String) {
+    let no_sep: String = raw.chars().filter(|&c| c != '_').collect();
+    let (body, ty) = if let Some(b) = no_sep.strip_suffix("f32") {
+        (b, "float")
+    } else if let Some(b) = no_sep.strip_suffix("f64") {
+        (b, "double")
+    } else {
+        (no_sep.as_str(), "double")
+    };
+    let norm = if let Some(pos) = body.find(['e', 'E']) {
+        let (mant, exp) = body.split_at(pos);
+        if mant.contains('.') {
+            if mant.ends_with('.') {
+                format!("{mant}0{exp}")
+            } else {
+                format!("{mant}{exp}")
+            }
+        } else {
+            format!("{mant}.0{exp}")
+        }
+    } else if body.contains('.') {
+        if body.ends_with('.') {
+            format!("{body}0")
+        } else {
+            body.to_string()
+        }
+    } else {
+        format!("{body}.0")
+    };
+    (norm, ty.to_string())
 }
