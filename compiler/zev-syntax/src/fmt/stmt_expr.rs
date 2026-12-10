@@ -165,10 +165,10 @@ impl<'a> Formatter<'a> {
             cond: e_cond,
             then_block: e_then,
             else_branch: e_else,
-            ..
+            span: e_span,
         }) = else_branch
         {
-            if matches!(e_cond, Expr::Bool(true)) && e_else.is_none() {
+            if matches!(e_cond, Expr::Bool(true)) && e_else.is_none() && e_span.col == 0 {
                 self.out.push_str(" else ");
                 self.write_block(e_then);
             } else {
@@ -504,7 +504,19 @@ impl<'a> Formatter<'a> {
                 }
                 self.out.push(')');
             }
-            Expr::GenericRef { name, args } => {
+            Expr::GenericRef { obj, name, args } => {
+                if let Some(o) = obj {
+                    let needs_parens = matches!(
+                        o.as_ref(),
+                        Expr::Binary { .. }
+                            | Expr::Unary { .. }
+                            | Expr::Cast { .. }
+                            | Expr::Closure { .. }
+                            | Expr::If { .. }
+                    );
+                    self.write_sub_expr(o, needs_parens);
+                    self.out.push('.');
+                }
                 self.out.push_str(name);
                 self.write_type_args(args);
             }

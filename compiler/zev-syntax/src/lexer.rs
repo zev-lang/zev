@@ -673,10 +673,20 @@ impl<'a> Lexer<'a> {
         if self.peek() == Some('\'') {
             self.advance();
         } else {
+            while let Some(c) = self.peek() {
+                if c == '\'' {
+                    self.advance();
+                    break;
+                }
+                if c == '\n' {
+                    break;
+                }
+                self.advance();
+            }
             self.error(
                 codes::INVALID_CHAR_LITERAL,
                 Span::new(line, col, start, self.pos),
-                "unterminated character literal",
+                "invalid character literal",
             );
         }
         Token {

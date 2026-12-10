@@ -335,9 +335,9 @@ impl<'a> Parser<'a> {
                             args: call_args,
                         };
                     } else if let Expr::Ident(name) = expr {
-                        expr = Expr::GenericRef { name, args };
-                    } else if let Expr::Field { name, .. } = expr {
-                        expr = Expr::GenericRef { name, args };
+                        expr = Expr::GenericRef { obj: None, name, args };
+                    } else if let Expr::Field { obj, name } = expr {
+                        expr = Expr::GenericRef { obj: Some(obj), name, args };
                     } else {
                         break;
                     }
@@ -536,7 +536,7 @@ impl<'a> Parser<'a> {
                     self.expect(TokenKind::RBrace)?;
                     Ok(Expr::StructLit { name, args, fields })
                 } else if !args.is_empty() {
-                    Ok(Expr::GenericRef { name, args })
+                    Ok(Expr::GenericRef { obj: None, name, args })
                 } else {
                     Ok(Expr::Ident(name))
                 }
@@ -655,6 +655,7 @@ impl<'a> Parser<'a> {
                 i += 1;
                 let mut depth = 1usize;
                 let mut in_str = false;
+                let mut in_char = false;
                 let mut expr_src = String::new();
                 while i < chars.len() && depth > 0 {
                     let ec = chars[i];
@@ -666,8 +667,19 @@ impl<'a> Parser<'a> {
                         } else if ec == '"' {
                             in_str = false;
                         }
+                    } else if in_char {
+                        expr_src.push(ec);
+                        if ec == '\\' && i + 1 < chars.len() {
+                            i += 1;
+                            expr_src.push(chars[i]);
+                        } else if ec == '\'' {
+                            in_char = false;
+                        }
                     } else if ec == '"' {
                         in_str = true;
+                        expr_src.push(ec);
+                    } else if ec == '\'' {
+                        in_char = true;
                         expr_src.push(ec);
                     } else if ec == '{' {
                         depth += 1;
@@ -699,6 +711,16 @@ impl<'a> Parser<'a> {
                 }
                 let mut sub_parser = super::Parser::new(self.file, &sub_toks);
                 let sub_expr = sub_parser.parse_expr()?;
+                sub_parser.skip_sep();
+                if !sub_parser.is_eof() {
+                    self.diagnostics.push(zev_diag::Diagnostic::from_code(
+                        codes::UNEXPECTED_TOKEN,
+                        self.file,
+                        span,
+                        "unexpected trailing tokens inside f-string interpolation",
+                    ));
+                    return Err(());
+                }
                 if !sub_parser.diagnostics.is_empty() {
                     self.diagnostics.extend(sub_parser.diagnostics);
                     return Err(());

@@ -216,3 +216,71 @@ fn bare_filename_resolves_std_from_ancestors_or_exe() {
         diags
     );
 }
+
+#[test]
+fn grouped_and_symbol_imports_resolve_with_module_name() {
+    let dir = std::env::temp_dir().join(format!("zev_loader_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let math_path = dir.join("math.zev");
+    std::fs::write(&math_path, "pub fn add(a: i32, b: i32) -> i32 { return a + b }\n").unwrap();
+    let main_path = dir.join("main.zev");
+    std::fs::write(
+        &main_path,
+        "use std.{mem, option}\nuse math.add\nfn main() -> i32 { return add(1, 2) }\n",
+    )
+    .unwrap();
+    let (prog, diags) = crate::load_program_with_imports(&main_path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+    assert!(prog.uses.iter().any(|u| u.path == ["std", "mem"]));
+    assert!(prog.uses.iter().any(|u| u.path == ["std", "option"]));
+    assert!(prog.items.iter().any(|it| matches!(
+        it,
+        crate::ast::Item::Fn(f) if f.name == "add" && f.module_name.as_deref() == Some("math")
+    )));
+}
+
+#[test]
+fn syntax_fmt_edge_cases_in_phase_1_4() {
+    // 1. Multi-char literal produces a single clean error
+    let (_toks, lex_diags) = crate::lexer::Lexer::new("test.zev", "'ab'").tokenize();
+    assert_eq!(lex_diags.len(), 1, "expected 1 diag for 'ab': {lex_diags:?}");
+
+    // 2. f"{'}'}" parses, while trailing tokens inside interpolation fail
+    let _ = parse_ok("fn main() { let s = f\"{'}'}\" }");
+    let bad_toks = lex_ok("fn main() { let s = f\"{1 + 2 foo}\" }");
+    let (_, bad_diags) = Parser::new("test.zev", &bad_toks).parse_program();
+    assert!(!bad_diags.is_empty(), "expected error for trailing tokens in f-string");
+
+    // 3. view<R> with >>, foo.bar<T>.baz, block comments, impl/trait comments, else if true
+    let src = r#"trait Show {
+    // inside trait
+    fn show(self)
+}
+
+impl Show for i32 {
+    /* inside impl */
+    fn show(self) {}
+}
+
+fn f(x: Box<view<R> i32>) {
+    let a = foo.bar<i32>.baz()
+    if false {
+        return
+    } else if true {
+        return
+    }
+}
+"#;
+    let prog = parse_ok(src);
+    let formatted = crate::format_program(&prog);
+    assert!(formatted.contains("foo.bar<i32>.baz()"), "lost receiver:\n{formatted}");
+    assert!(formatted.contains("/* inside impl */"), "mangled block comment:\n{formatted}");
+    assert!(!formatted.contains("// /* inside impl */"), "prefixed block comment:\n{formatted}");
+    assert!(formatted.contains("else if true {"), "collapsed else if true:\n{formatted}");
+    let trait_pos = formatted.find("trait Show").unwrap();
+    let trait_end = formatted[trait_pos..].find('}').unwrap() + trait_pos;
+    let trait_comment = formatted.find("// inside trait").unwrap();
+    assert!(trait_comment > trait_pos && trait_comment < trait_end, "comment escaped trait:\n{formatted}");
+}

@@ -662,6 +662,7 @@ impl Monomorphizer {
                 } else if let Expr::GenericRef {
                     name: fname,
                     args: ref_args,
+                    ..
                 } = callee.as_mut()
                 {
                     let mut g_concrete = Vec::new();
@@ -681,7 +682,10 @@ impl Monomorphizer {
                 }
                 self.rewrite_expr(callee);
             }
-            Expr::GenericRef { name, args } => {
+            Expr::GenericRef { obj, name, args } => {
+                if let Some(o) = obj {
+                    self.rewrite_expr(o);
+                }
                 let mut concrete_args = Vec::new();
                 for a in args.iter_mut() {
                     if let TypeArg::Type(t) = a {

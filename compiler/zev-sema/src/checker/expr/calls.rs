@@ -163,7 +163,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 }
             }
-        } else if let Expr::GenericRef { name: fname, args: gargs } = callee {
+        } else if let Expr::GenericRef { name: fname, args: gargs, .. } = callee {
             if fname == "bitcast" {
                 if !self.in_unsafe {
                     self.error(
@@ -265,7 +265,7 @@ impl<'a> Checker<'a> {
                         err: Box::new(Type::named_struct("AllocError")),
                     };
                 }
-            if let Expr::GenericRef { name: tn, args: ta } = obj.as_ref() {
+            if let Expr::GenericRef { name: tn, args: ta, .. } = obj.as_ref() {
                 if (tn == "Slice" || tn == "MutSlice") && name == "from_raw" {
                     if !self.in_unsafe {
                         self.error(
@@ -725,7 +725,7 @@ impl<'a> Checker<'a> {
         let (fn_key_opt, eff_type_args): (Option<(Option<String>, String)>, Vec<TypeArg>) =
             match callee {
                 Expr::Ident(fname) => (Some((None, fname.clone())), type_args.to_vec()),
-                Expr::GenericRef { name: fname, args: gargs } => {
+                Expr::GenericRef { name: fname, args: gargs, .. } => {
                     (Some((None, fname.clone())), gargs.clone())
                 }
                 Expr::Field { obj, name: mname } => {
@@ -738,7 +738,7 @@ impl<'a> Checker<'a> {
                     }
                     let mut qual: Option<String> = None;
                     match obj.as_ref() {
-                        Expr::GenericRef { name: sname, args: gargs } => {
+                        Expr::GenericRef { name: sname, args: gargs, .. } => {
                             qual = Some(sname.clone());
                             if let Some(sinfo) = self.env.structs.get(sname) {
                                 for (gname, targ) in sinfo.generics.iter().zip(gargs.iter()) {

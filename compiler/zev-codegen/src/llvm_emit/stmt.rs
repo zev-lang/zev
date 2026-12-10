@@ -387,7 +387,7 @@ impl LlvmEmitter {
                         if let Expr::Ident(fname) = callee.as_ref() {
                             self.fn_ret_type_exprs.get(fname).cloned()
                         } else if let Expr::Field { obj, name: mname } = callee.as_ref() {
-                            if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref() {
+                            if let Expr::GenericRef { name: gname, args: gargs, .. } = obj.as_ref() {
                                 if gname == "Channel" && mname == "new" {
                                     Some(TypeExpr::Named {
                                         name: "Channel".to_string(),

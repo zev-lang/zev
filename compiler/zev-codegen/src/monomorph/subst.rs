@@ -437,7 +437,8 @@ fn subst_expr(e: &Expr, subst: &HashMap<String, TypeExpr>) -> Expr {
                 })
                 .collect(),
         },
-        Expr::GenericRef { name, args } => Expr::GenericRef {
+        Expr::GenericRef { obj, name, args } => Expr::GenericRef {
+            obj: obj.as_ref().map(|o| Box::new(subst_expr(o, subst))),
             name: name.clone(),
             args: args
                 .iter()

@@ -166,7 +166,7 @@ impl<'a> Parser<'a> {
                     cond: Expr::Bool(true),
                     then_block: b,
                     else_branch: None,
-                    span: b_span,
+                    span: zev_diag::Span::new(b_span.line, 0, b_span.start, b_span.end),
                 }))
             }
         } else {

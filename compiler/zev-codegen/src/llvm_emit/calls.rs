@@ -15,6 +15,7 @@ impl LlvmEmitter {
             if let Expr::GenericRef {
                 name: gname,
                 args: gargs,
+                ..
             } = obj.as_ref()
             {
                 if (gname == "Slice" || gname == "MutSlice") && name == "from_raw" {
@@ -1430,6 +1431,7 @@ impl LlvmEmitter {
         if let Expr::GenericRef {
             name: fname,
             args: gargs,
+            ..
         } = callee
         {
             if fname == "bitcast" && !args.is_empty() {

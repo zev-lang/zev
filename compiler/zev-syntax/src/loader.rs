@@ -107,46 +107,36 @@ fn load_recursive_with_src(
         }
     };
     for u in &prog.uses {
-        if !all_uses.iter().any(|existing| existing.path == u.path) {
-            all_uses.push(u.clone());
-        }
-        if u.path.first().map(|s| s.as_str()) == Some("std") {
-            if let Some(std_file) = resolve_std_path(base_dir, &u.path) {
-                load_recursive_with_src(
-                    &std_file,
-                    None,
-                    false,
-                    u.path.last().map(|s| s.as_str()),
-                    deps,
-                    visited,
-                    entry_module,
-                    all_uses,
-                    all_items,
-                    all_comments,
-                    all_diags,
-                )?;
-            } else if !matches!(
-                u.path.get(1).map(String::as_str),
-                Some("io" | "task" | "gpu" | "sync")
-            ) {
-                all_diags.push(Diagnostic::from_code(
-                    zev_diag::codes::UNDEFINED_IDENT,
-                    file_path.display().to_string(),
-                    u.span,
-                    format!("standard library module `{}` not found", u.path.join(".")),
-                ));
+        let expanded_uses: Vec<crate::ast::UseDecl> = if let Some(group) = &u.group {
+            group
+                .iter()
+                .map(|g| {
+                    let mut p = u.path.clone();
+                    p.push(g.clone());
+                    crate::ast::UseDecl {
+                        path: p,
+                        group: None,
+                        span: u.span,
+                    }
+                })
+                .collect()
+        } else {
+            vec![u.clone()]
+        };
+        for eu in expanded_uses {
+            if !all_uses.iter().any(|existing| existing.path == eu.path) {
+                all_uses.push(eu.clone());
             }
-            continue;
-        }
-
-        if let Some(dep_name) = u.path.first()
-            && let Some(dep_root) = deps.get(dep_name) {
-                if let Some(dep_file) = resolve_dep_path(dep_root, &u.path[1..]) {
+            if eu.path.first().map(|s| s.as_str()) == Some("std") {
+                if let Some((std_file, sym_mod)) = resolve_std_path(base_dir, &eu.path) {
+                    let mod_hint = sym_mod
+                        .as_deref()
+                        .or_else(|| eu.path.last().map(|s| s.as_str()));
                     load_recursive_with_src(
-                        &dep_file,
+                        &std_file,
                         None,
                         false,
-                        u.path.last().map(|s| s.as_str()),
+                        mod_hint,
                         deps,
                         visited,
                         entry_module,
@@ -155,38 +145,72 @@ fn load_recursive_with_src(
                         all_comments,
                         all_diags,
                     )?;
-                } else {
+                } else if !matches!(
+                    eu.path.get(1).map(String::as_str),
+                    Some("io" | "task" | "gpu" | "sync")
+                ) {
                     all_diags.push(Diagnostic::from_code(
                         zev_diag::codes::UNDEFINED_IDENT,
                         file_path.display().to_string(),
-                        u.span,
-                        format!("dependency module `{}` not found", u.path.join(".")),
+                        eu.span,
+                        format!("standard library module `{}` not found", eu.path.join(".")),
                     ));
                 }
                 continue;
             }
 
-        if let Some(target_file) = resolve_import_path(base_dir, &u.path) {
-            load_recursive_with_src(
-                &target_file,
-                None,
-                false,
-                u.path.last().map(|s| s.as_str()),
-                deps,
-                visited,
-                entry_module,
-                all_uses,
-                all_items,
-                all_comments,
-                all_diags,
-            )?;
-        } else {
-            all_diags.push(Diagnostic::from_code(
-                zev_diag::codes::UNDEFINED_IDENT,
-                file_path.display().to_string(),
-                u.span,
-                format!("module `{}` not found", u.path.join(".")),
-            ));
+            if let Some(dep_name) = eu.path.first()
+                && let Some(dep_root) = deps.get(dep_name) {
+                    if let Some(dep_file) = resolve_dep_path(dep_root, &eu.path[1..]) {
+                        load_recursive_with_src(
+                            &dep_file,
+                            None,
+                            false,
+                            eu.path.last().map(|s| s.as_str()),
+                            deps,
+                            visited,
+                            entry_module,
+                            all_uses,
+                            all_items,
+                            all_comments,
+                            all_diags,
+                        )?;
+                    } else {
+                        all_diags.push(Diagnostic::from_code(
+                            zev_diag::codes::UNDEFINED_IDENT,
+                            file_path.display().to_string(),
+                            eu.span,
+                            format!("dependency module `{}` not found", eu.path.join(".")),
+                        ));
+                    }
+                    continue;
+                }
+
+            if let Some((target_file, sym_mod)) = resolve_import_path_with_mod(base_dir, &eu.path) {
+                let mod_hint = sym_mod
+                    .as_deref()
+                    .or_else(|| eu.path.last().map(|s| s.as_str()));
+                load_recursive_with_src(
+                    &target_file,
+                    None,
+                    false,
+                    mod_hint,
+                    deps,
+                    visited,
+                    entry_module,
+                    all_uses,
+                    all_items,
+                    all_comments,
+                    all_diags,
+                )?;
+            } else {
+                all_diags.push(Diagnostic::from_code(
+                    zev_diag::codes::UNDEFINED_IDENT,
+                    file_path.display().to_string(),
+                    eu.span,
+                    format!("module `{}` not found", eu.path.join(".")),
+                ));
+            }
         }
     }
 
@@ -249,20 +273,20 @@ fn resolve_dep_path(dep_root: &Path, rel: &[String]) -> Option<PathBuf> {
     None
 }
 
-fn resolve_std_in_root(std_root: &Path, rel: &[String]) -> Option<PathBuf> {
+fn resolve_std_in_root(std_root: &Path, rel: &[String]) -> Option<(PathBuf, Option<String>)> {
     let src_dir = std_root.join("src");
     if src_dir.is_dir()
-        && let Some(found) = resolve_import_path(&src_dir, rel) {
+        && let Some(found) = resolve_import_path_with_mod(&src_dir, rel) {
             return Some(found);
         }
     if std_root.is_dir()
-        && let Some(found) = resolve_import_path(std_root, rel) {
+        && let Some(found) = resolve_import_path_with_mod(std_root, rel) {
             return Some(found);
         }
     None
 }
 
-fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
+fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<(PathBuf, Option<String>)> {
     if path.len() < 2 {
         return None;
     }
@@ -316,7 +340,7 @@ fn resolve_std_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
     None
 }
 
-fn resolve_import_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
+fn resolve_import_path_with_mod(base_dir: &Path, path: &[String]) -> Option<(PathBuf, Option<String>)> {
     if path.is_empty() {
         return None;
     }
@@ -330,10 +354,10 @@ fn resolve_import_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
         }
     }
     if exact.exists() {
-        return Some(exact);
+        return Some((exact, None));
     }
 
-    // 2. Symbol import from module: math.add -> math.zev
+    // 2. Symbol import from module: math.add -> math.zev (module name = "math")
     if path.len() >= 2 {
         let mut parent_mod = base_dir.to_path_buf();
         for (i, seg) in path[..path.len() - 1].iter().enumerate() {
@@ -344,7 +368,7 @@ fn resolve_import_path(base_dir: &Path, path: &[String]) -> Option<PathBuf> {
             }
         }
         if parent_mod.exists() {
-            return Some(parent_mod);
+            return Some((parent_mod, path.get(path.len() - 2).cloned()));
         }
     }
 

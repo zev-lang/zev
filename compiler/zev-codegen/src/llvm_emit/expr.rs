@@ -734,7 +734,7 @@ impl LlvmEmitter {
                                 _ => None,
                             })
                             .unwrap_or_else(|| "i64".to_string()),
-                        Expr::GenericRef { name, args: gargs } if name == "try_cast" => gargs
+                        Expr::GenericRef { name, args: gargs, .. } if name == "try_cast" => gargs
                             .first()
                             .and_then(|a| match a {
                                 TypeArg::Type(t) => Some(self.llvm_ty(t)),

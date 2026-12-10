@@ -107,7 +107,7 @@ impl LlvmEmitter {
                     if name == "download" {
                         return self.infer_slice_elem_expr(obj);
                     }
-                    if let Expr::GenericRef { name: gname, args: gargs } = obj.as_ref()
+                    if let Expr::GenericRef { name: gname, args: gargs, .. } = obj.as_ref()
                         && matches!(gname.as_str(), "Slice" | "MutSlice" | "DeviceSlice") && name == "from_raw" {
                             let elem = gargs
                                 .first()
@@ -444,7 +444,7 @@ impl LlvmEmitter {
                     self.expr_is_unsigned(obj)
                 }
                 Expr::Field { obj, .. } => match obj.as_ref() {
-                    Expr::GenericRef { name: gname, args: gargs } if gname == "Simd" => {
+                    Expr::GenericRef { name: gname, args: gargs, .. } if gname == "Simd" => {
                         matches!(gargs.get(1), Some(TypeArg::Type(t)) if Self::is_unsigned_ty(t))
                     }
                     _ => false,

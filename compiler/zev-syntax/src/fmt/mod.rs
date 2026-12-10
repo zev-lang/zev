@@ -29,10 +29,14 @@ impl<'a> Formatter<'a> {
 
     fn emit_comment_line(&mut self, c: &Comment) {
         self.write_indent();
-        self.out.push_str(if c.is_doc { "///" } else { "//" });
-        if !c.text.is_empty() {
-            self.out.push(' ');
+        if !c.is_doc && c.text.starts_with("/*") && c.text.ends_with("*/") {
             self.out.push_str(&c.text);
+        } else {
+            self.out.push_str(if c.is_doc { "///" } else { "//" });
+            if !c.text.is_empty() {
+                self.out.push(' ');
+                self.out.push_str(&c.text);
+            }
         }
         self.out.push('\n');
     }
@@ -51,10 +55,15 @@ impl<'a> Formatter<'a> {
     pub(super) fn emit_trailing_comment(&mut self, line: usize) {
         if let Some(c) = self.comments.get(self.comment_idx)
             && c.line == line {
-                self.out.push_str(if c.is_doc { " ///" } else { " //" });
-                if !c.text.is_empty() {
+                if !c.is_doc && c.text.starts_with("/*") && c.text.ends_with("*/") {
                     self.out.push(' ');
                     self.out.push_str(&c.text);
+                } else {
+                    self.out.push_str(if c.is_doc { " ///" } else { " //" });
+                    if !c.text.is_empty() {
+                        self.out.push(' ');
+                        self.out.push_str(&c.text);
+                    }
                 }
                 self.comment_idx += 1;
             }
@@ -372,6 +381,7 @@ impl<'a> Formatter<'a> {
             if i > 0 {
                 self.out.push('\n');
             }
+            self.emit_comments_before(m.span.line);
             self.write_fn(m);
         }
         self.indent -= 1;
@@ -396,6 +406,7 @@ impl<'a> Formatter<'a> {
             if i > 0 {
                 self.out.push('\n');
             }
+            self.emit_comments_before(m.span.line);
             self.write_fn(m);
         }
         self.indent -= 1;

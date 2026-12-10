@@ -74,7 +74,7 @@ impl<'a> Parser<'a> {
         if self.eat_kw(Keyword::View) {
             let region = if self.eat(TokenKind::Lt) {
                 let r = self.expect_ident()?;
-                self.expect(TokenKind::Gt)?;
+                self.expect_gt()?;
                 Some(r)
             } else {
                 None

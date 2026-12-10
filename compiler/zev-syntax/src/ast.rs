@@ -369,6 +369,7 @@ pub enum Expr {
         args: Vec<CallArg>,
     },
     GenericRef {
+        obj: Option<Box<Expr>>,
         name: String,
         args: Vec<TypeArg>,
     },
