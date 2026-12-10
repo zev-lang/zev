@@ -934,3 +934,39 @@ fn main() {
         "expected exactly one E0404 for A.run<Bad> (not overwritten by B.run): {d2:?}"
     );
 }
+
+#[test]
+fn checks_error_union_context_loop_break_closure_ret_bitwise_and_casts() {
+    let ok_local_ctx = r#"
+fn main() {
+    let _a: bool ! u8 = ok(true)
+    let _b: bool ! u8 = err(1_u8)
+    let _c: i32 = (|x: i32| -> i32 { x + 1 })(41)
+}
+"#;
+    let d1 = check_src(ok_local_ctx);
+    assert!(d1.is_empty(), "expected valid local ok/err and tail closure: {d1:?}");
+
+    let bad_cases = r#"
+fn ambig() -> i32 ! i32 {
+    return 1
+}
+fn loop_breaks() -> i32 {
+    loop {
+        break
+    }
+}
+fn main() {
+    let _bad_ok: bool ! u8 = ok(99)
+    let _bad_cl = |x: i32| -> i32 { let _y = x }
+    let _bad_bit = 1.0 & 2.0
+    let _bad_cast = "hi" as i32
+}
+"#;
+    let d2 = check_src(bad_cases);
+    assert_eq!(
+        d2.iter().filter(|d| d.code == "E0202").count(),
+        6,
+        "expected 6 E0202 diagnostics for ambig return, loop break, bad ok, bad closure, float bitwise, invalid cast: {d2:?}"
+    );
+}

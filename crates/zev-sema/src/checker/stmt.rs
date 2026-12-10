@@ -71,9 +71,14 @@ impl<'a> Checker<'a> {
                 span,
                 ..
             } => {
-                let val_ty = self.check_expr(value, *span);
-                self.consume_expr_moves(value, &val_ty, *span);
                 let decl_ty = ty.as_ref().map(|t| self.resolve_type(t));
+                let prev_expected = self.expected_type.clone();
+                if decl_ty.is_some() {
+                    self.expected_type = decl_ty.clone();
+                }
+                let val_ty = self.check_expr(value, *span);
+                self.expected_type = prev_expected;
+                self.consume_expr_moves(value, &val_ty, *span);
 
                 if let Some(expected) = &decl_ty {
                     if !val_ty.is_compatible_with(expected) {
@@ -240,7 +245,10 @@ impl<'a> Checker<'a> {
             Stmt::Return(val, span) => {
                 let ret_ty = match val {
                     Some(e) => {
+                        let prev_expected = self.expected_type.clone();
+                        self.expected_type = Some(self.current_ret.clone());
                         let ty = self.check_expr(e, *span);
+                        self.expected_type = prev_expected;
                         let saved_loop = self.loop_entry_depth.take();
                         self.consume_expr_moves(e, &ty, *span);
                         self.loop_entry_depth = saved_loop;
@@ -263,9 +271,13 @@ impl<'a> Checker<'a> {
                 let expected = self.current_ret.clone();
                 let ok_ret = match &expected {
                     Type::ErrorUnion { ok, err } => {
-                        ret_ty.is_compatible_with(ok)
-                            || ret_ty.is_compatible_with(err)
-                            || ret_ty.is_compatible_with(&expected)
+                        if ret_ty.is_compatible_with(&expected) {
+                            true
+                        } else if ok.is_compatible_with(err) {
+                            false
+                        } else {
+                            ret_ty.is_compatible_with(ok) || ret_ty.is_compatible_with(err)
+                        }
                     }
                     other => ret_ty.is_compatible_with(other),
                 };
@@ -468,13 +480,39 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn stmt_contains_break(s: &Stmt) -> bool {
+        match s {
+            Stmt::Break(_) => true,
+            Stmt::If {
+                then_block,
+                else_branch,
+                ..
+            } => {
+                Self::block_contains_break(then_block)
+                    || else_branch.as_deref().is_some_and(Self::stmt_contains_break)
+            }
+            Stmt::Match { arms, .. } => arms.iter().any(|a| match &a.body {
+                MatchBody::Block(b) => Self::block_contains_break(b),
+                MatchBody::Expr(_) => false,
+            }),
+            Stmt::Unsafe { body, .. } | Stmt::Region { body, .. } => {
+                Self::block_contains_break(body)
+            }
+            _ => false,
+        }
+    }
+
+    fn block_contains_break(b: &Block) -> bool {
+        b.stmts.iter().any(Self::stmt_contains_break)
+    }
+
     pub(super) fn stmt_terminates(s: &Stmt) -> bool {
         match s {
-            Stmt::Return(_, _) | Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::Return(_, _) => true,
             Stmt::Expr(Expr::Call { callee, .. }, _) => {
                 matches!(callee.as_ref(), Expr::Ident(n) if n == "panic")
             }
-            Stmt::Loop { .. } => true,
+            Stmt::Loop { body, .. } => !Self::block_contains_break(body),
             Stmt::Unsafe { body, .. } | Stmt::Region { body, .. } => {
                 Self::block_always_terminates(body)
             }
@@ -498,7 +536,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn block_always_terminates(b: &Block) -> bool {
-        b.stmts.last().is_some_and(Self::stmt_terminates)
+        b.stmts.iter().any(Self::stmt_terminates)
     }
 
     fn register_pattern_borrows(

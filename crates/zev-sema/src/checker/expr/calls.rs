@@ -65,7 +65,8 @@ impl<'a> Checker<'a> {
                     .first()
                     .map(|a| self.check_expr(&a.value, span))
                     .unwrap_or(Type::Unknown);
-                if let Type::ErrorUnion { ok, .. } = &self.current_ret {
+                let ctx_ret = self.expected_type.clone().unwrap_or_else(|| self.current_ret.clone());
+                if let Type::ErrorUnion { ok, .. } = &ctx_ret {
                     if !val_ty.is_compatible_with(ok) {
                         self.error(
                             codes::TYPE_MISMATCH,
@@ -73,7 +74,7 @@ impl<'a> Checker<'a> {
                             format!("`ok` value mismatch: expected `{ok}`, found `{val_ty}`"),
                         );
                     }
-                    return self.current_ret.clone();
+                    return ctx_ret;
                 }
                 return Type::ErrorUnion {
                     ok: Box::new(val_ty),
@@ -92,7 +93,8 @@ impl<'a> Checker<'a> {
                     .first()
                     .map(|a| self.check_expr(&a.value, span))
                     .unwrap_or(Type::Unknown);
-                if let Type::ErrorUnion { err, .. } = &self.current_ret {
+                let ctx_ret = self.expected_type.clone().unwrap_or_else(|| self.current_ret.clone());
+                if let Type::ErrorUnion { err, .. } = &ctx_ret {
                     if !err_ty.is_compatible_with(err) {
                         self.error(
                             codes::TYPE_MISMATCH,
@@ -100,7 +102,7 @@ impl<'a> Checker<'a> {
                             format!("`err` value mismatch: expected `{err}`, found `{err_ty}`"),
                         );
                     }
-                    return self.current_ret.clone();
+                    return ctx_ret;
                 }
                 return Type::ErrorUnion {
                     ok: Box::new(Type::Unknown),

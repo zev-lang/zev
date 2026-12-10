@@ -296,14 +296,28 @@ impl<'a> Checker<'a> {
                         },
                     );
                 }
-                let closure_ret = ret
+                let mut closure_ret = ret
                     .as_ref()
                     .map(|r| self.resolve_type(r))
                     .unwrap_or(Type::Unknown);
                 let saved_ret = std::mem::replace(&mut self.current_ret, closure_ret.clone());
                 let saved_unsafe = std::mem::replace(&mut self.in_unsafe, false);
                 let saved_closure = std::mem::replace(&mut self.in_closure, true);
-                self.check_block(body);
+                let body_ty = self.check_block_expr(body);
+                if closure_ret == Type::Unknown {
+                    if body_ty != Type::Never {
+                        closure_ret = body_ty.clone();
+                    }
+                } else if closure_ret != Type::Unit {
+                    let has_tail = body_ty != Type::Unit && body_ty.is_compatible_with(&closure_ret);
+                    if !Self::block_always_terminates(body) && !has_tail {
+                        self.error(
+                            codes::TYPE_MISMATCH,
+                            span,
+                            format!("missing `return` or tail value in closure returning `{closure_ret}`"),
+                        );
+                    }
+                }
                 self.in_closure = saved_closure;
                 self.in_unsafe = saved_unsafe;
                 self.current_ret = saved_ret;
@@ -446,6 +460,23 @@ impl<'a> Checker<'a> {
                         }
                         Type::Bool
                     }
+                    "&" | "|" | "^" | "<<" | ">>" => {
+                        if !lt.is_compatible_with(&rt)
+                            || (lt != Type::Unknown && !lt.is_int())
+                            || (rt != Type::Unknown && !rt.is_int())
+                        {
+                            self.error(
+                                codes::TYPE_MISMATCH,
+                                span,
+                                format!("bitwise operator `{op}` requires integer operands, found `{lt}` and `{rt}`"),
+                            );
+                            Type::Unknown
+                        } else if lt == Type::IntLit && rt != Type::IntLit && rt != Type::Unknown {
+                            rt
+                        } else {
+                            lt
+                        }
+                    }
                     _ => {
                         if !lt.is_compatible_with(&rt)
                             || (lt != Type::Unknown && !lt.is_numeric())
@@ -473,13 +504,39 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             Expr::Cast { expr, ty } => {
-                let _src_ty = self.check_expr(expr, span);
+                let src_ty = self.check_expr(expr, span);
                 let dst_ty = self.resolve_type(ty);
                 if matches!(dst_ty, Type::RawPtr { .. }) && !self.in_unsafe {
                     self.error(
                         codes::UNSAFE_REQUIRED,
                         span,
                         "casting to a raw pointer requires an `unsafe` block",
+                    );
+                }
+                let valid_cast = src_ty == Type::Unknown
+                    || dst_ty == Type::Unknown
+                    || src_ty == Type::Never
+                    || src_ty.is_compatible_with(&dst_ty)
+                    || (src_ty.is_numeric() && dst_ty.is_numeric())
+                    || (src_ty == Type::Char && dst_ty.is_int())
+                    || (src_ty.is_int() && dst_ty == Type::Char)
+                    || (src_ty == Type::Bool && dst_ty.is_int())
+                    || matches!(
+                        (&src_ty, &dst_ty),
+                        (
+                            Type::RawPtr { .. } | Type::Fn { .. },
+                            Type::RawPtr { .. } | Type::Str | Type::Int(_)
+                        ) | (
+                            Type::Str,
+                            Type::RawPtr { .. }
+                                | Type::Int(crate::types::IntKind::Usize | crate::types::IntKind::Isize)
+                        ) | (Type::Int(_) | Type::IntLit, Type::RawPtr { .. } | Type::Str)
+                    );
+                if !valid_cast {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("invalid cast from `{src_ty}` to `{dst_ty}`"),
                     );
                 }
                 dst_ty
