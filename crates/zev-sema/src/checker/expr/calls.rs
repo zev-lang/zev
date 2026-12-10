@@ -923,7 +923,7 @@ impl<'a> Checker<'a> {
             let arg_ty = if arg.intent == Intent::Move {
                 let ty = self.check_expr(&arg.value, span);
                 if !self.is_type_copy(&ty) {
-                    self.consume_move_place(&arg.value, span);
+                    self.consume_expr_moves(&arg.value, &ty, span);
                 }
                 ty
             } else {

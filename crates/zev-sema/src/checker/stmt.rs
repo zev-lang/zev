@@ -318,6 +318,7 @@ impl<'a> Checker<'a> {
                 span,
             } => {
                 let iter_ty = self.check_expr(iter, *span);
+                self.consume_expr_moves(iter, &iter_ty, *span);
                 let elem_ty = match iter_ty {
                     Type::Slice(t)
                     | Type::MutSlice(t)
@@ -704,6 +705,11 @@ impl<'a> Checker<'a> {
         span: zev_diag::Span,
     ) -> Type {
         let scrut_ty = self.check_expr(scrutinee, span);
+        let moves_scrutinee = !self.is_type_copy(&scrut_ty)
+            && arms.iter().any(|a| Self::pattern_binds_value(&a.pattern));
+        if moves_scrutinee {
+            self.consume_expr_moves(scrutinee, &scrut_ty, span);
+        }
         let scrut_origins = self.collect_region_origins(scrutinee, &scrut_ty);
         let pre = self.env.snapshot_moved();
         let mut merged = pre.clone();
@@ -820,6 +826,16 @@ impl<'a> Checker<'a> {
         }
 
         arm_ty.unwrap_or(Type::Never)
+    }
+
+    fn pattern_binds_value(pat: &Pattern) -> bool {
+        match pat {
+            Pattern::Wildcard => false,
+            Pattern::Ident(_) => true,
+            Pattern::Tuple(ps) | Pattern::Variant { args: ps, .. } => {
+                ps.iter().any(Self::pattern_binds_value)
+            }
+        }
     }
 
     pub(super) fn bind_pattern(

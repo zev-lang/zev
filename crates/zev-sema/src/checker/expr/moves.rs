@@ -105,14 +105,36 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            Expr::Try(inner) => {
+                let inner_ty = self.check_expr(inner, span);
+                self.consume_expr_moves(inner, &inner_ty, span);
+            }
+            Expr::Call { callee, args, .. } => {
+                let is_ctor = match callee.as_ref() {
+                    Expr::Ident(fname) => matches!(fname.as_str(), "Some" | "some" | "ok" | "err"),
+                    Expr::Field { obj, .. } => matches!(
+                        obj.as_ref(),
+                        Expr::Ident(ename) if self.env.enums.contains_key(ename)
+                    ),
+                    _ => false,
+                };
+                if is_ctor {
+                    for a in args {
+                        let aty = self.check_expr(&a.value, span);
+                        self.consume_expr_moves(&a.value, &aty, span);
+                    }
+                }
+            }
             Expr::Tuple(items) | Expr::Array(items) => {
                 for it in items {
-                    self.consume_move_place(it, span);
+                    let it_ty = self.check_expr(it, span);
+                    self.consume_expr_moves(it, &it_ty, span);
                 }
             }
             Expr::StructLit { fields, .. } => {
                 for (_, fval) in fields {
-                    self.consume_move_place(fval, span);
+                    let fty = self.check_expr(fval, span);
+                    self.consume_expr_moves(fval, &fty, span);
                 }
             }
             _ => {}

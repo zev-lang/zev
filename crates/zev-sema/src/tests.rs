@@ -689,3 +689,86 @@ fn main() {}
         "expected E0301 for generic struct wrapping view<r> without <region R>: {d3:?}"
     );
 }
+
+#[test]
+fn tracks_moves_in_calls_try_match_composite_move_and_skips_copy_fields() {
+    let some_move = r#"
+struct Buf { x: i32 }
+fn main() {
+    let b = Buf { x: 1 }
+    let _o1 = Some(b)
+    let _o2 = Some(b)
+}
+"#;
+    let d1 = check_src(some_move);
+    assert!(
+        d1.iter().any(|d| d.code == "E0205"),
+        "expected E0205 when moving Buf into Some twice: {d1:?}"
+    );
+
+    let try_move = r#"
+struct Buf { x: i32 }
+fn make() -> Buf ! i32 { return ok(Buf { x: 1 }) }
+fn main() -> () ! i32 {
+    let r = make()
+    let _a = r?
+    let _b = r?
+    return ok(())
+}
+"#;
+    let d2 = check_src(try_move);
+    assert!(
+        d2.iter().any(|d| d.code == "E0205"),
+        "expected E0205 when moving non-Copy ErrorUnion via `?` twice: {d2:?}"
+    );
+
+    let composite_move = r#"
+struct Buf { x: i32 }
+fn take_pair(move p: (Buf, Buf)) {}
+fn main() {
+    let a = Buf { x: 1 }
+    let b = Buf { x: 2 }
+    take_pair(move (a, b))
+    let _x = a.x
+}
+"#;
+    let d3 = check_src(composite_move);
+    assert!(
+        d3.iter().any(|d| d.code == "E0205"),
+        "expected E0205 after `move (a, b)`: {d3:?}"
+    );
+
+    let copy_fields_ok = r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let p = Point { x: 1, y: 2 }
+    let _t = (p.x, p.y)
+    let _sum = p.x + p.y
+}
+"#;
+    let d4 = check_src(copy_fields_ok);
+    assert!(
+        d4.is_empty(),
+        "copying i32 fields from non-Copy struct must not move them: {d4:?}"
+    );
+
+    let match_move = r#"
+struct Buf { x: i32 }
+fn main() {
+    let opt = Some(Buf { x: 1 })
+    match opt {
+        Some(v) => {}
+        None => {}
+    }
+    match opt {
+        Some(v2) => {}
+        None => {}
+    }
+}
+"#;
+    let d5 = check_src(match_move);
+    assert!(
+        d5.iter().any(|d| d.code == "E0205"),
+        "expected E0205 when matching non-Copy Option twice by value: {d5:?}"
+    );
+}

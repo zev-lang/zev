@@ -67,7 +67,7 @@ impl<'a> Checker<'a> {
             Expr::Bool(_) => Type::Bool,
             Expr::SelfVal => {
                 if let Some(info) = self.env.lookup_var("self").cloned() {
-                    if info.moved {
+                    if info.moved || !info.moved_places.is_empty() {
                         self.error(
                             codes::USE_AFTER_MOVE,
                             span,
@@ -475,6 +475,7 @@ impl<'a> Checker<'a> {
                     );
                 }
                 let ty = self.check_expr(inner, span);
+                self.consume_expr_moves(inner, &ty, span);
                 let err_can_carry = match &ty {
                     Type::ErrorUnion { err, .. } => self.can_carry_region(err),
                     Type::Option(_) => false,
@@ -666,6 +667,18 @@ impl<'a> Checker<'a> {
                     self.check_expr(obj, span)
                 };
                 let idx_ty = self.check_expr(index, span);
+                if let (Some(root), Some(pkey)) = (Self::place_root(obj), Self::place_key(obj)) {
+                    let full_key = format!("{pkey}[]");
+                    if let Some(info) = self.env.lookup_var(root) {
+                        if info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &full_key)) {
+                            self.error(
+                                codes::USE_AFTER_MOVE,
+                                span,
+                                format!("use of moved element `{full_key}`"),
+                            );
+                        }
+                    }
+                }
                 if matches!(obj_ty, Type::RawPtr { .. }) && !self.in_unsafe {
                     self.error(
                         codes::UNSAFE_REQUIRED,
