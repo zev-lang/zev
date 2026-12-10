@@ -607,3 +607,32 @@ fn main() {}
         "expected E0205 when ensures accesses variable moved in body: {d3:?}"
     );
 }
+
+#[test]
+fn rejects_collection_get_on_non_copy_types() {
+    let bad = r#"
+struct Vec<T> { len: usize }
+impl Vec<T> {
+    pub fn new() -> Self { return Vec<T> { len: 0 } }
+    pub fn get(self, idx: usize) -> T { panic("x") }
+}
+struct Owned { x: i32 }
+impl Drop for Owned {
+    pub fn drop(mut self) {}
+}
+fn bad(v: Vec<Owned>, vi: Vec<i32>) {
+    let _o = v.get(0)
+    let _ok = vi.get(0)
+}
+"#;
+    let diags = check_src(bad);
+    assert!(
+        diags.iter().any(|d| d.code == "E0202" && d.message.contains("Copy")),
+        "expected E0202 requiring Copy for Vec.get on Drop type: {diags:?}"
+    );
+    assert_eq!(
+        diags.iter().filter(|d| d.code == "E0202").count(),
+        1,
+        "Vec<i32>.get should be allowed: {diags:?}"
+    );
+}

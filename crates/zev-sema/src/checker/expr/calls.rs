@@ -593,6 +593,23 @@ impl<'a> Checker<'a> {
                 _ => None,
             };
             if let Some(sname) = sname_opt {
+                if name == "get"
+                    && matches!(sname.as_str(), "Vec" | "VecDeque" | "Mutex" | "RwLock")
+                {
+                    if let Type::Struct { type_args, .. } = &obj_ty {
+                        if let Some(elem_ty) = type_args.first() {
+                            if !matches!(elem_ty, Type::Unknown) && !self.is_type_copy(elem_ty) {
+                                self.error(
+                                    codes::TYPE_MISMATCH,
+                                    span,
+                                    format!(
+                                        "`{sname}.get` requires a `Copy` element type; use `pop`/`remove`/`swap`/`as_slice` for non-Copy types"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
                 if let Some(msig) = self.env.methods.get(&(sname.clone(), name.clone())).cloned() {
                     Some(msig)
                 } else if let Some(Type::Fn { params, ret }) = self

@@ -310,6 +310,18 @@ impl Mutex<T> {
         }
         self.unlock()
     }
+
+    pub fn swap(self, value: T) -> T {
+        self.lock()
+        unsafe {
+            let out = self.val[0]
+            if sizeof<T>() > 0 {
+                self.val[0] = value
+            }
+            self.unlock()
+            return out
+        }
+    }
 }
 
 impl Drop for Mutex<T> {
@@ -404,6 +416,18 @@ impl RwLock<T> {
             }
         }
         self.unlock()
+    }
+
+    pub fn swap(self, value: T) -> T {
+        self.write_lock()
+        unsafe {
+            let out = self.val[0]
+            if sizeof<T>() > 0 {
+                self.val[0] = value
+            }
+            self.unlock()
+            return out
+        }
     }
 }
 
