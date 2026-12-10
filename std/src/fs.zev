@@ -12,8 +12,7 @@ extern "c" {
     fn rename(oldpath: str, newpath: str) -> i32
     fn mkdir(path: str, mode: i32) -> i32
     fn rmdir(path: str) -> i32
-    fn opendir(name: str) -> *mut u8
-    fn closedir(dirp: *mut u8) -> i32
+    fn zev_fs_is_dir(path: str) -> i32
     fn fopen(path: str, mode: str) -> *mut FILE
     fn fclose(fp: *mut FILE) -> i32
     fn fwrite(ptr: *u8, size: usize, count: usize, fp: *mut FILE) -> usize
@@ -42,12 +41,7 @@ pub fn exists(path: str) -> bool {
 
 pub fn is_dir(path: str) -> bool {
     unsafe {
-        let d = opendir(path)
-        if (d as usize) == 0 {
-            return false
-        }
-        let _ = closedir(d)
-        return true
+        return zev_fs_is_dir(path) != 0
     }
 }
 

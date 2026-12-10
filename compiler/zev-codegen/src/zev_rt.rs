@@ -21,9 +21,10 @@ pub const ZEV_RT_C: &str = r#"
 #include <windows.h>
 #include <stdatomic.h>
 #include <io.h>
+#include <process.h>
 typedef SRWLOCK pthread_mutex_t;
 typedef CONDITION_VARIABLE pthread_cond_t;
-typedef SRWLOCK pthread_rwlock_t;
+typedef struct { SRWLOCK lock; volatile LONG exclusive; } zev_rwlock_t;
 typedef HANDLE pthread_t;
 typedef INIT_ONCE pthread_once_t;
 #define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
@@ -65,6 +66,7 @@ static inline int pthread_atfork(void (*a)(void), void (*b)(void), void (*c)(voi
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <time.h>
 #ifdef __linux__
 #include <sys/epoll.h>
@@ -765,10 +767,23 @@ int32_t zev_evloop_new(void) {
     return epoll_create1(0);
 #elif defined(__APPLE__)
     return kqueue();
+#elif defined(_WIN32)
+    static volatile LONG g_evloop_seq = 1;
+    return (int32_t)InterlockedIncrement(&g_evloop_seq);
 #else
     return -1;
 #endif
 }
+
+#ifdef _WIN32
+typedef struct {
+    int32_t loop_id;
+    SOCKET fd;
+    uint32_t events;
+} zev_win_ev_entry_t;
+static zev_win_ev_entry_t g_win_ev_entries[256];
+static int g_win_ev_count = 0;
+#endif
 
 int32_t zev_evloop_add(int32_t loop_fd, int32_t fd, uint32_t events) {
 #ifdef __linux__
@@ -785,6 +800,13 @@ int32_t zev_evloop_add(int32_t loop_fd, int32_t fd, uint32_t events) {
     if (events & 2u) EV_SET(&evs[n++], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, NULL);
     if (n == 0) return 0;
     return kevent(loop_fd, evs, n, NULL, 0, NULL);
+#elif defined(_WIN32)
+    if (g_win_ev_count >= 256) return -1;
+    g_win_ev_entries[g_win_ev_count].loop_id = loop_fd;
+    g_win_ev_entries[g_win_ev_count].fd = (SOCKET)fd;
+    g_win_ev_entries[g_win_ev_count].events = events;
+    g_win_ev_count++;
+    return 0;
 #else
     (void)loop_fd; (void)fd; (void)events;
     return -1;
@@ -804,6 +826,14 @@ int32_t zev_evloop_mod(int32_t loop_fd, int32_t fd, uint32_t events) {
     EV_SET(&evs[0], (uintptr_t)fd, EVFILT_READ, (events & 1u) ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0, 0, NULL);
     EV_SET(&evs[1], (uintptr_t)fd, EVFILT_WRITE, (events & 2u) ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0, 0, NULL);
     return kevent(loop_fd, evs, 2, NULL, 0, NULL);
+#elif defined(_WIN32)
+    for (int i = 0; i < g_win_ev_count; i++) {
+        if (g_win_ev_entries[i].loop_id == loop_fd && g_win_ev_entries[i].fd == (SOCKET)fd) {
+            g_win_ev_entries[i].events = events;
+            return 0;
+        }
+    }
+    return -1;
 #else
     (void)loop_fd; (void)fd; (void)events;
     return -1;
@@ -818,6 +848,14 @@ int32_t zev_evloop_del(int32_t loop_fd, int32_t fd) {
     EV_SET(&evs[0], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
     EV_SET(&evs[1], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
     kevent(loop_fd, evs, 2, NULL, 0, NULL);
+    return 0;
+#elif defined(_WIN32)
+    for (int i = 0; i < g_win_ev_count; i++) {
+        if (g_win_ev_entries[i].loop_id == loop_fd && g_win_ev_entries[i].fd == (SOCKET)fd) {
+            g_win_ev_entries[i] = g_win_ev_entries[--g_win_ev_count];
+            return 0;
+        }
+    }
     return 0;
 #else
     (void)loop_fd; (void)fd;
@@ -863,6 +901,36 @@ int32_t zev_evloop_wait(int32_t loop_fd, int32_t* out_fds, uint32_t* out_events,
         out_events[i] = mask;
     }
     return n;
+#elif defined(_WIN32)
+    if (max_events <= 0) return 0;
+    WSAPOLLFD pfds[256];
+    ULONG count = 0;
+    for (int i = 0; i < g_win_ev_count && (int)count < max_events && count < 256; i++) {
+        if (g_win_ev_entries[i].loop_id == loop_fd) {
+            pfds[count].fd = g_win_ev_entries[i].fd;
+            pfds[count].events = 0;
+            if (g_win_ev_entries[i].events & 1u) pfds[count].events |= POLLRDNORM;
+            if (g_win_ev_entries[i].events & 2u) pfds[count].events |= POLLWRNORM;
+            pfds[count].revents = 0;
+            count++;
+        }
+    }
+    if (count == 0) return 0;
+    int r = WSAPoll(pfds, count, timeout_ms);
+    if (r <= 0) return r;
+    int out_n = 0;
+    for (ULONG i = 0; i < count; i++) {
+        if (pfds[i].revents != 0) {
+            out_fds[out_n] = (int32_t)pfds[i].fd;
+            uint32_t mask = 0;
+            if (pfds[i].revents & POLLRDNORM) mask |= 1u;
+            if (pfds[i].revents & POLLWRNORM) mask |= 2u;
+            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) mask |= 4u;
+            out_events[out_n] = mask;
+            out_n++;
+        }
+    }
+    return out_n;
 #else
     (void)loop_fd; (void)out_fds; (void)out_events; (void)max_events; (void)timeout_ms;
     return -1;
@@ -871,7 +939,13 @@ int32_t zev_evloop_wait(int32_t loop_fd, int32_t* out_fds, uint32_t* out_events,
 
 void zev_evloop_close(int32_t loop_fd) {
 #ifdef _WIN32
-    (void)loop_fd;
+    for (int i = 0; i < g_win_ev_count; ) {
+        if (g_win_ev_entries[i].loop_id == loop_fd) {
+            g_win_ev_entries[i] = g_win_ev_entries[--g_win_ev_count];
+        } else {
+            i++;
+        }
+    }
 #else
     if (loop_fd >= 0) close(loop_fd);
 #endif
@@ -953,8 +1027,126 @@ bool zev_atomic_cas_i64(_Atomic(int64_t)* p, int64_t expected, int64_t desired, 
 }
 
 size_t zev_pthread_mutex_size(void) { return sizeof(pthread_mutex_t); }
-size_t zev_pthread_rwlock_size(void) { return sizeof(pthread_rwlock_t); }
+size_t zev_pthread_rwlock_size(void) {
+#ifdef _WIN32
+    return sizeof(zev_rwlock_t);
+#else
+    return sizeof(pthread_rwlock_t);
+#endif
+}
 size_t zev_pthread_cond_size(void) { return sizeof(pthread_cond_t); }
+
+int32_t zev_mutex_init(void* mtx) { return pthread_mutex_init((pthread_mutex_t*)mtx, NULL); }
+int32_t zev_mutex_destroy(void* mtx) { return pthread_mutex_destroy((pthread_mutex_t*)mtx); }
+int32_t zev_mutex_lock(void* mtx) { return pthread_mutex_lock((pthread_mutex_t*)mtx); }
+int32_t zev_mutex_unlock(void* mtx) { return pthread_mutex_unlock((pthread_mutex_t*)mtx); }
+
+int32_t zev_rwlock_init(void* rw) {
+#ifdef _WIN32
+    zev_rwlock_t* r = (zev_rwlock_t*)rw;
+    InitializeSRWLock(&r->lock);
+    r->exclusive = 0;
+    return 0;
+#else
+    return pthread_rwlock_init((pthread_rwlock_t*)rw, NULL);
+#endif
+}
+int32_t zev_rwlock_destroy(void* rw) {
+#ifdef _WIN32
+    (void)rw;
+    return 0;
+#else
+    return pthread_rwlock_destroy((pthread_rwlock_t*)rw);
+#endif
+}
+int32_t zev_rwlock_rdlock(void* rw) {
+#ifdef _WIN32
+    zev_rwlock_t* r = (zev_rwlock_t*)rw;
+    AcquireSRWLockShared(&r->lock);
+    return 0;
+#else
+    return pthread_rwlock_rdlock((pthread_rwlock_t*)rw);
+#endif
+}
+int32_t zev_rwlock_wrlock(void* rw) {
+#ifdef _WIN32
+    zev_rwlock_t* r = (zev_rwlock_t*)rw;
+    AcquireSRWLockExclusive(&r->lock);
+    r->exclusive = 1;
+    return 0;
+#else
+    return pthread_rwlock_wrlock((pthread_rwlock_t*)rw);
+#endif
+}
+int32_t zev_rwlock_unlock(void* rw) {
+#ifdef _WIN32
+    zev_rwlock_t* r = (zev_rwlock_t*)rw;
+    if (r->exclusive) {
+        r->exclusive = 0;
+        ReleaseSRWLockExclusive(&r->lock);
+    } else {
+        ReleaseSRWLockShared(&r->lock);
+    }
+    return 0;
+#else
+    return pthread_rwlock_unlock((pthread_rwlock_t*)rw);
+#endif
+}
+
+int32_t zev_cond_init(void* cond) { return pthread_cond_init((pthread_cond_t*)cond, NULL); }
+int32_t zev_cond_destroy(void* cond) { return pthread_cond_destroy((pthread_cond_t*)cond); }
+int32_t zev_cond_wait(void* cond, void* mtx) { return pthread_cond_wait((pthread_cond_t*)cond, (pthread_mutex_t*)mtx); }
+int32_t zev_cond_signal(void* cond) { return pthread_cond_signal((pthread_cond_t*)cond); }
+int32_t zev_cond_broadcast(void* cond) { return pthread_cond_broadcast((pthread_cond_t*)cond); }
+
+int32_t zev_fs_is_dir(const char* path) {
+#ifdef _WIN32
+    DWORD attrs = GetFileAttributesA(path);
+    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+#else
+    DIR* d = opendir(path);
+    if (!d) return 0;
+    closedir(d);
+    return 1;
+#endif
+}
+
+void* zev_popen(const char* cmd, const char* mode) {
+#ifdef _WIN32
+    return (void*)_popen(cmd, mode);
+#else
+    return (void*)popen(cmd, mode);
+#endif
+}
+
+int32_t zev_pclose(void* fp) {
+#ifdef _WIN32
+    return _pclose((FILE*)fp);
+#else
+    int st = pclose((FILE*)fp);
+    if (st < 0) return -1;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+}
+
+int32_t zev_process_run_args(const char* prog, const char* const* argv) {
+#ifdef _WIN32
+    intptr_t rc = _spawnvp(_P_WAIT, prog, argv);
+    return (int32_t)rc;
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execvp(prog, (char* const*)argv);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+#endif
+}
 "#;
 
 pub fn ensure_rt_object(cc: &str) -> Result<PathBuf, String> {
