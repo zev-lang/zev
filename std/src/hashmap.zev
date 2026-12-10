@@ -118,6 +118,7 @@ impl HashMap<K, V> {
         unsafe {
             var idx = (key.hash() as usize) % self.cap
             var first_tomb = self.cap
+            var found_idx = self.cap
             var steps: usize = 0
             while steps < self.cap {
                 let state = self.used[idx]
@@ -125,17 +126,21 @@ impl HashMap<K, V> {
                     break
                 }
                 if state == 1 and self.keys[idx].eq(key) {
-                    if sizeof<V>() > 0 {
-                        let _old = self.vals[idx]
-                        self.vals[idx] = val
-                    }
-                    return
+                    found_idx = idx
+                    break
                 }
                 if state == 2 and first_tomb == self.cap {
                     first_tomb = idx
                 }
                 idx = (idx + 1) % self.cap
                 steps = steps + 1
+            }
+            if found_idx < self.cap {
+                if sizeof<V>() > 0 {
+                    let _old = self.vals[found_idx]
+                    self.vals[found_idx] = val
+                }
+                return
             }
             let target = if first_tomb < self.cap { first_tomb } else { idx }
             if self.used[target] == 2 {

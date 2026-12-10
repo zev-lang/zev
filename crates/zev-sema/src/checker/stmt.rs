@@ -241,7 +241,9 @@ impl<'a> Checker<'a> {
                 let ret_ty = match val {
                     Some(e) => {
                         let ty = self.check_expr(e, *span);
+                        let saved_loop = self.loop_entry_depth.take();
                         self.consume_expr_moves(e, &ty, *span);
+                        self.loop_entry_depth = saved_loop;
                         for origin in self.collect_region_origins(e, &ty) {
                             if self.env.is_region_active(&origin) {
                                 self.error(
