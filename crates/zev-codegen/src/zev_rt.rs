@@ -28,8 +28,7 @@ pub const ZEV_RT_C: &str = r#"
 int32_t zev_tcp_bind(uint16_t port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
-        perror("zev_tcp_bind: socket");
-        abort();
+        return -1;
     }
     int opt = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
@@ -38,9 +37,8 @@ int32_t zev_tcp_bind(uint16_t port) {
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(port);
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 128) < 0) {
-        perror("zev_tcp_bind");
         close(fd);
-        abort();
+        return -1;
     }
     return fd;
 }
@@ -60,8 +58,7 @@ int32_t zev_tcp_accept(int32_t fd) {
 
 int32_t zev_tcp_connect(const char* host, uint16_t port) {
     if (!host) {
-        fprintf(stderr, "zev_tcp_connect: null host\n");
-        abort();
+        return -1;
     }
     char port_buf[16];
     snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)port);
@@ -71,8 +68,7 @@ int32_t zev_tcp_connect(const char* host, uint16_t port) {
     struct addrinfo* res = NULL;
     int gai = getaddrinfo(host, port_buf, &hints, &res);
     if (gai != 0 || !res) {
-        fprintf(stderr, "zev_tcp_connect: getaddrinfo(%s): %s\n", host, gai_strerror(gai));
-        abort();
+        return -1;
     }
     int fd = -1;
     for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
@@ -85,10 +81,6 @@ int32_t zev_tcp_connect(const char* host, uint16_t port) {
         fd = -1;
     }
     freeaddrinfo(res);
-    if (fd < 0) {
-        perror("zev_tcp_connect");
-        abort();
-    }
     return fd;
 }
 
@@ -106,13 +98,18 @@ typedef struct {
 } ZevRtChannel;
 
 void* zev_chan_new(int64_t cap, int64_t elem_sz) {
+    if (cap <= 0 || elem_sz < 0) {
+        fprintf(stderr, "zev_chan_new: invalid capacity (%lld) or element size (%lld)\n",
+                (long long)cap, (long long)elem_sz);
+        abort();
+    }
     ZevRtChannel* ch = (ZevRtChannel*)calloc(1, sizeof(ZevRtChannel));
     if (!ch) {
         fprintf(stderr, "zev_chan_new: out of memory\n");
         abort();
     }
-    ch->cap = cap > 0 ? (size_t)cap : 16;
-    ch->elem_sz = elem_sz >= 0 ? (size_t)elem_sz : 8;
+    ch->cap = (size_t)cap;
+    ch->elem_sz = (size_t)elem_sz;
     if (ch->elem_sz > 0) {
         if (ch->cap > SIZE_MAX / ch->elem_sz) {
             fprintf(stderr, "zev_chan_new: capacity overflow\n");
@@ -146,6 +143,7 @@ void zev_chan_free(void* raw) {
 
 bool zev_chan_send(void* raw, const void* val) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return false;
     pthread_mutex_lock(&ch->mu);
     while (ch->count == ch->cap && !ch->closed) {
         pthread_cond_wait(&ch->not_full, &ch->mu);
@@ -166,6 +164,7 @@ bool zev_chan_send(void* raw, const void* val) {
 
 void zev_chan_recv(void* raw, void* out) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return;
     pthread_mutex_lock(&ch->mu);
     while (ch->count == 0 && !ch->closed) {
         pthread_cond_wait(&ch->not_empty, &ch->mu);
@@ -185,6 +184,7 @@ void zev_chan_recv(void* raw, void* out) {
 
 void zev_chan_close(void* raw) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return;
     pthread_mutex_lock(&ch->mu);
     ch->closed = true;
     pthread_cond_broadcast(&ch->not_empty);
@@ -194,6 +194,7 @@ void zev_chan_close(void* raw) {
 
 bool zev_chan_try_send(void* raw, const void* val) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return false;
     pthread_mutex_lock(&ch->mu);
     if (ch->closed || ch->count == ch->cap) {
         pthread_mutex_unlock(&ch->mu);
@@ -211,6 +212,7 @@ bool zev_chan_try_send(void* raw, const void* val) {
 
 bool zev_chan_recv_opt(void* raw, void* out) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return false;
     pthread_mutex_lock(&ch->mu);
     while (ch->count == 0 && !ch->closed) {
         pthread_cond_wait(&ch->not_empty, &ch->mu);
@@ -234,6 +236,7 @@ bool zev_chan_recv_opt(void* raw, void* out) {
 
 bool zev_chan_try_recv(void* raw, void* out) {
     ZevRtChannel* ch = (ZevRtChannel*)raw;
+    if (!ch) return false;
     pthread_mutex_lock(&ch->mu);
     if (ch->count == 0) {
         if (ch->elem_sz > 0 && out) {
@@ -538,10 +541,6 @@ char* zev_fs_list_dir(const char* path) {
         buf[len++] = '\n';
     }
     closedir(d);
-    if (len == 0) {
-        free(buf);
-        return NULL;
-    }
     buf[len] = '\0';
     return buf;
 }
@@ -579,10 +578,28 @@ char* zev_fmt_bool(bool v) {
 char* zev_fmt_join(int32_t count, const char** parts, const uint8_t* owned) {
     size_t total = 0;
     for (int32_t i = 0; i < count; i++) {
-        if (parts[i]) total += strlen(parts[i]);
+        if (parts[i]) {
+            size_t len = strlen(parts[i]);
+            if (len > SIZE_MAX - 1 - total) {
+                if (owned) {
+                    for (int32_t j = 0; j < count; j++) {
+                        if (parts[j] && owned[j]) free((void*)parts[j]);
+                    }
+                }
+                return NULL;
+            }
+            total += len;
+        }
     }
     char* out = (char*)malloc(total + 1);
-    if (!out) return NULL;
+    if (!out) {
+        if (owned) {
+            for (int32_t i = 0; i < count; i++) {
+                if (parts[i] && owned[i]) free((void*)parts[i]);
+            }
+        }
+        return NULL;
+    }
     size_t off = 0;
     for (int32_t i = 0; i < count; i++) {
         if (parts[i]) {

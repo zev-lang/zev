@@ -264,7 +264,7 @@ pub fn list_dir(path: str) -> String ! FsError {
     unsafe {
         let p = zev_fs_list_dir(path)
         if (p as usize) == 0 {
-            return ok(String.new())
+            return err(FsError.IoFailed)
         }
         let n = str.len(p as str)
         return ok(String.from_raw(p, n, n + 1))
