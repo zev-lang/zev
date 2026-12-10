@@ -7,14 +7,57 @@ on:
     branches: [main]
 
 jobs:
-  rust-and-std:
-    runs-on: ubuntu-latest
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install system deps
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install system deps (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang glslang-tools libvulkan-dev
+
+      - name: Install system deps (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install glslang vulkan-headers vulkan-loader
+          BREW_PREFIX="$(brew --prefix)"
+          echo "CPATH=${BREW_PREFIX}/include:${CPATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=${BREW_PREFIX}/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Check system deps (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            choco install llvm -y
+            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Check & Clippy
+        run: |
+          cargo check --workspace
+          cargo clippy --workspace --all-targets
+
       - name: Run Rust workspace tests
         run: cargo test --workspace
+
+      - name: Build Zev CLI
+        run: cargo build --bin zev
+
       - name: Run Zev stdlib tests
-        run: cargo run -p zev-cli -- test std
+        shell: bash
+        run: ./target/debug/zev test std
+
+      - name: Verify Zev examples
+        shell: bash
+        run: ./target/debug/zev run examples/hello_errors/src/main.zev

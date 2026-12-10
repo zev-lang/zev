@@ -1,4 +1,21 @@
+# Cargo & Zev build artifacts
 /target/
+**/target/
 .zev/
+**/.zev/
+**/*.rs.bk
 *.o
 *.out
+*.exe
+
+# IDE / OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment files
+.env
+.env.*
+!.env.example

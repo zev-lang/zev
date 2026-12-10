@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug in the Zev compiler, runtime, stdlib, CLI, or LSP
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in Zev! Please include a minimal `.zev` snippet if possible.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior or compiler/runtime error.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Provide a small `.zev` snippet or CLI command that reproduces the issue.
+      render: zev
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+  - type: input
+    id: version
+    attributes:
+      label: Zev Version / Commit
+      description: Output of `zev --version` or `git rev-parse --short HEAD`
+      placeholder: "e.g. zev 0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows
+    validations:
+      required: true

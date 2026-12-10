@@ -1,0 +1,21 @@
+# Git
+.git
+.gitignore
+.github
+
+# Build Artifacts
+target/
+.zev/
+*.o
+*.out
+
+# Documentation & Others
+benchmarks/
+examples/
+*.md
+
+# OS / Editor Files
+.DS_Store
+.vscode
+*.swp
+*.swo

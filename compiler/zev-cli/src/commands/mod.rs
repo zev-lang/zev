@@ -1,6 +1,7 @@
 pub mod build;
 pub mod doc;
 pub mod test_bench;
+pub mod upgrade;
 
 use std::collections::HashMap;
 use std::env;
@@ -178,7 +179,7 @@ pub fn run_lex_parse_fmt(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
             finish_fmt(ctx, &src, &formatted);
         }
         other => {
-            eprintln!("zev: unknown command `{other}` (expected `lex`, `parse`, `check`, `fmt`, `build`, or `run`)");
+            eprintln!("zev: unknown command `{other}`\nRun `zev --help` for usage.");
             process::exit(2);
         }
     }

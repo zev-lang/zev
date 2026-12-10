@@ -15,10 +15,57 @@ use std::time::Instant;
 
 use commands::CliContext;
 
+fn format_usage() -> &'static str {
+    concat!(
+        "Zev Programming Language Toolchain\n\n",
+        "Usage: zev <COMMAND> [PATH] [OPTIONS] [-- <ARGS...>]\n\n",
+        "Project & Package:\n",
+        "  new [dir]        Create a new Zev project\n",
+        "  init [dir]       Initialize a Zev project in an existing directory\n",
+        "  add <spec>       Add a dependency (path or git URL) to zev.mod\n",
+        "  update           Update dependencies in zev.lock\n",
+        "  clean            Remove build artifacts (--all clears global cache)\n\n",
+        "Build & Run:\n",
+        "  build [path]     Compile a binary or library (--lib, --release, --target)\n",
+        "  run [path]       Compile and execute a Zev program\n",
+        "  check [path]     Run semantic and memory-safety checks\n",
+        "  test [path]      Discover and run @test functions\n",
+        "  bench [path]     Run @bench benchmarks in release mode\n\n",
+        "Code & Docs:\n",
+        "  fmt [file]       Format Zev source code (--check, --stdout)\n",
+        "  doc [path]       Generate Markdown documentation from /// comments\n",
+        "  lex <file>       Tokenize a Zev source file\n",
+        "  parse <file>     Parse a Zev source file and print AST\n\n",
+        "Tooling & Maintenance:\n",
+        "  inspect          Run the JSON inspector\n",
+        "  serve            Start the JSON-RPC daemon over stdio\n",
+        "  lsp              Start the Language Server Protocol server\n",
+        "  upgrade          Upgrade the Zev toolchain to the latest release\n",
+        "  version          Print the Zev CLI version\n",
+        "  help             Print this help message\n\n",
+        "Options:\n",
+        "  -h, --help       Print help\n",
+        "  -V, --version    Print version\n",
+        "  --bin <name>     Select a binary target\n",
+        "  --lib            Target a library crate\n",
+        "  --workspace      Initialize a workspace\n",
+        "  --release        Build with optimizations\n",
+        "  --debug          Build with debug info\n",
+        "  --locked         Require zev.lock to be up to date\n",
+        "  --all            Clean global build cache (with `clean`)\n",
+        "  --check          Check formatting without modifying files (with `fmt`)\n",
+        "  --stdout         Write output to stdout\n",
+        "  --json           Emit JSON output\n",
+        "  --emit-llvm      Emit LLVM IR only\n",
+        "  -l <lib>         Link an external library\n",
+        "  -o <out>         Specify output path\n",
+        "  --target <triple>  Target triple\n",
+        "  --march <arch>   Target CPU architecture\n",
+    )
+}
+
 fn print_usage() {
-    eprintln!(
-        "Usage: zev <new|init|add|update|clean|lex|parse|check|fmt|build|run|test|bench|doc|inspect|serve|lsp> [file_or_dir] [--bin <name>] [--json] [--stdout] [--check] [--lib|--workspace] [--release|--debug] [--locked] [--all] [-l <lib>] [-o <out>] [--target <triple>] [--march <arch>] [--emit-llvm] [-- <args...>]"
-    );
+    eprint!("{}", format_usage());
 }
 
 fn first_positional_arg(args: &[String]) -> Option<String> {
@@ -107,6 +154,21 @@ fn main() {
 
     let cmd = args[1].as_str();
     match cmd {
+        "help" | "--help" | "-h" => {
+            print!("{}", format_usage());
+            return;
+        }
+        "version" | "--version" | "-V" => {
+            println!("zev {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        "upgrade" => {
+            if let Err(e) = commands::upgrade::execute_upgrade() {
+                eprintln!("zev upgrade: {e}");
+                process::exit(1);
+            }
+            return;
+        }
         "inspect" => daemon::run_inspect(&args),
         "serve" => {
             daemon::run_stdio_server();

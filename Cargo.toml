@@ -1,12 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/zev-cli",
-    "crates/zev-diag",
-    "crates/zev-syntax",
-    "crates/zev-sema",
-    "crates/zev-codegen",
+    "compiler/zev-cli",
+    "compiler/zev-diag",
+    "compiler/zev-syntax",
+    "compiler/zev-sema",
+    "compiler/zev-codegen",
 ]
+
+[workspace.package]
+license = "MIT"
+repository = "https://github.com/zev-lang/zev"
 
 [profile.release]
 lto = true
