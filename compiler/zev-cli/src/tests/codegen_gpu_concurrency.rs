@@ -103,7 +103,7 @@ fn builds_and_runs_simd_vectors() {
     let _ = fs::remove_file(&out_bin);
 
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "104\n41");
+    assert_eq!(super::norm_stdout(&output.stdout), "104\n41");
 }
 
 #[test]
@@ -191,6 +191,9 @@ fn vulkan_spirv_supports_u8_f16_bool_shared() {
         ast::Item::Fn(f) if f.name == "byte_half_kernel" => Some(f),
         _ => None,
     }).unwrap();
+    if !zev_codegen::gpu_vk::glslang_available() {
+        return;
+    }
     assert!(zev_codegen::gpu_vk::compile_gpu_kernel_to_spirv(k).is_some());
 }
 
@@ -243,7 +246,7 @@ fn gpu_cpu_fallback_runs_multithreaded_for_large_dispatch() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0\n1024\n2046");
+    assert_eq!(super::norm_stdout(&out.stdout), "0\n1024\n2046");
 }
 
 #[test]
@@ -409,8 +412,10 @@ fn builds_and_runs_release_thinlto_mode() {
     let diags = zev_sema::check_program("release_lto.zev", &prog);
     assert!(diags.is_empty(), "sema diags: {:?}", diags);
     let bin = std::env::temp_dir().join(format!("zev_rel_lto_{}", std::process::id()));
-    let mut opts = zev_codegen::BuildOptions::default();
-    opts.release = true;
+    let opts = zev_codegen::BuildOptions {
+        release: true,
+        ..Default::default()
+    };
     zev_codegen::compile_with_options(&prog, &bin, &opts).expect("release build failed");
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
@@ -442,8 +447,10 @@ fn builds_wasm32_target_with_runtime_shims() {
     assert!(ir.contains("define internal ptr @malloc("));
 
     let out_wasm = std::env::temp_dir().join(format!("zev_test_{}.wasm", std::process::id()));
-    let mut opts = zev_codegen::BuildOptions::default();
-    opts.target = Some("wasm32-unknown-unknown".to_string());
+    let opts = zev_codegen::BuildOptions {
+        target: Some("wasm32-unknown-unknown".to_string()),
+        ..Default::default()
+    };
     zev_codegen::compile_with_options(&prog, &out_wasm, &opts).expect("wasm32 build failed");
     let bytes = fs::read(&out_wasm).unwrap();
     let _ = fs::remove_file(&out_wasm);

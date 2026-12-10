@@ -198,12 +198,11 @@ fn finish_fmt(ctx: &CliContext, src: &str, formatted: &str) -> ! {
     } else if ctx.to_stdout {
         print!("{formatted}");
     } else {
-        if src != formatted {
-            if let Err(e) = fs::write(&ctx.file, formatted) {
+        if src != formatted
+            && let Err(e) = fs::write(&ctx.file, formatted) {
                 eprintln!("zev: failed to write `{}`: {e}", ctx.file);
                 process::exit(1);
             }
-        }
         if ctx.json {
             println!(
                 "{{\"status\":\"ok\",\"file\":\"{}\",\"updated\":{}}}",

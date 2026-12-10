@@ -108,11 +108,10 @@ pub fn ident_at_cursor(file: &str, src: &str, line: usize, col: usize) -> Option
                 .map(|s| s.chars().count())
                 .unwrap_or(1)
                 .max(1);
-            if col >= t.span.col && col <= t.span.col + len {
-                if let TokenKind::Ident(name) = &t.kind {
+            if col >= t.span.col && col <= t.span.col + len
+                && let TokenKind::Ident(name) = &t.kind {
                     return Some(name.clone());
                 }
-            }
         }
         None
     })
@@ -158,13 +157,12 @@ fn find_definition_span(prog: &Program, name: &str, cursor_line: usize) -> Optio
     // Check local bindings/params in the enclosing function first
     let mut best_fn: Option<&FnDecl> = None;
     for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.span.line <= cursor_line
+        if let Item::Fn(f) = item
+            && f.span.line <= cursor_line
                 && best_fn.is_none_or(|b| f.span.line >= b.span.line)
             {
                 best_fn = Some(f);
             }
-        }
     }
     if let Some(f) = best_fn {
         for p in &f.params {
@@ -172,11 +170,10 @@ fn find_definition_span(prog: &Program, name: &str, cursor_line: usize) -> Optio
                 return Some(p.span);
             }
         }
-        if let Some(body) = &f.body {
-            if let Some(sp) = find_binding_span_in_block(body, name, cursor_line) {
+        if let Some(body) = &f.body
+            && let Some(sp) = find_binding_span_in_block(body, name, cursor_line) {
                 return Some(sp);
             }
-        }
     }
 
     // Check top-level items & impl methods
@@ -413,15 +410,12 @@ pub fn complete_json(file: &str, src: &str, line: usize, col: usize) -> String {
 
     // Check if cursor is right after `<ident>.`
     let dot_receiver = tokens
-        .windows(2)
-        .filter(|w| w[1].span.line == line && w[1].span.col <= col && col <= w[1].span.col + 2)
-        .last()
+        .windows(2).rfind(|w| w[1].span.line == line && w[1].span.col <= col && col <= w[1].span.col + 2)
         .and_then(|w| {
-            if matches!(w[1].kind, TokenKind::Dot) {
-                if let TokenKind::Ident(recv) = &w[0].kind {
+            if matches!(w[1].kind, TokenKind::Dot)
+                && let TokenKind::Ident(recv) = &w[0].kind {
                     return Some(recv.clone());
                 }
-            }
             None
         });
 
@@ -632,15 +626,13 @@ fn search_block(
                 if let Some(inner) = search_block(then_block, name, line, target, active_region) {
                     found = Some(inner);
                 }
-                if let Some(eb) = else_branch {
-                    if let Stmt::If { then_block: eb_blk, .. } = eb.as_ref() {
-                        if let Some(inner) =
+                if let Some(eb) = else_branch
+                    && let Stmt::If { then_block: eb_blk, .. } = eb.as_ref()
+                        && let Some(inner) =
                             search_block(eb_blk, name, line, target, active_region)
                         {
                             found = Some(inner);
                         }
-                    }
-                }
             }
             Stmt::For {
                 var_name,

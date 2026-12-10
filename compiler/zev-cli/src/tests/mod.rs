@@ -24,6 +24,13 @@ pub(super) fn check_diags(src: &str) -> Vec<zev_diag::Diagnostic> {
     check_program("test.zev", &prog)
 }
 
+pub(super) fn norm_stdout(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string()
+}
+
 mod cli_pkg_std;
 mod codegen_control_flow;
 mod codegen_core;

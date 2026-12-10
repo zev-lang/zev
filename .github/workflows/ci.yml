@@ -32,8 +32,9 @@ jobs:
       - name: Install system deps (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install glslang vulkan-headers vulkan-loader
+          brew install glslang vulkan-headers vulkan-loader llvm
           BREW_PREFIX="$(brew --prefix)"
+          echo "${BREW_PREFIX}/opt/llvm/bin" >> "$GITHUB_PATH"
           echo "CPATH=${BREW_PREFIX}/include:${CPATH:-}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${BREW_PREFIX}/lib:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
 

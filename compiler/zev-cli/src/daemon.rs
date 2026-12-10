@@ -176,11 +176,10 @@ pub(crate) fn extract_json_str(json: &str, key: &str) -> Option<String> {
                 'f' => out.push('\u{000C}'),
                 'u' => {
                     let hex: String = chars.by_ref().take(4).collect();
-                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                        if let Some(uc) = char::from_u32(code) {
+                    if let Ok(code) = u32::from_str_radix(&hex, 16)
+                        && let Some(uc) = char::from_u32(code) {
                             out.push(uc);
                         }
-                    }
                 }
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),

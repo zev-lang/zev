@@ -49,7 +49,7 @@ io.println(hero.score)
     let _ = fs::remove_file(&out_bin);
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = super::norm_stdout(&output.stdout);
     assert!(stdout.contains("25\n"), "unexpected stdout: {stdout}");
     assert!(stdout.contains("60\n"), "unexpected stdout: {stdout}");
     assert!(
@@ -94,7 +94,7 @@ fn builds_and_runs_region_arena() {
     let _ = fs::remove_file(&out_bin);
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = super::norm_stdout(&output.stdout);
     assert_eq!(stdout.trim(), "100");
 }
 
@@ -154,7 +154,7 @@ fn builds_and_runs_error_union_try_and_match() {
     let _ = fs::remove_file(&out_bin);
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = super::norm_stdout(&output.stdout);
     assert_eq!(stdout.trim(), "35\n-99\n15");
 }
 
@@ -193,7 +193,7 @@ fn builds_and_runs_slice_subslices_and_iteration() {
     let _ = fs::remove_file(&out_bin);
 
     assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = super::norm_stdout(&output.stdout);
     assert_eq!(stdout.trim(), "3\n9");
 }
 
@@ -277,7 +277,7 @@ fn builds_and_runs_extern_c_ffi() {
     let _ = fs::remove_file(&out_bin);
 
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "43\n9");
+    assert_eq!(super::norm_stdout(&output.stdout), "43\n9");
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn builds_and_runs_generics_monomorphization() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "42\n100\n19\n1"
     );
 }
@@ -431,7 +431,7 @@ fn builds_and_runs_trait_impl() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "28\n22");
+    assert_eq!(super::norm_stdout(&out.stdout), "28\n22");
 }
 
 #[test]
@@ -500,7 +500,7 @@ fn builds_and_runs_closures_with_captures() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "37\n19");
+    assert_eq!(super::norm_stdout(&out.stdout), "37\n19");
 }
 
 #[test]
@@ -562,7 +562,7 @@ fn builds_and_runs_direct_llvm_ir_backend() {
     let out = Command::new(&bin_path).output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55\nllvm_ok");
+    assert_eq!(super::norm_stdout(&out.stdout), "55\nllvm_ok");
 }
 
 #[test]
@@ -597,7 +597,7 @@ fn builds_and_runs_llvm_unsigned_and_float() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "2783377641436327\n8.5"
     );
 }
@@ -632,7 +632,7 @@ fn builds_and_runs_tuples_and_destructuring() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "20\n10\n21\n99"
     );
 }
@@ -707,7 +707,7 @@ fn builds_and_runs_higher_order_fn_params() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "16\n20");
+    assert_eq!(super::norm_stdout(&out.stdout), "16\n20");
 }
 
 #[test]
@@ -741,7 +741,7 @@ fn builds_and_runs_returning_closure_and_struct_fn_field() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12\n17");
+    assert_eq!(super::norm_stdout(&out.stdout), "12\n17");
 }
 
 #[test]
@@ -809,7 +809,7 @@ fn builds_and_runs_llvm_region_slice_and_impl() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15\n60");
+    assert_eq!(super::norm_stdout(&out.stdout), "15\n60");
 }
 
 #[test]
@@ -882,7 +882,7 @@ fn llvm_ir_compiles_and_runs_enum_match_and_error_unions() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0\n25\n12\n20\n-1");
+    assert_eq!(super::norm_stdout(&out.stdout), "0\n25\n12\n20\n-1");
 }
 
 #[test]
@@ -931,6 +931,6 @@ fn llvm_ir_compiles_and_runs_closures() {
     let out = Command::new(&bin).output().unwrap();
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15\n42\n21\n27");
+    assert_eq!(super::norm_stdout(&out.stdout), "15\n42\n21\n27");
 }
 

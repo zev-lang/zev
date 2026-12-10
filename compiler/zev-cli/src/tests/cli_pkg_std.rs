@@ -179,7 +179,7 @@ fn loads_and_runs_zev_stdlib_math_and_bytes() {
     let _ = fs::remove_dir_all(&dir);
 
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "100\n6\n2");
+    assert_eq!(super::norm_stdout(&output.stdout), "100\n6\n2");
 }
 
 #[test]

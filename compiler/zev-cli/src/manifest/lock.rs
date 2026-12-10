@@ -19,11 +19,10 @@ pub(crate) fn hash_package_dir(dir: &Path) -> String {
             }
             if p.is_dir() {
                 collect(root, &p, out);
-            } else if n == "zev.mod" || p.extension().is_some_and(|e| e == "zev") {
-                if let Ok(rel) = p.strip_prefix(root) {
+            } else if (n == "zev.mod" || p.extension().is_some_and(|e| e == "zev"))
+                && let Ok(rel) = p.strip_prefix(root) {
                     out.push(rel.to_path_buf());
                 }
-            }
         }
     }
     collect(dir, dir, &mut files);
@@ -55,17 +54,15 @@ fn read_lockfile_field(lock_path: &Path, field: &str) -> HashMap<String, String>
     let mut current_dep: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix('"') {
-            if let Some((name, _)) = rest.split_once("\":") {
+        if let Some(rest) = trimmed.strip_prefix('"')
+            && let Some((name, _)) = rest.split_once("\":") {
                 current_dep = Some(name.to_string());
             }
-        }
         if let Some(dep_name) = &current_dep {
-            if let Some(after_val) = trimmed.split(&needle).nth(1) {
-                if let Some((val, _)) = after_val.split_once('"') {
+            if let Some(after_val) = trimmed.split(&needle).nth(1)
+                && let Some((val, _)) = after_val.split_once('"') {
                     out.insert(dep_name.clone(), val.to_string());
                 }
-            }
             if trimmed.ends_with("},") || trimmed == "}" {
                 current_dep = None;
             }

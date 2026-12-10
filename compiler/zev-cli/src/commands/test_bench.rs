@@ -232,8 +232,8 @@ fn collect_manifest_files(
     }
     manifest::collect_zev_files_recursive(&target_path.join("src"), out);
     manifest::collect_zev_files_recursive(&target_path.join(extra_dir), out);
-    if !target_path.join("src").exists() {
-        if let Ok(entries) = fs::read_dir(target_path) {
+    if !target_path.join("src").exists()
+        && let Ok(entries) = fs::read_dir(target_path) {
             let mut top: Vec<std::path::PathBuf> = entries
                 .flatten()
                 .map(|e| e.path())
@@ -246,5 +246,4 @@ fn collect_manifest_files(
                 }
             }
         }
-    }
 }

@@ -221,14 +221,17 @@ pub fn compile_benches_to_native(
     fs::write(&ll_path, &ll).map_err(|e| format!("failed to write LLVM IR file: {e}"))?;
     let cc = pick_cc();
     let mut cmd = Command::new(cc);
+    if cc == "clang" {
+        cmd.arg("-Wno-override-module");
+    }
     cmd.arg("-O3")
         .arg("-x")
         .arg("ir")
         .arg(&ll_path)
         .arg("-o")
-        .arg(output_bin)
-        .arg("-pthread")
-        .arg("-lm");
+        .arg(output_bin);
+    #[cfg(not(target_os = "windows"))]
+    cmd.arg("-pthread").arg("-lm");
     let status = cmd
         .status()
         .map_err(|e| format!("failed to invoke {cc}: {e}"))?;
@@ -292,7 +295,9 @@ fn apply_link_gc_flags(cmd: &mut Command, opts: &BuildOptions) {
     }
     #[cfg(target_os = "macos")]
     cmd.arg("-Wl,-dead_strip");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    cmd.arg("-Wl,/OPT:REF");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     cmd.arg("-Wl,--gc-sections");
 }
 
@@ -357,7 +362,11 @@ pub fn compile_with_options(
             }
             if needs_rt {
                 let rt_obj = zev_rt::ensure_rt_object(cc)?;
-                cmd.arg(rt_obj).arg("-pthread");
+                cmd.arg(rt_obj);
+                #[cfg(not(target_os = "windows"))]
+                cmd.arg("-pthread");
+                #[cfg(target_os = "windows")]
+                cmd.arg("-lws2_32");
             }
             if needs_vk {
                 let vk_obj = zev_rt::ensure_vk_rt_object(cc)?;
@@ -438,9 +447,13 @@ fn compile_ir_to_object_impl(
     }
     let tmp_obj = dir.join(format!("{tag}_{key:016x}.tmp.{}.o", next_cache_tmp_id()));
     let mut cmd = Command::new(cc);
+    if cc == "clang" {
+        cmd.arg("-Wno-override-module");
+    }
     if let Some(target) = &opts.target {
         cmd.arg("-target").arg(target);
     }
+    #[cfg(not(target_os = "windows"))]
     if pic {
         cmd.arg("-fPIC");
     }
@@ -515,7 +528,13 @@ fn compile_llvm_ir_str(ll: &str, output_bin: &Path, opts: &BuildOptions) -> Resu
     cmd.arg(&obj_path);
     if ll.contains("@zev_") {
         let rt_obj = zev_rt::ensure_rt_object(cc)?;
-        cmd.arg(rt_obj).arg("-pthread");
+        cmd.arg(rt_obj);
+        #[cfg(not(target_os = "windows"))]
+        cmd.arg("-pthread");
+        #[cfg(target_os = "windows")]
+        if opts.target.as_deref().is_none_or(|t| !t.starts_with("wasm32")) {
+            cmd.arg("-lws2_32");
+        }
     }
     if ll.contains("@zev_vk_dispatch") {
         let vk_obj = zev_rt::ensure_vk_rt_object(cc)?;
@@ -576,7 +595,13 @@ pub fn compile_lib_with_options(
     fs::write(&header_path, &header_source)
         .map_err(|e| format!("failed to write header `{}`: {e}", header_path.display()))?;
 
-    let shared_ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let shared_ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else if cfg!(target_os = "windows") {
+        "dll"
+    } else {
+        "so"
+    };
     let shared_path = out_dir.join(format!("lib{lib_name}.{shared_ext}"));
     let static_path = out_dir.join(format!("lib{lib_name}.a"));
 
@@ -602,14 +627,21 @@ pub fn compile_lib_with_options(
     }
 
     // 2. Static archive (.a)
-    let ar_status = Command::new("ar")
+    let ar_bin = if cfg!(target_os = "windows")
+        && Command::new("ar").arg("--version").output().is_err()
+    {
+        "llvm-ar"
+    } else {
+        "ar"
+    };
+    let ar_status = Command::new(ar_bin)
         .arg("rcs")
         .arg(&static_path)
         .arg(&obj_path)
         .status()
-        .map_err(|e| format!("failed to invoke `ar`: {e}"))?;
+        .map_err(|e| format!("failed to invoke `{ar_bin}`: {e}"))?;
     if !ar_status.success() {
-        return Err(format!("`ar` exited with status {ar_status}"));
+        return Err(format!("`{ar_bin}` exited with status {ar_status}"));
     }
 
     Ok(LibArtifacts {

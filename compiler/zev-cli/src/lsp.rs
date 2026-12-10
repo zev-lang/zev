@@ -35,13 +35,11 @@ fn read_lsp_message<R: BufRead>(reader: &mut R) -> Option<String> {
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("Content-Length") {
-                if let Ok(len) = v.trim().parse::<usize>() {
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("Content-Length")
+                && let Ok(len) = v.trim().parse::<usize>() {
                     content_len = len;
                 }
-            }
-        }
     }
     if content_len == 0 {
         return Some(String::new());
@@ -62,15 +60,13 @@ fn uri_to_path(uri: &str) -> String {
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(val) = u8::from_str_radix(hex, 16) {
                     out.push(val);
                     i += 3;
                     continue;
                 }
-            }
-        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -153,13 +149,12 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
         }
         "exit" => (Vec::new(), true),
         "textDocument/didOpen" | "textDocument/didChange" => {
-            if let Some(uri) = crate::extract_json_str(msg, "uri") {
-                if let Some(text) = crate::extract_json_str(msg, "text") {
+            if let Some(uri) = crate::extract_json_str(msg, "uri")
+                && let Some(text) = crate::extract_json_str(msg, "text") {
                     cache.insert(uri.clone(), text.clone());
                     let notif = publish_diagnostics_notification(&uri, &text);
                     return (vec![notif], false);
                 }
-            }
             (Vec::new(), false)
         }
         "textDocument/didClose" => {
@@ -179,7 +174,7 @@ pub fn handle_lsp_message(msg: &str, cache: &mut HashMap<String, String>) -> (Ve
             let result = match report.symbol {
                 Some(s) => format!(
                     "{{\"contents\":{{\"kind\":\"markdown\",\"value\":\"**{}** `{}: {}`\"}}}}",
-                    escape_json(&s.kind),
+                    escape_json(s.kind),
                     escape_json(&s.name),
                     escape_json(&s.ty)
                 ),

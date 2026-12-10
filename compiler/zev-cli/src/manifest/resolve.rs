@@ -33,10 +33,10 @@ fn find_workspace_root(member_dir: &Path) -> Option<PathBuf> {
     let mut cur = member_dir.parent();
     while let Some(dir) = cur {
         let candidate = dir.join("zev.mod");
-        if candidate.is_file() {
-            if let Ok(text) = fs::read_to_string(&candidate) {
-                if let Ok(root_m) = parse_manifest(&text) {
-                    if let Some(ws) = &root_m.workspace {
+        if candidate.is_file()
+            && let Ok(text) = fs::read_to_string(&candidate)
+                && let Ok(root_m) = parse_manifest(&text)
+                    && let Some(ws) = &root_m.workspace {
                         let is_member = ws.members.iter().any(|rel| {
                             let mp = fs::canonicalize(dir.join(rel)).unwrap_or_else(|_| dir.join(rel));
                             mp == canon_member
@@ -45,9 +45,6 @@ fn find_workspace_root(member_dir: &Path) -> Option<PathBuf> {
                             return Some(dir.to_path_buf());
                         }
                     }
-                }
-            }
-        }
         cur = dir.parent();
     }
     None
@@ -563,14 +560,12 @@ fn resolve_deps_rec(
                     .arg(&target)
                     .args(["rev-parse", "HEAD"])
                     .output()
-                {
-                    if out_rev.status.success() {
+                    && out_rev.status.success() {
                         let sha = String::from_utf8_lossy(&out_rev.stdout).trim().to_string();
                         if !sha.is_empty() {
                             resolved_git_revs.insert(dep.name.clone(), sha);
                         }
                     }
-                }
                 (target, true)
             }
             DependencySource::System { .. } => (PathBuf::new(), false),
@@ -595,16 +590,14 @@ fn resolve_deps_rec(
                     let mut matched = None;
                     for rel in &ws.members {
                         let mdir = wr_dir.join(rel);
-                        if let Ok(txt) = fs::read_to_string(mdir.join("zev.mod")) {
-                            if let Ok(mm) = parse_manifest(&txt) {
-                                if mm.effective_name() == dep.name
-                                    || mm.module.as_deref() == Some(dep.name.as_str())
+                        if let Ok(txt) = fs::read_to_string(mdir.join("zev.mod"))
+                            && let Ok(mm) = parse_manifest(&txt)
+                                && (mm.effective_name() == dep.name
+                                    || mm.module.as_deref() == Some(dep.name.as_str()))
                                 {
                                     matched = Some(fs::canonicalize(&mdir).unwrap_or(mdir));
                                     break;
                                 }
-                            }
-                        }
                     }
                     let Some(mpath) = matched else {
                         return Err(format!(

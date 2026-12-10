@@ -559,8 +559,8 @@ fn main() {
         {
             flags.release = true;
         }
-        if flags.target.is_none() {
-            if let Some(triple) = m
+        if flags.target.is_none()
+            && let Some(triple) = m
                 .primary_artifact(selected_bin)
                 .and_then(|a| a.target)
                 .and_then(|t| t.llvm_triple().map(|s| s.to_string()))
@@ -568,7 +568,6 @@ fn main() {
             {
                 flags.target = Some(triple);
             }
-        }
         if flags.march.is_none() {
             flags.march = m
                 .primary_artifact(selected_bin)
@@ -596,15 +595,14 @@ fn main() {
     };
 
     for dep_dir in dep_roots.values() {
-        if let Ok(text) = std::fs::read_to_string(dep_dir.join("zev.mod")) {
-            if let Ok(dm) = manifest::parse_manifest(&text) {
+        if let Ok(text) = std::fs::read_to_string(dep_dir.join("zev.mod"))
+            && let Ok(dm) = manifest::parse_manifest(&text) {
                 for lib in dm.system_libs() {
                     if !flags.link_libs.contains(&lib) {
                         flags.link_libs.push(lib);
                     }
                 }
             }
-        }
     }
 
     let ctx = CliContext {

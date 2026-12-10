@@ -11,9 +11,9 @@ use zev_syntax::load_program_with_deps;
 use super::CliContext;
 
 pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
-    if let Some((ref root, ref m)) = ctx.discovered_manifest {
-        if m.is_virtual_workspace() && matches!(cmd, "check" | "build") {
-            if let Some(ws) = &m.workspace {
+    if let Some((ref root, ref m)) = ctx.discovered_manifest
+        && m.is_virtual_workspace() && matches!(cmd, "check" | "build")
+            && let Some(ws) = &m.workspace {
                 let mut any_failed = false;
                 for rel in &ws.members {
                     let mdir = root.join(rel);
@@ -38,8 +38,6 @@ pub fn run_check_build_run(ctx: &CliContext, cmd: &str, start: Instant) -> ! {
                 }
                 process::exit(if any_failed { 1 } else { 0 });
             }
-        }
-    }
 
     let m_ref = ctx
         .discovered_manifest

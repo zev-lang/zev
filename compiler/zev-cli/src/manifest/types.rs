@@ -222,11 +222,10 @@ impl ZevManifest {
     }
 
     pub fn primary_artifact(&self, selected_bin: Option<&str>) -> Option<Artifact> {
-        if let Some(name) = selected_bin {
-            if let Some(a) = self.artifacts.iter().find(|a| a.name == name) {
+        if let Some(name) = selected_bin
+            && let Some(a) = self.artifacts.iter().find(|a| a.name == name) {
                 return Some(a.clone());
             }
-        }
         if let Some(a) = self
             .artifacts
             .iter()

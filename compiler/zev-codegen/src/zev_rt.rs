@@ -3,13 +3,66 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub const ZEV_RT_C: &str = r#"
+#if !defined(_POSIX_C_SOURCE) && !defined(__APPLE__) && !defined(_WIN32)
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <stdatomic.h>
+#include <io.h>
+typedef CRITICAL_SECTION pthread_mutex_t;
+typedef CONDITION_VARIABLE pthread_cond_t;
+typedef SRWLOCK pthread_rwlock_t;
+typedef HANDLE pthread_t;
+typedef INIT_ONCE pthread_once_t;
+#define PTHREAD_MUTEX_INITIALIZER {0}
+#define PTHREAD_COND_INITIALIZER CONDITION_VARIABLE_INIT
+#define PTHREAD_ONCE_INIT INIT_ONCE_STATIC_INIT
+static inline int pthread_mutex_init(pthread_mutex_t* m, const void* a) { (void)a; InitializeCriticalSection(m); return 0; }
+static inline int pthread_mutex_destroy(pthread_mutex_t* m) { DeleteCriticalSection(m); return 0; }
+static inline int pthread_mutex_lock(pthread_mutex_t* m) { EnterCriticalSection(m); return 0; }
+static inline int pthread_mutex_trylock(pthread_mutex_t* m) { return TryEnterCriticalSection(m) ? 0 : 1; }
+static inline int pthread_mutex_unlock(pthread_mutex_t* m) { LeaveCriticalSection(m); return 0; }
+static inline int pthread_cond_init(pthread_cond_t* c, const void* a) { (void)a; InitializeConditionVariable(c); return 0; }
+static inline int pthread_cond_destroy(pthread_cond_t* c) { (void)c; return 0; }
+static inline int pthread_cond_wait(pthread_cond_t* c, pthread_mutex_t* m) { SleepConditionVariableCS(c, m, INFINITE); return 0; }
+static inline int pthread_cond_signal(pthread_cond_t* c) { WakeConditionVariable(c); return 0; }
+static inline int pthread_cond_broadcast(pthread_cond_t* c) { WakeAllConditionVariable(c); return 0; }
+typedef struct { void* (*fn)(void*); void* arg; } zev_win_thread_arg_t;
+static DWORD WINAPI zev_win_thread_trampoline(LPVOID p) {
+    zev_win_thread_arg_t a = *(zev_win_thread_arg_t*)p;
+    free(p);
+    a.fn(a.arg);
+    return 0;
+}
+static inline int pthread_create(pthread_t* t, const void* a, void* (*fn)(void*), void* arg) {
+    (void)a;
+    zev_win_thread_arg_t* p = (zev_win_thread_arg_t*)malloc(sizeof(zev_win_thread_arg_t));
+    if (!p) return -1;
+    p->fn = fn; p->arg = arg;
+    HANDLE h = CreateThread(NULL, 0, zev_win_thread_trampoline, p, 0, NULL);
+    if (!h) { free(p); return -1; }
+    *t = h;
+    return 0;
+}
+static inline int pthread_join(pthread_t t, void** res) { (void)res; WaitForSingleObject(t, INFINITE); CloseHandle(t); return 0; }
+static inline int pthread_detach(pthread_t t) { CloseHandle(t); return 0; }
+static BOOL CALLBACK zev_win_once_cb(PINIT_ONCE o, PVOID p, PVOID* ctx) { (void)o; (void)ctx; ((void (*)(void))p)(); return TRUE; }
+static inline int pthread_once(pthread_once_t* o, void (*fn)(void)) { InitOnceExecuteOnce(o, zev_win_once_cb, (PVOID)fn, NULL); return 0; }
+static inline int pthread_atfork(void (*a)(void), void (*b)(void), void (*c)(void)) { (void)a; (void)b; (void)c; return 0; }
+#define close closesocket
+#else
 #include <dirent.h>
 #include <fcntl.h>
 #ifdef __linux__
@@ -24,14 +77,19 @@ pub const ZEV_RT_C: &str = r#"
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#endif
 
 int32_t zev_tcp_bind(uint16_t port) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    int fd = (int)socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         return -1;
     }
     int opt = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -60,6 +118,10 @@ int32_t zev_tcp_connect(const char* host, uint16_t port) {
     if (!host) {
         return -1;
     }
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
     char port_buf[16];
     snprintf(port_buf, sizeof(port_buf), "%u", (unsigned)port);
     struct addrinfo hints = {0};
@@ -461,7 +523,13 @@ static void* zev_pool_worker(void* raw) {
 
 static void zev_pool_init(void) {
     pthread_atfork(NULL, NULL, zev_pool_atfork_child);
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    long ncpu = (long)si.dwNumberOfProcessors;
+#else
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     size_t nt = ncpu > 1 ? (size_t)ncpu : 2;
     if (nt > 16) nt = 16;
     size_t created = 0;
@@ -512,6 +580,45 @@ void zev_gpu_parallel_for(int64_t total, void* fn_ptr, void* ctx) {
 
 char* zev_fs_list_dir(const char* path) {
     if (!path) return NULL;
+#ifdef _WIN32
+    size_t plen = strlen(path);
+    char* pattern = (char*)malloc(plen + 3);
+    if (!pattern) return NULL;
+    memcpy(pattern, path, plen);
+    if (plen > 0 && (path[plen - 1] == '/' || path[plen - 1] == '\\')) {
+        pattern[plen] = '*';
+        pattern[plen + 1] = '\0';
+    } else {
+        pattern[plen] = '\\';
+        pattern[plen + 1] = '*';
+        pattern[plen + 2] = '\0';
+    }
+    WIN32_FIND_DATAA ffd;
+    HANDLE h = FindFirstFileA(pattern, &ffd);
+    free(pattern);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    size_t cap = 256;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) { FindClose(h); return NULL; }
+    do {
+        const char* name = ffd.cFileName;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        size_t nlen = strlen(name);
+        if (len + nlen + 2 > cap) {
+            while (len + nlen + 2 > cap) cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) { free(buf); FindClose(h); return NULL; }
+            buf = nb;
+        }
+        memcpy(buf + len, name, nlen);
+        len += nlen;
+        buf[len++] = '\n';
+    } while (FindNextFileA(h, &ffd));
+    FindClose(h);
+    buf[len] = '\0';
+    return buf;
+#else
     DIR* d = opendir(path);
     if (!d) return NULL;
     size_t cap = 256;
@@ -543,6 +650,7 @@ char* zev_fs_list_dir(const char* path) {
     closedir(d);
     buf[len] = '\0';
     return buf;
+#endif
 }
 
 char* zev_fmt_i64(int64_t v) {
@@ -614,9 +722,14 @@ char* zev_fmt_join(int32_t count, const char** parts, const uint8_t* owned) {
 }
 
 int32_t zev_net_set_nonblocking(int32_t fd) {
+#ifdef _WIN32
+    u_long mode = 1;
+    return ioctlsocket((SOCKET)fd, FIONBIO, &mode) == 0 ? 0 : -1;
+#else
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+#endif
 }
 
 int32_t zev_evloop_new(void) {

@@ -144,7 +144,7 @@ fn llvm_defer_lifo_and_try_cleanup() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "d2\nd1\n99\nmain_done"
     );
 }
@@ -215,7 +215,7 @@ fn llvm_defer_runs_on_try_propagation_and_break() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "loop_defer\nouter_defer\n7"
     );
 }
@@ -469,7 +469,7 @@ fn builds_and_runs_fstring_interpolation() {
     let _ = fs::remove_file(&bin);
     assert!(out.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
+        super::norm_stdout(&out.stdout),
         "hi Zev, v=2, u=42, ok=true, r=1.5, {raw}"
     );
 }
