@@ -34,10 +34,7 @@ fn main() {
     }
 
     io.println("=== Vec<i64> ===")
-    var nums = Vec<i64>.new()
-    nums.push(10)
-    nums.push(20)
-    nums.push(30)
+    let nums = Vec.from([10_i64, 20_i64, 30_i64])
     for n in nums {
         io.println(n)
     }

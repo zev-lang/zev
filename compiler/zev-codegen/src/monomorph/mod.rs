@@ -889,10 +889,30 @@ impl Monomorphizer {
 
     fn infer_expr_type(&self, expr: &Expr) -> Option<TypeExpr> {
         match expr {
-            Expr::Int(_) => Some(TypeExpr::Named {
-                name: "i32".to_string(),
-                args: Vec::new(),
-            }),
+            Expr::Int(raw) => {
+                let name = [
+                    ("_i128", "i128"),
+                    ("_u128", "u128"),
+                    ("_isize", "isize"),
+                    ("_usize", "usize"),
+                    ("_i64", "i64"),
+                    ("_u64", "u64"),
+                    ("_i32", "i32"),
+                    ("_u32", "u32"),
+                    ("_i16", "i16"),
+                    ("_u16", "u16"),
+                    ("_i8", "i8"),
+                    ("_u8", "u8"),
+                ]
+                .iter()
+                .find(|(suf, _)| raw.ends_with(suf))
+                .map(|(_, ty)| *ty)
+                .unwrap_or("i32");
+                Some(TypeExpr::Named {
+                    name: name.to_string(),
+                    args: Vec::new(),
+                })
+            }
             Expr::Float(_) => Some(TypeExpr::Named {
                 name: "f64".to_string(),
                 args: Vec::new(),

@@ -969,13 +969,26 @@ impl LlvmEmitter {
                     && let Expr::Array(items) = &first_arg.value
                 {
                     let vec_ty = format!("%struct.{m}");
-                    let elem_ty = items
-                        .first()
-                        .and_then(|it| {
-                            self.sema_expr_type(it)
-                                .and_then(|t| self.sema_type_to_llvm(t))
-                        })
-                        .unwrap_or_else(|| "i64".to_string());
+                    let elem_ty = match m.strip_prefix("Vec__") {
+                        Some("i8") | Some("u8") => "i8".to_string(),
+                        Some("i16") | Some("u16") => "i16".to_string(),
+                        Some("i32") | Some("u32") => "i32".to_string(),
+                        Some("i64") | Some("u64") | Some("isize") | Some("usize") => "i64".to_string(),
+                        Some("i128") | Some("u128") => "i128".to_string(),
+                        Some("f32") => "float".to_string(),
+                        Some("f64") => "double".to_string(),
+                        Some("bool") => "i1".to_string(),
+                        Some("str") => "ptr".to_string(),
+                        Some(other) if self.structs.contains_key(other) => format!("%struct.{other}"),
+                        Some(other) if self.enums.contains_key(other) => format!("%enum.{other}"),
+                        _ => items
+                            .first()
+                            .and_then(|it| {
+                                self.sema_expr_type(it)
+                                    .and_then(|t| self.sema_type_to_llvm(t))
+                            })
+                            .unwrap_or_else(|| "i64".to_string()),
+                    };
                     let elem_sz = self.llvm_sizeof(&elem_ty).max(1);
                     let len = items.len();
                     let cap = len.max(4);
