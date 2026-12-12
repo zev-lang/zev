@@ -963,80 +963,56 @@ impl LlvmEmitter {
                         return Ok((res, minfo.ret_ty));
                     }
                 }
-                if m == "io" && (name == "println" || name == "print") {
-                    let nl = if name == "println" { "\n" } else { "" };
-                    if let Some(a) = args.first() {
-                        let (ar, at) = self.emit_expr(&a.value)?;
-                        let (fmt_str, arg_ty, arg_val) = if at == "ptr" {
-                            (format!("%s{nl}"), "ptr".to_string(), ar)
-                        } else if at == "%struct.String" {
-                            let sp = self.next_tmp();
-                            let _ = writeln!(self.out, "  {sp} = extractvalue %struct.String {ar}, 0");
-                            (format!("%s{nl}"), "ptr".to_string(), sp)
-                        } else if let Some(sname) = at
-                            .strip_prefix("%struct.")
-                            .or_else(|| at.strip_prefix("%enum."))
-                            && let Some(minfo) =
-                                self.impl_methods.get(&(sname.to_string(), "display".to_string())).cloned()
-                        {
-                            let disp = self.next_tmp();
-                            let _ = writeln!(
-                                self.out,
-                                "  {disp} = call {} @{}({at} {ar})",
-                                minfo.ret_ty, minfo.ir_name
-                            );
-                            let sp = if minfo.ret_ty == "%struct.String" {
-                                let p = self.next_tmp();
-                                let _ = writeln!(
-                                    self.out,
-                                    "  {p} = extractvalue %struct.String {disp}, 0"
-                                );
-                                p
-                            } else {
-                                disp
-                            };
-                            (format!("%s{nl}"), "ptr".to_string(), sp)
-                        } else if at == "i1" {
-                            let (ts, _) = self.add_global_str("true");
-                            let (fs, _) = self.add_global_str("false");
-                            let sel = self.next_tmp();
-                            let _ = writeln!(self.out, "  {sel} = select i1 {ar}, ptr {ts}, ptr {fs}");
-                            (format!("%s{nl}"), "ptr".to_string(), sel)
-                        } else if matches!(
-                            self.sema_expr_type(&a.value),
-                            Some(zev_sema::types::Type::Char)
-                        ) {
-                            (format!("%c{nl}"), "i32".to_string(), ar)
-                        } else if matches!(at.as_str(), "double" | "float" | "half" | "bfloat") {
-                            let ext = if at != "double" {
-                                let tmp = self.next_tmp();
-                                let _ = writeln!(self.out, "  {tmp} = fpext {at} {ar} to double");
-                                tmp
-                            } else {
-                                ar
-                            };
-                            (format!("%g{nl}"), "double".to_string(), ext)
-                        } else if self.expr_is_unsigned(&a.value) {
-                            let ext = if at == "i64" {
-                                ar
-                            } else {
-                                let tmp = self.next_tmp();
-                                let _ = writeln!(self.out, "  {tmp} = zext {at} {ar} to i64");
-                                tmp
-                            };
-                            (format!("%llu{nl}"), "i64".to_string(), ext)
-                        } else {
-                            let ext = self.coerce(&ar, &at, "i64");
-                            (format!("%lld{nl}"), "i64".to_string(), ext)
-                        };
-                        let (gfmt, _) = self.add_global_str(&fmt_str);
-                        let res = self.next_tmp();
+                if name == "from"
+                    && (m == "Vec" || m.starts_with("Vec__"))
+                    && let Some(first_arg) = args.first()
+                    && let Expr::Array(items) = &first_arg.value
+                {
+                    let vec_ty = format!("%struct.{m}");
+                    let elem_ty = items
+                        .first()
+                        .and_then(|it| {
+                            self.sema_expr_type(it)
+                                .and_then(|t| self.sema_type_to_llvm(t))
+                        })
+                        .unwrap_or_else(|| "i64".to_string());
+                    let elem_sz = self.llvm_sizeof(&elem_ty).max(1);
+                    let len = items.len();
+                    let cap = len.max(4);
+                    let bytes = (cap as i64) * elem_sz;
+                    let buf = self.next_tmp();
+                    let _ = writeln!(self.out, "  {buf} = call ptr @malloc(i64 {bytes})");
+                    for (idx, it) in items.iter().enumerate() {
+                        let (ir, it_ty) = self.emit_expr(it)?;
+                        let coerced = self.coerce(&ir, &it_ty, &elem_ty);
+                        let slot = self.next_tmp();
                         let _ = writeln!(
                             self.out,
-                            "  {res} = call i32 (ptr, ...) @printf(ptr {gfmt}, {arg_ty} {arg_val})"
+                            "  {slot} = getelementptr inbounds {elem_ty}, ptr {buf}, i64 {idx}"
                         );
-                        return Ok((res, "i32".to_string()));
+                        let _ = writeln!(self.out, "  store {elem_ty} {coerced}, ptr {slot}");
                     }
+                    let v0 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {v0} = insertvalue {vec_ty} undef, ptr {buf}, 0"
+                    );
+                    let v1 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {v1} = insertvalue {vec_ty} {v0}, i64 {len}, 1"
+                    );
+                    let v2 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {v2} = insertvalue {vec_ty} {v1}, i64 {cap}, 2"
+                    );
+                    return Ok((v2, vec_ty));
+                }
+                if m == "io" && matches!(name.as_str(), "println" | "print" | "eprintln") {
+                    let nl = name != "print";
+                    let to_stderr = name == "eprintln";
+                    return self.emit_print_call(args, nl, to_stderr);
                 }
             }
             // Instance method call: obj.method(args...)
@@ -1539,6 +1515,12 @@ impl LlvmEmitter {
                     .unwrap_or(8);
                 return Ok((sz.to_string(), "i64".to_string()));
             }
+            if matches!(fname.as_str(), "println" | "print" | "eprintln") {
+                let nl = fname != "print";
+                let to_stderr = fname == "eprintln";
+                let _ = self.emit_print_call(args, nl, to_stderr)?;
+                return Ok(("0".to_string(), "void".to_string()));
+            }
             if fname == "panic" {
                 self.uses_rt = true;
                 let msg_ptr = if let Some(a) = args.first() {
@@ -1695,5 +1677,112 @@ impl LlvmEmitter {
         Err(format!(
             "unsupported call `{callee:?}` in Stage 2 LLVM IR emitter"
         ))
+    }
+
+    fn emit_print_call(
+        &mut self,
+        args: &[CallArg],
+        newline: bool,
+        to_stderr: bool,
+    ) -> Result<(String, String), String> {
+        let Some(a) = args.first() else {
+            return Ok(("0".to_string(), "void".to_string()));
+        };
+        let nl = if newline { "\n" } else { "" };
+        let (ar, at) = self.emit_expr(&a.value)?;
+        let (fmt_str, arg_ty, arg_val) = if at == "ptr" {
+            (format!("%s{nl}"), "ptr".to_string(), ar)
+        } else if at == "%struct.String" {
+            let sp = self.next_tmp();
+            let _ = writeln!(self.out, "  {sp} = extractvalue %struct.String {ar}, 0");
+            (format!("%s{nl}"), "ptr".to_string(), sp)
+        } else if let Some(sname) = at
+            .strip_prefix("%struct.")
+            .or_else(|| at.strip_prefix("%enum."))
+            && let Some(minfo) =
+                self.impl_methods.get(&(sname.to_string(), "display".to_string())).cloned()
+        {
+            let disp = self.next_tmp();
+            let _ = writeln!(
+                self.out,
+                "  {disp} = call {} @{}({at} {ar})",
+                minfo.ret_ty, minfo.ir_name
+            );
+            let sp = if minfo.ret_ty == "%struct.String" {
+                let p = self.next_tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {p} = extractvalue %struct.String {disp}, 0"
+                );
+                p
+            } else {
+                disp
+            };
+            (format!("%s{nl}"), "ptr".to_string(), sp)
+        } else if at == "i1" {
+            let (ts, _) = self.add_global_str("true");
+            let (fs, _) = self.add_global_str("false");
+            let sel = self.next_tmp();
+            let _ = writeln!(self.out, "  {sel} = select i1 {ar}, ptr {ts}, ptr {fs}");
+            (format!("%s{nl}"), "ptr".to_string(), sel)
+        } else if matches!(
+            self.sema_expr_type(&a.value),
+            Some(zev_sema::types::Type::Char)
+        ) {
+            (format!("%c{nl}"), "i32".to_string(), ar)
+        } else if matches!(at.as_str(), "double" | "float" | "half" | "bfloat") {
+            let ext = if at != "double" {
+                let tmp = self.next_tmp();
+                let _ = writeln!(self.out, "  {tmp} = fpext {at} {ar} to double");
+                tmp
+            } else {
+                ar
+            };
+            (format!("%g{nl}"), "double".to_string(), ext)
+        } else if self.expr_is_unsigned(&a.value) {
+            let ext = if at == "i64" {
+                ar
+            } else {
+                let tmp = self.next_tmp();
+                let _ = writeln!(self.out, "  {tmp} = zext {at} {ar} to i64");
+                tmp
+            };
+            (format!("%llu{nl}"), "i64".to_string(), ext)
+        } else {
+            let ext = self.coerce(&ar, &at, "i64");
+            (format!("%lld{nl}"), "i64".to_string(), ext)
+        };
+        if to_stderr {
+            self.uses_rt = true;
+            let nl_flag = if newline { 1 } else { 0 };
+            let str_ptr = match arg_ty.as_str() {
+                "ptr" => arg_val,
+                "double" => {
+                    let p = self.next_tmp();
+                    let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_f64(double {arg_val})");
+                    p
+                }
+                "i64" if fmt_str.starts_with("%llu") => {
+                    let p = self.next_tmp();
+                    let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_u64(i64 {arg_val})");
+                    p
+                }
+                _ => {
+                    let iv = self.coerce(&arg_val, &arg_ty, "i64");
+                    let p = self.next_tmp();
+                    let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_i64(i64 {iv})");
+                    p
+                }
+            };
+            let _ = writeln!(self.out, "  call void @zev_eprint(ptr {str_ptr}, i32 {nl_flag})");
+            return Ok(("0".to_string(), "void".to_string()));
+        }
+        let (gfmt, _) = self.add_global_str(&fmt_str);
+        let res = self.next_tmp();
+        let _ = writeln!(
+            self.out,
+            "  {res} = call i32 (ptr, ...) @printf(ptr {gfmt}, {arg_ty} {arg_val})"
+        );
+        Ok((res, "i32".to_string()))
     }
 }

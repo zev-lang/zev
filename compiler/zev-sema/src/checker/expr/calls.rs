@@ -106,6 +106,26 @@ impl<'a> Checker<'a> {
                     err: Box::new(err_ty),
                 };
             }
+            if matches!(fname.as_str(), "println" | "print" | "eprintln") {
+                if self.current_target != Target::Cpu {
+                    self.error(
+                        codes::TARGET_ISOLATION,
+                        span,
+                        format!("`{fname}` is only supported in `@cpu` functions"),
+                    );
+                }
+                if args.len() != 1 {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`{fname}` expects 1 argument, got {}", args.len()),
+                    );
+                }
+                for a in args {
+                    self.check_expr(&a.value, span);
+                }
+                return Type::Unit;
+            }
             if fname == "panic" {
                 if args.len() != 1 {
                     self.error(
@@ -517,6 +537,31 @@ impl<'a> Checker<'a> {
                             return Type::Enum(ename.clone());
                         }
                     }
+            if name == "from"
+                && args.len() == 1
+                && (matches!(obj.as_ref(), Expr::Ident(m) if m == "Vec")
+                    || matches!(obj.as_ref(), Expr::GenericRef { name: g, .. } if g == "Vec"))
+            {
+                let arg_ty = self.check_expr(&args[0].value, span);
+                let explicit_elem = match obj.as_ref() {
+                    Expr::GenericRef { args: gargs, .. } => gargs.first().and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.resolve_type(t)),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                let elem_ty = explicit_elem
+                    .or_else(|| match arg_ty {
+                        Type::Array(e) | Type::Slice(e) | Type::MutSlice(e) => Some(*e),
+                        _ => None,
+                    })
+                    .unwrap_or(Type::Unknown);
+                return Type::Struct {
+                    name: "Vec".to_string(),
+                    region_bound: None,
+                    type_args: vec![elem_ty],
+                };
+            }
             let static_struct_name = match obj.as_ref() {
                 Expr::SelfType => self.current_impl_type.clone(),
                 Expr::Ident(sname)

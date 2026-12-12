@@ -592,15 +592,68 @@ impl LlvmEmitter {
                 }
                 let (lr, lt) = self.emit_expr(left)?;
                 let (rr, rt) = self.emit_expr(right)?;
-                if (op == "==" || op == "!=") && lt == "{ ptr, i64 }" && rt == "ptr" {
-                    let sptr = self.next_tmp();
-                    let _ = writeln!(self.out, "  {sptr} = extractvalue {{ ptr, i64 }} {lr}, 0");
-                    let slen = self.next_tmp();
-                    let _ = writeln!(self.out, "  {slen} = extractvalue {{ ptr, i64 }} {lr}, 1");
-                    let dlen = self.next_tmp();
-                    let _ = writeln!(self.out, "  {dlen} = call i64 @strlen(ptr {rr})");
+                if (op == "==" || op == "!=")
+                    && matches!(
+                        (lt.as_str(), rt.as_str()),
+                        ("{ ptr, i64 }", "ptr")
+                            | ("ptr", "{ ptr, i64 }")
+                            | ("%struct.String", "ptr")
+                            | ("ptr", "%struct.String")
+                            | ("%struct.String", "%struct.String")
+                    )
+                {
+                    let (lhs_ptr, lhs_len, rhs_ptr, rhs_len) = match (lt.as_str(), rt.as_str()) {
+                        ("{ ptr, i64 }", "ptr") => {
+                            let sp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp} = extractvalue {{ ptr, i64 }} {lr}, 0");
+                            let sl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sl} = extractvalue {{ ptr, i64 }} {lr}, 1");
+                            let dl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {dl} = call i64 @strlen(ptr {rr})");
+                            (sp, sl, rr.clone(), dl)
+                        }
+                        ("ptr", "{ ptr, i64 }") => {
+                            let sp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp} = extractvalue {{ ptr, i64 }} {rr}, 0");
+                            let sl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sl} = extractvalue {{ ptr, i64 }} {rr}, 1");
+                            let dl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {dl} = call i64 @strlen(ptr {lr})");
+                            (sp, sl, lr.clone(), dl)
+                        }
+                        ("%struct.String", "ptr") => {
+                            let sp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp} = extractvalue %struct.String {lr}, 0");
+                            let sl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sl} = extractvalue %struct.String {lr}, 1");
+                            let dl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {dl} = call i64 @strlen(ptr {rr})");
+                            (sp, sl, rr.clone(), dl)
+                        }
+                        ("ptr", "%struct.String") => {
+                            let sp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp} = extractvalue %struct.String {rr}, 0");
+                            let sl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sl} = extractvalue %struct.String {rr}, 1");
+                            let dl = self.next_tmp();
+                            let _ = writeln!(self.out, "  {dl} = call i64 @strlen(ptr {lr})");
+                            (sp, sl, lr.clone(), dl)
+                        }
+                        ("%struct.String", "%struct.String") => {
+                            let sp1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp1} = extractvalue %struct.String {lr}, 0");
+                            let sl1 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sl1} = extractvalue %struct.String {lr}, 1");
+                            let sp2 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp2} = extractvalue %struct.String {rr}, 0");
+                            let sl2 = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sl2} = extractvalue %struct.String {rr}, 1");
+                            (sp1, sl1, sp2, sl2)
+                        }
+                        _ => unreachable!(),
+                    };
                     let len_eq = self.next_tmp();
-                    let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {slen}, {dlen}");
+                    let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {lhs_len}, {rhs_len}");
                     let cmp_lbl = self.next_lbl("streq_cmp");
                     let done_lbl = self.next_lbl("streq_done");
                     let entry_lbl = self.current_lbl.clone();
@@ -612,7 +665,7 @@ impl LlvmEmitter {
                     let mc = self.next_tmp();
                     let _ = writeln!(
                         self.out,
-                        "  {mc} = call i32 @memcmp(ptr {sptr}, ptr {rr}, i64 {slen})"
+                        "  {mc} = call i32 @memcmp(ptr {lhs_ptr}, ptr {rhs_ptr}, i64 {lhs_len})"
                     );
                     let mceq = self.next_tmp();
                     let _ = writeln!(self.out, "  {mceq} = icmp eq i32 {mc}, 0");

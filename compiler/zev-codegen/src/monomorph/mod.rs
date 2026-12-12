@@ -768,6 +768,18 @@ impl Monomorphizer {
                             return;
                         }
                     }
+                    if let Expr::Ident(vname) = obj.as_ref()
+                        && vname == "Vec"
+                        && fname == "from"
+                        && let Some(first_arg) = args.first()
+                        && let Expr::Array(items) = &first_arg.value
+                        && let Some(first_elem) = items.first()
+                        && let Some(elem_ty) = self.infer_expr_type(first_elem)
+                        && let Some(mangled) = self.enqueue_type("Vec", &[elem_ty])
+                    {
+                        *obj = Box::new(Expr::Ident(mangled));
+                        return;
+                    }
                     if let Expr::Ident(mod_name) = obj.as_ref()
                         && !self.var_types.contains_key(mod_name)
                         && !self.generic_structs.contains_key(mod_name)

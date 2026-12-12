@@ -947,4 +947,71 @@ fn main() -> i32 {
         let _ = std::fs::remove_file(&bin);
         assert_eq!(status.code(), Some(0));
     }
+
+    #[test]
+    fn dx_prelude_print_string_eq_and_vec_from() {
+        let src = r#"
+struct String {
+    ptr: *mut u8,
+    len: usize,
+    cap: usize,
+}
+
+struct Vec<T> {
+    ptr: *mut T,
+    len: usize,
+    cap: usize,
+}
+
+enum MyErr {
+    Bad,
+}
+
+fn check_val(x: i32) -> i32 ! MyErr {
+    if x < 0 {
+        return MyErr.Bad
+    }
+    return x + 1
+}
+
+fn run_unit() -> () ! MyErr {
+    println("ok_line")
+    print("ok_inline")
+    eprintln("err_line")
+}
+
+fn main() -> i32 {
+    match run_unit() {
+        ok(_) => {},
+        err(_) => return 1,
+    }
+    match check_val(41) {
+        ok(v) => {
+            if v != 42 { return 2 }
+        },
+        err(_) => return 3,
+    }
+    unsafe {
+        let a = String { ptr: "zev" as *mut u8, len: 3, cap: 4 }
+        let b = String { ptr: "zev" as *mut u8, len: 3, cap: 4 }
+        if not (a == "zev") or not ("zev" == a) or not (a == b) or (a != b) {
+            return 4
+        }
+    }
+    let v = Vec.from([10_i64, 20_i64, 30_i64])
+    if v.len != 3 {
+        return 5
+    }
+    return 0
+}
+"#;
+        let prog = parse_test_program(src);
+        let bin = std::env::temp_dir().join(format!("zev_cg_dx_{}", std::process::id()));
+        compile_with_options(&prog, &bin, &BuildOptions::default()).expect("compile");
+        let out = std::process::Command::new(&bin).output().expect("run");
+        let _ = std::fs::remove_file(&bin);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("ok_line\nok_inline"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("err_line"));
+    }
 }

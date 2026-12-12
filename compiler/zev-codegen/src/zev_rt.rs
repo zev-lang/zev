@@ -751,6 +751,11 @@ char* zev_fmt_join(int32_t count, const char** parts, const uint8_t* owned) {
     return out;
 }
 
+void zev_eprint(const char* s, int32_t nl) {
+    if (s) fputs(s, stderr);
+    if (nl) fputc('\n', stderr);
+}
+
 int32_t zev_net_set_nonblocking(int32_t fd) {
 #ifdef _WIN32
     u_long mode = 1;

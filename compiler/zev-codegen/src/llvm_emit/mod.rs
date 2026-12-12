@@ -433,6 +433,7 @@ fn emit_llvm_ir_opts(
             ("zev_fmt_f64", "declare ptr @zev_fmt_f64(double)\n"),
             ("zev_fmt_bool", "declare ptr @zev_fmt_bool(i1)\n"),
             ("zev_fmt_join", "declare ptr @zev_fmt_join(i32, ptr, ptr)\n"),
+            ("zev_eprint", "declare void @zev_eprint(ptr, i32)\n"),
         ] {
             if !e.declared_externs.contains(name) {
                 rt_decls.push_str(decl);

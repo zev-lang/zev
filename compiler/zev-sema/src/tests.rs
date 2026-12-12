@@ -1250,3 +1250,44 @@ fn bad(x: usize) -> str {
         "expected E0303 for Slice.from_raw and int as str outside unsafe: {d3:?}"
     );
 }
+
+#[test]
+fn prelude_print_gpu_isolation_and_dx_ergonomics() {
+    let ok_src = r#"
+struct String { ptr: *mut u8, len: usize, cap: usize }
+struct Vec<T> { ptr: *mut T, len: usize, cap: usize }
+enum MyErr { Fail }
+
+fn bare_ret(x: i32) -> i32 ! MyErr {
+    if x < 0 {
+        return MyErr.Fail
+    }
+    return x * 2
+}
+
+fn implicit_ok_unit() -> () ! MyErr {
+    println("hi")
+    print("there")
+    eprintln("err")
+}
+
+fn cmp_strings(a: String, b: String) -> bool {
+    let v = Vec.from([1, 2, 3])
+    return a == "hello" and a == b
+}
+"#;
+    let d_ok = check_src(ok_src);
+    assert!(d_ok.is_empty(), "expected valid DX ergonomics: {d_ok:?}");
+
+    let gpu_src = r#"
+@gpu
+fn kernel() {
+    println("bad")
+}
+"#;
+    let d_gpu = check_src(gpu_src);
+    assert!(
+        d_gpu.iter().any(|d| d.code == "E0302"),
+        "expected E0302 for println in @gpu fn: {d_gpu:?}"
+    );
+}

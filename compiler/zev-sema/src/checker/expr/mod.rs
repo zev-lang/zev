@@ -456,14 +456,19 @@ impl<'a> Checker<'a> {
                         Type::Bool
                     }
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                        let is_string_ty = |t: &Type| {
+                            matches!(t, Type::String)
+                                || matches!(t, Type::Struct { name, .. } if name == "String")
+                        };
                         let slice_str_eq = matches!(op.as_str(), "==" | "!=")
-                            && matches!(
+                            && (matches!(
                                 (&lt, &rt),
                                 (Type::Slice(_), Type::Str)
                                     | (Type::Str, Type::Slice(_))
                                     | (Type::MutSlice(_), Type::Str)
                                     | (Type::Str, Type::MutSlice(_))
-                            );
+                            ) || (is_string_ty(&lt) && (rt == Type::Str || is_string_ty(&rt)))
+                                || (lt == Type::Str && is_string_ty(&rt)));
                         if !slice_str_eq && !lt.is_compatible_with(&rt) {
                             self.error(
                                 codes::TYPE_MISMATCH,
