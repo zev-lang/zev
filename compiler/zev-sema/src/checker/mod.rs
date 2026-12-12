@@ -177,8 +177,37 @@ impl<'a> Checker<'a> {
                     self.trait_generics.insert(t.name.clone(), t.generics.clone());
                 }
                 Item::Enum(e) => {
-                    let vnames: Vec<String> = e.variants.iter().map(|v| v.name.clone()).collect();
-                    self.env.enums.insert(e.name.clone(), vnames);
+                    let prev_gens = self.current_fn_generics.clone();
+                    let mut enum_generics = Vec::new();
+                    for g in &e.generics {
+                        match g {
+                            GenericParam::Type(n) => {
+                                self.current_fn_generics.insert(n.clone(), Vec::new());
+                                enum_generics.push(n.clone());
+                            }
+                            GenericParam::Bounded { name, bounds } => {
+                                self.current_fn_generics.insert(name.clone(), bounds.clone());
+                                enum_generics.push(name.clone());
+                            }
+                            GenericParam::Region(_) => {}
+                        }
+                    }
+                    let mut variants = HashMap::new();
+                    let mut variant_order = Vec::new();
+                    for v in &e.variants {
+                        let ptys: Vec<Type> = v.payload.iter().map(|(_, t)| self.resolve_type(t)).collect();
+                        variant_order.push(v.name.clone());
+                        variants.insert(v.name.clone(), ptys);
+                    }
+                    self.current_fn_generics = prev_gens;
+                    self.env.enums.insert(
+                        e.name.clone(),
+                        crate::env::EnumInfo {
+                            generics: enum_generics,
+                            variants,
+                            variant_order,
+                        },
+                    );
                 }
                 Item::Fn(f) => {
                     let sig = self.build_fn_sig(f, false);

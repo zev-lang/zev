@@ -51,8 +51,8 @@ impl Display for AuthError {
         match self {
             AuthError.Unauthorized => return String.from_str("invalid credentials"),
             AuthError.RateLimited(secs) => return String.from_str(f"rate limited, retry in {secs}s"),
-            AuthError.BadPort(p) => return String.from_str(f"bad port: {p.display().as_str()}"),
-            AuthError.Internal(db) => return String.from_str(f"internal error: {db.display().as_str()}"),
+            AuthError.BadPort(p) => return String.from_str(f"bad port: {p}"),
+            AuthError.Internal(db) => return String.from_str(f"internal error: {db}"),
         }
     }
 }
@@ -98,22 +98,22 @@ fn main() {
 
     match double_valid_port(-5) {
         ok(v) => io.println(v),
-        err(e) => io.println(e.display().as_str()),
+        err(e) => io.println(e),
     }
 
     match connect_auth(70000, true, "secret") {
         ok(_) => io.println("auth ok"),
-        err(e) => io.println(e.display().as_str()),
+        err(e) => io.println(e),
     }
 
     match connect_auth(8080, false, "secret") {
         ok(_) => io.println("auth ok"),
-        err(e) => io.println(e.display().as_str()),
+        err(e) => io.println(e),
     }
 
     match connect_auth(8080, true, "bad") {
         ok(_) => io.println("auth ok"),
-        err(e) => io.println(e.display().as_str()),
+        err(e) => io.println(e),
     }
 }
 

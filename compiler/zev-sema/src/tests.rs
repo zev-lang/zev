@@ -1099,3 +1099,52 @@ fn run() -> i32 ! AppError {
         "expected 1 E0206 diagnostic when From<NetError> for AppError is missing: {d_bad:?}"
     );
 }
+
+#[test]
+fn enum_match_bindings_are_typed_and_exhaustive() {
+    let ok_src = r#"
+enum Msg {
+    Code(i32),
+    Pair(i32, bool),
+    Empty,
+}
+
+fn handle(m: Msg) -> i32 {
+    match m {
+        Msg.Code(c) => return c + 1,
+        Msg.Pair(n, flag) => {
+            if flag { return n }
+            return 0
+        },
+        Msg.Empty => return -1,
+    }
+}
+"#;
+    let d_ok = check_src(ok_src);
+    assert!(d_ok.is_empty(), "expected typed enum match to pass: {d_ok:?}");
+
+    let bad_src = r#"
+enum Msg {
+    Code(i32),
+    Empty,
+}
+
+fn handle(m: Msg) -> i32 {
+    match m {
+        Msg.Code(c) => {
+            let bad: bool = c
+            return 0
+        },
+    }
+}
+"#;
+    let d_bad = check_src(bad_src);
+    assert!(
+        d_bad.iter().any(|d| d.code == "E0202" && d.message.contains("expected `bool`, found `i32`")),
+        "expected typed payload mismatch on `c: i32`: {d_bad:?}"
+    );
+    assert!(
+        d_bad.iter().any(|d| d.code == "E0202" && d.message.contains("missing variant `Empty`")),
+        "expected non-exhaustive match diagnostic for `Empty`: {d_bad:?}"
+    );
+}

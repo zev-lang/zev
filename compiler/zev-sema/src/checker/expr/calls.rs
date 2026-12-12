@@ -415,8 +415,8 @@ impl<'a> Checker<'a> {
             }
             if let Expr::Ident(ename) | Expr::GenericRef { name: ename, .. } = obj.as_ref()
                 && self.env.lookup_var(ename).is_none()
-                    && let Some(variants) = self.env.enums.get(ename).cloned() {
-                        if variants.contains(name) {
+                    && let Some(einfo) = self.env.enums.get(ename).cloned() {
+                        if einfo.variants.contains_key(name) {
                             for a in args {
                                 self.check_expr(&a.value, span);
                             }

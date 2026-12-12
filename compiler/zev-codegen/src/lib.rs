@@ -756,4 +756,41 @@ fn main() -> i32 {
         let _ = std::fs::remove_file(&bin);
         assert_eq!(status.code(), Some(0));
     }
+
+    #[test]
+    fn option_try_operator_propagates_some_and_none() {
+        let src = r#"
+fn get_opt(flag: bool) -> Option<i32> {
+    if flag {
+        return Some(21)
+    }
+    return None
+}
+
+fn double_opt(flag: bool) -> Option<i32> {
+    let v = get_opt(flag)?
+    return Some(v * 2)
+}
+
+fn main() -> i32 {
+    match double_opt(true) {
+        Some(x) => {
+            if x != 42 { return 1 }
+        },
+        None => return 2,
+    }
+    match double_opt(false) {
+        Some(_) => return 3,
+        None => return 0,
+    }
+    return 4
+}
+"#;
+        let prog = parse_test_program(src);
+        let bin = std::env::temp_dir().join(format!("zev_cg_opt_try_{}", std::process::id()));
+        compile_with_options(&prog, &bin, &BuildOptions::default()).expect("compile");
+        let status = std::process::Command::new(&bin).status().expect("run");
+        let _ = std::fs::remove_file(&bin);
+        assert_eq!(status.code(), Some(0));
+    }
 }

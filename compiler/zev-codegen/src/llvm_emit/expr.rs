@@ -126,6 +126,53 @@ impl LlvmEmitter {
                             let (vr, vt) = self.emit_expr(e)?;
                             if vt == "ptr" {
                                 (vr, "0")
+                            } else if vt == "%struct.String" {
+                                let p = self.next_tmp();
+                                let _ = writeln!(self.out, "  {p} = extractvalue %struct.String {vr}, 0");
+                                (p, "0")
+                            } else if let Some(sname) = vt
+                                .strip_prefix("%struct.")
+                                .or_else(|| vt.strip_prefix("%enum."))
+                                && let Some(minfo) =
+                                    self.impl_methods.get(&(sname.to_string(), "display".to_string())).cloned()
+                            {
+                                let disp = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {disp} = call {} @{}({vt} {vr})",
+                                    minfo.ret_ty, minfo.ir_name
+                                );
+                                if minfo.ret_ty == "%struct.String" {
+                                    let p = self.next_tmp();
+                                    let _ = writeln!(
+                                        self.out,
+                                        "  {p} = extractvalue %struct.String {disp}, 0"
+                                    );
+                                    (p, "0")
+                                } else {
+                                    (disp, "0")
+                                }
+                            } else if matches!(
+                                self.sema_expr_type(e),
+                                Some(zev_sema::types::Type::Char)
+                            ) {
+                                let buf = self.next_tmp();
+                                let _ = writeln!(self.out, "  {buf} = alloca [2 x i8]");
+                                let c8 = self.next_tmp();
+                                let _ = writeln!(self.out, "  {c8} = trunc {vt} {vr} to i8");
+                                let p0 = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {p0} = getelementptr inbounds [2 x i8], ptr {buf}, i64 0, i64 0"
+                                );
+                                let _ = writeln!(self.out, "  store i8 {c8}, ptr {p0}");
+                                let p1 = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {p1} = getelementptr inbounds [2 x i8], ptr {buf}, i64 0, i64 1"
+                                );
+                                let _ = writeln!(self.out, "  store i8 0, ptr {p1}");
+                                (buf, "0")
                             } else if vt == "i1" {
                                 let p = self.next_tmp();
                                 let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_bool(i1 {vr})");
@@ -787,6 +834,66 @@ impl LlvmEmitter {
                     _ => "i64".to_string(),
                 };
                 let (res_reg, res_ty) = self.emit_expr(inner)?;
+                let is_option = matches!(
+                    self.sema_expr_type(inner),
+                    Some(zev_sema::types::Type::Option(_))
+                ) || res_ty == "%enum.Option"
+                    || res_ty.starts_with("{ i32, [");
+                if is_option {
+                    let opt_ok_ty = if let Some(zev_sema::types::Type::Option(inner_t)) =
+                        self.sema_expr_type(inner)
+                        && let Some(lt) = self.sema_type_to_llvm(inner_t)
+                    {
+                        lt
+                    } else {
+                        ok_ty.clone()
+                    };
+                    let tmp = self.next_tmp();
+                    let _ = writeln!(self.out, "  {tmp} = alloca {res_ty}");
+                    let _ = writeln!(self.out, "  store {res_ty} {res_reg}, ptr {tmp}");
+                    let tag = self.next_tmp();
+                    let _ = writeln!(self.out, "  {tag} = extractvalue {res_ty} {res_reg}, 0");
+                    let is_none = self.next_tmp();
+                    let _ = writeln!(self.out, "  {is_none} = icmp eq i32 {tag}, 1");
+                    let err_lbl = self.next_lbl("opt_none");
+                    let ok_lbl = self.next_lbl("opt_some");
+                    let _ = writeln!(
+                        self.out,
+                        "  br i1 {is_none}, label %{err_lbl}, label %{ok_lbl}"
+                    );
+                    self.emit_lbl(&err_lbl);
+                    let fn_ret_opt = self
+                        .current_ret_type_expr
+                        .as_ref()
+                        .map(|t| self.llvm_ty(t))
+                        .unwrap_or_else(|| res_ty.clone());
+                    let ret_tmp = self.next_tmp();
+                    let _ = writeln!(self.out, "  {ret_tmp} = alloca {fn_ret_opt}");
+                    let _ = writeln!(self.out, "  store {fn_ret_opt} zeroinitializer, ptr {ret_tmp}");
+                    let rt_tag = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {rt_tag} = getelementptr inbounds {fn_ret_opt}, ptr {ret_tmp}, i32 0, i32 0"
+                    );
+                    let _ = writeln!(self.out, "  store i32 1, ptr {rt_tag}");
+                    let r_val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {r_val} = load {fn_ret_opt}, ptr {ret_tmp}");
+                    self.emit_ensures_checks(&r_val, &fn_ret_opt)?;
+                    self.emit_all_defers(&fn_ret_opt)?;
+                    let _ = writeln!(self.out, "  ret {fn_ret_opt} {r_val}");
+                    self.emit_lbl(&ok_lbl);
+                    if opt_ok_ty == "void" {
+                        return Ok(("0".to_string(), "void".to_string()));
+                    }
+                    let pay_ptr = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {pay_ptr} = getelementptr inbounds {res_ty}, ptr {tmp}, i32 0, i32 1"
+                    );
+                    let ok_val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {ok_val} = load {opt_ok_ty}, ptr {pay_ptr}");
+                    return Ok((ok_val, opt_ok_ty));
+                }
                 if !res_ty.starts_with("{ i1, [") {
                     return Ok((res_reg, res_ty));
                 }

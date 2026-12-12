@@ -640,8 +640,8 @@ impl<'a> Checker<'a> {
             Expr::Field { obj, name } => {
                 if let Expr::Ident(ename) = obj.as_ref()
                     && self.env.lookup_var(ename).is_none()
-                        && let Some(variants) = self.env.enums.get(ename) {
-                            if variants.contains(name) {
+                        && let Some(einfo) = self.env.enums.get(ename) {
+                            if einfo.variants.contains_key(name) {
                                 return Type::Enum(ename.clone());
                             }
                             self.error(

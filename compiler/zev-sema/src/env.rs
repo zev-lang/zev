@@ -20,6 +20,13 @@ pub struct StructInfo {
     pub fields: HashMap<String, Type>,
 }
 
+#[derive(Debug, Clone)]
+pub struct EnumInfo {
+    pub generics: Vec<String>,
+    pub variants: HashMap<String, Vec<Type>>,
+    pub variant_order: Vec<String>,
+}
+
 pub type ActiveBorrowsMap = HashMap<(String, usize), Vec<(String, usize, bool)>>;
 
 pub struct Env {
@@ -29,7 +36,7 @@ pub struct Env {
     pub consts: HashMap<String, Type>,
     pub type_aliases: HashMap<String, Type>,
     pub structs: HashMap<String, StructInfo>,
-    pub enums: HashMap<String, Vec<String>>,
+    pub enums: HashMap<String, EnumInfo>,
     pub imported_modules: HashSet<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
     pub active_regions: Vec<(String, usize)>,

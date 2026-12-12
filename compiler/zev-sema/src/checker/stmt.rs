@@ -896,7 +896,22 @@ impl<'a> Checker<'a> {
                         _ => Type::Unknown,
                     }
                 }
-                (Pattern::Variant { .. }, Type::Enum(_)) => Type::Unknown,
+                (Pattern::Variant { path, .. }, Type::Enum(ename)) => {
+                    let vname = path.last().map(String::as_str).unwrap_or("");
+                    if let Some(einfo) = self.env.enums.get(ename)
+                        && let Some(ptys) = einfo.variants.get(vname)
+                    {
+                        if ptys.len() == 1 {
+                            ptys[0].clone()
+                        } else if ptys.len() > 1 {
+                            Type::Tuple(ptys.clone())
+                        } else {
+                            Type::Unit
+                        }
+                    } else {
+                        Type::Unknown
+                    }
+                }
                 _ => scrut_ty.clone(),
             };
             self.bind_pattern(&arm.pattern, pat_ty, false, scrut_origins.clone());
@@ -962,8 +977,8 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Type::Enum(ename) => {
-                    if let Some(variants) = self.env.enums.get(ename).cloned() {
-                        for v in &variants {
+                    if let Some(einfo) = self.env.enums.get(ename).cloned() {
+                        for v in &einfo.variant_order {
                             if !covered_variants.contains(v) {
                                 self.error(
                                     codes::TYPE_MISMATCH,
@@ -1029,13 +1044,17 @@ impl<'a> Checker<'a> {
                 }
             }
             Pattern::Variant { args, .. } => {
-                let arg_ty = if args.len() == 1 {
-                    ty
+                if args.len() == 1 {
+                    self.bind_pattern(&args[0], ty, is_mut, region_origins);
+                } else if let Type::Tuple(ts) = ty {
+                    for (i, a) in args.iter().enumerate() {
+                        let sub = ts.get(i).cloned().unwrap_or(Type::Unknown);
+                        self.bind_pattern(a, sub, is_mut, region_origins.clone());
+                    }
                 } else {
-                    Type::Unknown
-                };
-                for a in args {
-                    self.bind_pattern(a, arg_ty.clone(), is_mut, region_origins.clone());
+                    for a in args {
+                        self.bind_pattern(a, Type::Unknown, is_mut, region_origins.clone());
+                    }
                 }
             }
         }

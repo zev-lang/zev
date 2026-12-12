@@ -965,6 +965,44 @@ impl LlvmEmitter {
                         let (ar, at) = self.emit_expr(&a.value)?;
                         let (fmt_str, arg_ty, arg_val) = if at == "ptr" {
                             (format!("%s{nl}"), "ptr".to_string(), ar)
+                        } else if at == "%struct.String" {
+                            let sp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sp} = extractvalue %struct.String {ar}, 0");
+                            (format!("%s{nl}"), "ptr".to_string(), sp)
+                        } else if let Some(sname) = at
+                            .strip_prefix("%struct.")
+                            .or_else(|| at.strip_prefix("%enum."))
+                            && let Some(minfo) =
+                                self.impl_methods.get(&(sname.to_string(), "display".to_string())).cloned()
+                        {
+                            let disp = self.next_tmp();
+                            let _ = writeln!(
+                                self.out,
+                                "  {disp} = call {} @{}({at} {ar})",
+                                minfo.ret_ty, minfo.ir_name
+                            );
+                            let sp = if minfo.ret_ty == "%struct.String" {
+                                let p = self.next_tmp();
+                                let _ = writeln!(
+                                    self.out,
+                                    "  {p} = extractvalue %struct.String {disp}, 0"
+                                );
+                                p
+                            } else {
+                                disp
+                            };
+                            (format!("%s{nl}"), "ptr".to_string(), sp)
+                        } else if at == "i1" {
+                            let (ts, _) = self.add_global_str("true");
+                            let (fs, _) = self.add_global_str("false");
+                            let sel = self.next_tmp();
+                            let _ = writeln!(self.out, "  {sel} = select i1 {ar}, ptr {ts}, ptr {fs}");
+                            (format!("%s{nl}"), "ptr".to_string(), sel)
+                        } else if matches!(
+                            self.sema_expr_type(&a.value),
+                            Some(zev_sema::types::Type::Char)
+                        ) {
+                            (format!("%c{nl}"), "i32".to_string(), ar)
                         } else if at == "double" || at == "float" {
                             let ext = if at == "float" {
                                 let tmp = self.next_tmp();
