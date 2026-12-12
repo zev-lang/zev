@@ -76,23 +76,89 @@ pub fn reverse_i32(mut s: MutSlice<i32>) {
     }
 }
 
-/// In-place sort of an `i32` slice in ascending order.
-pub fn sort_i32(mut s: MutSlice<i32>) {
-    let n = s.len()
-    if n <= 1 {
-        return
-    }
-    var i: usize = 1
-    while i < n {
+fn insertion_sort_range(mut s: MutSlice<i32>, lo: usize, hi: usize) {
+    var i: usize = lo + 1
+    while i <= hi {
         let key = s[i]
         var j = i
-        while j > 0 and s[j - 1] > key {
+        while j > lo and s[j - 1] > key {
             s[j] = s[j - 1]
             j -= 1
         }
         s[j] = key
         i += 1
     }
+}
+
+fn quicksort_range(mut s: MutSlice<i32>, lo_in: usize, hi_in: usize) {
+    var lo = lo_in
+    var hi = hi_in
+    while hi > lo {
+        if hi - lo < 16 {
+            insertion_sort_range(mut s, lo, hi)
+            return
+        }
+        let mid = lo + (hi - lo) / 2
+        if s[mid] < s[lo] {
+            let t = s[lo]
+            s[lo] = s[mid]
+            s[mid] = t
+        }
+        if s[hi] < s[lo] {
+            let t = s[lo]
+            s[lo] = s[hi]
+            s[hi] = t
+        }
+        if s[hi] < s[mid] {
+            let t = s[mid]
+            s[mid] = s[hi]
+            s[hi] = t
+        }
+        let pivot = s[mid]
+        var i = lo
+        var j = hi
+        while i <= j {
+            while s[i] < pivot {
+                i += 1
+            }
+            while s[j] > pivot {
+                j -= 1
+            }
+            if i <= j {
+                let t = s[i]
+                s[i] = s[j]
+                s[j] = t
+                i += 1
+                if j == 0 {
+                    break
+                }
+                j -= 1
+            }
+        }
+        if j > lo and (j - lo) < (hi - i) {
+            if lo < j {
+                quicksort_range(mut s, lo, j)
+            }
+            lo = i
+        } else {
+            if i < hi {
+                quicksort_range(mut s, i, hi)
+            }
+            if j <= lo {
+                return
+            }
+            hi = j
+        }
+    }
+}
+
+/// In-place sort of an `i32` slice in ascending order.
+pub fn sort_i32(mut s: MutSlice<i32>) {
+    let n = s.len()
+    if n <= 1 {
+        return
+    }
+    quicksort_range(mut s, 0, n - 1)
 }
 
 @test

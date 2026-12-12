@@ -89,6 +89,13 @@ pub(crate) fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
     if let Some(parent) = output_bin.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let tmp = output_bin.with_extension(format!("tmp.{}", next_cache_tmp_id()));
+    if fs::hard_link(&cached, &tmp).is_ok() {
+        if fs::rename(&tmp, output_bin).is_ok() {
+            return true;
+        }
+        let _ = fs::remove_file(&tmp);
+    }
     #[cfg(unix)]
     {
         Command::new("cp")
@@ -100,7 +107,13 @@ pub(crate) fn try_restore_cached_bin(key: u64, output_bin: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        fs::copy(&cached, output_bin).is_ok()
+        if fs::copy(&cached, &tmp).is_ok() {
+            if fs::rename(&tmp, output_bin).is_ok() {
+                return true;
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+        false
     }
 }
 

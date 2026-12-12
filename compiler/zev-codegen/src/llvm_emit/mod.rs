@@ -28,6 +28,24 @@ fn host_target_triple() -> &'static str {
     }
 }
 
+fn target_datalayout(triple: &str) -> Option<&'static str> {
+    if triple.starts_with("x86_64-") && triple.contains("linux") {
+        Some("e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+    } else if triple.starts_with("aarch64-") && triple.contains("linux") {
+        Some("e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128")
+    } else if triple.starts_with("x86_64-") && triple.contains("darwin") {
+        Some("e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+    } else if (triple.starts_with("arm64-") || triple.starts_with("aarch64-")) && triple.contains("darwin") {
+        Some("e-m:o-i64:64-i128:128-n32:64-S128")
+    } else if triple.starts_with("x86_64-") && triple.contains("windows") {
+        Some("e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+    } else if triple.starts_with("wasm32") {
+        Some("e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20")
+    } else {
+        None
+    }
+}
+
 pub fn emit_llvm_ir(prog: &Program) -> Result<String, String> {
     emit_llvm_ir_opts(
         prog,
@@ -222,8 +240,15 @@ fn emit_llvm_ir_opts(
     pkg: (&str, &str, &str),
     module_filter: Option<Option<&str>>,
 ) -> Result<String, String> {
-    let mono = crate::monomorph::monomorphize(prog);
-    let mono_typed = zev_sema::check_program_typed(source_file, &mono);
+    let mono_typed_owned;
+    let effective_typed: &zev_sema::TypedProgram = match typed {
+        Some(tp) if !crate::monomorph::has_generics(prog) => tp,
+        _ => {
+            let mono = crate::monomorph::monomorphize(prog);
+            mono_typed_owned = zev_sema::check_program_typed(source_file, &mono);
+            &mono_typed_owned
+        }
+    };
     let mut e = LlvmEmitter {
         c_abi_exports,
         debug_info,
@@ -285,8 +310,8 @@ fn emit_llvm_ir_opts(
         pkg_version: pkg.1.to_string(),
         pkg_module: pkg.2.to_string(),
         pkg_target: target_triple.unwrap_or("native").to_string(),
-        sema_expr_types: mono_typed.expr_types,
-        sema_try_conversions: mono_typed.try_conversions,
+        sema_expr_types: effective_typed.expr_types.clone(),
+        sema_try_conversions: effective_typed.try_conversions.clone(),
     };
     if let Some(tp) = typed {
         for (fname, sig) in &tp.fn_sigs {
@@ -314,7 +339,7 @@ fn emit_llvm_ir_opts(
             }
         }
     }
-    e.emit_program(&mono_typed.program)?;
+    e.emit_program(&effective_typed.program)?;
     let mut rt_decls = match module_filter {
         Some(Some(_)) => {
             String::from("@__zev_argc = external global i32\n@__zev_argv = external global ptr\n")
@@ -445,6 +470,9 @@ fn emit_llvm_ir_opts(
             .push_str("declare zeroext i1 @zev_vk_dispatch(ptr, i64, i32, ptr, i32, ptr, i32)\n");
     }
     let triple = target_triple.unwrap_or_else(|| host_target_triple());
+    let dl_line = target_datalayout(triple)
+        .map(|dl| format!("target datalayout = \"{dl}\"\n"))
+        .unwrap_or_default();
     let dbg_section = if e.debug_info {
         let p = std::path::Path::new(source_file);
         let fname = p
@@ -466,7 +494,7 @@ fn emit_llvm_ir_opts(
         String::new()
     };
     Ok(format!(
-        "; Zev Stage 2 Direct LLVM IR\ntarget triple = \"{triple}\"\n\n{rt_decls}\n{}\n{}\n{}{dbg_section}",
+        "; Zev Stage 2 Direct LLVM IR\n{dl_line}target triple = \"{triple}\"\n\n{rt_decls}\n{}\n{}\n{}{dbg_section}",
         e.globals, e.out, e.extra_fns
     ))
 }
@@ -1210,9 +1238,17 @@ impl LlvmEmitter {
             } else {
                 ""
             };
+            let linkage = if ir_name == "main"
+                || is_device_kernel
+                || ((self.c_abi_exports || self.module_filter.is_some()) && f.is_pub)
+            {
+                ""
+            } else {
+                "internal "
+            };
             let _ = writeln!(
                 self.out,
-                "define {ret_ty} @{ir_name}({}){inline_attr}{dbg_attr} {{\nentry:",
+                "define {linkage}{ret_ty} @{ir_name}({}){inline_attr}{dbg_attr} {{\nentry:",
                 sig_params.join(", ")
             );
         }

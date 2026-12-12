@@ -15,6 +15,19 @@ enum WorkItem {
     Method(String, String, Vec<TypeExpr>),
 }
 
+pub fn has_generics(prog: &Program) -> bool {
+    prog.items.iter().any(|item| match item {
+        Item::Fn(f) => has_type_generics(&f.generics),
+        Item::Struct(s) => has_type_generics(&s.generics),
+        Item::Enum(e) => has_type_generics(&e.generics),
+        Item::Impl(im) => {
+            matches!(&im.target, TypeExpr::Named { args, .. } if !args.is_empty())
+                || im.methods.iter().any(|m| has_type_generics(&m.generics))
+        }
+        _ => false,
+    })
+}
+
 pub fn monomorphize(prog: &Program) -> Program {
     let mut m = Monomorphizer::new(prog);
     m.run(prog)

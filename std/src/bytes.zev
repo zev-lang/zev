@@ -2,41 +2,50 @@ module std.bytes
 
 use std.vec.Vec
 
+extern "c" {
+    fn memcmp(a: *u8, b: *u8, n: usize) -> i32
+    fn memchr(s: *u8, c: i32, n: usize) -> *u8
+}
+
 pub fn eq(a: Slice<u8>, b: Slice<u8>) -> bool {
-    if a.len() != b.len() {
+    let n = a.len()
+    if n != b.len() {
         return false
     }
-    for i in 0..a.len() {
-        if a[i] != b[i] {
-            return false
-        }
+    if n == 0 {
+        return true
     }
-    return true
+    unsafe {
+        return memcmp(a.ptr, b.ptr, n) == 0
+    }
 }
 
 pub fn starts_with(haystack: Slice<u8>, prefix: Slice<u8>) -> bool {
-    if prefix.len() > haystack.len() {
+    let n = prefix.len()
+    if n > haystack.len() {
         return false
     }
-    for i in 0..prefix.len() {
-        if haystack[i] != prefix[i] {
-            return false
-        }
+    if n == 0 {
+        return true
     }
-    return true
+    unsafe {
+        return memcmp(haystack.ptr, prefix.ptr, n) == 0
+    }
 }
 
 pub fn ends_with(haystack: Slice<u8>, suffix: Slice<u8>) -> bool {
-    if suffix.len() > haystack.len() {
+    let n = suffix.len()
+    if n > haystack.len() {
         return false
     }
-    let offset = haystack.len() - suffix.len()
-    for i in 0..suffix.len() {
-        if haystack[offset + i] != suffix[i] {
-            return false
-        }
+    if n == 0 {
+        return true
     }
-    return true
+    let offset = haystack.len() - n
+    unsafe {
+        let hp = ((haystack.ptr as usize) + offset) as *u8
+        return memcmp(hp, suffix.ptr, n) == 0
+    }
 }
 
 pub fn count_byte(haystack: Slice<u8>, target: u8) -> usize {
@@ -50,12 +59,17 @@ pub fn count_byte(haystack: Slice<u8>, target: u8) -> usize {
 }
 
 pub fn find_byte(haystack: Slice<u8>, target: u8) -> i64 {
-    for i in 0..haystack.len() {
-        if haystack[i] == target {
-            return i as i64
-        }
+    let n = haystack.len()
+    if n == 0 {
+        return -1
     }
-    return -1
+    unsafe {
+        let p = memchr(haystack.ptr, target as i32, n)
+        if (p as usize) == 0 {
+            return -1
+        }
+        return ((p as usize) - (haystack.ptr as usize)) as i64
+    }
 }
 
 pub fn find(haystack: Slice<u8>, needle: Slice<u8>) -> i64 {
@@ -63,20 +77,29 @@ pub fn find(haystack: Slice<u8>, needle: Slice<u8>) -> i64 {
     if n == 0 {
         return 0
     }
-    if n > haystack.len() {
+    let hlen = haystack.len()
+    if n > hlen {
         return -1
     }
-    let limit = haystack.len() - n + 1
-    for i in 0..limit {
-        var matched = true
-        for j in 0..n {
-            if haystack[i + j] != needle[j] {
-                matched = false
-                break
+    if n == 1 {
+        return find_byte(haystack, needle[0])
+    }
+    let first = needle[0] as i32
+    let limit = hlen - n + 1
+    var off: usize = 0
+    unsafe {
+        let base = haystack.ptr as usize
+        let nptr = needle.ptr
+        while off < limit {
+            let p = memchr((base + off) as *u8, first, limit - off)
+            if (p as usize) == 0 {
+                return -1
             }
-        }
-        if matched {
-            return i as i64
+            let pos = (p as usize) - base
+            if memcmp(p, nptr, n) == 0 {
+                return pos as i64
+            }
+            off = pos + 1
         }
     }
     return -1
