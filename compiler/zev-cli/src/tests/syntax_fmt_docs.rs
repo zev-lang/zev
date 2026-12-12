@@ -14,7 +14,7 @@ fn parses_basic_function_and_intents() {
         fn main() {
             var hp: u32 = 100
             let next = damage(mut hp, 25)
-            io.println(next)
+            println(next)
         }
         "#,
     );
@@ -48,7 +48,7 @@ fn formats_and_is_idempotent() {
 use std.io
 fn add(a:i32,b:i32)->i32{return a+b}
 fn main(){let x=add(1,2)
-io.println(x)}
+println(x)}
 "#;
     let prog1 = parse_ok(messy);
     let fmt1 = format_program(&prog1);

@@ -18,6 +18,6 @@ fn main() {
             j = j + 1
         }
     }
-    io.println(n as i64)
-    io.println(sum)
+    println(n as i64)
+    println(sum)
 }

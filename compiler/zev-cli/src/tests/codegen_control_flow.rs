@@ -45,7 +45,7 @@ use std.vec
             (Flag.Off, (a, b)) => a - b,
             (Flag.On, (a, b)) => a + b,
         }
-        io.println(res)
+        println(res)
     }
     "#;
     let prog = parse_ok(src);
@@ -89,7 +89,7 @@ use std.vec
         let s = "hello-zev".as_bytes()
         let sub = s[6..9]
         if sub == "zev" {
-            io.println("slice_ok")
+            println("slice_ok")
         }
     }
     "#;
@@ -124,8 +124,8 @@ fn llvm_defer_lifo_and_try_cleanup() {
 use std.vec
 
     fn step(fail_it: bool) -> i32 ! i32 {
-        defer io.println("d1")
-        defer io.println("d2")
+        defer println("d1")
+        defer println("d2")
         if fail_it {
             return err(99)
         }
@@ -133,10 +133,10 @@ use std.vec
     }
 
     fn main() {
-        defer io.println("main_done")
+        defer println("main_done")
         match step(true) {
-            ok(v) => io.println(v),
-            err(e) => io.println(e),
+            ok(v) => println(v),
+            err(e) => println(e),
         }
     }
     "#;
@@ -169,9 +169,9 @@ use std.vec
         match b {
             ok(v) => {
                 let f = || -> i64 { return v.a + v.b + v.c + v.d }
-                io.println(f())
+                println(f())
             }
-            err(e) => io.println(e),
+            err(e) => println(e),
         }
     }
     "#;
@@ -195,7 +195,7 @@ use std.vec
     }
 
     fn outer() -> i32 ! i32 {
-        defer io.println("outer_defer")
+        defer println("outer_defer")
         let v = inner_fail()?
         return ok(v)
     }
@@ -203,13 +203,13 @@ use std.vec
     fn main() {
         var i = 0
         while i < 1 {
-            defer io.println("loop_defer")
+            defer println("loop_defer")
             i += 1
             break
         }
         match outer() {
-            ok(v) => io.println(v),
-            err(e) => io.println(e),
+            ok(v) => println(v),
+            err(e) => println(e),
         }
     }
     "#;
@@ -232,7 +232,7 @@ fn llvm_logical_and_or_short_circuits() {
 use std.vec
 
     fn boom() -> bool {
-        io.println("BOOM")
+        println("BOOM")
         return true
     }
 
@@ -240,9 +240,9 @@ use std.vec
         let a = false and boom()
         let b = true or boom()
         if a or not b {
-            io.println("BAD")
+            println("BAD")
         } else {
-            io.println("OK")
+            println("OK")
         }
     }
     "#;
@@ -284,7 +284,7 @@ use std.vec
             sum += msg
         }
         assert(sum == 30)
-        io.println("ALL_OK")
+        println("ALL_OK")
     }
     "#;
     let prog = parse_ok(src);
@@ -312,11 +312,11 @@ fn drop_move_elision_avoids_double_drop() {
     impl Tracked {
         pub fn drop(mut self) {
             if self.id == 1 {
-                io.println("DROP1")
+                println("DROP1")
             } else if self.id == 2 {
-                io.println("DROP2")
+                println("DROP2")
             } else {
-                io.println("DROP3")
+                println("DROP3")
             }
         }
     }
@@ -343,7 +343,7 @@ fn drop_move_elision_avoids_double_drop() {
         let a = make_ok(true)?
         let b = make_ok(false)?
         let w = make_wrapped()
-        io.println("DONE")
+        println("DONE")
     }
     "#;
     let prog = parse_ok(src);
@@ -405,7 +405,7 @@ fn builds_and_runs_if_and_block_expressions() {
         assert(d == 32)
         assert(e == 99)
         assert(f == 8)
-        io.println("IF_BLOCK_OK")
+        println("IF_BLOCK_OK")
     }
     "#;
     let prog = parse_ok(src);
@@ -430,13 +430,13 @@ fn builds_and_runs_formal_impl_drop_for_type() {
 
     impl Drop for Guard {
         pub fn drop(mut self) {
-            io.println(self.tag)
+            println(self.tag)
         }
     }
 
     fn main() {
         let g = Guard { tag: "GUARD_DROPPED" }
-        io.println("BODY")
+        println("BODY")
     }
     "#;
     let prog = parse_ok(src);
@@ -462,7 +462,7 @@ fn builds_and_runs_fstring_interpolation() {
         let ok_flag = true
         let ratio = 1.5
         let msg = f"hi {name}, v={age}, u={u}, ok={ok_flag}, r={ratio}, {{raw}}"
-        io.println(msg)
+        println(msg)
     }
     "#;
     let prog = parse_ok(src);
@@ -506,7 +506,7 @@ fn builds_and_runs_const_fn_ctfe() {
         assert(FACT5 == 120)
         assert(SIZE == 4)
         assert(arr[3] == 40)
-        io.println(FACT5 + arr[2])
+        println(FACT5 + arr[2])
     }
     "#;
     let prog = parse_ok(src);
@@ -562,7 +562,7 @@ fn builds_and_runs_nested_generics() {
             Some(v) => { assert(v.first + v.second == 12) },
             None => { assert(false) },
         }
-        io.println("NESTED_GEN_OK")
+        println("NESTED_GEN_OK")
     }
     "#;
     let prog = parse_ok(src);
@@ -585,7 +585,7 @@ fn unchecked_fn_omits_slice_oob_traps_in_ir() {
     }
 
     fn main() {
-        io.println(0)
+        println(0)
     }
     "#;
     let prog = parse_ok(src);
@@ -616,30 +616,30 @@ fn release_wrapping_float_neg_u32_zext_u64_lit_try_cast_and_inclusive_max_loop()
         }
     }
     fn main() {
-        io.println(add_one(2147483647))
-        io.println(neg_i32(-2147483647 - 1))
-        io.println(neg_f64(3.5))
+        println(add_one(2147483647))
+        println(neg_i32(-2147483647 - 1))
+        println(neg_f64(3.5))
         let max_u32: u32 = 4294967295
-        io.println(widen_u32(max_u32))
+        println(widen_u32(max_u32))
         let big_u64: u64 = 10000000000000000000
-        io.println(big_u64)
+        println(big_u64)
 
         let a = cast_u8_or(42.9, -1)
         let b = cast_u8_or(300.0, -2)
         let c = cast_u8_or(-1.0, -3)
         let nan = 0.0 / 0.0
         let d = cast_u8_or(nan, -4)
-        io.println(a)
-        io.println(b)
-        io.println(c)
-        io.println(d)
+        println(a)
+        println(b)
+        println(c)
+        println(d)
 
         var count: i32 = 0
         for i in 2147483647..=2147483647 {
             let _ = i
             count = count + 1
         }
-        io.println(count)
+        println(count)
     }
     "#;
     let prog = parse_ok(src);
@@ -684,7 +684,7 @@ use std.vec
     struct Tag { id: i32 }
     impl Drop for Tag {
         fn drop(mut self) {
-            io.println(f"drop:{self.id}")
+            println(f"drop:{self.id}")
         }
     }
 
@@ -693,7 +693,7 @@ use std.vec
         var step: i32 = 0
         loop {
             step += 1
-            defer io.println(f"loop_defer:{step}")
+            defer println(f"loop_defer:{step}")
             let inner = Tag { id: step }
             if step == 1 {
                 let outer = Tag { id: 200 }
@@ -710,7 +710,7 @@ use std.vec
 
         var reassigned = Tag { id: 10 }
         reassigned = Tag { id: 20 }
-        io.println(f"after:{outer.id}")
+        println(f"after:{outer.id}")
     }
     "#;
     let prog = parse_ok(src);
@@ -789,21 +789,21 @@ use std.vec
 
     fn main() {
         let o = Outer { inner: Inner { val: 40 } }
-        io.println(o.inner.val)
+        println(o.inner.val)
 
         var h = Holder { c: Counter { n: 10 } }
         h.bump_inner()
-        io.println(h.c.n)
+        println(h.c.n)
 
         var arr = [Counter { n: 1 }, Counter { n: 2 }]
         arr[1].bump(8)
-        io.println(arr[1].n)
+        println(arr[1].n)
 
-        io.println(take_i64_and_f32(30, 2.5))
+        println(take_i64_and_f32(30, 2.5))
 
         let p = PairBox<i32> { a: 7, b: 9 }
         let p2 = p.clone_first()
-        io.println(p2.a)
+        println(p2.a)
     }
     "#;
     let prog = parse_ok(src);
@@ -856,10 +856,10 @@ use std.vec
     }
 
     fn main() {
-        io.println(eval_choice(Choice.Small(9)))
-        io.println(eval_choice(Choice.Big(50)))
-        io.println(mix_widths(true))
-        io.println(mix_widths(false))
+        println(eval_choice(Choice.Small(9)))
+        println(eval_choice(Choice.Big(50)))
+        println(mix_widths(true))
+        println(mix_widths(false))
     }
     "#;
     let prog = parse_ok(src);
@@ -891,9 +891,9 @@ use std.vec
         let cp = ch as i32
         let f1: f64 = 1e5
         let f2: f64 = 2.5e-2
-        io.println(cp)
-        io.println(f1 as i64)
-        io.println((f2 * 100.0) as i64)
+        println(cp)
+        println(f1 as i64)
+        println((f2 * 100.0) as i64)
     }
     "#;
     let prog = parse_ok(src);
@@ -943,12 +943,12 @@ use std.vec
             count += a + b + extra
             return count
         }
-        io.println(bump())
-        io.println(bump())
-        io.println(count)
+        println(bump())
+        println(bump())
+        println(count)
 
         let add5 = make_adder(5)
-        io.println(add5(7))
+        println(add5(7))
     }
     "#;
     let prog = parse_ok(src);
@@ -982,14 +982,14 @@ use std.vec
 
     impl Drop for Guard {
         fn drop(mut self) {
-            io.println(self.id)
+            println(self.id)
         }
     }
 
     fn run_guards(flag: bool) {
         let (a, b) = (Guard { id: 10 }, Guard { id: 20 })
         let moved = if flag { a } else { b }
-        io.println(moved.id)
+        println(moved.id)
     }
 
     fn main() {
@@ -998,11 +998,11 @@ use std.vec
             region r = Arena.new(512) {
                 var inner = r.alloc<i32>(2)
                 inner[0] = 7
-                io.println(inner[0])
+                println(inner[0])
             }
             var outer = r.alloc<i32>(2)
             outer[1] = 99
-            io.println(outer[1])
+            println(outer[1])
         }
     }
     "#;
@@ -1071,7 +1071,7 @@ fn main() {
         }
         sum_custom += x
     }
-    io.println(sum_custom)
+    println(sum_custom)
 
     var v = Vec<i64>.new()
     v.push(10)
@@ -1081,7 +1081,7 @@ fn main() {
     for x in v {
         sum_vec += x
     }
-    io.println(sum_vec)
+    println(sum_vec)
 
     var dq = VecDeque<i64>.new()
     dq.push_back(2)
@@ -1091,7 +1091,7 @@ fn main() {
     for x in dq {
         sum_dq += x
     }
-    io.println(sum_dq)
+    println(sum_dq)
 
     var hm = HashMap<str, i64>.new()
     hm.insert("a", 5)
@@ -1100,7 +1100,7 @@ fn main() {
     for kv in hm {
         sum_hm += kv.value
     }
-    io.println(sum_hm)
+    println(sum_hm)
 
     var hs = HashSet<i64>.new()
     hs.insert(11)
@@ -1109,7 +1109,7 @@ fn main() {
     for item in hs {
         sum_hs += item
     }
-    io.println(sum_hs)
+    println(sum_hs)
 }
 "#,
     )
@@ -1152,35 +1152,35 @@ fn main() {
     var arr: [u32; 3] = [10_u32, 20_u32, 30_u32]
     arr[1] += 5_u32
     arr[2] /= 2_u32
-    io.println(arr[1])
-    io.println(arr[2])
+    println(arr[1])
+    println(arr[2])
 
     var slice_vec = Vec<i32>.new()
     slice_vec.push(3)
     slice_vec.push(7)
     var ms = slice_vec.as_mut_slice()
     ms[1] += 13
-    io.println(ms[1])
+    println(ms[1])
 
     var o = Outer { inner: Inner { val: 4000000000_u32 } }
     o.inner.val /= 2_u32
-    io.println(o.inner.val)
+    println(o.inner.val)
 
     let a_u32: u32 = 4000000000_u32
-    io.println((a_u32 as i64) + 10_i64)
+    println((a_u32 as i64) + 10_i64)
 
     let s_i8: i8 = -5_i8
-    io.println(s_i8 + 100)
+    println(s_i8 + 100)
 
     let x128: i128 = 100_i128
     let y128: i128 = 23_i128
-    io.println((x128 + y128) as i64)
+    println((x128 + y128) as i64)
 
     let va = Simd<4, u32>.splat(4000000000_u32)
     let vb = Simd<4, u32>.splat(2_u32)
     let vd = va / vb
-    io.println(vd.reduce_min())
-    io.println(vd.reduce_max())
+    println(vd.reduce_min())
+    println(vd.reduce_max())
 }
 "#;
     let dir = std::env::temp_dir().join(format!("zev_compound_assign_simd_{}", std::process::id()));

@@ -1022,11 +1022,6 @@ impl LlvmEmitter {
                     );
                     return Ok((v2, vec_ty));
                 }
-                if m == "io" && matches!(name.as_str(), "println" | "print" | "eprintln") {
-                    let nl = name != "print";
-                    let to_stderr = name == "eprintln";
-                    return self.emit_print_call(args, nl, to_stderr);
-                }
             }
             // Instance method call: obj.method(args...)
             let (or, ot) = self.emit_expr(obj)?;

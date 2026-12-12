@@ -1011,7 +1011,9 @@ fn main() -> i32 {
         let out = std::process::Command::new(&bin).output().expect("run");
         let _ = std::fs::remove_file(&bin);
         assert_eq!(out.status.code(), Some(0));
-        assert!(String::from_utf8_lossy(&out.stdout).contains("ok_line\nok_inline"));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("err_line"));
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(stdout.contains("ok_line\nok_inline"));
+        assert!(stderr.contains("err_line"));
     }
 }

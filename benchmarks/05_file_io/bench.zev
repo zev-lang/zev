@@ -26,5 +26,5 @@ fn main() {
         round = round + 1
     }
     let _ = fs.remove_file(path)
-    io.println(total_bytes)
+    println(total_bytes)
 }

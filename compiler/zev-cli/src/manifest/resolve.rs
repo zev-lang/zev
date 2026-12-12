@@ -310,7 +310,7 @@ fn greet(n: i32) -> i32 {
 }
 
 fn main() {
-    io.println(greet(41))
+    println(greet(41))
 }
 
 @test

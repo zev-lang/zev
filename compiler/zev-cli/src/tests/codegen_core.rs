@@ -21,7 +21,7 @@ if p.hp > amount {
 }
 
 fn main() {
-defer io.println("cleanup complete (defer)")
+defer println("cleanup complete (defer)")
 
 var hero = Player {
     hp: 100,
@@ -33,8 +33,8 @@ for round in 1..=3 {
     hero.score += (round as u32) * 10
 }
 
-io.println(hero.hp)
-io.println(hero.score)
+println(hero.hp)
+println(hero.score)
 }
 "#;
     let prog = parse_ok(src);
@@ -79,7 +79,7 @@ fn builds_and_runs_region_arena() {
 
     fn main() {
         let res = sum_in_region()
-        io.println(res)
+        println(res)
     }
     "#;
     let prog = parse_ok(src);
@@ -130,17 +130,17 @@ fn builds_and_runs_error_union_try_and_match() {
 
     fn main() {
         match compute(100, 4) {
-            ok(v) => io.println(v)
-            err(_) => io.println(-1)
+            ok(v) => println(v)
+            err(_) => println(-1)
         }
         match compute(100, 0) {
-            ok(v) => io.println(v)
-            err(_) => io.println(-99)
+            ok(v) => println(v)
+            err(_) => println(-99)
         }
         let p = Packet.Move(7, 8)
         match p {
-            Packet.Ping => io.println(0)
-            Packet.Move(x, y) => io.println(x + y)
+            Packet.Ping => println(0)
+            Packet.Move(x, y) => println(x + y)
         }
     }
     "#;
@@ -178,8 +178,8 @@ fn builds_and_runs_slice_subslices_and_iteration() {
                 buf[i] = (i as u32) + 1
             }
             let sub = buf[1..4]
-            io.println(sub.len())
-            io.println(sum_slice(sub))
+            println(sub.len())
+            println(sum_slice(sub))
         }
     }
     "#;
@@ -223,7 +223,7 @@ fn builds_and_runs_impl_methods_and_self() {
     fn main() {
         var c = Counter.new(10)
         c.add(32)
-        io.println(c.get())
+        println(c.get())
     }
     "#;
     let prog = parse_ok(src);
@@ -263,8 +263,8 @@ fn builds_and_runs_extern_c_ffi() {
             a = abs(-42)
             n = strlen("hello Zev")
         }
-        io.println(a + p.x)
-        io.println(n)
+        println(a + p.x)
+        println(n)
     }
     "#;
     let prog = parse_ok(src);
@@ -293,7 +293,7 @@ fn builds_and_runs_contracts_requires_and_ensures() {
     }
 
     fn main() {
-        io.println(withdraw(100, 35))
+        println(withdraw(100, 35))
     }
     "#;
     let prog = parse_ok(ok_src);
@@ -368,11 +368,11 @@ fn builds_and_runs_generics_monomorphization() {
         let m2 = pick_max<u64>(100, 77)
         let b = wrap_max<i32>(5, 19)
         let p = Pair<i32, bool> { first: b.get(), second: true }
-        io.println(m1)
-        io.println(m2)
-        io.println(p.first)
+        println(m1)
+        println(m2)
+        println(p.first)
         if p.second {
-            io.println(1)
+            println(1)
         }
     }
     "#;
@@ -418,8 +418,8 @@ fn builds_and_runs_trait_impl() {
 
     fn main() {
         let r = Rect { w: 4, h: 7 }
-        io.println(r.area())
-        io.println(r.perimeter())
+        println(r.area())
+        println(r.perimeter())
     }
     "#;
     let prog = parse_ok(src);
@@ -459,7 +459,7 @@ fn builds_and_runs_generic_trait_bound() {
 
     fn main() {
         let s = Square { side: 5 }
-        io.println(double_area(s))
+        println(double_area(s))
     }
     "#;
     let prog = parse_ok(src);
@@ -487,8 +487,8 @@ fn builds_and_runs_closures_with_captures() {
         }
         let a = transform(10)
         let b = transform(4)
-        io.println(a)
-        io.println(b)
+        println(a)
+        println(b)
     }
     "#;
     let prog = parse_ok(src);
@@ -525,8 +525,8 @@ fn builds_and_runs_direct_llvm_ir_backend() {
     }
 
     fn main() {
-        io.println(fib(10))
-        io.println("llvm_ok")
+        println(fib(10))
+        println("llvm_ok")
     }
     "#;
     let prog = parse_ok(src);
@@ -574,8 +574,8 @@ fn builds_and_runs_llvm_unsigned_and_float() {
         let x: u64 = 0x9e3779b97f4a7c15
         let shifted = x >> 12
         let f = 3.5 * 2.0 + 1.5
-        io.println(shifted)
-        io.println(f)
+        println(shifted)
+        println(f)
     }
     "#;
     let prog = parse_ok(src);
@@ -614,11 +614,11 @@ fn builds_and_runs_tuples_and_destructuring() {
     fn main() {
         let (x, y) = swap_pair(10, 20)
         let ((nested, _), flag) = ((x + 1, 999), true)
-        io.println(x)
-        io.println(y)
-        io.println(nested)
+        println(x)
+        println(y)
+        println(nested)
         if flag {
-            io.println(99)
+            println(99)
         }
     }
     "#;
@@ -654,7 +654,7 @@ fn builds_and_runs_llvm_structs() {
     fn main() {
         let a = Vec2 { x: 3, y: 4 }
         let b = Vec2 { x: 5, y: 6 }
-        io.println(dot(a, b))
+        println(dot(a, b))
     }
     "#;
     let prog = parse_ok(src);
@@ -694,8 +694,8 @@ fn builds_and_runs_higher_order_fn_params() {
         }
         let r1 = apply_twice(10, add_off)
         let r2 = apply_twice(5, |v: i32| -> i32 { return v * 2 })
-        io.println(r1)
-        io.println(r2)
+        println(r1)
+        println(r2)
     }
     "#;
     let prog = parse_ok(src);
@@ -728,8 +728,8 @@ fn builds_and_runs_returning_closure_and_struct_fn_field() {
     fn main() {
         let add5 = make_adder(5)
         let h = Handler { cb: make_adder(10) }
-        io.println(add5(7))
-        io.println(h.cb(7))
+        println(add5(7))
+        println(h.cb(7))
     }
     "#;
     let prog = parse_ok(src);
@@ -780,14 +780,14 @@ fn builds_and_runs_llvm_region_slice_and_impl() {
     fn main() {
         var c = Counter.new(10)
         c.add(5)
-        io.println(c.get())
+        println(c.get())
 
         region r = Arena.new(4096) {
             var nums = r.alloc<i32>(3)
             nums[0] = 10
             nums[1] = 20
             nums[2] = 30
-            io.println(sum_slice(nums))
+            println(sum_slice(nums))
         }
     }
     "#;
@@ -847,20 +847,20 @@ fn llvm_ir_compiles_and_runs_enum_match_and_error_unions() {
         let p = Shape.Point
         let sq = Shape.Square(5)
         let rc = Shape.Rect(3, 4)
-        io.println(area(p))
-        io.println(area(sq))
-        io.println(area(rc))
+        println(area(p))
+        println(area(sq))
+        println(area(rc))
 
         let r1 = double_div(20, 2)
         match r1 {
-            ok(v) => io.println(v),
-            err(e) => io.println(-e),
+            ok(v) => println(v),
+            err(e) => println(-e),
         }
 
         let r2 = double_div(20, 0)
         match r2 {
-            ok(v) => io.println(v),
-            err(e) => io.println(-e),
+            ok(v) => println(v),
+            err(e) => println(-e),
         }
     }
     "#;
@@ -905,12 +905,12 @@ fn llvm_ir_compiles_and_runs_closures() {
         let add_k = |x: i32| -> i32 {
             return x + k
         }
-        io.println(add_k(5))
-        io.println(apply(add_k, 32))
+        println(add_k(5))
+        println(apply(add_k, 32))
 
         let times3 = make_mul(3)
-        io.println(times3(7))
-        io.println(apply(times3, 9))
+        println(times3(7))
+        println(apply(times3, 9))
     }
     "#;
     let prog = parse_ok(src);

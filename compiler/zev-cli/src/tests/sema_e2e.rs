@@ -51,7 +51,7 @@ fn rejects_escaping_view_and_gpu_host_call() {
         use std.io
         @gpu
         fn bad_kernel() {
-            io.println("hi")
+            println("hi")
         }
         "#,
     );

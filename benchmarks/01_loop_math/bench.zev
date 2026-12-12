@@ -13,5 +13,5 @@ fn lcg_bench(iters: i64) -> u64 {
 }
 
 fn main() {
-    io.println(lcg_bench(200000000))
+    println(lcg_bench(200000000))
 }

@@ -10,7 +10,7 @@ fn llvm_debug_info_emits_dwarf() {
     }
 
     fn main() {
-        io.println(add(20, 22))
+        println(add(20, 22))
     }
     "#;
     let prog = parse_ok(src);
@@ -69,7 +69,7 @@ fn builds_and_runs_task_scope_and_channel() {
             Some(_) => { assert(false) },
             None => {},
         }
-        io.println(sum)
+        println(sum)
     }
     "#;
     let prog = parse_ok(src);
@@ -94,8 +94,8 @@ fn builds_and_runs_simd_vectors() {
         let a = Simd<4, i32>.from(1, 2, 3, 4)
         let b = Simd<4, i32>.splat(10)
         let c = a * b + Simd<4, i32>.splat(1)
-        io.println(c.reduce_add())
-        io.println(c.reduce_max())
+        println(c.reduce_add())
+        println(c.reduce_max())
     }
     "#;
     let prog = parse_ok(src);
@@ -138,10 +138,10 @@ fn builds_and_runs_gpu_kernel_cpu_fallback() {
             dev.launch(scale_add, 4, d_in, mut d_out, 3, 4)
             let host_out = d_out.download(r)
 
-            io.println(host_out[0])
-            io.println(host_out[1])
-            io.println(host_out[2])
-            io.println(host_out[3])
+            println(host_out[0])
+            println(host_out[1])
+            println(host_out[2])
+            println(host_out[3])
         }
     }
     "#;
@@ -189,7 +189,7 @@ fn vulkan_spirv_supports_u8_f16_bool_shared() {
     fn main() {
         region r = Arena.new(4096) {
             let a_s = r.alloc<f32>(4)
-            io.println(a_s.len())
+            println(a_s.len())
         }
     }
     "#;
@@ -209,7 +209,7 @@ fn vulkan_spirv_supports_u8_f16_bool_shared() {
 
 #[test]
 fn incremental_cache_writes_and_reuses_artifacts() {
-    let prog = parse_ok("use std.io\nfn main() {\n    io.println(77)\n}\n");
+    let prog = parse_ok("use std.io\nfn main() {\n    println(77)\n}\n");
     let bin1 = std::env::temp_dir().join(format!("zev_cache_a_{}", std::process::id()));
     let bin2 = std::env::temp_dir().join(format!("zev_cache_b_{}", std::process::id()));
     compile_to_native(&prog, &bin1, false).expect("first build failed");
@@ -243,9 +243,9 @@ fn gpu_cpu_fallback_runs_multithreaded_for_large_dispatch() {
         region r = Arena.new(16384) {
             var buf = r.alloc<i32>(1024)
             gpu.launch(fill_sq, 1024, mut buf, 2)
-            io.println(buf[0])
-            io.println(buf[512])
-            io.println(buf[1023])
+            println(buf[0])
+            println(buf[512])
+            println(buf[1023])
         }
     }
     "#;
@@ -294,7 +294,7 @@ fn llvm_target_triple_and_gpu_lowering() {
             var d_out = dev.alloc<i32>(4)
             gpu.launch(scale_bias, 4, d_in, mut d_out, 4)
             let h_out = d_out.download(r)
-            io.println(h_out[3])
+            println(h_out[3])
         }
     }
     "#;
@@ -361,7 +361,7 @@ fn builds_and_runs_task_scope_and_gpu_error_propagation() {
 
     fn main() -> () ! JobErr {
         run_scope()?
-        io.println("SCOPE_ERR_OK")
+        println("SCOPE_ERR_OK")
     }
     "#;
     let prog = parse_ok(src);
@@ -415,7 +415,7 @@ fn builds_and_runs_gpu_upload_download_device_error() {
 
     fn main() -> () ! DeviceError {
         let v = run_gpu()?
-        io.println(v)
+        println(v)
     }
     "#;
     let prog = parse_ok(src);
@@ -442,7 +442,7 @@ fn builds_and_runs_release_thinlto_mode() {
     }
 
     fn main() {
-        io.println(add_mul(4, 6))
+        println(add_mul(4, 6))
     }
     "#;
     let prog = parse_ok(src);
@@ -473,7 +473,7 @@ fn builds_wasm32_target_with_runtime_shims() {
     }
 
     fn main() {
-        io.println(compute(5))
+        println(compute(5))
     }
     "#;
     let prog = parse_ok(src);
@@ -518,7 +518,7 @@ fn task_scope_early_return_joins_cleanly() {
     }
 
     fn main() {
-        io.println(run_early())
+        println(run_early())
     }
     "#;
     let prog = parse_ok(src);
@@ -552,7 +552,7 @@ fn debug_dwarf_compiles_err_main() {
 
     fn main() -> () ! AppErr {
         let v = might_fail(true)?
-        io.println(v)
+        println(v)
     }
     "#;
     let prog = parse_ok(src);

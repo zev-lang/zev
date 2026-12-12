@@ -12,7 +12,7 @@ fn loads_and_runs_multi_file_imports() {
     let entry = dir.join("main.zev");
     fs::write(
         &entry,
-        "module app\nuse std.io\nuse math\nfn main() { io.println(math.square(9)) }\n",
+        "module app\nuse std.io\nuse math\nfn main() { println(math.square(9)) }\n",
     )
     .unwrap();
 
@@ -51,7 +51,7 @@ fn builds_and_runs_std_fs_file_io() {
                 let n = f.read(mut buf)
                 let view_slice = buf[0..n]
                 if view_slice == "Zev FS works!" {{
-                    io.println("fs_ok")
+                    println("fs_ok")
                 }}
             }}
         }}
@@ -93,7 +93,7 @@ fn builds_and_runs_live_http_server() {
                     let n = client.read(mut rbuf)
                     let resp = rbuf[0..n]
                     if resp == "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}" {
-                        io.println("http_ok")
+                        println("http_ok")
                     }
                 }
             })
@@ -151,8 +151,8 @@ fn loads_and_runs_zev_stdlib_math_and_bytes() {
         fn main() {
             let c = math.clamp_i32(150, 0, 100)
             let g = math.gcd_u64(48, 18)
-            io.println(c)
-            io.println(g)
+            println(c)
+            println(g)
 
             region r = Arena.new(1024) {
                 var buf = r.alloc<u8>(4)
@@ -161,7 +161,7 @@ fn loads_and_runs_zev_stdlib_math_and_bytes() {
                 buf[2] = 65
                 buf[3] = 67
                 let cnt = bytes.count_byte(buf, 65)
-                io.println(cnt)
+                println(cnt)
             }
         }
         "#,
@@ -377,7 +377,7 @@ use mylib
 
 fn main() {
 let p = Pair { a: 20, b: 22 }
-io.println(add_pair(p))
+println(add_pair(p))
 }
 "#,
     )
@@ -449,7 +449,7 @@ fn workspace_check_and_build_all_members() {
     .unwrap();
     fs::write(
         app_dir.join("src/main.zev"),
-        "use std.io\nuse core_lib\n\nfn main() {\n    let p = Pair { a: 10, b: 32 }\n    io.println(add_pair(p))\n}\n",
+        "use std.io\nuse core_lib\n\nfn main() {\n    let p = Pair { a: 10, b: 32 }\n    println(add_pair(p))\n}\n",
     )
     .unwrap();
 
@@ -540,7 +540,7 @@ fn lockfile_checksum_and_add_update_workflow() {
     .unwrap();
     fs::write(
         app_dir.join("src/main.zev"),
-        "module my_app\nuse my_lib\nfn main() { io.println(my_lib.answer()) }\n",
+        "module my_app\nuse my_lib\nfn main() { println(my_lib.answer()) }\n",
     )
     .unwrap();
 
