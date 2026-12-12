@@ -770,6 +770,16 @@ impl Monomorphizer {
                     }
                     if let Expr::Ident(vname) = obj.as_ref()
                         && vname == "Vec"
+                        && fname == "filled"
+                        && args.len() == 2
+                        && let Some(elem_ty) = self.infer_expr_type(&args[1].value)
+                        && let Some(mangled) = self.enqueue_type("Vec", &[elem_ty])
+                    {
+                        *obj = Box::new(Expr::Ident(mangled));
+                        return;
+                    }
+                    if let Expr::Ident(vname) = obj.as_ref()
+                        && vname == "Vec"
                         && fname == "from"
                         && let Some(first_arg) = args.first()
                         && let Expr::Array(items) = &first_arg.value

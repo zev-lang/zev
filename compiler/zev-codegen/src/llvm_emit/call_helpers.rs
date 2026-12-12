@@ -319,6 +319,11 @@ impl LlvmEmitter {
                 let (sr, st) = self.emit_expr(obj)?;
                 let (elem_ty, sptr) = if st == "ptr" {
                     (self.infer_ptr_elem(obj), sr)
+                } else if let Some(vet) = self.vec_elem_llvm_ty(&st) {
+                    self.emit_vec_bounds_check(&sr, &st, &i64_reg);
+                    let p = self.next_tmp();
+                    let _ = writeln!(self.out, "  {p} = extractvalue {st} {sr}, 0");
+                    (vet, p)
                 } else {
                     let et = self
                         .infer_slice_elem_expr(obj)

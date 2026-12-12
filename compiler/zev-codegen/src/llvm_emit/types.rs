@@ -69,6 +69,36 @@ pub(super) fn sema_ty_to_llvm(ty: &zev_sema::types::Type) -> Option<String> {
 }
 
 impl LlvmEmitter {
+    pub(super) fn vec_elem_llvm_ty(&self, vec_ty: &str) -> Option<String> {
+        let sname = vec_ty.strip_prefix("%struct.").unwrap_or(vec_ty);
+        let elem = sname.strip_prefix("Vec__")?;
+        Some(match elem {
+            "i8" | "u8" => "i8".to_string(),
+            "i16" | "u16" => "i16".to_string(),
+            "i32" | "u32" => "i32".to_string(),
+            "i64" | "u64" | "isize" | "usize" => "i64".to_string(),
+            "i128" | "u128" => "i128".to_string(),
+            "f32" => "float".to_string(),
+            "f64" => "double".to_string(),
+            "bool" => "i1".to_string(),
+            "str" => "ptr".to_string(),
+            other if self.structs.contains_key(other) => format!("%struct.{other}"),
+            other if self.enums.contains_key(other) => format!("%enum.{other}"),
+            _ => "i64".to_string(),
+        })
+    }
+
+    pub(super) fn emit_vec_bounds_check(&mut self, vec_reg: &str, vec_ty: &str, idx_reg: &str) {
+        let len = self.next_tmp();
+        let _ = writeln!(self.out, "  {len} = extractvalue {vec_ty} {vec_reg}, 1");
+        let neg = self.next_tmp();
+        let _ = writeln!(self.out, "  {neg} = icmp slt i64 {idx_reg}, 0");
+        self.emit_trap_if(&neg, true, "vec_oob");
+        let oob = self.next_tmp();
+        let _ = writeln!(self.out, "  {oob} = icmp uge i64 {idx_reg}, {len}");
+        self.emit_trap_if(&oob, true, "vec_oob");
+    }
+
     pub(super) fn sema_expr_type(&self, expr: &Expr) -> Option<&zev_sema::types::Type> {
         self.sema_expr_types.get(&((expr as *const Expr) as usize))
     }

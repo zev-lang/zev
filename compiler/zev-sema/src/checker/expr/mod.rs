@@ -833,6 +833,9 @@ impl<'a> Checker<'a> {
                         Type::Slice(elem) | Type::MutSlice(elem) => *elem,
                         other => other,
                     },
+                    Type::Struct { name, type_args, .. } if name == "Vec" => {
+                        type_args.first().cloned().unwrap_or(Type::Unknown)
+                    }
                     _ => Type::Unknown,
                 }
             }

@@ -963,32 +963,97 @@ impl LlvmEmitter {
                         return Ok((res, minfo.ret_ty));
                     }
                 }
+                if name == "filled"
+                    && (m == "Vec" || m.starts_with("Vec__"))
+                    && args.len() == 2
+                {
+                    let vec_ty = format!("%struct.{m}");
+                    let (cr, ct) = self.emit_expr(&args[0].value)?;
+                    let cnt = self.coerce(&cr, &ct, "i64");
+                    let (vr, vt) = self.emit_expr(&args[1].value)?;
+                    let elem_ty = self
+                        .vec_elem_llvm_ty(&vec_ty)
+                        .unwrap_or_else(|| vt.clone());
+                    let val = self.coerce(&vr, &vt, &elem_ty);
+                    let elem_sz = self.llvm_sizeof(&elem_ty).max(1);
+                    let bytes = if elem_sz == 1 {
+                        cnt.clone()
+                    } else {
+                        let b = self.next_tmp();
+                        let _ = writeln!(self.out, "  {b} = mul i64 {cnt}, {elem_sz}");
+                        b
+                    };
+                    let buf = self.next_tmp();
+                    let _ = writeln!(self.out, "  {buf} = call ptr @malloc(i64 {bytes})");
+                    if elem_ty == "i8" {
+                        let v32 = self.next_tmp();
+                        let _ = writeln!(self.out, "  {v32} = zext i8 {val} to i32");
+                        let _ = writeln!(
+                            self.out,
+                            "  call ptr @memset(ptr {buf}, i32 {v32}, i64 {cnt})"
+                        );
+                    } else {
+                        let idx_ptr = self.next_tmp();
+                        let _ = writeln!(self.out, "  {idx_ptr} = alloca i64");
+                        let _ = writeln!(self.out, "  store i64 0, ptr {idx_ptr}");
+                        let cond_lbl = self.next_lbl("vfill_cond");
+                        let body_lbl = self.next_lbl("vfill_body");
+                        let done_lbl = self.next_lbl("vfill_done");
+                        let _ = writeln!(self.out, "  br label %{cond_lbl}");
+                        self.emit_lbl(&cond_lbl);
+                        let cur = self.next_tmp();
+                        let _ = writeln!(self.out, "  {cur} = load i64, ptr {idx_ptr}");
+                        let cmp = self.next_tmp();
+                        let _ = writeln!(self.out, "  {cmp} = icmp ult i64 {cur}, {cnt}");
+                        let _ = writeln!(
+                            self.out,
+                            "  br i1 {cmp}, label %{body_lbl}, label %{done_lbl}"
+                        );
+                        self.emit_lbl(&body_lbl);
+                        let slot = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {slot} = getelementptr inbounds {elem_ty}, ptr {buf}, i64 {cur}"
+                        );
+                        let _ = writeln!(self.out, "  store {elem_ty} {val}, ptr {slot}");
+                        let nxt = self.next_tmp();
+                        let _ = writeln!(self.out, "  {nxt} = add i64 {cur}, 1");
+                        let _ = writeln!(self.out, "  store i64 {nxt}, ptr {idx_ptr}");
+                        let _ = writeln!(self.out, "  br label %{cond_lbl}");
+                        self.emit_lbl(&done_lbl);
+                    }
+                    let v0 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {v0} = insertvalue {vec_ty} undef, ptr {buf}, 0"
+                    );
+                    let v1 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {v1} = insertvalue {vec_ty} {v0}, i64 {cnt}, 1"
+                    );
+                    let v2 = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {v2} = insertvalue {vec_ty} {v1}, i64 {cnt}, 2"
+                    );
+                    return Ok((v2, vec_ty));
+                }
                 if name == "from"
                     && (m == "Vec" || m.starts_with("Vec__"))
                     && let Some(first_arg) = args.first()
                     && let Expr::Array(items) = &first_arg.value
                 {
                     let vec_ty = format!("%struct.{m}");
-                    let elem_ty = match m.strip_prefix("Vec__") {
-                        Some("i8") | Some("u8") => "i8".to_string(),
-                        Some("i16") | Some("u16") => "i16".to_string(),
-                        Some("i32") | Some("u32") => "i32".to_string(),
-                        Some("i64") | Some("u64") | Some("isize") | Some("usize") => "i64".to_string(),
-                        Some("i128") | Some("u128") => "i128".to_string(),
-                        Some("f32") => "float".to_string(),
-                        Some("f64") => "double".to_string(),
-                        Some("bool") => "i1".to_string(),
-                        Some("str") => "ptr".to_string(),
-                        Some(other) if self.structs.contains_key(other) => format!("%struct.{other}"),
-                        Some(other) if self.enums.contains_key(other) => format!("%enum.{other}"),
-                        _ => items
+                    let elem_ty = self.vec_elem_llvm_ty(&vec_ty).unwrap_or_else(|| {
+                        items
                             .first()
                             .and_then(|it| {
                                 self.sema_expr_type(it)
                                     .and_then(|t| self.sema_type_to_llvm(t))
                             })
-                            .unwrap_or_else(|| "i64".to_string()),
-                    };
+                            .unwrap_or_else(|| "i64".to_string())
+                    });
                     let elem_sz = self.llvm_sizeof(&elem_ty).max(1);
                     let len = items.len();
                     let cap = len.max(4);
@@ -1528,6 +1593,19 @@ impl LlvmEmitter {
                 let to_stderr = fname == "eprintln";
                 let _ = self.emit_print_call(args, nl, to_stderr)?;
                 return Ok(("0".to_string(), "void".to_string()));
+            }
+            if fname == "memcpy" && args.len() == 3 {
+                let (dr, dt) = self.emit_expr(&args[0].value)?;
+                let (sr, st) = self.emit_expr(&args[1].value)?;
+                let (nr, nt) = self.emit_expr(&args[2].value)?;
+                let dp = self.coerce(&dr, &dt, "ptr");
+                let sp = self.coerce(&sr, &st, "ptr");
+                let n64 = self.coerce(&nr, &nt, "i64");
+                let _ = writeln!(
+                    self.out,
+                    "  call void @llvm.memcpy.p0.p0.i64(ptr {dp}, ptr {sp}, i64 {n64}, i1 false)"
+                );
+                return Ok((dp, "ptr".to_string()));
             }
             if fname == "panic" {
                 self.uses_rt = true;

@@ -403,6 +403,19 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
                     return Ok((val, elem_ty));
                 }
+                if let Some(elem_ty) = self.vec_elem_llvm_ty(&st) {
+                    self.emit_vec_bounds_check(&sr, &st, &i64_reg);
+                    let vptr = self.next_tmp();
+                    let _ = writeln!(self.out, "  {vptr} = extractvalue {st} {sr}, 0");
+                    let gep = self.next_tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {gep} = getelementptr inbounds {elem_ty}, ptr {vptr}, i64 {i64_reg}"
+                    );
+                    let val = self.next_tmp();
+                    let _ = writeln!(self.out, "  {val} = load {elem_ty}, ptr {gep}");
+                    return Ok((val, elem_ty));
+                }
                 self.emit_slice_bounds_check(&sr, &i64_reg);
                 let elem_ty = self
                     .infer_slice_elem_expr(obj)

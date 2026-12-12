@@ -1202,7 +1202,7 @@ impl LlvmEmitter {
             let inline_attr = if !self.debug_info && !is_main {
                 if body.stmts.len() <= 2 {
                     " alwaysinline"
-                } else if body.stmts.len() <= 5 {
+                } else if body.stmts.len() <= 12 {
                     " inlinehint"
                 } else {
                     ""

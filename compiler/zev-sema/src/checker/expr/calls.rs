@@ -537,6 +537,34 @@ impl<'a> Checker<'a> {
                             return Type::Enum(ename.clone());
                         }
                     }
+            if name == "filled"
+                && args.len() == 2
+                && (matches!(obj.as_ref(), Expr::Ident(m) if m == "Vec")
+                    || matches!(obj.as_ref(), Expr::GenericRef { name: g, .. } if g == "Vec"))
+            {
+                let cnt_ty = self.check_expr(&args[0].value, span);
+                if cnt_ty != Type::Unknown && !cnt_ty.is_int() {
+                    self.error(
+                        codes::TYPE_MISMATCH,
+                        span,
+                        format!("`Vec.filled` count must be an integer, found `{cnt_ty}`"),
+                    );
+                }
+                let val_ty = self.check_expr(&args[1].value, span);
+                let explicit_elem = match obj.as_ref() {
+                    Expr::GenericRef { args: gargs, .. } => gargs.first().and_then(|a| match a {
+                        TypeArg::Type(t) => Some(self.resolve_type(t)),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                let elem_ty = explicit_elem.unwrap_or(val_ty);
+                return Type::Struct {
+                    name: "Vec".to_string(),
+                    region_bound: None,
+                    type_args: vec![elem_ty],
+                };
+            }
             if name == "from"
                 && args.len() == 1
                 && (matches!(obj.as_ref(), Expr::Ident(m) if m == "Vec")

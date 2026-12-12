@@ -379,6 +379,23 @@ impl String {
         self.len = self.len + 1
     }
 
+    fn push_str_alias(mut self, s_addr: usize, p_addr: usize, n: usize) {
+        unsafe {
+            let off = s_addr - p_addr
+            if self.len + n + 1 > self.cap {
+                self.reserve_extra(n)
+            }
+            let src = ((self.ptr as usize) + off) as *u8
+            var i: usize = 0
+            while i < n {
+                self.ptr[self.len + i] = src[i]
+                i = i + 1
+            }
+            self.len = self.len + n
+            self.ptr[self.len] = 0_u8
+        }
+    }
+
     pub fn push_str(mut self, s: str) {
         let n = len(s)
         if n == 0 {
@@ -387,24 +404,14 @@ impl String {
         unsafe {
             let s_addr = s as usize
             let p_addr = self.ptr as usize
-            let is_alias = p_addr != 0 and s_addr >= p_addr and s_addr <= p_addr + self.len
-            if is_alias {
-                let off = s_addr - p_addr
-                if self.len + n + 1 > self.cap {
-                    self.reserve_extra(n)
-                }
-                let src = ((self.ptr as usize) + off) as *u8
-                var i: usize = 0
-                while i < n {
-                    self.ptr[self.len + i] = src[i]
-                    i = i + 1
-                }
-            } else {
-                if self.len + n + 1 > self.cap {
-                    self.reserve_extra(n)
-                }
-                memcpy(((self.ptr as usize) + self.len) as *mut u8, s as *u8, n)
+            if p_addr != 0 and s_addr >= p_addr and s_addr <= p_addr + self.len {
+                self.push_str_alias(s_addr, p_addr, n)
+                return
             }
+            if self.len + n + 1 > self.cap {
+                self.reserve_extra(n)
+            }
+            memcpy(((self.ptr as usize) + self.len) as *mut u8, s as *u8, n)
             self.len = self.len + n
             self.ptr[self.len] = 0_u8
         }
