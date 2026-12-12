@@ -4,6 +4,7 @@ use std::time::Instant;
 use zev_diag::{Diagnostic, escape_json, format_diagnostics_json};
 use zev_sema::check_program;
 use zev_syntax::ast::*;
+use zev_syntax::fmt::format_type_expr as format_type;
 use zev_syntax::{load_program_from_source, Lexer, Parser, TokenKind};
 
 #[derive(Debug, Clone)]
@@ -683,33 +684,5 @@ fn infer_expr_type_name(expr: &Expr) -> String {
         Expr::Char(_) => "char".to_string(),
         Expr::StructLit { name, .. } => name.clone(),
         _ => "<inferred>".to_string(),
-    }
-}
-
-fn format_type(ty: &TypeExpr) -> String {
-    match ty {
-        TypeExpr::Unit => "()".to_string(),
-        TypeExpr::Never => "!".to_string(),
-        TypeExpr::SelfType => "Self".to_string(),
-        TypeExpr::Named { name, args } => {
-            if args.is_empty() {
-                name.clone()
-            } else {
-                let parts: Vec<String> = args
-                    .iter()
-                    .map(|a| match a {
-                        TypeArg::Type(t) => format_type(t),
-                        TypeArg::Int(n) => n.clone(),
-                    })
-                    .collect();
-                format!("{name}<{}>", parts.join(", "))
-            }
-        }
-        TypeExpr::View { region, inner } => match region {
-            Some(r) => format!("view<{r}> {}", format_type(inner)),
-            None => format!("view {}", format_type(inner)),
-        },
-        TypeExpr::ErrorUnion { ok, err } => format!("{} ! {}", format_type(ok), format_type(err)),
-        _ => "<type>".to_string(),
     }
 }

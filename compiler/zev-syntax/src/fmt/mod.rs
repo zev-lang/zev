@@ -13,6 +13,17 @@ pub fn format_program(prog: &Program) -> String {
     f.out
 }
 
+pub fn format_type_expr(ty: &TypeExpr) -> String {
+    let mut f = Formatter {
+        out: String::new(),
+        indent: 0,
+        comments: &[],
+        comment_idx: 0,
+    };
+    f.write_type(ty);
+    f.out
+}
+
 struct Formatter<'a> {
     out: String,
     indent: usize,

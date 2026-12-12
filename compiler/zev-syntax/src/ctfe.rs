@@ -324,3 +324,58 @@ impl<'a> CtfeEnv<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Lexer, Parser};
+
+    #[test]
+    fn ctfe_respects_recursion_and_step_limits() {
+        let src = r#"
+const fn inf_rec(n: i64) -> i64 {
+    return inf_rec(n + 1)
+}
+const fn inf_loop() -> i64 {
+    var i: i64 = 0
+    while true {
+        i = i + 1
+    }
+    return i
+}
+const A: i64 = inf_rec(0)
+const B: i64 = inf_loop()
+const C: i64 = 1 + 2 * 3
+"#;
+        let (toks, _) = Lexer::new("ctfe.zev", src).tokenize();
+        let (prog, _) = Parser::new("ctfe.zev", &toks).parse_program();
+        let env = CtfeEnv::from_program(&prog);
+        assert!(!env.consts.contains_key("A"));
+        assert!(!env.consts.contains_key("B"));
+        assert_eq!(env.consts.get("C"), Some(&CtfeVal::Int(7)));
+    }
+
+    #[test]
+    fn format_type_expr_formats_all_variants() {
+        let ty = TypeExpr::ErrorUnion {
+            ok: Box::new(TypeExpr::View {
+                region: Some("R".to_string()),
+                inner: Box::new(TypeExpr::Named {
+                    name: "Slice".to_string(),
+                    args: vec![TypeArg::Type(TypeExpr::Named {
+                        name: "u8".to_string(),
+                        args: Vec::new(),
+                    })],
+                }),
+            }),
+            err: Box::new(TypeExpr::Fn {
+                params: vec![TypeExpr::Named {
+                    name: "i32".to_string(),
+                    args: Vec::new(),
+                }],
+                ret: Box::new(TypeExpr::Unit),
+            }),
+        };
+        assert_eq!(crate::fmt::format_type_expr(&ty), "view<R> Slice<u8> ! fn(i32)");
+    }
+}

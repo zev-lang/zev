@@ -31,7 +31,7 @@ pub fn render_markdown_docs_dedup(
                 if !s.fields.is_empty() {
                     out.push_str("\n**Fields:**\n");
                     for f in &s.fields {
-                        let _ = writeln!(out, "- `{}`: `{}`", f.name, fmt_ty(&f.ty));
+                        let _ = writeln!(out, "- `{}`: `{}`", f.name, zev_syntax::fmt::format_type_expr(&f.ty));
                     }
                 }
                 out.push('\n');
@@ -71,7 +71,7 @@ pub fn render_markdown_docs_dedup(
                 if pub_methods.is_empty() {
                     continue;
                 }
-                let target_str = fmt_ty(&im.target);
+                let target_str = zev_syntax::fmt::format_type_expr(&im.target);
                 let heading = if let Some(tr) = &im.trait_name {
                     format!("impl {tr} for {target_str}")
                 } else {
@@ -141,7 +141,7 @@ fn fmt_fn_sig(f: &FnDecl) -> String {
             s.push_str(&p.name);
             if let Some(t) = &p.ty {
                 s.push_str(": ");
-                s.push_str(&fmt_ty(t));
+                s.push_str(&zev_syntax::fmt::format_type_expr(t));
             }
             s
         })
@@ -149,51 +149,7 @@ fn fmt_fn_sig(f: &FnDecl) -> String {
     let ret = f
         .ret_type
         .as_ref()
-        .map(|t| format!(" -> {}", fmt_ty(t)))
+        .map(|t| format!(" -> {}", zev_syntax::fmt::format_type_expr(t)))
         .unwrap_or_default();
     format!("fn {}({}){}", f.name, params.join(", "), ret)
-}
-
-fn fmt_ty(ty: &TypeExpr) -> String {
-    match ty {
-        TypeExpr::Unit => "()".to_string(),
-        TypeExpr::Never => "!".to_string(),
-        TypeExpr::SelfType => "Self".to_string(),
-        TypeExpr::Named { name, args } => {
-            if args.is_empty() {
-                name.clone()
-            } else {
-                let a: Vec<String> = args
-                    .iter()
-                    .map(|x| match x {
-                        TypeArg::Type(t) => fmt_ty(t),
-                        TypeArg::Int(n) => n.clone(),
-                    })
-                    .collect();
-                format!("{name}<{}>", a.join(", "))
-            }
-        }
-        TypeExpr::View { inner, .. } => format!("view {}", fmt_ty(inner)),
-        TypeExpr::RawPtr { is_mut, inner } => {
-            if *is_mut {
-                format!("*mut {}", fmt_ty(inner))
-            } else {
-                format!("*{}", fmt_ty(inner))
-            }
-        }
-        TypeExpr::Array { elem, .. } => format!("[{}]", fmt_ty(elem)),
-        TypeExpr::ErrorUnion { ok, err } => format!("{} ! {}", fmt_ty(ok), fmt_ty(err)),
-        TypeExpr::Tuple(items) => {
-            let parts: Vec<String> = items.iter().map(fmt_ty).collect();
-            format!("({})", parts.join(", "))
-        }
-        TypeExpr::Fn { params, ret } => {
-            let parts: Vec<String> = params.iter().map(fmt_ty).collect();
-            if matches!(ret.as_ref(), TypeExpr::Unit) {
-                format!("fn({})", parts.join(", "))
-            } else {
-                format!("fn({}) -> {}", parts.join(", "), fmt_ty(ret))
-            }
-        }
-    }
 }
