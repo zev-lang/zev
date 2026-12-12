@@ -1,23 +1,15 @@
-use std.io
 use std.str
 
 fn main() {
     var s = String.new()
-    var i: i64 = 0
-    while i < 500000 {
+    for _ in 0..500000 {
         s.push_str("zev-lang!")
-        i = i + 1
     }
-    let n = s.len()
+    let bytes = s.as_bytes()
     var sum: u64 = 0_u64
-    var j: usize = 0
-    unsafe {
-        let raw = s.as_str() as *u8
-        while j < n {
-            sum = sum.wrapping_add(raw[j] as u64)
-            j = j + 1
-        }
+    for b in bytes {
+        sum = sum.wrapping_add(b as u64)
     }
-    println(n as i64)
+    println(bytes.len() as i64)
     println(sum)
 }

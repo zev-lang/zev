@@ -23,6 +23,7 @@ SUITES = [
     ("03_vec_memory", "Dynamic Array / Memory (`Vec<i64>` 5M push + sum)"),
     ("04_string_build", "String Building (500K appends + byte checksum)"),
     ("05_file_io", "File I/O (30x 1MB write + read roundtrip)"),
+    ("06_prime_sieve", "Prime Sieve (Sieve of Eratosthenes up to 10M)"),
 ]
 
 LANGS = [
@@ -63,6 +64,26 @@ def get_system_info():
         pass
 
     return f"{cpu}, {ram_str}, {platform.system()} {platform.machine()}"
+
+
+def get_git_rev():
+    try:
+        p = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def count_loc(path):
+    count = 0
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if s and not s.startswith("//"):
+                count += 1
+    return count
 
 
 def get_tool_version(cmd):
@@ -139,18 +160,27 @@ def main():
         sys.exit(2)
 
     sys_info = get_system_info()
+    git_rev = get_git_rev()
     versions = {
         name: get_tool_version([ZEV if tool_key == "zev" else tool_key, "version" if tool_key == "zig" else "--version"])
         for name, tool_key, _, _ in active_langs
+    }
+    flags = {
+        "Zev": "zev build --release",
+        "Rust": "rustc -C opt-level=3",
+        "Zig": "zig build-exe -OReleaseFast -lc",
+        "C (clang)": "clang -O3",
+        "C++ (clang++)": "clang++ -O3",
     }
 
     md_lines = [
         "# Zev vs Rust, Zig, C, C++ Benchmark Results\n\n",
         f"- **System**: {sys_info}\n",
+        f"- **Git Rev**: `{git_rev}`\n",
         f"- **Protocol**: {args.warmups} warmup(s), {args.runs} timed run(s) per binary\n",
-        "- **Compilers**: " + ", ".join(f"{k} (`{v}`)" for k, v in versions.items()) + "\n\n",
+        "- **Compilers & Flags**: " + ", ".join(f"{k} (`{v}`, `{flags.get(k, '')}`)" for k, v in versions.items()) + "\n\n",
     ]
-    json_results = {"system": sys_info, "warmups": args.warmups, "runs": args.runs, "versions": versions, "suites": {}}
+    json_results = {"system": sys_info, "git_rev": git_rev, "warmups": args.warmups, "runs": args.runs, "versions": versions, "flags": flags, "suites": {}}
 
     for suite_dir, suite_title in active_suites:
         print(f"=== Running {suite_dir} ===")
@@ -185,8 +215,9 @@ def main():
             med_ms = statistics.median(times)
             std_ms = statistics.stdev(times) if len(times) > 1 else 0.0
             size_kb = os.path.getsize(binp) / 1024.0
-            print(f"  {lang_name:14s} min={min_ms:7.2f}ms  med={med_ms:7.2f}ms  std={std_ms:5.2f}ms  rss={max_rss_kb:7.0f}KB  bin={size_kb:6.1f}KB")
-            rows.append((lang_name, compile_ms, min_ms, med_ms, std_ms, max_rss_kb, size_kb))
+            loc = count_loc(src)
+            print(f"  {lang_name:14s} min={min_ms:7.2f}ms  med={med_ms:7.2f}ms  std={std_ms:5.2f}ms  rss={max_rss_kb:7.0f}KB  bin={size_kb:6.1f}KB  loc={loc}")
+            rows.append((lang_name, compile_ms, min_ms, med_ms, std_ms, max_rss_kb, size_kb, loc))
             json_results["suites"][suite_dir]["results"].append({
                 "language": lang_name,
                 "compile_ms": round(compile_ms, 2),
@@ -195,15 +226,16 @@ def main():
                 "stddev_ms": round(std_ms, 3),
                 "peak_rss_kb": round(max_rss_kb, 1),
                 "binary_kb": round(size_kb, 1),
+                "loc": loc,
             })
 
         md_lines.append(f"## {suite_title}\n\n")
         md_lines.append(f"Verified output: `{expected.replace(chr(10), ', ')}`\n\n")
-        md_lines.append("| Language | Compile (ms) | Min (ms) | Median (ms) | Stddev (ms) | Peak RSS (KB) | Binary (KB) |\n")
-        md_lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
-        for lang_name, c_ms, min_ms, med_ms, std_ms, rss_kb, sz in rows:
+        md_lines.append("| Language | Compile (ms) | Min (ms) | Median (ms) | Stddev (ms) | Peak RSS (KB) | Binary (KB) | LOC |\n")
+        md_lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+        for lang_name, c_ms, min_ms, med_ms, std_ms, rss_kb, sz, loc in rows:
             md_lines.append(
-                f"| **{lang_name}** | {c_ms:.1f} | {min_ms:.2f} | {med_ms:.2f} | {std_ms:.2f} | {rss_kb:.0f} | {sz:.1f} |\n"
+                f"| **{lang_name}** | {c_ms:.1f} | {min_ms:.2f} | {med_ms:.2f} | {std_ms:.2f} | {rss_kb:.0f} | {sz:.1f} | {loc} |\n"
             )
         md_lines.append("\n")
 
