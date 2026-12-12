@@ -444,7 +444,11 @@ impl LlvmEmitter {
             Stmt::Region {
                 name, init, body, ..
             } => {
-                let sz_reg = if let Expr::Call { args, .. } = init {
+                let init_expr = match init {
+                    Expr::Try(inner) => inner.as_ref(),
+                    other => other,
+                };
+                let sz_reg = if let Expr::Call { args, .. } = init_expr {
                     if let Some(a) = args.first() {
                         let (sr, st) = self.emit_expr(&a.value)?;
                         self.coerce(&sr, &st, "i64")
@@ -492,6 +496,17 @@ impl LlvmEmitter {
                     let rhs = self.coerce_signedness(&vr, &vt, &elem_ty, self.expr_is_unsigned(value));
                     if op == "=" {
                         self.mark_expr_moved(value);
+                        if matches!(target, Expr::Field { .. })
+                            && let Some(sname) = elem_ty.strip_prefix("%struct.")
+                            && self.struct_needs_drop(sname)
+                        {
+                            let old_val = self.next_tmp();
+                            let _ = writeln!(self.out, "  {old_val} = load {elem_ty}, ptr {gep}");
+                            let old_tmp = self.next_tmp();
+                            let _ = writeln!(self.out, "  {old_tmp} = alloca {elem_ty}");
+                            let _ = writeln!(self.out, "  store {elem_ty} {old_val}, ptr {old_tmp}");
+                            let _ = writeln!(self.out, "  call void @{sname}_drop(ptr {old_tmp})");
+                        }
                         let _ = writeln!(self.out, "  store {elem_ty} {rhs}, ptr {gep}");
                     } else {
                         let cur = self.next_tmp();

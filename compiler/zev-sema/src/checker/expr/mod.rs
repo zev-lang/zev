@@ -258,8 +258,12 @@ impl<'a> Checker<'a> {
                 let mut captured = Vec::new();
                 collect_free_idents_block(body, &mut bound, &mut captured);
                 let capture_depth = self.env.scope_depth();
+                let mut mut_caps = Vec::new();
                 for cname in &captured {
                     if let Some(info) = self.env.lookup_var(cname).cloned() {
+                        if info.is_mut {
+                            mut_caps.push((cname.clone(), info.scope_depth));
+                        }
                         if info.moved {
                             self.error(
                                 codes::USE_AFTER_MOVE,
@@ -279,6 +283,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                if !mut_caps.is_empty() {
+                    self.closure_mut_captures
+                        .insert((expr as *const Expr) as usize, mut_caps);
+                }
                 self.env.push_scope();
                 let depth = self.env.scope_depth();
                 let mut param_tys = Vec::with_capacity(params.len());
@@ -294,6 +302,7 @@ impl<'a> Checker<'a> {
                         crate::env::VarInfo {
                             ty,
                             is_mut: p.intent == Intent::Mut,
+                            is_param: true,
                             moved: false,
                             moved_places: std::collections::HashSet::new(),
                             region_origins: Vec::new(),
@@ -510,11 +519,19 @@ impl<'a> Checker<'a> {
             Expr::Cast { expr, ty } => {
                 let src_ty = self.check_expr(expr, span);
                 let dst_ty = self.resolve_type(ty);
-                if matches!(dst_ty, Type::RawPtr { .. }) && !self.in_unsafe {
+                if (matches!(dst_ty, Type::RawPtr { .. })
+                    || (src_ty.is_int() && dst_ty == Type::Str))
+                    && !self.in_unsafe
+                {
+                    let what = if dst_ty == Type::Str {
+                        "casting an integer to `str`"
+                    } else {
+                        "casting to a raw pointer"
+                    };
                     self.error(
                         codes::UNSAFE_REQUIRED,
                         span,
-                        "casting to a raw pointer requires an `unsafe` block",
+                        format!("{what} requires an `unsafe` block"),
                     );
                 }
                 let valid_cast = src_ty == Type::Unknown

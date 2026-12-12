@@ -165,6 +165,19 @@ impl<'a> Checker<'a> {
             );
         }
         let loop_depth = self.loop_entry_depth;
+        let is_field_move = pkey.contains('.');
+        let root_needs_drop = is_field_move
+            && self
+                .env
+                .lookup_var(root)
+                .is_some_and(|info| self.needs_drop(&info.ty));
+        if root_needs_drop {
+            self.error(
+                codes::USE_AFTER_MOVE,
+                span,
+                format!("cannot partially move `{pkey}` out of `Drop` struct `{root}`"),
+            );
+        }
         if let Some(info) = self.env.lookup_var_mut(root) {
             let already_moved =
                 info.moved || info.moved_places.iter().any(|mp| Self::place_conflicts(mp, &pkey));

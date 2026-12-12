@@ -1148,3 +1148,105 @@ fn handle(m: Msg) -> i32 {
         "expected non-exhaustive match diagnostic for `Empty`: {d_bad:?}"
     );
 }
+
+#[test]
+fn phase2_region_shadowing_drop_in_arena_and_escape_paths() {
+    let shadowed_escape = r#"
+fn f() {
+    region r = Arena.new(1024) {
+        var outer = r.alloc<u8>(4)
+        region r = Arena.new(1024) {
+            let inner = r.alloc<u8>(4)
+            outer = inner
+        }
+    }
+}
+"#;
+    let d1 = check_src(shadowed_escape);
+    assert!(
+        d1.iter().any(|d| d.code == "E0301"),
+        "expected E0301 for shadowed region escape: {d1:?}"
+    );
+
+    let drop_in_arena = r#"
+struct Owned {
+    x: i32,
+}
+impl Drop for Owned {
+    fn drop(mut self) {}
+}
+fn f() {
+    region r = Arena.new(1024) {
+        let items = r.alloc<Owned>(2)
+    }
+}
+"#;
+    let d2 = check_src(drop_in_arena);
+    assert!(
+        d2.iter().any(|d| d.code == "E0301" && d.message.contains("Drop")),
+        "expected E0301 for Drop type in arena: {d2:?}"
+    );
+
+    let local_as_slice = r#"
+struct Vec<T> { ptr: *mut T, len: usize, cap: usize }
+impl Vec<T> {
+    fn new() -> Vec<T> { unsafe { return Vec<T> { ptr: 0 as *mut T, len: 0, cap: 0 } } }
+    fn as_slice(self) -> Slice<T> { unsafe { return Slice<T>.from_raw(self.ptr as *T, self.len) } }
+}
+fn bad() -> Slice<u8> {
+    let v = Vec<u8>.new()
+    return v.as_slice()
+}
+"#;
+    let d3 = check_src(local_as_slice);
+    assert!(
+        d3.iter().any(|d| d.code == "E0301"),
+        "expected E0301 for returning local Vec.as_slice(): {d3:?}"
+    );
+}
+
+#[test]
+fn phase2_closure_mut_capture_partial_move_and_unsafe_boundaries() {
+    let esc_mut_closure = r#"
+fn bad() -> fn() -> i32 {
+    var x: i32 = 1
+    return || {
+        x += 1
+        return x
+    }
+}
+"#;
+    let d1 = check_src(esc_mut_closure);
+    assert!(
+        d1.iter().any(|d| d.code == "E0301"),
+        "expected E0301 for escaping mutable stack capture: {d1:?}"
+    );
+
+    let partial_drop = r#"
+struct Inner { v: i32 }
+struct Holder { a: Inner, b: i32 }
+impl Drop for Holder {
+    fn drop(mut self) {}
+}
+fn bad(move h: Holder) -> Inner {
+    return h.a
+}
+"#;
+    let d2 = check_src(partial_drop);
+    assert!(
+        d2.iter().any(|d| d.code == "E0205"),
+        "expected E0205 for partial move out of Drop struct: {d2:?}"
+    );
+
+    let unsafe_bypass = r#"
+fn bad(x: usize) -> str {
+    let s = Slice<u8>.from_raw(0 as *u8, 0)
+    return x as str
+}
+"#;
+    let d3 = check_src(unsafe_bypass);
+    assert!(
+        d3.iter().filter(|d| d.code == "E0303").count() >= 2,
+        "expected E0303 for Slice.from_raw and int as str outside unsafe: {d3:?}"
+    );
+}

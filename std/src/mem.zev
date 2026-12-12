@@ -1,5 +1,7 @@
 module std.mem
 
+use std.ffi
+
 pub fn kb(n: usize) -> usize {
     if n > 0xffffffffffffffff_usize / 1024 {
         panic("kb overflow")
@@ -141,15 +143,17 @@ fn test_swap_at_drop_no_double_free() {
     region r = Arena.new(kb(1)) {
         var cnt = r.alloc<i32>(1)
         cnt[0] = 0
-        var items = r.alloc<MemDropItem>(2)
         unsafe {
             let dp = cnt.ptr
+            var raw = ffi.alloc(32)
+            var items = MutSlice<MemDropItem>.from_raw(raw as *mut MemDropItem, 2)
             items[0] = MemDropItem { val: 11, dropped: dp }
             items[1] = MemDropItem { val: 22, dropped: dp }
+            swap_at<MemDropItem>(mut items, 0, 1)
+            assert(items[0].val == 22)
+            assert(items[1].val == 11)
+            assert(cnt[0] == 0)
+            ffi.free_bytes(raw)
         }
-        swap_at<MemDropItem>(mut items, 0, 1)
-        assert(items[0].val == 22)
-        assert(items[1].val == 11)
-        assert(cnt[0] == 0)
     }
 }

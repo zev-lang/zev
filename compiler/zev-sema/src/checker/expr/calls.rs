@@ -241,6 +241,31 @@ impl<'a> Checker<'a> {
                 }
             }
         } else if let Expr::Field { obj, name } = callee {
+            if let Expr::GenericRef { name: gname, .. } = obj.as_ref()
+                && matches!(gname.as_str(), "Slice" | "MutSlice")
+                && name == "from_raw"
+                && !self.in_unsafe
+            {
+                self.error(
+                    codes::UNSAFE_REQUIRED,
+                    span,
+                    format!("`{gname}.from_raw` requires an `unsafe` block"),
+                );
+            }
+            if let Expr::Ident(m) = obj.as_ref()
+                && m == "ffi"
+                && matches!(
+                    name.as_str(),
+                    "alloc" | "realloc_bytes" | "free_bytes" | "copy_bytes"
+                )
+                && !self.in_unsafe
+            {
+                self.error(
+                    codes::UNSAFE_REQUIRED,
+                    span,
+                    format!("`std.ffi.{name}` requires an `unsafe` block"),
+                );
+            }
             if let Expr::Ident(rname) = obj.as_ref()
                 && self.env.is_region_active(rname) && name == "alloc" {
                     for a in args {
@@ -253,6 +278,15 @@ impl<'a> Checker<'a> {
                             _ => None,
                         })
                         .unwrap_or(Type::Unknown);
+                    if self.needs_drop(&elem_ty) {
+                        self.error(
+                            codes::MEMORY_ESCAPE,
+                            span,
+                            format!(
+                                "cannot allocate `Drop` type `{elem_ty}` inside region `{rname}` (arenas bulk-free without running `Drop`)"
+                            ),
+                        );
+                    }
                     return Type::MutSlice(Box::new(elem_ty));
                 }
             if let Expr::Ident(m) = obj.as_ref()
@@ -320,14 +354,22 @@ impl<'a> Checker<'a> {
                         let mut captured = Vec::new();
                         collect_free_idents_block(body, &mut bound, &mut captured);
                         for cname in captured {
-                            if let Some(vinfo) = self.env.lookup_var(&cname)
-                                && (!vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty)) {
+                            if let Some(vinfo) = self.env.lookup_var(&cname).cloned() {
+                                if vinfo.is_mut {
+                                    self.error(
+                                        codes::MEMORY_ESCAPE,
+                                        span,
+                                        format!("cannot capture mutable stack variable `{cname}` in `task.scope` spawn"),
+                                    );
+                                }
+                                if !vinfo.region_origins.is_empty() || !self.is_type_send(&vinfo.ty) {
                                     self.error(
                                         codes::MEMORY_ESCAPE,
                                         span,
                                         format!("cannot capture `{cname}` (non-Send or region-bound) in `task.scope` spawn"),
                                     );
                                 }
+                            }
                         }
                     } else if let Some(vname) = Self::place_root(&first_arg.value)
                         && let Some(vinfo) = self.env.lookup_var(vname)
@@ -339,6 +381,31 @@ impl<'a> Checker<'a> {
                                 );
                             }
                 }
+            if let Expr::GenericRef { name: gname, .. } = obj.as_ref()
+                && matches!(gname.as_str(), "Slice" | "MutSlice")
+                && name == "from_raw"
+                && !self.in_unsafe
+            {
+                self.error(
+                    codes::UNSAFE_REQUIRED,
+                    span,
+                    format!("`{gname}.from_raw` requires an `unsafe` block"),
+                );
+            }
+            if let Expr::Ident(m) = obj.as_ref()
+                && m == "ffi"
+                && matches!(
+                    name.as_str(),
+                    "alloc" | "realloc_bytes" | "free_bytes" | "copy_bytes"
+                )
+                && !self.in_unsafe
+            {
+                self.error(
+                    codes::UNSAFE_REQUIRED,
+                    span,
+                    format!("`std.ffi.{name}` requires an `unsafe` block"),
+                );
+            }
             if let Expr::Ident(rname) = obj.as_ref()
                 && self.env.is_region_active(rname) && name == "alloc" {
                     for a in args {
@@ -351,6 +418,15 @@ impl<'a> Checker<'a> {
                             _ => None,
                         })
                         .unwrap_or(Type::Unknown);
+                    if self.needs_drop(&elem_ty) {
+                        self.error(
+                            codes::MEMORY_ESCAPE,
+                            span,
+                            format!(
+                                "cannot allocate `Drop` type `{elem_ty}` inside region `{rname}` (arenas bulk-free without running `Drop`)"
+                            ),
+                        );
+                    }
                     return Type::MutSlice(Box::new(elem_ty));
                 }
             if let Expr::Ident(m) = obj.as_ref() {
@@ -390,6 +466,7 @@ impl<'a> Checker<'a> {
                                     crate::env::VarInfo {
                                         ty: Type::Unknown,
                                         is_mut: p.intent == Intent::Mut,
+                                        is_param: true,
                                         moved: false,
                                         moved_places: std::collections::HashSet::new(),
                                         region_origins: Vec::new(),
@@ -788,24 +865,6 @@ impl<'a> Checker<'a> {
         let mut mut_borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut borrowed: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let (Some(fn_sig), Expr::Field { obj, .. }) = (&sig, callee) {
-            if let Some(obj_root) = Self::place_root(obj)
-                && let Some(obj_info) = self.env.lookup_var(obj_root) {
-                    let obj_depth = obj_info.scope_depth;
-                    for arg in args {
-                        if arg.intent == Intent::Move {
-                            for origin in self.collect_region_origins(&arg.value, &Type::Unknown) {
-                                if let Some(r_depth) = self.env.region_depth(&origin)
-                                    && obj_depth < r_depth {
-                                        self.error(
-                                            codes::MEMORY_ESCAPE,
-                                            span,
-                                            format!("cannot store value from region `{origin}` into outer `{obj_root}`"),
-                                        );
-                                    }
-                            }
-                        }
-                    }
-                }
             if fn_sig.has_self
                 && let Some(self_param) = fn_sig.params.first()
                     && let Some(pkey) = Self::place_key(obj) {
@@ -986,6 +1045,46 @@ impl<'a> Checker<'a> {
                 }
             }
             arg_types.push(arg_ty);
+        }
+
+        if let (Some(fn_sig), Expr::Field { obj, .. }) = (&sig, callee) {
+            let is_mut_method = fn_sig
+                .params
+                .first()
+                .is_some_and(|p| p.intent == Intent::Mut);
+            if let Some(obj_root) = Self::place_root(obj)
+                && let Some(obj_info) = self.env.lookup_var(obj_root)
+            {
+                let obj_depth = obj_info.scope_depth;
+                let mut new_origins = Vec::new();
+                for (arg, arg_ty) in args.iter().zip(arg_types.iter()) {
+                    if (arg.intent == Intent::Move || is_mut_method) && self.can_carry_region(arg_ty) {
+                        for origin in self.collect_region_origins(&arg.value, arg_ty) {
+                            if let Some(r_depth) = self.env.region_depth(&origin)
+                                && obj_depth < r_depth
+                            {
+                                self.error(
+                                    codes::MEMORY_ESCAPE,
+                                    span,
+                                    format!("cannot store value from region `{origin}` into outer `{obj_root}`"),
+                                );
+                            }
+                            if is_mut_method && !new_origins.contains(&origin) {
+                                new_origins.push(origin);
+                            }
+                        }
+                    }
+                }
+                if !new_origins.is_empty()
+                    && let Some(obj_mut) = self.env.lookup_var_mut(obj_root)
+                {
+                    for o in new_origins {
+                        if !obj_mut.region_origins.contains(&o) {
+                            obj_mut.region_origins.push(o);
+                        }
+                    }
+                }
+            }
         }
 
         if let Some((qual, fname)) = &fn_key_opt {

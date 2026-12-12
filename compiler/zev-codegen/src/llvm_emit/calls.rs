@@ -861,6 +861,10 @@ impl LlvmEmitter {
                         self.out,
                         "  {slice_ptr} = getelementptr inbounds i8, ptr {buf_reg}, i64 {aligned_off}"
                     );
+                    let _ = writeln!(
+                        self.out,
+                        "  call ptr @memset(ptr {slice_ptr}, i32 0, i64 {bytes})"
+                    );
                     let s0 = self.next_tmp();
                     let _ = writeln!(
                         self.out,

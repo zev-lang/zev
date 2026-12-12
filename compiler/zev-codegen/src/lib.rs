@@ -874,4 +874,77 @@ fn main() -> i32 {
         let _ = std::fs::remove_file(&bin);
         assert_eq!(status.code(), Some(0));
     }
+
+    #[test]
+    fn arena_try_capacity_zero_init_and_drop_field_overwrite() {
+        let src = r#"
+struct AllocError {
+    code: i32,
+}
+
+struct Tag {
+    id: i32,
+    dropped: *mut i32,
+}
+
+impl Drop for Tag {
+    fn drop(mut self) {
+        unsafe {
+            self.dropped[0] = self.dropped[0] + 1
+        }
+    }
+}
+
+struct Boxed {
+    tag: Tag,
+}
+
+fn check_arena() -> i32 ! AllocError {
+    region r = Arena.new(65536)? {
+        let buf = r.alloc<i32>(16)
+        if buf[0] != 0 or buf[15] != 0 {
+            return err(AllocError { code: 1 })
+        }
+    }
+    return ok(0)
+}
+
+fn main() -> i32 {
+    match check_arena() {
+        ok(v) => {
+            if v != 0 { return 1 }
+        },
+        err(_) => return 2,
+    }
+    region r = Arena.new(256) {
+        var cnt = r.alloc<i32>(1)
+        unsafe {
+            let dp = cnt.ptr
+            var b = Boxed { tag: Tag { id: 1, dropped: dp } }
+            b.tag = Tag { id: 2, dropped: dp }
+            if cnt[0] != 1 {
+                return 3
+            }
+        }
+    }
+    return 0
+}
+"#;
+        let prog = parse_test_program(src);
+        let typed = zev_sema::check_program_typed("test.zev", &prog);
+        let ir = emit_llvm_ir_typed(&typed).expect("IR");
+        assert!(
+            ir.contains("sext i32 65536 to i64"),
+            "expected Arena.new(65536)? to pass 65536 to malloc:\n{ir}"
+        );
+        assert!(
+            ir.contains("call ptr @memset("),
+            "expected r.alloc to zero-init via @memset:\n{ir}"
+        );
+        let bin = std::env::temp_dir().join(format!("zev_cg_phase2_{}", std::process::id()));
+        compile_with_options(&prog, &bin, &BuildOptions::default()).expect("compile");
+        let status = std::process::Command::new(&bin).status().expect("run");
+        let _ = std::fs::remove_file(&bin);
+        assert_eq!(status.code(), Some(0));
+    }
 }

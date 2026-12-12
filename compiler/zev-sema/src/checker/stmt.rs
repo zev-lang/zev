@@ -163,6 +163,22 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                 }
+                if let Some(mut_caps) = self.closure_mut_captures.get(&((value as *const Expr) as usize)).cloned()
+                    && let Some(root_name) = Self::place_root_ident(target)
+                    && let Some(target_depth) = self.env.lookup_var(root_name).map(|i| i.scope_depth)
+                {
+                    for (cname, cap_depth) in mut_caps {
+                        if target_depth < cap_depth {
+                            self.error(
+                                codes::MEMORY_ESCAPE,
+                                *span,
+                                format!(
+                                    "closure captures mutable stack variable `{cname}` and cannot be assigned to outer `{root_name}`"
+                                ),
+                            );
+                        }
+                    }
+                }
 
                 let is_whole_var = matches!(target, Expr::Ident(_));
                 if let Some(root_name) = Self::place_root_ident(target)
@@ -296,6 +312,35 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        if let Some(mut_caps) = self.closure_mut_captures.get(&((e as *const Expr) as usize)).cloned() {
+                            for (cname, _) in mut_caps {
+                                self.error(
+                                    codes::MEMORY_ESCAPE,
+                                    *span,
+                                    format!(
+                                        "closure captures mutable stack variable `{cname}` and cannot escape via `return`"
+                                    ),
+                                );
+                            }
+                        }
+                        if let Expr::Call { callee, .. } = e
+                            && let Expr::Field { obj, name: mname } = callee.as_ref()
+                            && matches!(
+                                mname.as_str(),
+                                "as_slice" | "as_mut_slice" | "as_bytes" | "as_str" | "as_view"
+                            )
+                            && let Some(root) = Self::place_root_ident(obj)
+                            && let Some(vinfo) = self.env.lookup_var(root)
+                            && !vinfo.is_param
+                        {
+                            self.error(
+                                codes::MEMORY_ESCAPE,
+                                *span,
+                                format!(
+                                    "cannot return `{mname}()` borrowing from local variable `{root}`"
+                                ),
+                            );
+                        }
                         ty
                     }
                     None => Type::Unit,
@@ -382,6 +427,12 @@ impl<'a> Checker<'a> {
                     Type::Channel(t) => (**t).clone(),
                     _ => self.resolve_for_elem_ty(&iter_ty).unwrap_or(Type::Unknown),
                 };
+                let iter_origins = if self.can_carry_region(&elem_ty) || self.can_carry_region(&iter_ty)
+                {
+                    self.collect_region_origins(iter, &iter_ty)
+                } else {
+                    Vec::new()
+                };
                 let prev_loop = self.loop_entry_depth;
                 let outer_depth = self.env.scope_depth();
                 self.loop_entry_depth = Some(prev_loop.map_or(outer_depth, |d| d.min(outer_depth)));
@@ -392,9 +443,10 @@ impl<'a> Checker<'a> {
                     VarInfo {
                         ty: elem_ty,
                         is_mut: false,
+                        is_param: false,
                         moved: false,
                         moved_places: std::collections::HashSet::new(),
-                        region_origins: Vec::new(),
+                        region_origins: iter_origins,
                         borrow_source: None,
                         scope_depth: depth,
                     },
@@ -479,6 +531,7 @@ impl<'a> Checker<'a> {
                     VarInfo {
                         ty: Type::Unknown,
                         is_mut: false,
+                        is_param: false,
                         moved: false,
                         moved_places: std::collections::HashSet::new(),
                         region_origins: vec![name.clone()],
@@ -1022,6 +1075,7 @@ impl<'a> Checker<'a> {
                     VarInfo {
                         ty,
                         is_mut,
+                        is_param: false,
                         moved: false,
                         moved_places: std::collections::HashSet::new(),
                         region_origins,

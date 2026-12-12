@@ -37,6 +37,7 @@ pub struct Checker<'a> {
     expr_region_origins: HashMap<usize, Vec<String>>,
     pub(crate) expr_types: HashMap<usize, Type>,
     pub(crate) try_conversions: HashMap<usize, String>,
+    pub(crate) closure_mut_captures: HashMap<usize, Vec<(String, usize)>>,
 }
 
 impl<'a> Checker<'a> {
@@ -142,6 +143,7 @@ impl<'a> Checker<'a> {
             expr_region_origins: HashMap::new(),
             expr_types: HashMap::new(),
             try_conversions: HashMap::new(),
+            closure_mut_captures: HashMap::new(),
         }
     }
 
@@ -781,6 +783,7 @@ impl<'a> Checker<'a> {
                 VarInfo {
                     ty,
                     is_mut: p.intent == Intent::Mut,
+                    is_param: true,
                     moved: false,
                     moved_places: HashSet::new(),
                     region_origins,
@@ -834,6 +837,7 @@ impl<'a> Checker<'a> {
                     VarInfo {
                         ty: self.current_ret.clone(),
                         is_mut: false,
+                        is_param: false,
                         moved: false,
                         moved_places: HashSet::new(),
                         region_origins: Vec::new(),
@@ -1113,6 +1117,64 @@ impl<'a> Checker<'a> {
                 true
             }
             _ => self.is_type_send(ty),
+        }
+    }
+
+    pub(super) fn needs_drop(&self, ty: &Type) -> bool {
+        let mut visited = HashSet::new();
+        self.needs_drop_rec(ty, &mut visited)
+    }
+
+    fn needs_drop_rec(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
+        match ty {
+            Type::Struct { name, type_args, .. } => {
+                if matches!(
+                    name.as_str(),
+                    "String" | "Vec" | "VecDeque" | "HashMap" | "HashSet" | "BinaryHeap"
+                ) || self.impl_traits.contains(&(name.clone(), "Drop".to_string()))
+                {
+                    return true;
+                }
+                if !visited.insert(name.clone()) {
+                    return false;
+                }
+                if let Some(sinfo) = self.env.structs.get(name) {
+                    let subst: HashMap<String, Type> = sinfo
+                        .generics
+                        .iter()
+                        .zip(type_args.iter())
+                        .map(|(g, a)| (g.clone(), a.clone()))
+                        .collect();
+                    return sinfo.fields.values().any(|fty| {
+                        let resolved = expr::calls::subst_type_map(fty, &subst);
+                        self.needs_drop_rec(&resolved, visited)
+                    });
+                }
+                false
+            }
+            Type::Enum(name) => {
+                if self.impl_traits.contains(&(name.clone(), "Drop".to_string())) {
+                    return true;
+                }
+                if !visited.insert(name.clone()) {
+                    return false;
+                }
+                if let Some(einfo) = self.env.enums.get(name) {
+                    return einfo
+                        .variants
+                        .values()
+                        .flatten()
+                        .any(|pty| self.needs_drop_rec(pty, visited));
+                }
+                false
+            }
+            Type::Channel(_) => true,
+            Type::Array(inner) | Type::Option(inner) => self.needs_drop_rec(inner, visited),
+            Type::Tuple(items) => items.iter().any(|t| self.needs_drop_rec(t, visited)),
+            Type::ErrorUnion { ok, err } => {
+                self.needs_drop_rec(ok, visited) || self.needs_drop_rec(err, visited)
+            }
+            _ => false,
         }
     }
 

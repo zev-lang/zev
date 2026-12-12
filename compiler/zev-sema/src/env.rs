@@ -6,6 +6,7 @@ use crate::types::{FnSig, Type};
 pub struct VarInfo {
     pub ty: Type,
     pub is_mut: bool,
+    pub is_param: bool,
     pub moved: bool,
     pub moved_places: HashSet<String>,
     pub region_origins: Vec<String>,
@@ -154,6 +155,7 @@ impl Env {
     pub fn region_depth(&self, name: &str) -> Option<usize> {
         self.active_regions
             .iter()
+            .rev()
             .find(|(r, _)| r == name)
             .map(|(_, d)| *d)
     }

@@ -62,16 +62,14 @@ pub fn copy_bytes(dst: *mut u8, src: *u8, n: usize) -> *mut u8 {
 fn test_ffi_helpers() {
     let n = null_u8()
     assert(is_null_mut(n))
-    let buf = alloc(16)
-    assert(not is_null_mut(buf))
     unsafe {
+        let buf = alloc(16)
+        assert(not is_null_mut(buf))
         buf[0] = 65_u8
         buf[1] = 0_u8
-    }
-    let grown = realloc_bytes(buf, 32)
-    assert(not is_null_mut(grown))
-    unsafe {
+        let grown = realloc_bytes(buf, 32)
+        assert(not is_null_mut(grown))
         assert(grown[0] == 65_u8)
+        free_bytes(grown)
     }
-    free_bytes(grown)
 }

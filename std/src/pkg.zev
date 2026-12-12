@@ -130,8 +130,10 @@ fn free_parse_bufs(
     str.free_cstr(default_target)
     str.free_cstr(entry_path)
     str.free_cstr(opt_level)
-    ffi.free_bytes(dep_buf)
-    ffi.free_bytes(mem_buf)
+    unsafe {
+        ffi.free_bytes(dep_buf)
+        ffi.free_bytes(mem_buf)
+    }
 }
 
 fn ensure_buf_cap(buf: *mut u8, cur_cap: usize, needed: usize) -> (*mut u8, usize) {
@@ -145,8 +147,10 @@ fn ensure_buf_cap(buf: *mut u8, cur_cap: usize, needed: usize) -> (*mut u8, usiz
     while new_cap < needed {
         new_cap = new_cap * 2
     }
-    let nb = ffi.realloc_bytes(buf, new_cap)
-    return (nb, new_cap)
+    unsafe {
+        let nb = ffi.realloc_bytes(buf, new_cap)
+        return (nb, new_cap)
+    }
 }
 
 fn read_mod_file(file_path: str) -> String ! ModError {
