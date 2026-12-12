@@ -12,6 +12,7 @@ enum WorkItem {
     Fn(String, Vec<TypeExpr>),
     Struct(String, Vec<TypeExpr>),
     Enum(String, Vec<TypeExpr>),
+    Method(String, String, Vec<TypeExpr>),
 }
 
 pub fn monomorphize(prog: &Program) -> Program {
@@ -24,9 +25,11 @@ struct Monomorphizer {
     generic_structs: HashMap<String, StructDecl>,
     generic_enums: HashMap<String, EnumDecl>,
     generic_impls: HashMap<String, Vec<ImplDecl>>,
+    generic_methods: HashMap<(String, String), FnDecl>,
 
     instantiated_fns: HashSet<String>,
     instantiated_types: HashSet<String>,
+    instantiated_methods: HashSet<(String, String)>,
     queue: VecDeque<WorkItem>,
     extra_items: Vec<Item>,
     fn_ret_types: HashMap<String, TypeExpr>,
@@ -41,6 +44,7 @@ impl Monomorphizer {
         let mut generic_structs = HashMap::new();
         let mut generic_enums = HashMap::new();
         let mut generic_impls: HashMap<String, Vec<ImplDecl>> = HashMap::new();
+        let mut generic_methods: HashMap<(String, String), FnDecl> = HashMap::new();
 
         let mut fn_ret_types = HashMap::new();
         let mut struct_fields = HashMap::new();
@@ -80,13 +84,21 @@ impl Monomorphizer {
         for item in &prog.items {
             if let Item::Impl(im) = item
                 && let TypeExpr::Named { name, args } = &im.target
-                && !args.is_empty()
-                && (generic_structs.contains_key(name) || generic_enums.contains_key(name))
             {
-                generic_impls
-                    .entry(name.clone())
-                    .or_default()
-                    .push(im.clone());
+                if !args.is_empty()
+                    && (generic_structs.contains_key(name) || generic_enums.contains_key(name))
+                {
+                    generic_impls
+                        .entry(name.clone())
+                        .or_default()
+                        .push(im.clone());
+                } else {
+                    for m in &im.methods {
+                        if has_type_generics(&m.generics) {
+                            generic_methods.insert((name.clone(), m.name.clone()), m.clone());
+                        }
+                    }
+                }
             }
         }
 
@@ -95,8 +107,10 @@ impl Monomorphizer {
             generic_structs,
             generic_enums,
             generic_impls,
+            generic_methods,
             instantiated_fns: HashSet::new(),
             instantiated_types: HashSet::new(),
+            instantiated_methods: HashSet::new(),
             queue: VecDeque::new(),
             extra_items: Vec::new(),
             fn_ret_types,
@@ -114,6 +128,13 @@ impl Monomorphizer {
                 Item::Struct(s) if has_type_generics(&s.generics) => continue,
                 Item::Enum(e) if has_type_generics(&e.generics) => continue,
                 Item::Impl(im) if self.is_generic_impl(im) => continue,
+                Item::Impl(im) => {
+                    let mut cloned = im.clone();
+                    cloned.methods.retain(|m| !has_type_generics(&m.generics));
+                    let mut item_cloned = Item::Impl(cloned);
+                    self.rewrite_item(&mut item_cloned);
+                    base_items.push(item_cloned);
+                }
                 other => {
                     let mut cloned = other.clone();
                     self.rewrite_item(&mut cloned);
@@ -132,6 +153,9 @@ impl Monomorphizer {
                 }
                 WorkItem::Enum(name, concrete_args) => {
                     self.instantiate_enum(&name, &concrete_args);
+                }
+                WorkItem::Method(owner, method, concrete_args) => {
+                    self.instantiate_method(&owner, &method, &concrete_args);
                 }
             }
         }
@@ -287,15 +311,19 @@ impl Monomorphizer {
                     }
                 }
             }
-            let methods = im
-                .methods
-                .into_iter()
-                .map(|m| {
-                    let mut sm = subst_fn(&m, &subst);
+            let prev_impl = self.current_impl_type.replace(mangled.to_string());
+            let mut methods = Vec::new();
+            for m in im.methods {
+                let mut sm = subst_fn(&m, &subst);
+                if has_type_generics(&sm.generics) {
+                    self.generic_methods
+                        .insert((mangled.to_string(), sm.name.clone()), sm);
+                } else {
                     self.rewrite_fn(&mut sm);
-                    sm
-                })
-                .collect();
+                    methods.push(sm);
+                }
+            }
+            self.current_impl_type = prev_impl;
             self.extra_items.push(Item::Impl(ImplDecl {
                 trait_name: im.trait_name,
                 trait_args: im
@@ -356,8 +384,96 @@ impl Monomorphizer {
         }
     }
 
+    fn has_generic_impl_method(&self, owner: &str, method: &str) -> bool {
+        if self
+            .generic_methods
+            .contains_key(&(owner.to_string(), method.to_string()))
+        {
+            return true;
+        }
+        if let Some((base, _)) = owner.split_once("__")
+            && let Some(impls) = self.generic_impls.get(base)
+        {
+            return impls.iter().any(|im| {
+                im.methods
+                    .iter()
+                    .any(|m| m.name == method && has_type_generics(&m.generics))
+            });
+        }
+        false
+    }
+
+    fn enqueue_method(
+        &mut self,
+        owner: &str,
+        method: &str,
+        concrete_args: &[TypeExpr],
+    ) -> Option<String> {
+        if !self.has_generic_impl_method(owner, method) {
+            return None;
+        }
+        let mangled = mangle_type_name(method, concrete_args);
+        if self
+            .instantiated_methods
+            .insert((owner.to_string(), mangled.clone()))
+        {
+            self.queue.push_back(WorkItem::Method(
+                owner.to_string(),
+                method.to_string(),
+                concrete_args.to_vec(),
+            ));
+        }
+        Some(mangled)
+    }
+
+    fn instantiate_method(&mut self, owner: &str, method: &str, concrete_args: &[TypeExpr]) {
+        let Some(tpl) = self
+            .generic_methods
+            .get(&(owner.to_string(), method.to_string()))
+            .cloned()
+        else {
+            return;
+        };
+        let subst = build_subst(&tpl.generics, concrete_args);
+        let mut specialized = subst_fn(&tpl, &subst);
+        specialized.name = mangle_type_name(method, concrete_args);
+        specialized.generics.clear();
+        let prev_impl = self.current_impl_type.replace(owner.to_string());
+        self.rewrite_fn(&mut specialized);
+        self.current_impl_type = prev_impl;
+        self.extra_items.push(Item::Impl(ImplDecl {
+            trait_name: None,
+            trait_args: Vec::new(),
+            target: TypeExpr::Named {
+                name: owner.to_string(),
+                args: Vec::new(),
+            },
+            methods: vec![specialized],
+            span: tpl.span,
+        }));
+    }
+
+    fn collect_concrete_type_args(&mut self, args: &mut [TypeArg]) -> Vec<TypeExpr> {
+        let mut concrete = Vec::with_capacity(args.len());
+        for a in args.iter_mut() {
+            match a {
+                TypeArg::Type(t) => {
+                    self.rewrite_type(t);
+                    concrete.push(t.clone());
+                }
+                TypeArg::Int(n) => {
+                    concrete.push(TypeExpr::Named {
+                        name: n.clone(),
+                        args: Vec::new(),
+                    });
+                }
+            }
+        }
+        concrete
+    }
+
     fn rewrite_fn(&mut self, f: &mut FnDecl) {
-        self.var_types.clear();
+        let prev_vars = std::mem::take(&mut self.var_types);
         for p in &mut f.params {
             if let Some(ty) = &mut p.ty {
                 self.rewrite_type(ty);
@@ -383,18 +499,13 @@ impl Monomorphizer {
         if let Some(body) = &mut f.body {
             self.rewrite_block(body);
         }
+        self.var_types = prev_vars;
     }
 
     fn rewrite_type(&mut self, ty: &mut TypeExpr) {
         match ty {
             TypeExpr::Named { name, args } => {
-                let mut concrete_args = Vec::new();
-                for a in args.iter_mut() {
-                    if let TypeArg::Type(t) = a {
-                        self.rewrite_type(t);
-                        concrete_args.push(t.clone());
-                    }
-                }
+                let concrete_args = self.collect_concrete_type_args(args);
                 if !concrete_args.is_empty()
                     && concrete_args.len() == args.len()
                     && let Some(mangled) = self.enqueue_type(name, &concrete_args)
@@ -438,9 +549,11 @@ impl Monomorphizer {
     }
 
     fn rewrite_block(&mut self, block: &mut Block) {
+        let saved_vars = self.var_types.clone();
         for s in &mut block.stmts {
             self.rewrite_stmt(s);
         }
+        self.var_types = saved_vars;
     }
 
     fn rewrite_stmt(&mut self, stmt: &mut Stmt) {
@@ -616,13 +729,7 @@ impl Monomorphizer {
                 for a in args.iter_mut() {
                     self.rewrite_expr(&mut a.value);
                 }
-                let mut concrete_args = Vec::new();
-                for ta in type_args.iter_mut() {
-                    if let TypeArg::Type(t) = ta {
-                        self.rewrite_type(t);
-                        concrete_args.push(t.clone());
-                    }
-                }
+                let concrete_args = self.collect_concrete_type_args(type_args);
                 if let Expr::Ident(fname) = callee.as_ref() {
                     if !concrete_args.is_empty() && concrete_args.len() == type_args.len() {
                         if let Some(mangled) = self.enqueue_fn(fname, &concrete_args) {
@@ -638,7 +745,29 @@ impl Monomorphizer {
                         **callee = Expr::Ident(mangled);
                         return;
                     }
-                } else if let Expr::Field { obj, name: fname } = callee.as_ref() {
+                } else if let Expr::Field { obj, name: fname } = callee.as_mut() {
+                    self.rewrite_expr(obj);
+                    if !concrete_args.is_empty() && concrete_args.len() == type_args.len() {
+                        let owner_name = self
+                            .infer_expr_type(obj)
+                            .and_then(|t| match t {
+                                TypeExpr::Named { name, .. } => Some(name),
+                                _ => None,
+                            })
+                            .or_else(|| match obj.as_ref() {
+                                Expr::Ident(n) if self.generic_methods.contains_key(&(n.clone(), fname.clone())) => Some(n.clone()),
+                                Expr::SelfVal => self.current_impl_type.clone(),
+                                _ => None,
+                            });
+                        if let Some(owner) = owner_name
+                            && let Some(mangled) =
+                                self.enqueue_method(&owner, fname, &concrete_args)
+                        {
+                            *fname = mangled;
+                            type_args.clear();
+                            return;
+                        }
+                    }
                     if let Expr::Ident(mod_name) = obj.as_ref()
                         && !self.var_types.contains_key(mod_name)
                         && !self.generic_structs.contains_key(mod_name)
@@ -660,24 +789,43 @@ impl Monomorphizer {
                         }
                     }
                 } else if let Expr::GenericRef {
+                    obj: ref_obj,
                     name: fname,
                     args: ref_args,
-                    ..
                 } = callee.as_mut()
                 {
-                    let mut g_concrete = Vec::new();
-                    for ta in ref_args.iter_mut() {
-                        if let TypeArg::Type(t) = ta {
-                            self.rewrite_type(t);
-                            g_concrete.push(t.clone());
-                        }
+                    if let Some(o) = ref_obj.as_deref_mut() {
+                        self.rewrite_expr(o);
                     }
-                    if !g_concrete.is_empty()
-                        && g_concrete.len() == ref_args.len()
-                        && let Some(mangled) = self.enqueue_fn(fname, &g_concrete)
-                    {
-                        **callee = Expr::Ident(mangled);
-                        return;
+                    let g_concrete = self.collect_concrete_type_args(ref_args);
+                    if !g_concrete.is_empty() && g_concrete.len() == ref_args.len() {
+                        if let Some(o) = ref_obj.take() {
+                            let owner_name = self
+                                .infer_expr_type(&o)
+                                .and_then(|t| match t {
+                                    TypeExpr::Named { name, .. } => Some(name),
+                                    _ => None,
+                                })
+                                .or_else(|| match o.as_ref() {
+                                    Expr::Ident(n) => Some(n.clone()),
+                                    Expr::SelfVal => self.current_impl_type.clone(),
+                                    _ => None,
+                                });
+                            if let Some(owner) = owner_name
+                                && let Some(mangled) =
+                                    self.enqueue_method(&owner, fname, &g_concrete)
+                            {
+                                **callee = Expr::Field {
+                                    obj: o,
+                                    name: mangled,
+                                };
+                                return;
+                            }
+                            *ref_obj = Some(o);
+                        } else if let Some(mangled) = self.enqueue_fn(fname, &g_concrete) {
+                            **callee = Expr::Ident(mangled);
+                            return;
+                        }
                     }
                 }
                 self.rewrite_expr(callee);
@@ -686,13 +834,7 @@ impl Monomorphizer {
                 if let Some(o) = obj {
                     self.rewrite_expr(o);
                 }
-                let mut concrete_args = Vec::new();
-                for a in args.iter_mut() {
-                    if let TypeArg::Type(t) = a {
-                        self.rewrite_type(t);
-                        concrete_args.push(t.clone());
-                    }
-                }
+                let concrete_args = self.collect_concrete_type_args(args);
                 if !concrete_args.is_empty() && concrete_args.len() == args.len() {
                     if let Some(mangled) = self.enqueue_type(name, &concrete_args) {
                         *expr = Expr::Ident(mangled);
@@ -773,13 +915,29 @@ impl Monomorphizer {
                 }
                 None
             }
-            Expr::Call { callee, .. } => {
-                if let Expr::Ident(fname) = callee.as_ref() {
-                    self.fn_ret_types.get(fname).cloned()
-                } else {
+            Expr::Call { callee, .. } => match callee.as_ref() {
+                Expr::Ident(fname) => self.fn_ret_types.get(fname).cloned(),
+                Expr::Field { obj, name } => {
+                    let owner_ty = self.infer_expr_type(obj)?;
+                    if let TypeExpr::Named { name: owner, .. } = &owner_ty {
+                        let base = owner.split_once("__").map(|(b, _)| b).unwrap_or(owner);
+                        if let Some(impls) = self.generic_impls.get(base) {
+                            for im in impls {
+                                if let Some(m) = im.methods.iter().find(|m| m.name == *name)
+                                    && let Some(ret) = &m.ret_type
+                                {
+                                    if matches!(ret, TypeExpr::SelfType) {
+                                        return Some(owner_ty);
+                                    }
+                                    return Some(ret.clone());
+                                }
+                            }
+                        }
+                    }
                     None
                 }
-            }
+                _ => None,
+            },
             Expr::Binary { left, op, right } => {
                 if matches!(
                     op.as_str(),

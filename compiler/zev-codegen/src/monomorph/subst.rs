@@ -39,6 +39,21 @@ pub(super) fn unify_type_param(
                 unify_type_param(p, c, params, resolved);
             }
         }
+        (
+            TypeExpr::Fn {
+                params: pp,
+                ret: pr,
+            },
+            TypeExpr::Fn {
+                params: cp,
+                ret: cr,
+            },
+        ) if pp.len() == cp.len() => {
+            for (p, c) in pp.iter().zip(cp.iter()) {
+                unify_type_param(p, c, params, resolved);
+            }
+            unify_type_param(pr, cr, params, resolved);
+        }
         _ => {}
     }
 }

@@ -822,4 +822,56 @@ fn main() -> i32 {
         let _ = std::fs::remove_file(&bin);
         assert_eq!(status.code(), Some(0));
     }
+
+    #[test]
+    fn monomorph_generic_methods_self_and_fn_unification() {
+        let src = r#"
+struct Box<T> {
+    val: T,
+}
+
+impl Box<T> {
+    fn identity_self(move self) -> Self {
+        return self
+    }
+
+    fn map_to<U>(self, f: fn(T) -> U) -> U {
+        return f(self.val)
+    }
+}
+
+fn to_i64(x: i32) -> i64 {
+    return (x as i64) + 10
+}
+
+fn apply_fn<A, B>(x: A, f: fn(A) -> B) -> B {
+    return f(x)
+}
+
+fn main() -> i32 {
+    {
+        let b: i64 = 999
+        if b != 999 { return 1 }
+    }
+    let b = Box<i32> { val: 32 }
+    let b2 = b.identity_self()
+    let f: fn(i32) -> i64 = |x: i32| to_i64(x)
+    let mapped = b2.map_to<i64>(f)
+    if mapped != 42 {
+        return 2
+    }
+    let via_apply = apply_fn(5_i32, f)
+    if via_apply != 15 {
+        return 3
+    }
+    return 0
+}
+"#;
+        let prog = parse_test_program(src);
+        let bin = std::env::temp_dir().join(format!("zev_cg_mono_{}", std::process::id()));
+        compile_with_options(&prog, &bin, &BuildOptions::default()).expect("compile");
+        let status = std::process::Command::new(&bin).status().expect("run");
+        let _ = std::fs::remove_file(&bin);
+        assert_eq!(status.code(), Some(0));
+    }
 }
