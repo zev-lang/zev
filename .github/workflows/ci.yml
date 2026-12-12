@@ -65,3 +65,19 @@ jobs:
       - name: Verify Zev examples
         shell: bash
         run: ./target/debug/zev run examples/hello_errors/src/main.zev
+
+      - name: Verify README Zev snippets
+        shell: bash
+        run: |
+          python3 -c '
+          import os, re, subprocess, tempfile
+          text = open("README.md", encoding="utf-8").read()
+          for idx, block in enumerate(re.findall(r"```zev[^\n]*\n(.*?)```", text, re.S), 1):
+              with tempfile.NamedTemporaryFile(suffix=".zev", mode="w", delete=False) as tf:
+                  tf.write(block)
+                  p = tf.name
+              res = subprocess.run(["./target/debug/zev", "check", p])
+              os.unlink(p)
+              if res.returncode != 0:
+                  raise SystemExit(f"README.md block #{idx} failed")
+          '
