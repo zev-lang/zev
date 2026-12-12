@@ -362,7 +362,7 @@ impl LlvmEmitter {
         let t = ty.trim();
         if t == "ptr" {
             "null"
-        } else if t == "float" || t == "double" || t == "half" {
+        } else if matches!(t, "float" | "double" | "half" | "bfloat") {
             "0.0"
         } else if t.starts_with('{')
             || t.starts_with('<')
@@ -735,11 +735,19 @@ impl LlvmEmitter {
             ("i64", "ptr") | ("i32", "ptr") => {
                 let _ = writeln!(self.out, "  {res} = inttoptr {from} {reg} to ptr");
             }
-            ("float", "double") => {
-                let _ = writeln!(self.out, "  {res} = fpext float {reg} to double");
+            ("float", "double")
+            | ("half", "float")
+            | ("half", "double")
+            | ("bfloat", "float")
+            | ("bfloat", "double") => {
+                let _ = writeln!(self.out, "  {res} = fpext {from} {reg} to {to}");
             }
-            ("double", "float") => {
-                let _ = writeln!(self.out, "  {res} = fptrunc double {reg} to float");
+            ("double", "float")
+            | ("float", "half")
+            | ("double", "half")
+            | ("float", "bfloat")
+            | ("double", "bfloat") => {
+                let _ = writeln!(self.out, "  {res} = fptrunc {from} {reg} to {to}");
             }
             ("i8", "float")
             | ("i16", "float")

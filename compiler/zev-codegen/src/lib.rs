@@ -793,4 +793,33 @@ fn main() -> i32 {
         let _ = std::fs::remove_file(&bin);
         assert_eq!(status.code(), Some(0));
     }
+
+    #[test]
+    fn bitwise_not_and_f16_bf16_ops_compile_and_run() {
+        let src = r#"
+fn main() -> i32 {
+    if ~1_i32 != -2_i32 {
+        return 1
+    }
+    if ~0_u8 != 255_u8 {
+        return 2
+    }
+    let a: f16 = 1.5_f16 + 2.5_f16
+    if (a as f32) != 4.0_f32 {
+        return 3
+    }
+    let b: bf16 = 1.5_bf16 + 2.5_bf16
+    if (b as f32) != 4.0_f32 {
+        return 4
+    }
+    return 0
+}
+"#;
+        let prog = parse_test_program(src);
+        let bin = std::env::temp_dir().join(format!("zev_cg_not_f16_{}", std::process::id()));
+        compile_with_options(&prog, &bin, &BuildOptions::default()).expect("compile");
+        let status = std::process::Command::new(&bin).status().expect("run");
+        let _ = std::fs::remove_file(&bin);
+        assert_eq!(status.code(), Some(0));
+    }
 }

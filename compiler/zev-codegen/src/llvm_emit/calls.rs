@@ -1003,10 +1003,10 @@ impl LlvmEmitter {
                             Some(zev_sema::types::Type::Char)
                         ) {
                             (format!("%c{nl}"), "i32".to_string(), ar)
-                        } else if at == "double" || at == "float" {
-                            let ext = if at == "float" {
+                        } else if matches!(at.as_str(), "double" | "float" | "half" | "bfloat") {
+                            let ext = if at != "double" {
                                 let tmp = self.next_tmp();
-                                let _ = writeln!(self.out, "  {tmp} = fpext float {ar} to double");
+                                let _ = writeln!(self.out, "  {tmp} = fpext {at} {ar} to double");
                                 tmp
                             } else {
                                 ar

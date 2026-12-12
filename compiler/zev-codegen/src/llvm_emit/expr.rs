@@ -51,7 +51,13 @@ impl LlvmEmitter {
             }
             Expr::Float(f) => {
                 let (norm, ty) = format_llvm_float_literal(f);
-                Ok((norm, ty))
+                if ty == "half" || ty == "bfloat" {
+                    let tmp = self.next_tmp();
+                    let _ = writeln!(self.out, "  {tmp} = fptrunc double {norm} to {ty}");
+                    Ok((tmp, ty))
+                } else {
+                    Ok((norm, ty))
+                }
             }
             Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.to_string(), "i1".to_string())),
             Expr::Char(c) => Ok(((*c as u32).to_string(), "i32".to_string())),
@@ -177,10 +183,10 @@ impl LlvmEmitter {
                                 let p = self.next_tmp();
                                 let _ = writeln!(self.out, "  {p} = call ptr @zev_fmt_bool(i1 {vr})");
                                 (p, "1")
-                            } else if vt == "double" || vt == "float" {
-                                let dv = if vt == "float" {
+                            } else if matches!(vt.as_str(), "double" | "float" | "half" | "bfloat") {
+                                let dv = if vt != "double" {
                                     let tmp = self.next_tmp();
-                                    let _ = writeln!(self.out, "  {tmp} = fpext float {vr} to double");
+                                    let _ = writeln!(self.out, "  {tmp} = fpext {vt} {vr} to double");
                                     tmp
                                 } else {
                                     vr
@@ -526,8 +532,8 @@ impl LlvmEmitter {
                 let (r, ty) = self.emit_expr(inner)?;
                 let res = self.next_tmp();
                 if op == "-" {
-                    let is_float_ty = matches!(ty.as_str(), "half" | "float" | "double")
-                        || (ty.starts_with('<') && (ty.contains("float") || ty.contains("double") || ty.contains("half")));
+                    let is_float_ty = matches!(ty.as_str(), "half" | "bfloat" | "float" | "double")
+                        || (ty.starts_with('<') && (ty.contains("float") || ty.contains("double") || ty.contains("half") || ty.contains("bfloat")));
                     if is_float_ty {
                         let _ = writeln!(self.out, "  {res} = fneg {ty} {r}");
                         return Ok((res, ty));
@@ -546,6 +552,9 @@ impl LlvmEmitter {
                         }
                     let zero = if ty.starts_with('<') { "zeroinitializer" } else { "0" };
                     let _ = writeln!(self.out, "  {res} = sub {ty} {zero}, {r}");
+                    Ok((res, ty))
+                } else if op == "~" {
+                    let _ = writeln!(self.out, "  {res} = xor {ty} {r}, -1");
                     Ok((res, ty))
                 } else if op == "not" || op == "!" {
                     let b = self.coerce(&r, &ty, "i1");
@@ -640,7 +649,8 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  {res} = {vop} {lt} {lr}, {rr}");
                     return Ok((res, lt));
                 }
-                let is_float = lt == "double" || rt == "double" || lt == "float" || rt == "float";
+                let is_float = matches!(lt.as_str(), "double" | "float" | "half" | "bfloat")
+                    || matches!(rt.as_str(), "double" | "float" | "half" | "bfloat");
                 let left_uns = self.expr_is_unsigned(left);
                 let right_uns = self.expr_is_unsigned(right);
                 let is_unsigned = left_uns || right_uns;
@@ -657,8 +667,12 @@ impl LlvmEmitter {
                 let common = if is_float {
                     if lt == "double" || rt == "double" {
                         "double"
-                    } else {
+                    } else if lt == "float" || rt == "float" {
                         "float"
+                    } else if lt == "bfloat" || rt == "bfloat" {
+                        "bfloat"
+                    } else {
+                        "half"
                     }
                 } else if int_rank(&rt) > int_rank(&lt) {
                     &rt
@@ -1128,7 +1142,11 @@ impl LlvmEmitter {
 
 fn format_llvm_float_literal(raw: &str) -> (String, String) {
     let no_sep: String = raw.chars().filter(|&c| c != '_').collect();
-    let (body, ty) = if let Some(b) = no_sep.strip_suffix("f32") {
+    let (body, ty) = if let Some(b) = no_sep.strip_suffix("bf16") {
+        (b, "bfloat")
+    } else if let Some(b) = no_sep.strip_suffix("f16") {
+        (b, "half")
+    } else if let Some(b) = no_sep.strip_suffix("f32") {
         (b, "float")
     } else if let Some(b) = no_sep.strip_suffix("f64") {
         (b, "double")
