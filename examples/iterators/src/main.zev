@@ -63,3 +63,20 @@ fn main() {
         println(item)
     }
 }
+
+@test
+fn test_iterators() {
+    var fib = Fibonacci { a: 0, b: 1, remaining: 6 }
+    var fib_sum: i64 = 0
+    for n in fib {
+        fib_sum += n
+    }
+    assert(fib_sum == 12)
+
+    let nums = Vec<i64>.from([10, 20, 30])
+    var vec_sum: i64 = 0
+    for n in nums {
+        vec_sum += n
+    }
+    assert(vec_sum == 60)
+}

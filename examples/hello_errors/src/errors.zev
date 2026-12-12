@@ -1,0 +1,59 @@
+module errors
+
+use std.fmt
+
+pub enum ParseError {
+    NegativeInput
+    TooLarge
+}
+
+impl Display for ParseError {
+    pub fn display(self) -> String {
+        match self {
+            ParseError.NegativeInput => return String.from_str("port cannot be negative"),
+            ParseError.TooLarge => return String.from_str("port exceeds 65535"),
+        }
+    }
+}
+
+pub enum DbError {
+    ConnectionFailed
+}
+
+impl Display for DbError {
+    pub fn display(self) -> String {
+        match self {
+            DbError.ConnectionFailed => return String.from_str("database connection failed"),
+        }
+    }
+}
+
+pub enum AuthError {
+    Unauthorized
+    RateLimited(i32)
+    BadPort(ParseError)
+    Internal(DbError)
+}
+
+impl From<ParseError> for AuthError {
+    pub fn from(val: ParseError) -> AuthError {
+        return AuthError.BadPort(val)
+    }
+}
+
+impl From<DbError> for AuthError {
+    pub fn from(val: DbError) -> AuthError {
+        return AuthError.Internal(val)
+    }
+}
+
+impl Display for AuthError {
+    pub fn display(self) -> String {
+        match self {
+            AuthError.Unauthorized => return String.from_str("invalid credentials"),
+            AuthError.RateLimited(secs) => return String.from_str(f"rate limited, retry in {secs}s"),
+            AuthError.BadPort(p) => return String.from_str(f"bad port: {p}"),
+            AuthError.Internal(db) => return String.from_str(f"internal error: {db}"),
+        }
+    }
+}

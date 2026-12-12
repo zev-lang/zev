@@ -12,5 +12,4 @@ fn main() {
 fn test_http_parser_example() -> () ! NetError {
     let raw_resp = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"
     assert(net.parse_http_status(raw_resp.as_bytes())? == 201)
-    return ok(())
 }

@@ -1,0 +1,15 @@
+module main
+
+use arena_ops
+
+fn main() -> () ! AllocError {
+    let stats = arena_ops.run_batch(4)?
+    println(f"region_arena: count={stats.count}, total={stats.total}")
+}
+
+@test
+fn test_region_arena_batch() -> () ! AllocError {
+    let stats = arena_ops.run_batch(4)?
+    assert(stats.count == 4)
+    assert(stats.total == 100)
+}
