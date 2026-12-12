@@ -816,10 +816,33 @@ impl LlvmEmitter {
                         Some(TypeExpr::ErrorUnion { err, .. }) => self.llvm_ty(err),
                         _ => "i64".to_string(),
                     };
+                    let try_conv = self
+                        .sema_try_conversions
+                        .get(&((expr as *const Expr) as usize))
+                        .cloned();
+                    let inner_err_ty = if try_conv.is_some()
+                        && let Some(zev_sema::types::Type::ErrorUnion { err, .. }) =
+                            self.sema_expr_type(inner)
+                        && let Some(lt) = self.sema_type_to_llvm(err)
+                    {
+                        lt
+                    } else {
+                        err_ty.clone()
+                    };
                     let ep_in = self.next_tmp();
                     let _ = writeln!(self.out, "  {ep_in} = getelementptr inbounds {res_ty}, ptr {tmp}, i32 0, i32 1");
                     let ev = self.next_tmp();
-                    let _ = writeln!(self.out, "  {ev} = load {err_ty}, ptr {ep_in}");
+                    let _ = writeln!(self.out, "  {ev} = load {inner_err_ty}, ptr {ep_in}");
+                    let final_ev = if let Some(conv_fn) = try_conv {
+                        let conv_reg = self.next_tmp();
+                        let _ = writeln!(
+                            self.out,
+                            "  {conv_reg} = call {err_ty} @{conv_fn}({inner_err_ty} {ev})"
+                        );
+                        conv_reg
+                    } else {
+                        ev
+                    };
                     let ret_tmp = self.next_tmp();
                     let _ = writeln!(self.out, "  {ret_tmp} = alloca {fn_ret_eu}");
                     let _ = writeln!(self.out, "  store {fn_ret_eu} zeroinitializer, ptr {ret_tmp}");
@@ -828,7 +851,7 @@ impl LlvmEmitter {
                     let _ = writeln!(self.out, "  store i1 1, ptr {rt_tag}");
                     let rt_pay = self.next_tmp();
                     let _ = writeln!(self.out, "  {rt_pay} = getelementptr inbounds {fn_ret_eu}, ptr {ret_tmp}, i32 0, i32 1");
-                    let _ = writeln!(self.out, "  store {err_ty} {ev}, ptr {rt_pay}");
+                    let _ = writeln!(self.out, "  store {err_ty} {final_ev}, ptr {rt_pay}");
                     let r_val = self.next_tmp();
                     let _ = writeln!(self.out, "  {r_val} = load {fn_ret_eu}, ptr {ret_tmp}");
                     self.emit_ensures_checks(&r_val, &fn_ret_eu)?;

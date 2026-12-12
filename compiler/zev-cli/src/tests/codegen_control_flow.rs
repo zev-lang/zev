@@ -778,8 +778,8 @@ use std.vec
         b: T
     }
     impl PairBox<T> {
-        fn clone_first(self) -> Self {
-            return PairBox<T> { a: self.a, b: self.a }
+        fn clone_first(move self) -> Self {
+            return self
         }
     }
 
@@ -803,7 +803,7 @@ use std.vec
 
         let p = PairBox<i32> { a: 7, b: 9 }
         let p2 = p.clone_first()
-        io.println(p2.b)
+        io.println(p2.a)
     }
     "#;
     let prog = parse_ok(src);

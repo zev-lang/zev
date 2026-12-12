@@ -1,8 +1,60 @@
 use std.io
+use std.fmt
 
 enum ParseError {
     NegativeInput
     TooLarge
+}
+
+impl Display for ParseError {
+    fn display(self) -> String {
+        match self {
+            ParseError.NegativeInput => return String.from_str("port cannot be negative"),
+            ParseError.TooLarge => return String.from_str("port exceeds 65535"),
+        }
+    }
+}
+
+enum DbError {
+    ConnectionFailed
+}
+
+impl Display for DbError {
+    fn display(self) -> String {
+        match self {
+            DbError.ConnectionFailed => return String.from_str("database connection failed"),
+        }
+    }
+}
+
+enum AuthError {
+    Unauthorized
+    RateLimited(i32)
+    BadPort(ParseError)
+    Internal(DbError)
+}
+
+impl From<ParseError> for AuthError {
+    fn from(val: ParseError) -> AuthError {
+        return AuthError.BadPort(val)
+    }
+}
+
+impl From<DbError> for AuthError {
+    fn from(val: DbError) -> AuthError {
+        return AuthError.Internal(val)
+    }
+}
+
+impl Display for AuthError {
+    fn display(self) -> String {
+        match self {
+            AuthError.Unauthorized => return String.from_str("invalid credentials"),
+            AuthError.RateLimited(secs) => return String.from_str(f"rate limited, retry in {secs}s"),
+            AuthError.BadPort(p) => return String.from_str(f"bad port: {p.display().as_str()}"),
+            AuthError.Internal(db) => return String.from_str(f"internal error: {db.display().as_str()}"),
+        }
+    }
 }
 
 fn validate_port(port: i32) -> i32 ! ParseError {
@@ -20,6 +72,22 @@ fn double_valid_port(port: i32) -> i32 ! ParseError {
     return ok(p * 2)
 }
 
+fn check_db(ok_flag: bool) -> () ! DbError {
+    if not ok_flag {
+        return err(DbError.ConnectionFailed)
+    }
+    return ok(())
+}
+
+fn connect_auth(port: i32, db_ok: bool, token: str) -> i32 ! AuthError {
+    let valid = validate_port(port)?
+    check_db(db_ok)?
+    if token != "secret" {
+        return err(AuthError.Unauthorized)
+    }
+    return ok(valid)
+}
+
 fn main() {
     defer io.println("cleanup complete")
 
@@ -30,12 +98,22 @@ fn main() {
 
     match double_valid_port(-5) {
         ok(v) => io.println(v),
-        err(e) => {
-            match e {
-                ParseError.NegativeInput => io.println("error: negative input"),
-                ParseError.TooLarge => io.println("error: too large"),
-            }
-        },
+        err(e) => io.println(e.display().as_str()),
+    }
+
+    match connect_auth(70000, true, "secret") {
+        ok(_) => io.println("auth ok"),
+        err(e) => io.println(e.display().as_str()),
+    }
+
+    match connect_auth(8080, false, "secret") {
+        ok(_) => io.println("auth ok"),
+        err(e) => io.println(e.display().as_str()),
+    }
+
+    match connect_auth(8080, true, "bad") {
+        ok(_) => io.println("auth ok"),
+        err(e) => io.println(e.display().as_str()),
     }
 }
 
@@ -51,6 +129,36 @@ fn test_validate_port() {
             match e {
                 ParseError.TooLarge => assert(true),
                 ParseError.NegativeInput => assert(false),
+            }
+        },
+    }
+}
+
+@test
+fn test_multi_error_from_conversion() {
+    match connect_auth(8080, true, "secret") {
+        ok(p) => assert(p == 8080),
+        err(_) => assert(false),
+    }
+    match connect_auth(-1, true, "secret") {
+        ok(_) => assert(false),
+        err(e) => {
+            match e {
+                AuthError.BadPort(_) => assert(true),
+                AuthError.Unauthorized => assert(false),
+                AuthError.RateLimited(_) => assert(false),
+                AuthError.Internal(_) => assert(false),
+            }
+        },
+    }
+    match connect_auth(8080, false, "secret") {
+        ok(_) => assert(false),
+        err(e) => {
+            match e {
+                AuthError.Internal(_) => assert(true),
+                AuthError.BadPort(_) => assert(false),
+                AuthError.Unauthorized => assert(false),
+                AuthError.RateLimited(_) => assert(false),
             }
         },
     }

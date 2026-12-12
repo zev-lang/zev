@@ -29,11 +29,14 @@ pub struct Checker<'a> {
     traits: HashMap<String, Vec<FnDecl>>,
     trait_generics: HashMap<String, Vec<GenericParam>>,
     impl_traits: HashSet<(String, String)>,
+    from_impls: HashMap<(String, String), String>,
     fn_generic_params: HashMap<(Option<String>, String), Vec<String>>,
     fn_generic_bounds: FnGenericBoundsMap,
     fn_param_type_names: HashMap<String, Vec<Option<String>>>,
     block_region_origins: HashMap<usize, Vec<String>>,
     expr_region_origins: HashMap<usize, Vec<String>>,
+    pub(crate) expr_types: HashMap<usize, Type>,
+    pub(crate) try_conversions: HashMap<usize, String>,
 }
 
 impl<'a> Checker<'a> {
@@ -84,6 +87,35 @@ impl<'a> Checker<'a> {
                 span: Span::new(0, 0, 0, 0),
             }],
         );
+        let mut trait_generics = HashMap::new();
+        trait_generics.insert(
+            "From".to_string(),
+            vec![GenericParam::Type("T".to_string())],
+        );
+        traits.insert(
+            "From".to_string(),
+            vec![FnDecl {
+                is_pub: true,
+                is_const: false,
+                module_name: None,
+                attrs: Vec::new(),
+                name: "from".to_string(),
+                generics: Vec::new(),
+                params: vec![Param {
+                    intent: Intent::Borrow,
+                    name: "val".to_string(),
+                    ty: Some(TypeExpr::Named {
+                        name: "T".to_string(),
+                        args: Vec::new(),
+                    }),
+                    span: Span::new(0, 0, 0, 0),
+                }],
+                ret_type: Some(TypeExpr::SelfType),
+                contracts: Vec::new(),
+                body: None,
+                span: Span::new(0, 0, 0, 0),
+            }],
+        );
         Self {
             file,
             env: Env::new(),
@@ -100,13 +132,16 @@ impl<'a> Checker<'a> {
             current_impl_args: Vec::new(),
             current_fn_generics: HashMap::new(),
             traits,
-            trait_generics: HashMap::new(),
+            trait_generics,
             impl_traits: HashSet::new(),
+            from_impls: HashMap::new(),
             fn_generic_params: HashMap::new(),
             fn_generic_bounds: HashMap::new(),
             fn_param_type_names: HashMap::new(),
             block_region_origins: HashMap::new(),
             expr_region_origins: HashMap::new(),
+            expr_types: HashMap::new(),
+            try_conversions: HashMap::new(),
         }
     }
 
@@ -167,14 +202,36 @@ impl<'a> Checker<'a> {
                         TypeExpr::Named { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    if let (Some(trait_name), Some(tname)) = (&im.trait_name, &target_name)
-                        && !self.impl_traits.insert((tname.clone(), trait_name.clone())) {
+                    if let (Some(trait_name), Some(tname)) = (&im.trait_name, &target_name) {
+                        if trait_name == "From" {
+                            if let Some(TypeArg::Type(src_te)) = im.trait_args.first() {
+                                let src_ty = self.resolve_type(src_te);
+                                let src_key = src_ty.to_string();
+                                let sanitized: String = src_key
+                                    .chars()
+                                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                                    .collect();
+                                let ir_name = format!("{tname}_from_{sanitized}");
+                                if self
+                                    .from_impls
+                                    .insert((tname.clone(), src_key.clone()), ir_name)
+                                    .is_some()
+                                {
+                                    self.error(
+                                        codes::TRAIT_SIGNATURE_MISMATCH,
+                                        im.span,
+                                        format!("duplicate `impl From<{src_key}> for {tname}`"),
+                                    );
+                                }
+                            }
+                        } else if !self.impl_traits.insert((tname.clone(), trait_name.clone())) {
                             self.error(
                                 codes::TRAIT_SIGNATURE_MISMATCH,
                                 im.span,
                                 format!("duplicate `impl {trait_name} for {tname}`"),
                             );
                         }
+                    }
                     let prev_impl = self.current_impl_type.clone();
                     let prev_impl_args = self.current_impl_args.clone();
                     let prev_gens = self.push_impl_generics(&im.target);

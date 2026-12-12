@@ -1020,3 +1020,82 @@ impl Transform<i32, str> for BadScale {
         "expected 2 E0403 diagnostics for param and return type mismatch: {d_bad:?}"
     );
 }
+
+#[test]
+fn try_operator_auto_converts_via_from_trait() {
+    let ok_src = r#"
+enum DbError {
+    Down
+}
+enum IoError {
+    NotFound
+}
+enum AppError {
+    Db(DbError),
+    Io(IoError),
+}
+
+impl From<DbError> for AppError {
+    fn from(val: DbError) -> AppError {
+        return AppError.Db(val)
+    }
+}
+
+impl From<IoError> for AppError {
+    fn from(val: IoError) -> AppError {
+        return AppError.Io(val)
+    }
+}
+
+fn query() -> i32 ! DbError {
+    return err(DbError.Down)
+}
+
+fn read_cfg() -> i32 ! IoError {
+    return err(IoError.NotFound)
+}
+
+fn run() -> i32 ! AppError {
+    let a = query()?
+    let b = read_cfg()?
+    return ok(a + b)
+}
+"#;
+    let (tokens, lex_diags) = Lexer::new("test.zev", ok_src).tokenize();
+    assert!(lex_diags.is_empty(), "lex errors: {lex_diags:?}");
+    let (prog, parse_diags) = Parser::new("test.zev", &tokens).parse_program();
+    assert!(parse_diags.is_empty(), "parse errors: {parse_diags:?}");
+    let typed = crate::check_program_typed("test.zev", &prog);
+    assert!(
+        typed.diagnostics.is_empty(),
+        "expected valid From<E> ? conversions: {:?}",
+        typed.diagnostics
+    );
+    assert_eq!(
+        typed.try_conversions.len(),
+        2,
+        "expected 2 recorded try_conversions"
+    );
+
+    let bad_src = r#"
+enum NetError {
+    Timeout
+}
+enum AppError {
+    Other
+}
+fn ping() -> i32 ! NetError {
+    return err(NetError.Timeout)
+}
+fn run() -> i32 ! AppError {
+    let x = ping()?
+    return ok(x)
+}
+"#;
+    let d_bad = check_src(bad_src);
+    assert_eq!(
+        d_bad.iter().filter(|d| d.code == "E0206").count(),
+        1,
+        "expected 1 E0206 diagnostic when From<NetError> for AppError is missing: {d_bad:?}"
+    );
+}

@@ -223,6 +223,7 @@ fn emit_llvm_ir_opts(
     module_filter: Option<Option<&str>>,
 ) -> Result<String, String> {
     let mono = crate::monomorph::monomorphize(prog);
+    let mono_typed = zev_sema::check_program_typed(source_file, &mono);
     let mut e = LlvmEmitter {
         c_abi_exports,
         debug_info,
@@ -284,6 +285,8 @@ fn emit_llvm_ir_opts(
         pkg_version: pkg.1.to_string(),
         pkg_module: pkg.2.to_string(),
         pkg_target: target_triple.unwrap_or("native").to_string(),
+        sema_expr_types: mono_typed.expr_types,
+        sema_try_conversions: mono_typed.try_conversions,
     };
     if let Some(tp) = typed {
         for (fname, sig) in &tp.fn_sigs {
@@ -311,7 +314,7 @@ fn emit_llvm_ir_opts(
             }
         }
     }
-    e.emit_program(&mono)?;
+    e.emit_program(&mono_typed.program)?;
     let mut rt_decls = match module_filter {
         Some(Some(_)) => {
             String::from("@__zev_argc = external global i32\n@__zev_argv = external global ptr\n")
@@ -544,6 +547,8 @@ struct LlvmEmitter {
     pub(super) pkg_version: String,
     pub(super) pkg_module: String,
     pub(super) pkg_target: String,
+    pub(super) sema_expr_types: HashMap<usize, zev_sema::types::Type>,
+    pub(super) sema_try_conversions: HashMap<usize, String>,
 }
 
 impl LlvmEmitter {
@@ -896,7 +901,7 @@ impl LlvmEmitter {
                 } = &im.target
             {
                 for m in &im.methods {
-                    let ir_name = format!("{target_name}_{}", m.name);
+                    let ir_name = Self::impl_ir_name(im, target_name, &m.name);
                     let has_self = m.params.first().is_some_and(|p| p.name == "self");
                     let mut_self = m
                         .params
@@ -977,14 +982,14 @@ impl LlvmEmitter {
                 if should_emit {
                     self.current_impl_type = Some(target_name.clone());
                     for m in &im.methods {
-                        let ir_name = format!("{target_name}_{}", m.name);
+                        let ir_name = Self::impl_ir_name(im, target_name, &m.name);
                         self.emit_fn(m, Some(&ir_name))?;
                     }
                     self.current_impl_type = None;
                 } else {
                     for m in &im.methods {
                         if m.body.is_some() {
-                            let ir_name = format!("{target_name}_{}", m.name);
+                            let ir_name = Self::impl_ir_name(im, target_name, &m.name);
                             self.emit_fn_declare(m, &ir_name, Some(target_name));
                         }
                     }
@@ -992,6 +997,34 @@ impl LlvmEmitter {
             }
         }
         Ok(())
+    }
+
+    fn impl_ir_name(im: &ImplDecl, target_name: &str, method_name: &str) -> String {
+        if im.trait_name.as_deref() == Some("From")
+            && method_name == "from"
+            && let Some(TypeArg::Type(src_te)) = im.trait_args.first()
+        {
+            let src_key = match src_te {
+                TypeExpr::Named { name, args } if args.is_empty() => name.clone(),
+                TypeExpr::Named { name, args } => {
+                    let targs: Vec<TypeExpr> = args
+                        .iter()
+                        .filter_map(|a| match a {
+                            TypeArg::Type(t) => Some(t.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    crate::monomorph::mangle_type_name(name, &targs)
+                }
+                _ => "unknown".to_string(),
+            };
+            let sanitized: String = src_key
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                .collect();
+            return format!("{target_name}_from_{sanitized}");
+        }
+        format!("{target_name}_{method_name}")
     }
 
     fn emit_fn_declare(&mut self, f: &FnDecl, ir_name: &str, impl_target: Option<&str>) {

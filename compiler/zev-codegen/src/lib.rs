@@ -299,11 +299,26 @@ fn apply_link_gc_flags(cmd: &mut Command, opts: &BuildOptions) {
     cmd.arg("-Wl,--gc-sections");
 }
 
+fn check_sema_for_codegen(program: &Program) -> Result<zev_sema::TypedProgram, String> {
+    let typed = zev_sema::check_program_typed("main.zev", program);
+    let errors: Vec<String> = typed
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == zev_diag::Severity::Error)
+        .map(|d| format!("[{}] {}", d.code, d.message))
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(typed)
+}
+
 pub fn compile_with_options(
     program: &Program,
     output_bin: &Path,
     opts: &BuildOptions,
 ) -> Result<(), String> {
+    let _typed = check_sema_for_codegen(program)?;
     let overflow_checks = !opts.release && !opts.no_overflow_checks;
     let pkg = (
         opts.pkg_name.as_deref().unwrap_or("app"),
@@ -566,6 +581,7 @@ pub fn compile_lib_with_options(
     lib_name: &str,
     opts: &BuildOptions,
 ) -> Result<LibArtifacts, String> {
+    let _typed = check_sema_for_codegen(program)?;
     let mut lib_prog = program.clone();
     lib_prog
         .items
@@ -646,4 +662,98 @@ pub fn compile_lib_with_options(
         static_lib: static_path,
         header: header_path,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_test_program(src: &str) -> Program {
+        let (tokens, lex_diags) = zev_syntax::Lexer::new("test.zev", src).tokenize();
+        assert!(lex_diags.is_empty(), "lex errors: {lex_diags:?}");
+        let (prog, parse_diags) = zev_syntax::Parser::new("test.zev", &tokens).parse_program();
+        assert!(parse_diags.is_empty(), "parse errors: {parse_diags:?}");
+        prog
+    }
+
+    #[test]
+    fn typed_program_gates_sema_errors_before_codegen() {
+        let bad_src = r#"
+fn main() {
+    let x: i32 = "not an int"
+}
+"#;
+        let prog = parse_test_program(bad_src);
+        let out = std::env::temp_dir().join("zev_cg_gate_test");
+        let res = compile_with_options(&prog, &out, &BuildOptions::default());
+        assert!(res.is_err(), "expected sema error to block codegen");
+    }
+
+    #[test]
+    fn from_trait_try_conversion_emits_and_runs() {
+        let src = r#"
+enum DbError {
+    Down
+}
+enum IoError {
+    Missing
+}
+enum AppError {
+    Db(DbError),
+    Io(IoError),
+}
+
+impl From<DbError> for AppError {
+    fn from(val: DbError) -> AppError {
+        return AppError.Db(val)
+    }
+}
+
+impl From<IoError> for AppError {
+    fn from(val: IoError) -> AppError {
+        return AppError.Io(val)
+    }
+}
+
+fn fail_db() -> i32 ! DbError {
+    return err(DbError.Down)
+}
+
+fn ok_io() -> i32 ! IoError {
+    return ok(10)
+}
+
+fn run_app() -> i32 ! AppError {
+    let x = ok_io()?
+    let y = fail_db()?
+    return ok(x + y)
+}
+
+fn main() -> i32 {
+    match run_app() {
+        ok(_) => return 1,
+        err(e) => {
+            match e {
+                AppError.Db(_) => return 0,
+                AppError.Io(_) => return 2,
+            }
+        },
+    }
+    return 3
+}
+"#;
+        let prog = parse_test_program(src);
+        let typed = zev_sema::check_program_typed("test.zev", &prog);
+        assert!(typed.diagnostics.is_empty(), "sema diags: {:?}", typed.diagnostics);
+        let ir = emit_llvm_ir_typed(&typed).expect("IR emit");
+        assert!(
+            ir.contains("@AppError_from_DbError("),
+            "expected mangled From<DbError> call in IR:\n{ir}"
+        );
+        let bin = std::env::temp_dir().join(format!("zev_cg_from_{}", std::process::id()));
+        compile_with_options(&prog, &bin, &BuildOptions::default()).expect("compile");
+        let status = std::process::Command::new(&bin).status().expect("run");
+        let _ = std::fs::remove_file(&bin);
+        assert_eq!(status.code(), Some(0));
+    }
 }

@@ -11,6 +11,12 @@ use crate::types::{FloatKind, IntKind, Target, Type};
 
 impl<'a> Checker<'a> {
     pub(super) fn check_expr(&mut self, expr: &Expr, span: Span) -> Type {
+        let ty = self.check_expr_inner(expr, span);
+        self.expr_types.insert((expr as *const Expr) as usize, ty.clone());
+        ty
+    }
+
+    fn check_expr_inner(&mut self, expr: &Expr, span: Span) -> Type {
         match expr {
             Expr::Int(raw) => {
                 if raw.ends_with("_u8") {
@@ -578,11 +584,25 @@ impl<'a> Checker<'a> {
                         match &self.current_ret {
                             Type::ErrorUnion { err: fn_err, .. } => {
                                 if !err.is_compatible_with(fn_err) {
-                                    self.error(
-                                        codes::TRY_OPERATOR_TYPE,
-                                        span,
-                                        format!("`?` error type `{err}` is incompatible with function error `{fn_err}`"),
-                                    );
+                                    let target_name = match fn_err.as_ref() {
+                                        Type::Struct { name, .. } | Type::Enum(name) => Some(name.clone()),
+                                        _ => None,
+                                    };
+                                    if let Some(tname) = target_name
+                                        && let Some(conv_fn) = self
+                                            .from_impls
+                                            .get(&(tname, err.to_string()))
+                                            .cloned()
+                                    {
+                                        self.try_conversions
+                                            .insert((expr as *const Expr) as usize, conv_fn);
+                                    } else {
+                                        self.error(
+                                            codes::TRY_OPERATOR_TYPE,
+                                            span,
+                                            format!("`?` error type `{err}` is incompatible with function error `{fn_err}`"),
+                                        );
+                                    }
                                 }
                             }
                             Type::Unknown => {}

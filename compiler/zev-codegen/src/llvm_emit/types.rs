@@ -69,7 +69,63 @@ pub(super) fn sema_ty_to_llvm(ty: &zev_sema::types::Type) -> Option<String> {
 }
 
 impl LlvmEmitter {
+    pub(super) fn sema_expr_type(&self, expr: &Expr) -> Option<&zev_sema::types::Type> {
+        self.sema_expr_types.get(&((expr as *const Expr) as usize))
+    }
+
+    pub(super) fn sema_type_to_llvm(&self, ty: &zev_sema::types::Type) -> Option<String> {
+        use zev_sema::types::{FloatKind, IntKind, Type};
+        Some(match ty {
+            Type::Unit | Type::Never => "void".to_string(),
+            Type::Bool => "i1".to_string(),
+            Type::Char => "i32".to_string(),
+            Type::Int(k) => match k {
+                IntKind::I8 | IntKind::U8 => "i8",
+                IntKind::I16 | IntKind::U16 => "i16",
+                IntKind::I32 | IntKind::U32 => "i32",
+                IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize => "i64",
+                IntKind::I128 | IntKind::U128 => "i128",
+            }
+            .to_string(),
+            Type::IntLit => "i64".to_string(),
+            Type::Float(k) => match k {
+                FloatKind::F16 => "half",
+                FloatKind::Bf16 => "bfloat",
+                FloatKind::F32 => "float",
+                FloatKind::F64 => "double",
+            }
+            .to_string(),
+            Type::FloatLit => "double".to_string(),
+            Type::Str => "ptr".to_string(),
+            Type::RawPtr { .. } | Type::View { .. } | Type::Channel(_) => "ptr".to_string(),
+            Type::Slice(_) | Type::MutSlice(_) | Type::DeviceSlice(_) => "{ ptr, i64 }".to_string(),
+            Type::Struct { name, .. } => format!("%struct.{name}"),
+            Type::Enum(name) => format!("%enum.{name}"),
+            Type::Option(inner) => {
+                let it = self.sema_type_to_llvm(inner)?;
+                format!("{{ i1, {it} }}")
+            }
+            _ => return None,
+        })
+    }
+
     pub(super) fn infer_slice_elem_expr(&self, expr: &Expr) -> Option<String> {
+        if let Some(ty) = self.sema_expr_type(expr) {
+            use zev_sema::types::Type;
+            match ty {
+                Type::Slice(e)
+                | Type::MutSlice(e)
+                | Type::DeviceSlice(e)
+                | Type::Array(e)
+                | Type::View { inner: e, .. } => {
+                    if let Some(lt) = self.sema_type_to_llvm(e) {
+                        return Some(lt);
+                    }
+                }
+                Type::Str => return Some("i8".to_string()),
+                _ => {}
+            }
+        }
         match expr {
             Expr::Ident(n) => self.var_slice_elems.get(n).cloned(),
             Expr::Field { obj, name } => {
@@ -382,6 +438,11 @@ impl LlvmEmitter {
     }
 
     pub(super) fn infer_ptr_elem(&self, obj: &Expr) -> String {
+        if let Some(zev_sema::types::Type::RawPtr { inner, .. }) = self.sema_expr_type(obj)
+            && let Some(lt) = self.sema_type_to_llvm(inner)
+        {
+            return lt;
+        }
         match obj {
             Expr::Ident(n) => self.var_ptr_elems.get(n).cloned().unwrap_or_else(|| "i8".to_string()),
             Expr::Field { obj: fobj, name: fname } => {
@@ -403,6 +464,24 @@ impl LlvmEmitter {
     }
 
     pub(super) fn expr_is_unsigned(&self, expr: &Expr) -> bool {
+        if let Some(ty) = self.sema_expr_type(expr) {
+            use zev_sema::types::{IntKind, Type};
+            match ty {
+                Type::Int(k) => {
+                    return matches!(
+                        k,
+                        IntKind::U8
+                            | IntKind::U16
+                            | IntKind::U32
+                            | IntKind::U64
+                            | IntKind::U128
+                            | IntKind::Usize
+                    );
+                }
+                Type::IntLit | Type::Unknown => {}
+                _ => return false,
+            }
+        }
         match expr {
             Expr::Int(raw) => {
                 raw.ends_with("_u8")
