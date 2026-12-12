@@ -1,4 +1,3 @@
-use std.io
 use std.sync.Channel
 use std.task
 
@@ -24,7 +23,7 @@ fn parallel_sum(workers: i32) -> i32 {
 
 fn main() {
     let total = parallel_sum(5)
-    io.println(f"parallel_sum(5)={total}")
+    println(f"parallel_sum(5)={total}")
 }
 
 @test

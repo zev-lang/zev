@@ -1,11 +1,10 @@
-use std.io
 use std.net
 
 fn main() {
     let raw_req = "POST /api/score HTTP/1.1\r\nHost: localhost\r\n\r\n42"
     let req = net.parse_http_request(raw_req.as_bytes())
     if req.method == "POST" and req.path == "/api/score" and req.body == "42" {
-        io.println("http_parse_ok")
+        println("http_parse_ok")
     }
 }
 

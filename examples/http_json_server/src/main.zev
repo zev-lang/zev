@@ -1,5 +1,4 @@
 use std.cli
-use std.io
 use std.json
 use std.net
 use std.pkg
@@ -25,7 +24,7 @@ fn route_request(raw: Slice<u8>) -> i64 {
 
 fn serve_once(port: i32) {
     let listener = TcpListener.bind(port)
-    io.println("listening on 127.0.0.1")
+    println("listening on 127.0.0.1")
     let conn = listener.accept()
     net.send_http_200(conn, "{\"status\":\"ok\"}")
     conn.close()
@@ -60,9 +59,9 @@ fn main() {
     }
     let sum = a + b
     ch.close()
-    io.println(pkg.name())
-    io.println(pkg.version())
-    io.println(sum)
+    println(pkg.name())
+    println(pkg.version())
+    println(sum)
 }
 
 @test

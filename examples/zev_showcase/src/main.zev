@@ -1,4 +1,3 @@
-use std.io
 use std.vec
 use std.hashmap
 use std.option
@@ -13,7 +12,7 @@ struct StepLog {
 
 impl Drop for StepLog {
     fn drop(mut self) {
-        io.println(f"[drop] {self.label}")
+        println(f"[drop] {self.label}")
     }
 }
 
@@ -35,7 +34,7 @@ fn main() -> () ! CastError {
 
     // 1. Tuples, modules & f-strings
     let (sum, prod) = compute.summarize_pair(6, 7)
-    io.println(f"pair: sum={sum}, prod={prod}")
+    println(f"pair: sum={sum}, prod={prod}")
 
     // 2. Safe arithmetic: checked_add, saturating_add, try_cast
     let scaled = safe_scale(250)?
@@ -44,7 +43,7 @@ fn main() -> () ! CastError {
         Some(v) => { checked = v }
         None => {}
     }
-    io.println(f"safe_arith: scaled={scaled}, checked_overflow_fallback={checked}")
+    println(f"safe_arith: scaled={scaled}, checked_overflow_fallback={checked}")
 
     // 3. Generic Vec<i32>, HashMap<i32, i32> & Option<i32>
     let nums = Vec.from([2, 3, 4, 5])
@@ -52,7 +51,7 @@ fn main() -> () ! CastError {
     var scores = HashMap<i32, i32>.new()
     scores.insert(10, 100)
     let opt = Option<i32>.some(scores.get_or(10, 0))
-    io.println(f"score={opt.unwrap_or(-1)}")
+    println(f"score={opt.unwrap_or(-1)}")
 
     // 4. Scoped region arena + Vulkan @gpu compute (with CPU fallback)
     let dev = gpu.default_device()
@@ -67,7 +66,7 @@ fn main() -> () ! CastError {
         var d_out = dev.alloc<i32>(4)
         dev.launch(square_plus_one, 4, d_in, mut d_out, 4)
         let host_out = d_out.download(r)
-        io.println(f"gpu_out[3]={host_out[3]}")
+        println(f"gpu_out[3]={host_out[3]}")
     }
 
     // 5. Structured concurrency with task.scope & Channel iteration
@@ -84,10 +83,10 @@ fn main() -> () ! CastError {
     for msg in ch {
         total += msg
     }
-    io.println(f"concurrent_total={total}")
+    println(f"concurrent_total={total}")
 
     if str.starts_with("zev-showcase", "zev") {
-        io.println("showcase_ok")
+        println("showcase_ok")
     }
 }
 

@@ -1,4 +1,3 @@
-use std.io
 use std.fmt
 
 enum ParseError {
@@ -89,31 +88,31 @@ fn connect_auth(port: i32, db_ok: bool, token: str) -> i32 ! AuthError {
 }
 
 fn main() {
-    defer io.println("cleanup complete")
+    defer println("cleanup complete")
 
     match double_valid_port(8080) {
-        ok(v) => io.println(v),
-        err(_) => io.println("invalid port"),
+        ok(v) => println(v),
+        err(_) => println("invalid port"),
     }
 
     match double_valid_port(-5) {
-        ok(v) => io.println(v),
-        err(e) => io.println(e),
+        ok(v) => println(v),
+        err(e) => println(e),
     }
 
     match connect_auth(70000, true, "secret") {
-        ok(_) => io.println("auth ok"),
-        err(e) => io.println(e),
+        ok(_) => println("auth ok"),
+        err(e) => println(e),
     }
 
     match connect_auth(8080, false, "secret") {
-        ok(_) => io.println("auth ok"),
-        err(e) => io.println(e),
+        ok(_) => println("auth ok"),
+        err(e) => println(e),
     }
 
     match connect_auth(8080, true, "bad") {
-        ok(_) => io.println("auth ok"),
-        err(e) => io.println(e),
+        ok(_) => println("auth ok"),
+        err(e) => println(e),
     }
 }
 

@@ -1,4 +1,3 @@
-use std.io
 use std.json
 
 fn parse_config(buf: Slice<u8>) -> (i64, bool) ! JsonError {
@@ -10,11 +9,11 @@ fn parse_config(buf: Slice<u8>) -> (i64, bool) ! JsonError {
 fn main() -> () ! JsonError {
     let raw = "{\"port\": 9090, \"tls\": true}"
     let (port, tls) = parse_config(raw.as_bytes())?
-    io.println(port)
+    println(port)
     if tls {
-        io.println("tls_enabled")
+        println("tls_enabled")
     } else {
-        io.println("tls_disabled")
+        println("tls_disabled")
     }
     return ok(())
 }
