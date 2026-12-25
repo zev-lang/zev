@@ -91,7 +91,7 @@ fn mangle_ty(ty: &Type) -> String {
         Type::Bool => "bool".to_string(),
         Type::Str => "str".to_string(),
         Type::Unit => "unit".to_string(),
-        Type::VecI64 => "Vec_i64".to_string(),
+        Type::Vec(elem) => format!("Vec_{}", mangle_ty(elem)),
         Type::OptionI64 => "Option_i64".to_string(),
         Type::ResultI64 => "Result_i64_i64".to_string(),
         Type::Struct(n) | Type::Enum(n) | Type::TypeParam(n) => n.clone(),
@@ -106,6 +106,7 @@ fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Struct(n) => map.get(n).cloned().unwrap_or_else(|| ty.clone()),
         Type::Ref(inner) => Type::Ref(Box::new(subst_type(inner, map))),
         Type::Mut(inner) => Type::Mut(Box::new(subst_type(inner, map))),
+        Type::Vec(inner) => Type::Vec(Box::new(subst_type(inner, map))),
         other => other.clone(),
     }
 }
@@ -367,7 +368,7 @@ fn rewrite_expr(
             for a in args.iter_mut() {
                 rewrite_expr(a, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
-            if !type_args.is_empty() {
+            if !type_args.is_empty() && callee != "vec_new" {
                 if let Some(tpl) = templates.get(callee.as_str()) {
                     let mangled = mangle(callee, type_args);
                     if instantiated.insert(mangled.clone()) {

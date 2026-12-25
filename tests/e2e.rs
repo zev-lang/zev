@@ -1237,6 +1237,45 @@ fn e2e_bitwise_ops_runtime_and_folded() {
     assert_eq!(run_zev(src), 86);
 }
 
+#[test]
+fn e2e_vec_generic_f64_and_bool() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var vf = vec_new[f64](arena, 4)
+            vec_push(mut vf, 1.5)
+            vec_push(mut vf, 2.5)
+            var vb = vec_new[bool](arena, 2)
+            vec_push(mut vb, true)
+            let sum = vec_get(ref vf, 0) + vec_get(ref vf, 1)
+            if vec_get(ref vb, 0) && sum == 4.0 {
+                return 42
+            }
+            return 1
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn negative_vec_generic_type_mismatch_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var vf = vec_new[f64](arena, 4)
+            vec_push(mut vf, 123)
+            return 0
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
+
 
 
 

@@ -138,7 +138,7 @@ fn lower_type(ty: &Type) -> IrType {
         Type::I64 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str => IrType::Pair,
-        Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
+        Type::Struct(_) | Type::Vec(_) | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
         Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
     }
@@ -358,7 +358,24 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Try(_) => Type::I64,
             ExprKind::Call { callee, .. } if callee == "unwrap_or" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "is_ok" || callee == "is_some" => Type::Bool,
-            ExprKind::Call { callee, args, .. } if callee == "vec_new" => Type::VecI64,
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } if callee == "vec_new" => {
+                let elem = type_args.first().cloned().unwrap_or(Type::I64);
+                Type::Vec(Box::new(elem))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" => {
+                match self.infer_expr_type(&args[0]) {
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Vec(elem) => *elem,
+                        _ => Type::I64,
+                    },
+                    Type::Vec(elem) => *elem,
+                    _ => Type::I64,
+                }
+            }
             ExprKind::Call { callee, .. } if callee == "vec_push" || callee == "vec_set" => {
                 Type::Unit
             }
@@ -436,8 +453,9 @@ impl<'a> FuncLowerer<'a> {
                         self.emit(Inst::StoreSlot { slot, src: ptr });
                     } else if callee == "vec_new" {
                         let ptr = self.lower_expr(init);
+                        let elem = self.infer_expr_type(init);
                         let slot = self.new_slot(1);
-                        self.define_var_ext(name.clone(), slot, Type::VecI64, true);
+                        self.define_var_ext(name.clone(), slot, elem, true);
                         self.emit(Inst::StoreSlot { slot, src: ptr });
                     } else {
                         let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));

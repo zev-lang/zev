@@ -173,6 +173,12 @@ impl Parser {
                     "f64" => Ok(Type::F64),
                     "bool" => Ok(Type::Bool),
                     "str" => Ok(Type::Str),
+                    "Vec" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let elem = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        Ok(Type::Vec(Box::new(elem)))
+                    }
                     "Option" => {
                         self.expect(&TokenKind::LBracket, "'['")?;
                         let inner = self.parse_type()?;

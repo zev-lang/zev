@@ -95,21 +95,41 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     let trap_offset = enc.len();
     enc.emit_ud2();
 
-    // Runtime helper: __zev_print_i64(val: rdi) -> bytes_written: rax
-    func_offsets.insert("__zev_print_i64".to_string(), enc.len());
-    emit_print_i64_helper(&mut enc);
+    // Dead-strip runtime helpers: emit only the helpers actually referenced by IR.
+    let mut needs_print_i64 = false;
+    let mut needs_read_echo = false;
+    let mut needs_open_read = false;
+    let mut needs_str_eq = false;
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    Inst::PrintI64 { .. } => needs_print_i64 = true,
+                    Inst::SysReadEcho { .. } => needs_read_echo = true,
+                    Inst::SysOpenRead { .. } => needs_open_read = true,
+                    Inst::StrEq { .. } => needs_str_eq = true,
+                    _ => {}
+                }
+            }
+        }
+    }
 
-    // Runtime helper: __zev_read_echo(fd: rdi) -> (tag: rax, total_or_errno: rdx)
-    func_offsets.insert("__zev_read_echo".to_string(), enc.len());
-    emit_read_echo_helper(&mut enc);
-
-    // Runtime helper: __zev_open_read(path_ptr: rdi, path_len: rsi) -> (tag: rax, fd_or_errno: rdx)
-    func_offsets.insert("__zev_open_read".to_string(), enc.len());
-    emit_open_read_helper(&mut enc);
-
-    // Runtime helper: __zev_str_eq(a_ptr: rdi, a_len: rsi, b_ptr: rdx, b_len: rcx) -> bool: rax
-    func_offsets.insert("__zev_str_eq".to_string(), enc.len());
-    emit_str_eq_helper(&mut enc);
+    if needs_print_i64 {
+        func_offsets.insert("__zev_print_i64".to_string(), enc.len());
+        emit_print_i64_helper(&mut enc);
+    }
+    if needs_read_echo {
+        func_offsets.insert("__zev_read_echo".to_string(), enc.len());
+        emit_read_echo_helper(&mut enc);
+    }
+    if needs_open_read {
+        func_offsets.insert("__zev_open_read".to_string(), enc.len());
+        emit_open_read_helper(&mut enc);
+    }
+    if needs_str_eq {
+        func_offsets.insert("__zev_str_eq".to_string(), enc.len());
+        emit_str_eq_helper(&mut enc);
+    }
 
     // Append .rodata string literals right after .text inside the same PT_LOAD segment
     let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
