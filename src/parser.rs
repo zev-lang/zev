@@ -238,6 +238,7 @@ impl Parser {
             TokenKind::Let | TokenKind::Var => self.parse_let(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
+            TokenKind::Region => self.parse_region(),
             TokenKind::Return => self.parse_return(),
             TokenKind::Break => {
                 let tok = self.advance();
@@ -348,6 +349,17 @@ impl Parser {
         let body = self.parse_block()?;
         Ok(Stmt::While {
             cond,
+            body: body.clone(),
+            span: kw.span.merge(body.span),
+        })
+    }
+
+    fn parse_region(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::Region, "'region'")?;
+        let (name, _) = self.expect_ident("region name")?;
+        let body = self.parse_block()?;
+        Ok(Stmt::Region {
+            name,
             body: body.clone(),
             span: kw.span.merge(body.span),
         })

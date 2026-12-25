@@ -290,3 +290,83 @@ fn negative_mut_borrow_of_immutable_let_rejected() {
     assert_eq!(err[0].code, "Z2005");
 }
 
+#[test]
+fn e2e_region_arena_mmap_alloc_and_borrow() {
+    let src = r#"
+    struct Pair {
+        a: i64
+        b: i64
+    }
+
+    fn bump(p: mut Pair, delta: i64) {
+        p.a = p.a + delta
+        p.b = p.b + delta
+    }
+
+    fn main() -> i64 {
+        var total = 0
+        region arena {
+            var p1 = arena_new(arena, Pair { a: 10, b: 20 })
+            let p2 = arena_new(arena, Pair { a: 5, b: 7 })
+            bump(mut p1, 3)
+            total = p1.a + p1.b + p2.a + p2.b
+        }
+        return total
+    }
+    "#;
+    // (13 + 23) + (5 + 7) = 48
+    assert_eq!(run_zev(src), 48);
+}
+
+#[test]
+fn e2e_region_early_return_unmaps_cleanly() {
+    let src = r#"
+    struct Box { val: i64 }
+
+    fn main() -> i64 {
+        region r {
+            let b = arena_new(r, Box { val: 64 })
+            return b.val
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 64);
+}
+
+#[test]
+fn negative_region_escape_return_rejected() {
+    let src = r#"
+    struct Box { val: i64 }
+
+    fn main() -> Box {
+        region r {
+            let b = arena_new(r, Box { val: 1 })
+            return b
+        }
+        return Box { val: 0 }
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+}
+
+#[test]
+fn negative_region_escape_outer_assign_rejected() {
+    let src = r#"
+    struct Box { val: i64 }
+
+    fn main() -> i64 {
+        var outer = Box { val: 0 }
+        region r {
+            let inner = arena_new(r, Box { val: 99 })
+            outer = inner
+        }
+        return outer.val
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+}
+
+

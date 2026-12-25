@@ -205,6 +205,46 @@ fn compile_func(
                     enc.emit_syscall();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
+                Inst::RegionEnter { state_slot } => {
+                    // Direct Linux x86-64 SYS_mmap(0, 65536, PROT_RW=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)
+                    let base_disp = slot_disp(*state_slot);
+                    enc.emit_mov_eax_imm32(9); // SYS_mmap
+                    enc.emit_xor_edi_edi(); // addr = NULL
+                    enc.emit_mov_esi_imm32(65536); // len = 64 KiB
+                    enc.emit_mov_edx_imm32(3); // PROT_READ | PROT_WRITE
+                    enc.emit_mov_r10d_imm32(0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+                    enc.emit_mov_r8_imm64(-1); // fd = -1
+                    enc.emit_xor_r9d_r9d(); // offset = 0
+                    enc.emit_syscall();
+                    // Check mmap failure (negative errno or 0)
+                    enc.emit_test_rax_rax();
+                    enc.emit_jle_fixup(FixupTarget::Trap);
+                    enc.emit_store_rbp_rax(base_disp); // base
+                    enc.emit_store_rbp_rax(base_disp + 8); // cursor = base
+                }
+                Inst::RegionAlloc {
+                    dst,
+                    state_slot,
+                    size,
+                } => {
+                    let base_disp = slot_disp(*state_slot);
+                    enc.emit_load_rax_rbp(base_disp + 8); // current cursor (returned ptr)
+                    enc.emit_lea_rcx_rax(*size); // next cursor = cursor + size
+                    enc.emit_load_rdx_rbp(base_disp); // base
+                    enc.emit_add_rdx_imm32(65536); // end = base + 64 KiB
+                    enc.emit_cmp_rcx_rdx();
+                    enc.emit_ja_fixup(FixupTarget::Trap); // OOM trap
+                    enc.emit_store_rbp_rcx(base_disp + 8); // update cursor
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::RegionExit { state_slot } => {
+                    // Direct Linux x86-64 SYS_munmap(base, 65536)
+                    let base_disp = slot_disp(*state_slot);
+                    enc.emit_load_arg_rbp(ArgReg::Rdi, base_disp);
+                    enc.emit_mov_esi_imm32(65536);
+                    enc.emit_mov_eax_imm32(11); // SYS_munmap
+                    enc.emit_syscall();
+                }
                 Inst::Neg { dst, src } => {
                     enc.emit_load_rax_rbp(vreg_disp(*src));
                     enc.emit_neg_rax();
@@ -389,6 +429,80 @@ impl Encoder {
     fn emit_mov_edi_imm32(&mut self, imm: u32) {
         self.emit(&[0xBF]);
         self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn emit_xor_edi_edi(&mut self) {
+        self.emit(&[0x31, 0xFF]); // xor edi, edi
+    }
+
+    fn emit_mov_esi_imm32(&mut self, imm: u32) {
+        self.emit(&[0xBE]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn emit_mov_edx_imm32(&mut self, imm: u32) {
+        self.emit(&[0xBA]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn emit_mov_r10d_imm32(&mut self, imm: u32) {
+        self.emit(&[0x41, 0xBA]); // mov r10d, imm32
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn emit_mov_r8_imm64(&mut self, imm: i64) {
+        self.emit(&[0x49, 0xB8]); // movabs r8, imm64
+        self.emit_i64(imm);
+    }
+
+    fn emit_xor_r9d_r9d(&mut self) {
+        self.emit(&[0x45, 0x31, 0xC9]); // xor r9d, r9d
+    }
+
+    fn emit_lea_rcx_rax(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8D, 0x88]); // lea rcx, [rax + disp32]
+        self.emit_i32(disp);
+    }
+
+    fn emit_load_rdx_rbp(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8B, 0x95]); // mov rdx, [rbp + disp32]
+        self.emit_i32(disp);
+    }
+
+    fn emit_add_rdx_imm32(&mut self, imm: i32) {
+        self.emit(&[0x48, 0x81, 0xC2]); // add rdx, imm32
+        self.emit_i32(imm);
+    }
+
+    fn emit_cmp_rcx_rdx(&mut self) {
+        self.emit(&[0x48, 0x39, 0xD1]); // cmp rcx, rdx
+    }
+
+    fn emit_store_rbp_rcx(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x89, 0x8D]); // mov [rbp + disp32], rcx
+        self.emit_i32(disp);
+    }
+
+    fn emit_jle_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x8E]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    fn emit_ja_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x87]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
     }
 
     fn emit_mov_eax_imm32(&mut self, imm: u32) {

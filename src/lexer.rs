@@ -15,6 +15,7 @@ pub enum TokenKind {
     Break,
     Continue,
     Return,
+    Region,
     True,
     False,
 
@@ -130,6 +131,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 "break" => TokenKind::Break,
                 "continue" => TokenKind::Continue,
                 "return" => TokenKind::Return,
+                "region" => TokenKind::Region,
                 "true" => TokenKind::True,
                 "false" => TokenKind::False,
                 _ => TokenKind::Ident(text.to_string()),

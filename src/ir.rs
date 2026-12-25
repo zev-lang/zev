@@ -101,6 +101,20 @@ pub enum Inst {
         ptr: VReg,
         len: VReg,
     },
+    /// Allocates a 64 KiB anonymous mmap arena and stores base/cursor in `state_slot` (2 words).
+    RegionEnter {
+        state_slot: SlotId,
+    },
+    /// Bump-allocates `size` bytes from `state_slot` arena (traps on OOM).
+    RegionAlloc {
+        dst: VReg,
+        state_slot: SlotId,
+        size: i32,
+    },
+    /// Unmaps the arena in `state_slot` in O(1) via SYS_munmap.
+    RegionExit {
+        state_slot: SlotId,
+    },
     Neg {
         dst: VReg,
         src: VReg,

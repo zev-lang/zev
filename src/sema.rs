@@ -34,6 +34,8 @@ struct FuncSig {
 struct VarInfo {
     ty: Type,
     mutable: bool,
+    region_depth: Option<usize>,
+    decl_region_depth: usize,
 }
 
 pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
@@ -41,6 +43,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         structs: HashMap::new(),
         funcs: HashMap::new(),
         scopes: Vec::new(),
+        regions: Vec::new(),
         current_ret: Type::Unit,
         loop_depth: 0,
         diags: Vec::new(),
@@ -208,6 +211,7 @@ struct Checker {
     structs: HashMap<String, StructLayout>,
     funcs: HashMap<String, FuncSig>,
     scopes: Vec<HashMap<String, VarInfo>>,
+    regions: Vec<String>,
     current_ret: Type,
     loop_depth: usize,
     diags: Vec<Diagnostic>,
@@ -231,9 +235,38 @@ impl Checker {
         None
     }
 
+    fn lookup_region(&self, name: &str) -> Option<usize> {
+        for (i, r) in self.regions.iter().enumerate().rev() {
+            if r == name {
+                return Some(i + 1);
+            }
+        }
+        None
+    }
+
+    fn expr_region_origin(&self, expr: &Expr) -> Option<usize> {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
+            ExprKind::Borrow { name, .. } => self.lookup_var(name).and_then(|v| v.region_depth),
+            ExprKind::Call { callee, args } if callee == "arena_new" => {
+                if let Some(Expr {
+                    kind: ExprKind::Ident(rname),
+                    ..
+                }) = args.first()
+                {
+                    self.lookup_region(rname)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn check_func(&mut self, f: &FuncDecl) {
         self.current_ret = f.ret_ty.clone();
         self.loop_depth = 0;
+        self.regions.clear();
         self.push_scope();
         for p in &f.params {
             let mutable = matches!(p.ty, Type::Mut(_));
@@ -243,6 +276,8 @@ impl Checker {
                     VarInfo {
                         ty: p.ty.clone(),
                         mutable,
+                        region_depth: None,
+                        decl_region_depth: 0,
                     },
                 );
             }
@@ -320,12 +355,16 @@ impl Checker {
                         *span,
                     ));
                 }
+                let origin = self.expr_region_origin(init);
+                let decl_depth = self.regions.len();
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.insert(
                         name.clone(),
                         VarInfo {
                             ty: final_ty,
                             mutable: *mutable,
+                            region_depth: origin,
+                            decl_region_depth: decl_depth,
                         },
                     );
                 }
@@ -345,6 +384,21 @@ impl Checker {
                             *span,
                         )),
                         Some(info) => {
+                            if let Some(val_region) = self.expr_region_origin(value) {
+                                if val_region > info.decl_region_depth {
+                                    self.diags.push(
+                                        Diagnostic::new(
+                                            "Z2006",
+                                            format!(
+                                                "region-allocated value cannot escape into outer variable '{}'",
+                                                name
+                                            ),
+                                            *span,
+                                        )
+                                        .with_help("keep the variable inside the same `region` block or copy scalar fields out"),
+                                    );
+                                }
+                            }
                             if !info.mutable {
                                 self.diags.push(
                                     Diagnostic::new(
@@ -479,7 +533,25 @@ impl Checker {
                 self.loop_depth -= 1;
                 false
             }
+            Stmt::Region { name, body, .. } => {
+                self.regions.push(name.clone());
+                let returns = self.check_block(body);
+                self.regions.pop();
+                returns
+            }
             Stmt::Return { value, span } => {
+                if let Some(expr) = value {
+                    if self.expr_region_origin(expr).is_some() {
+                        self.diags.push(
+                            Diagnostic::new(
+                                "Z2006",
+                                "cannot return a region-allocated handle from function",
+                                expr.span,
+                            )
+                            .with_help("return a scalar/Copy field value instead (the region is freed on exit)"),
+                        );
+                    }
+                }
                 match (value, self.current_ret.clone()) {
                     (None, Type::Unit) => {}
                     (None, expected) => self.diags.push(Diagnostic::new(
@@ -747,6 +819,44 @@ impl Checker {
                 }
             }
             ExprKind::Call { callee, args } => {
+                // Built-in region bump allocation: arena_new(region_name, Struct { ... })
+                if callee == "arena_new" {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("'arena_new' expects 2 arguments (region, struct_init), found {}", args.len()),
+                            expr.span,
+                        ));
+                        return None;
+                    }
+                    match &args[0].kind {
+                        ExprKind::Ident(rname) => {
+                            if self.lookup_region(rname).is_none() {
+                                self.diags.push(Diagnostic::new(
+                                    "Z2006",
+                                    format!("unknown or out-of-scope region '{}'", rname),
+                                    args[0].span,
+                                ));
+                            }
+                        }
+                        _ => {
+                            self.diags.push(Diagnostic::new(
+                                "Z2006",
+                                "first argument to 'arena_new' must be a region name",
+                                args[0].span,
+                            ));
+                        }
+                    }
+                    if !matches!(args[1].kind, ExprKind::StructInit { .. }) {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            "second argument to 'arena_new' must be a struct initializer",
+                            args[1].span,
+                        ));
+                    }
+                    return self.check_expr(&args[1]);
+                }
+
                 let sig = match self.funcs.get(callee).cloned() {
                     Some(s) => s,
                     None => {

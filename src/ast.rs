@@ -102,6 +102,11 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    Region {
+        name: String,
+        body: Block,
+        span: Span,
+    },
     Return {
         value: Option<Expr>,
         span: Span,

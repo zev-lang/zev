@@ -26,6 +26,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             cur_bb: BlockId(0),
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
+            regions: Vec::new(),
             check_overflow,
             func_ret_tys: &func_ret_tys,
             structs: &sema.structs,
@@ -63,6 +64,8 @@ fn lower_type(ty: &Type) -> IrType {
 struct VarBinding {
     slot: SlotId,
     ty: Type,
+    /// True if this slot holds a pointer to a struct (e.g. region-allocated) rather than inline bytes.
+    is_indirect: bool,
 }
 
 struct LoopTargets {
@@ -70,11 +73,17 @@ struct LoopTargets {
     continue_bb: BlockId,
 }
 
+struct ActiveRegion {
+    name: String,
+    state_slot: SlotId,
+}
+
 struct FuncLowerer<'a> {
     func: IrFunc,
     cur_bb: BlockId,
     scopes: Vec<HashMap<String, VarBinding>>,
     loops: Vec<LoopTargets>,
+    regions: Vec<ActiveRegion>,
     check_overflow: bool,
     func_ret_tys: &'a HashMap<String, IrType>,
     structs: &'a HashMap<String, StructLayout>,
@@ -144,18 +153,43 @@ impl<'a> FuncLowerer<'a> {
     }
 
     fn define_var(&mut self, name: String, slot: SlotId, ty: Type) {
+        self.define_var_ext(name, slot, ty, false);
+    }
+
+    fn define_var_ext(&mut self, name: String, slot: SlotId, ty: Type, is_indirect: bool) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, VarBinding { slot, ty });
+            scope.insert(
+                name,
+                VarBinding {
+                    slot,
+                    ty,
+                    is_indirect,
+                },
+            );
         }
     }
 
     fn lookup_var(&self, name: &str) -> (SlotId, Type) {
+        let (slot, ty, _) = self.lookup_var_ext(name);
+        (slot, ty)
+    }
+
+    fn lookup_var_ext(&self, name: &str) -> (SlotId, Type, bool) {
         for scope in self.scopes.iter().rev() {
             if let Some(b) = scope.get(name) {
-                return (b.slot, b.ty.clone());
+                return (b.slot, b.ty.clone(), b.is_indirect);
             }
         }
         panic!("sema should have validated variable '{}'", name);
+    }
+
+    fn lookup_region_slot(&self, name: &str) -> SlotId {
+        for r in self.regions.iter().rev() {
+            if r.name == name {
+                return r.state_slot;
+            }
+        }
+        panic!("sema should have validated region '{}'", name);
     }
 
     fn struct_offset(&self, struct_name: &str, field: &str) -> usize {
@@ -223,6 +257,13 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => Type::I64,
                 _ => Type::Bool,
             },
+            ExprKind::Call { callee, args } if callee == "arena_new" => {
+                if let ExprKind::StructInit { name, .. } = &args[1].kind {
+                    Type::Struct(name.clone())
+                } else {
+                    unreachable!()
+                }
+            }
             ExprKind::Call { .. } => Type::I64,
         }
     }
@@ -250,6 +291,23 @@ impl<'a> FuncLowerer<'a> {
                         });
                     }
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
+                } else if let ExprKind::Call { callee, args } = &init.kind {
+                    if callee == "arena_new" {
+                        let sname = match &args[1].kind {
+                            ExprKind::StructInit { name, .. } => name.clone(),
+                            _ => unreachable!(),
+                        };
+                        let ptr = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var_ext(name.clone(), slot, Type::Struct(sname), true);
+                        self.emit(Inst::StoreSlot { slot, src: ptr });
+                    } else {
+                        let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
+                        let val = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var(name.clone(), slot, var_ty);
+                        self.emit(Inst::StoreSlot { slot, src: val });
+                    }
                 } else {
                     let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
                     let val = self.lower_expr(init);
@@ -266,11 +324,15 @@ impl<'a> FuncLowerer<'a> {
                 }
                 AssignTarget::Field { base, field } => {
                     let val = self.lower_expr(value);
-                    let (slot, bty) = self.lookup_var(base);
+                    let (slot, bty, is_indirect) = self.lookup_var_ext(base);
                     let (ptr, sname) = match bty {
                         Type::Struct(s) => {
                             let p = self.new_vreg();
-                            self.emit(Inst::AddrOfSlot { dst: p, slot });
+                            if is_indirect {
+                                self.emit(Inst::LoadSlot { dst: p, slot });
+                            } else {
+                                self.emit(Inst::AddrOfSlot { dst: p, slot });
+                            }
                             (p, s)
                         }
                         Type::Mut(inner) | Type::Ref(inner) => match *inner {
@@ -352,8 +414,26 @@ impl<'a> FuncLowerer<'a> {
 
                 self.cur_bb = exit_bb;
             }
+            Stmt::Region { name, body, .. } => {
+                let state_slot = self.new_slot(2); // [base_ptr, cursor_ptr]
+                self.emit(Inst::RegionEnter { state_slot });
+                self.regions.push(ActiveRegion {
+                    name: name.clone(),
+                    state_slot,
+                });
+                self.lower_block(body);
+                self.regions.pop();
+                if !self.is_terminated() {
+                    self.emit(Inst::RegionExit { state_slot });
+                }
+            }
             Stmt::Return { value, .. } => {
                 let v = value.as_ref().map(|e| self.lower_expr(e));
+                // Cleanly unmap all active lexical regions in reverse order before returning
+                let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
+                for state_slot in active {
+                    self.emit(Inst::RegionExit { state_slot });
+                }
                 self.set_term(Terminator::Ret(v));
             }
             Stmt::Break { .. } => {
@@ -395,11 +475,13 @@ impl<'a> FuncLowerer<'a> {
                 dst
             }
             ExprKind::Borrow { name, .. } => {
-                let (slot, ty) = self.lookup_var(name);
+                let (slot, ty, is_indirect) = self.lookup_var_ext(name);
                 let dst = self.new_vreg();
                 match ty {
                     Type::Ref(_) | Type::Mut(_) => {
-                        // Already a pointer in slot — forward it!
+                        self.emit(Inst::LoadSlot { dst, slot });
+                    }
+                    _ if is_indirect => {
                         self.emit(Inst::LoadSlot { dst, slot });
                     }
                     _ => {
@@ -428,11 +510,15 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Field { base, field } => {
                 let (ptr, sname) = match &base.kind {
                     ExprKind::Ident(name) => {
-                        let (slot, bty) = self.lookup_var(name);
+                        let (slot, bty, is_indirect) = self.lookup_var_ext(name);
                         match bty {
                             Type::Struct(s) => {
                                 let p = self.new_vreg();
-                                self.emit(Inst::AddrOfSlot { dst: p, slot });
+                                if is_indirect {
+                                    self.emit(Inst::LoadSlot { dst: p, slot });
+                                } else {
+                                    self.emit(Inst::AddrOfSlot { dst: p, slot });
+                                }
                                 (p, s)
                             }
                             Type::Ref(inner) | Type::Mut(inner) => match *inner {
@@ -620,6 +706,37 @@ impl<'a> FuncLowerer<'a> {
                     let dst = self.new_vreg();
                     self.emit(Inst::WriteStr { dst, ptr, len });
                     return dst;
+                }
+
+                // Built-in region bump allocation: arena_new(region, Struct { ... })
+                if callee == "arena_new" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let (sname, fields) = match &args[1].kind {
+                        ExprKind::StructInit { name, fields } => (name.clone(), fields),
+                        _ => unreachable!(),
+                    };
+                    let layout = self.structs.get(&sname).expect("sema validated").clone();
+                    let aligned_size = ((layout.size + 7) & !7) as i32;
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::RegionAlloc {
+                        dst: ptr,
+                        state_slot,
+                        size: aligned_size,
+                    });
+                    for (fname, fexpr) in fields {
+                        let off = layout.field(fname).expect("sema validated").1;
+                        let val = self.lower_expr(fexpr);
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: off as i32,
+                            src: val,
+                        });
+                    }
+                    return ptr;
                 }
 
                 let mut arg_regs = Vec::with_capacity(args.len());
