@@ -15,6 +15,7 @@ enum Reg {
     Rcx = 1,
     Rdx = 2,
     Rbx = 3,
+    Rsp = 4,
     Rsi = 6,
     Rdi = 7,
     R8 = 8,
@@ -171,8 +172,9 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     }
 }
 
-/// Promote up to 5 non-address-taken 1-word slots into callee-saved registers.
-fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>) {
+/// Promote up to 5 non-address-taken 1-word slots into callee-saved registers,
+/// and return the remaining free callee-saved registers for linear-scan VReg allocation.
+fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>, Vec<Reg>) {
     let mut pinned: HashSet<SlotId> = HashSet::new();
     let mut uses: HashMap<SlotId, usize> = HashMap::new();
 
@@ -216,11 +218,165 @@ fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>) {
 
     let mut map = HashMap::new();
     let mut used_regs = Vec::new();
-    for ((sid, _), &reg) in candidates.iter().zip(CALLEE_SAVED.iter()) {
-        map.insert(*sid, reg);
-        used_regs.push(reg);
+    let mut free_regs = Vec::new();
+    for (idx, &reg) in CALLEE_SAVED.iter().enumerate() {
+        if let Some((sid, _)) = candidates.get(idx) {
+            map.insert(*sid, reg);
+            used_regs.push(reg);
+        } else {
+            free_regs.push(reg);
+        }
     }
-    (map, used_regs)
+    (map, used_regs, free_regs)
+}
+
+/// Classic Poletto-Sarkar linear-scan register allocator for single-block scalar VRegs
+/// using remaining callee-saved registers (so values survive across `call` instructions!).
+fn linear_scan_vregs(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    available_regs: &[Reg],
+) -> (HashMap<VReg, Reg>, Vec<Reg>) {
+    let mut assigned = HashMap::new();
+    let mut used_by_vregs = Vec::new();
+    if available_regs.is_empty() {
+        return (assigned, used_by_vregs);
+    }
+
+    // Build [def_idx, last_use_idx] intervals per basic block for VRegs that actually
+    // cross at least one instruction (gap > 1) or span a call.
+    let mut intervals: Vec<(VReg, usize, usize)> = Vec::new();
+    let mut global_idx = 0usize;
+
+    for bb in &func.blocks {
+        let mut defs: HashMap<VReg, usize> = HashMap::new();
+        let mut last_use: HashMap<VReg, usize> = HashMap::new();
+        let mut has_call_between: HashSet<VReg> = HashSet::new();
+        let mut calls_seen: Vec<usize> = Vec::new();
+
+        for inst in &bb.insts {
+            let cur = global_idx;
+            global_idx += 1;
+
+            let record = |v: VReg,
+                          defs: &HashMap<VReg, usize>,
+                          last_use: &mut HashMap<VReg, usize>,
+                          has_call_between: &mut HashSet<VReg>,
+                          calls_seen: &[usize]| {
+                if let Some(&d) = defs.get(&v) {
+                    last_use.insert(v, cur);
+                    if calls_seen.iter().any(|&c| c > d && c < cur) {
+                        has_call_between.insert(v);
+                    }
+                }
+            };
+
+            match inst {
+                Inst::StoreSlot { src, .. }
+                | Inst::Neg { src, .. }
+                | Inst::FNeg { src, .. }
+                | Inst::Not { src, .. } => record(*src, &defs, &mut last_use, &mut has_call_between, &calls_seen),
+                Inst::Add { lhs, rhs, .. }
+                | Inst::Sub { lhs, rhs, .. }
+                | Inst::Mul { lhs, rhs, .. }
+                | Inst::Div { lhs, rhs, .. }
+                | Inst::Rem { lhs, rhs, .. }
+                | Inst::BitAnd { lhs, rhs, .. }
+                | Inst::BitOr { lhs, rhs, .. }
+                | Inst::BitXor { lhs, rhs, .. }
+                | Inst::Shl { lhs, rhs, .. }
+                | Inst::Shr { lhs, rhs, .. }
+                | Inst::FAdd { lhs, rhs, .. }
+                | Inst::FSub { lhs, rhs, .. }
+                | Inst::FMul { lhs, rhs, .. }
+                | Inst::FDiv { lhs, rhs, .. }
+                | Inst::Cmp { lhs, rhs, .. }
+                | Inst::FCmp { lhs, rhs, .. } => {
+                    record(*lhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(*rhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
+                Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+                    for a in args {
+                        record(*a, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    }
+                    calls_seen.push(cur);
+                }
+                _ => {}
+            }
+
+            // Record eligible single-word defs (skip ConstInt/ConstBool/LoadSlot — handled by val_cache).
+            let def = match inst {
+                Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Mul { dst, .. }
+                | Inst::Div { dst, .. }
+                | Inst::FAdd { dst, .. }
+                | Inst::FSub { dst, .. }
+                | Inst::FMul { dst, .. }
+                | Inst::FDiv { dst, .. }
+                | Inst::Call { dst: Some(dst), .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(d) = def {
+                if !cross_block_vregs.contains(&d) && vreg_uses.get(&d).copied().unwrap_or(0) >= 1 {
+                    defs.insert(d, cur);
+                }
+            }
+        }
+
+        let term_idx = global_idx;
+        global_idx += 1;
+        if let Terminator::Ret(Some(v)) = &bb.term {
+            if let Some(&d) = defs.get(v) {
+                last_use.insert(*v, term_idx);
+                if calls_seen.iter().any(|&c| c > d && c < term_idx) {
+                    has_call_between.insert(*v);
+                }
+            }
+        }
+
+        for (v, d) in defs {
+            if let Some(&u) = last_use.get(&v) {
+                // Only promote VRegs that actually span a call or multiple instructions (avoid stealing from rax-forwarding).
+                if has_call_between.contains(&v) || u > d + 1 {
+                    intervals.push((v, d, u));
+                }
+            }
+        }
+    }
+
+    intervals.sort_by_key(|&(_, start, _)| start);
+    let mut free_pool: Vec<Reg> = available_regs.to_vec();
+    let mut active: Vec<(VReg, usize, Reg)> = Vec::new(); // (vreg, end, reg)
+    let mut ever_used: HashSet<u8> = HashSet::new();
+
+    for (v, start, end) in intervals {
+        // Expire finished intervals
+        let mut i = 0;
+        while i < active.len() {
+            if active[i].1 < start {
+                let (_, _, r) = active.remove(i);
+                free_pool.push(r);
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(reg) = free_pool.pop() {
+            assigned.insert(v, reg);
+            active.push((v, end, reg));
+            if ever_used.insert(reg as u8) {
+                used_by_vregs.push(reg);
+            }
+        }
+    }
+
+    (assigned, used_by_vregs)
 }
 
 #[derive(Clone, Copy)]
@@ -241,7 +397,7 @@ fn compile_func(
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let (slot_regs, used_callee_regs) = allocate_slot_regs(func);
+    let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
 
     // Count global vreg uses and detect cross-block vregs (must be spilled to stack slot).
     let mut vreg_def_bb: HashMap<VReg, BlockId> = HashMap::new();
@@ -391,42 +547,145 @@ fn compile_func(
         }
     }
 
+    // Run linear-scan VReg allocation on remaining callee-saved registers.
+    let (vreg_regs, vreg_callee_used) =
+        linear_scan_vregs(func, &cross_block_vregs, &vreg_uses, &free_callee_regs);
+    used_callee_regs.extend(vreg_callee_used);
+
     // Reserve space for saved callee-saved registers at [rbp - 8*K .. rbp - 8]
-    // before allocating non-promoted stack slots and vregs.
+    // before allocating non-promoted stack slots and spilled vregs.
     let mut slot_disps: Vec<i32> = Vec::with_capacity(func.slot_words.len());
     let mut total_words: usize = used_callee_regs.len();
+    let mut needs_stack_slots = false;
     for (i, &words) in func.slot_words.iter().enumerate() {
         let sid = SlotId(i as u32);
         if slot_regs.contains_key(&sid) {
             slot_disps.push(0);
         } else {
+            needs_stack_slots = true;
             total_words += words as usize;
             slot_disps.push(-(total_words as i32 * 8));
         }
     }
     let vreg_base_words = total_words;
-    total_words += func.next_vreg as usize;
+    let mut vreg_disps: HashMap<VReg, i32> = HashMap::new();
+    let mut needs_vreg_spills = false;
+    // Track vregs that are unconditionally stored via `vreg_disp` (even if unused).
+    let mut always_spill: HashSet<VReg> = HashSet::new();
+    let mut cached_only: HashSet<VReg> = HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. } => {
+                    cached_only.insert(*dst);
+                }
+                Inst::LoadSlot { dst, slot } if slot_regs.contains_key(slot) => {
+                    cached_only.insert(*dst);
+                }
+                Inst::ConstStrPtr { dst, .. }
+                | Inst::AddrOfSlot { dst, .. }
+                | Inst::LoadMem { dst, .. }
+                | Inst::WriteStr { dst, .. }
+                | Inst::PrintI64 { dst, .. }
+                | Inst::SysClose { dst, .. }
+                | Inst::RegionAlloc { dst, .. }
+                | Inst::VecNew { dst, .. }
+                | Inst::VecGet { dst, .. }
+                | Inst::VecLen { dst, .. }
+                | Inst::Cmp { dst, .. }
+                | Inst::FCmp { dst, .. }
+                | Inst::Rem { dst, .. } => {
+                    always_spill.insert(*dst);
+                }
+                Inst::Call2 {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysOpenRead {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReadEcho {
+                    dst_tag, dst_val, ..
+                } => {
+                    always_spill.insert(*dst_tag);
+                    always_spill.insert(*dst_val);
+                }
+                Inst::ArgAt {
+                    dst_ptr, dst_len, ..
+                } => {
+                    always_spill.insert(*dst_ptr);
+                    always_spill.insert(*dst_len);
+                }
+                _ => {}
+            }
+        }
+    }
+    for vid in 0..func.next_vreg {
+        let v = VReg(vid);
+        if vreg_regs.contains_key(&v) {
+            continue;
+        }
+        let only_cached = cached_only.contains(&v) && !cross_block_vregs.contains(&v);
+        if !only_cached
+            && (always_spill.contains(&v)
+                || cross_block_vregs.contains(&v)
+                || vreg_uses.get(&v).copied().unwrap_or(0) > 0)
+        {
+            needs_vreg_spills = true;
+            total_words += 1;
+            vreg_disps.insert(v, -(total_words as i32 * 8));
+        }
+    }
+    let _ = vreg_base_words;
 
-    // Keep RSP 16-byte aligned before any `call`:
-    // entry RSP%16 == 8; push rbp => 0; push K callee regs => (K*8)%16.
+    let has_call = func.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| {
+            matches!(
+                inst,
+                Inst::Call { .. }
+                    | Inst::Call2 { .. }
+                    | Inst::PrintI64 { .. }
+                    | Inst::SysReadEcho { .. }
+                    | Inst::SysOpenRead { .. }
+                    | Inst::StrEq { .. }
+            )
+        })
+    });
+
+    // Check if we can elide frame setup (no stack slots, no spilled vregs).
     let raw_bytes = total_words * 8;
     let pushed_bytes = used_callee_regs.len() * 8;
     let mut frame_size = (raw_bytes + 15) & !15;
     if (frame_size + pushed_bytes) % 16 != 0 {
         frame_size += 8;
     }
+    // Subtract only the bytes BELOW the already-pushed callee-saved registers!
+    let sub_rsp_bytes = if needs_stack_slots || needs_vreg_spills {
+        frame_size.saturating_sub(pushed_bytes)
+    } else if has_call && (pushed_bytes % 16 == 0) {
+        8
+    } else {
+        0
+    };
 
     let slot_disp = |s: SlotId| -> i32 { slot_disps[s.0 as usize] };
-    let vreg_disp = |v: VReg| -> i32 { -((vreg_base_words + (v.0 as usize) + 1) as i32 * 8) };
+    let vreg_disp = |v: VReg| -> i32 {
+        *vreg_disps
+            .get(&v)
+            .unwrap_or_else(|| panic!("missing stack disp for {:?}", v))
+    };
+
+    let omit_rbp = !needs_stack_slots && !needs_vreg_spills;
 
     // Prologue
-    enc.emit_push_rbp();
-    enc.emit_mov_rbp_rsp();
+    if !omit_rbp {
+        enc.emit_push_rbp();
+        enc.emit_mov_rbp_rsp();
+    }
     for &r in &used_callee_regs {
         enc.emit_push_reg(r);
     }
-    if frame_size > 0 {
-        enc.emit_sub_rsp_imm32(frame_size as i32);
+    if sub_rsp_bytes > 0 {
+        enc.emit_sub_rsp_imm32(sub_rsp_bytes as i32);
     }
 
     // Incoming SysV AMD64 parameter registers -> promoted reg or stack slot
@@ -454,17 +713,26 @@ fn compile_func(
     let _ = emit_epilogue;
 
     let emit_restore_and_ret = |enc: &mut Encoder| {
-        if !used_callee_regs.is_empty() {
-            enc.emit_lea_rsp_rbp(-(used_callee_regs.len() as i32 * 8));
+        if !omit_rbp {
+            if !used_callee_regs.is_empty() {
+                if sub_rsp_bytes > 0 {
+                    enc.emit_lea_rsp_rbp(-(used_callee_regs.len() as i32 * 8));
+                }
+                for &r in used_callee_regs.iter().rev() {
+                    enc.emit_pop_reg(r);
+                }
+            } else {
+                enc.emit_mov_rsp_rbp();
+            }
+            enc.emit_pop_rbp();
+        } else {
+            if sub_rsp_bytes > 0 {
+                enc.emit_add_reg_imm32(Reg::Rsp, sub_rsp_bytes as i32);
+            }
             for &r in used_callee_regs.iter().rev() {
                 enc.emit_pop_reg(r);
             }
-        } else {
-            enc.emit_mov_rr(Reg::Rax, Reg::Rax); // no-op avoided below
-            enc.code.truncate(enc.code.len() - 3);
-            enc.emit_mov_rsp_rbp();
         }
-        enc.emit_pop_rbp();
         enc.emit_ret();
     };
 
@@ -538,9 +806,14 @@ fn compile_func(
             let store_rax_if_needed = |enc: &mut Encoder,
                                        cache: &mut HashMap<VReg, ValLoc>,
                                        dst: VReg| {
-                if used_only_next(dst) {
+                if let Some(&reg) = vreg_regs.get(&dst) {
+                    if reg != Reg::Rax {
+                        enc.emit_mov_rr(reg, Reg::Rax);
+                    }
+                    cache.insert(dst, ValLoc::Reg(reg));
+                } else if used_only_next(dst) {
                     cache.insert(dst, ValLoc::Reg(Reg::Rax));
-                } else {
+                } else if vreg_disps.contains_key(&dst) {
                     enc.emit_store_rbp_rax(vreg_disp(dst));
                 }
             };
