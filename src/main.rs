@@ -20,6 +20,8 @@ fn main() {
     let mut dump_ir = false;
     let mut dump_asm = false;
     let mut release = false;
+    let mut fmt_write = false;
+    let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
     let mut run_args: Vec<String> = Vec::new();
 
@@ -41,6 +43,8 @@ fn main() {
             "--dump-ir" => dump_ir = true,
             "--dump-asm" => dump_asm = true,
             "--release" => release = true,
+            "-w" | "--write" => fmt_write = true,
+            "--check" => fmt_check = true,
             "--error-format=json" => error_format = ErrorFormat::Json,
             "--error-format=human" => error_format = ErrorFormat::Human,
             flag if flag.starts_with('-') => {
@@ -182,6 +186,22 @@ fn main() {
                 process::exit(1);
             }
         },
+        "fmt" => {
+            let formatted = zev::fmt::format_source(&source);
+            if fmt_check {
+                if formatted != source {
+                    eprintln!("format check failed: '{}'", file_path);
+                    process::exit(1);
+                }
+            } else if fmt_write {
+                if let Err(e) = fs::write(path, &formatted) {
+                    eprintln!("error: failed to write '{}': {}", file_path, e);
+                    process::exit(1);
+                }
+            } else {
+                print!("{}", formatted);
+            }
+        }
         other => {
             eprintln!("error: unknown command '{}'", other);
             print_usage();
@@ -216,4 +236,5 @@ fn print_usage() {
     eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev test  <file.zev> [--release] [--error-format=human|json]");
+    eprintln!("  zev fmt   <file.zev> [-w|--write] [--check]");
 }

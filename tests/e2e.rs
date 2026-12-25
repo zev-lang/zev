@@ -149,36 +149,6 @@ fn negative_type_mismatch_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
-#[test]
-fn e2e_integer_widths_and_as_casts() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 257 as u8
-        let big_u: u64 = 10 as u64
-        let neg_i32: i32 = -5 as i32
-        let f: f64 = 20 as f64
-        let back: i64 = (f * 1.5) as i64
-        let flag: i64 = true as i64
-        // b = 1, big_u = 10, neg_i32 = -5, back = 30, flag = 1 => 37
-        return (b as i64) + (big_u as i64) + (neg_i32 as i64) + back + flag
-    }
-    "#;
-    assert_eq!(run_zev(src), 37);
-}
-
-#[test]
-fn negative_implicit_width_mixing_rejected() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 1 as u8
-        let x: i64 = 2
-        return b + x
-    }
-    "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert_eq!(err[0].code, "Z1005");
-}
-
 
 
 
@@ -636,36 +606,6 @@ fn negative_non_bool_contract_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
-#[test]
-fn e2e_integer_widths_and_as_casts() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 257 as u8
-        let big_u: u64 = 10 as u64
-        let neg_i32: i32 = -5 as i32
-        let f: f64 = 20 as f64
-        let back: i64 = (f * 1.5) as i64
-        let flag: i64 = true as i64
-        // b = 1, big_u = 10, neg_i32 = -5, back = 30, flag = 1 => 37
-        return (b as i64) + (big_u as i64) + (neg_i32 as i64) + back + flag
-    }
-    "#;
-    assert_eq!(run_zev(src), 37);
-}
-
-#[test]
-fn negative_implicit_width_mixing_rejected() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 1 as u8
-        let x: i64 = 2
-        return b + x
-    }
-    "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert_eq!(err[0].code, "Z1005");
-}
-
 
 
 
@@ -826,36 +766,6 @@ fn negative_try_in_wrong_return_type_rejected() {
     fn main() -> i64 {
         let x = might_fail()?
         return x
-    }
-    "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert_eq!(err[0].code, "Z1005");
-}
-
-#[test]
-fn e2e_integer_widths_and_as_casts() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 257 as u8
-        let big_u: u64 = 10 as u64
-        let neg_i32: i32 = -5 as i32
-        let f: f64 = 20 as f64
-        let back: i64 = (f * 1.5) as i64
-        let flag: i64 = true as i64
-        // b = 1, big_u = 10, neg_i32 = -5, back = 30, flag = 1 => 37
-        return (b as i64) + (big_u as i64) + (neg_i32 as i64) + back + flag
-    }
-    "#;
-    assert_eq!(run_zev(src), 37);
-}
-
-#[test]
-fn negative_implicit_width_mixing_rejected() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 1 as u8
-        let x: i64 = 2
-        return b + x
     }
     "#;
     let err = compile_source(src, CompileOptions::default()).err().unwrap();
@@ -1065,36 +975,6 @@ fn negative_enum_missing_payload_binding_rejected() {
 }
 
 
-#[test]
-fn e2e_integer_widths_and_as_casts() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 257 as u8
-        let big_u: u64 = 10 as u64
-        let neg_i32: i32 = -5 as i32
-        let f: f64 = 20 as f64
-        let back: i64 = (f * 1.5) as i64
-        let flag: i64 = true as i64
-        // b = 1, big_u = 10, neg_i32 = -5, back = 30, flag = 1 => 37
-        return (b as i64) + (big_u as i64) + (neg_i32 as i64) + back + flag
-    }
-    "#;
-    assert_eq!(run_zev(src), 37);
-}
-
-#[test]
-fn negative_implicit_width_mixing_rejected() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 1 as u8
-        let x: i64 = 2
-        return b + x
-    }
-    "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert_eq!(err[0].code, "Z1005");
-}
-
 
 #[test]
 fn e2e_str_fat_pointer_pass_return_and_len() {
@@ -1190,36 +1070,6 @@ fn negative_f64_mixed_with_i64_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
-
-#[test]
-fn e2e_integer_widths_and_as_casts() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 257 as u8
-        let big_u: u64 = 10 as u64
-        let neg_i32: i32 = -5 as i32
-        let f: f64 = 20 as f64
-        let back: i64 = (f * 1.5) as i64
-        let flag: i64 = true as i64
-        // b = 1, big_u = 10, neg_i32 = -5, back = 30, flag = 1 => 37
-        return (b as i64) + (big_u as i64) + (neg_i32 as i64) + back + flag
-    }
-    "#;
-    assert_eq!(run_zev(src), 37);
-}
-
-#[test]
-fn negative_implicit_width_mixing_rejected() {
-    let src = r#"
-    fn main() -> i64 {
-        let b: u8 = 1 as u8
-        let x: i64 = 2
-        return b + x
-    }
-    "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert_eq!(err[0].code, "Z1005");
-}
 
 
 #[test]
