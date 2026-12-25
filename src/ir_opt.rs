@@ -59,6 +59,26 @@ fn fold_constants(func: &mut IrFunc) {
                         }
                     }
                 }
+                Inst::Div { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        if b != 0 {
+                            if let Some(res) = a.checked_div(b) {
+                                *inst = Inst::ConstInt { dst, val: res };
+                                const_ints.insert(dst, res);
+                            }
+                        }
+                    }
+                }
+                Inst::Rem { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        if b != 0 {
+                            if let Some(res) = a.checked_rem(b) {
+                                *inst = Inst::ConstInt { dst, val: res };
+                                const_ints.insert(dst, res);
+                            }
+                        }
+                    }
+                }
                 Inst::Cmp { dst, op, lhs, rhs } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
                         let res = match op {
@@ -74,6 +94,18 @@ fn fold_constants(func: &mut IrFunc) {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        // Fold constant conditional branches into unconditional branches
+        if let Terminator::CondBr {
+            cond,
+            then_bb,
+            else_bb,
+        } = bb.term
+        {
+            if let Some(&b) = const_bools.get(&cond) {
+                bb.term = Terminator::Br(if b { then_bb } else { else_bb });
             }
         }
     }

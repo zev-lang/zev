@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::diag::{Diagnostic, Span};
 use crate::ir::*;
@@ -6,25 +6,35 @@ use crate::ir::*;
 const VADDR_BASE: u64 = 0x0040_0000;
 const CODE_OFFSET: u64 = 0x1000;
 
-/// SysV AMD64 integer argument registers.
-#[derive(Debug, Clone, Copy)]
-enum ArgReg {
-    Rdi,
-    Rsi,
-    Rdx,
-    Rcx,
-    R8,
-    R9,
+/// Hardware x86-64 GPR encoding (0..=15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Reg {
+    Rax = 0,
+    Rcx = 1,
+    Rdx = 2,
+    Rbx = 3,
+    Rsi = 6,
+    Rdi = 7,
+    R8 = 8,
+    R9 = 9,
+    R12 = 12,
+    R13 = 13,
+    R14 = 14,
+    R15 = 15,
 }
 
-const ARG_REGS: [ArgReg; 6] = [
-    ArgReg::Rdi,
-    ArgReg::Rsi,
-    ArgReg::Rdx,
-    ArgReg::Rcx,
-    ArgReg::R8,
-    ArgReg::R9,
-];
+impl Reg {
+    fn low(self) -> u8 {
+        (self as u8) & 7
+    }
+    fn hi(self) -> bool {
+        (self as u8) >= 8
+    }
+}
+
+const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
+const CALLEE_SAVED: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 
 enum FixupTarget {
     Func(String),
@@ -34,7 +44,6 @@ enum FixupTarget {
 }
 
 struct Fixup {
-    /// Byte offset of the displacement or imm64 to patch.
     patch_offset: usize,
     is_abs64: bool,
     target: FixupTarget,
@@ -52,7 +61,7 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     // _start stub at offset 0: call main; mov rdi, rax; mov eax, 60; syscall
     let entry_offset = enc.len();
     enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
-    enc.emit_mov_rdi_rax();
+    enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
     enc.emit_mov_eax_imm32(60); // Linux x86-64 SYS_exit
     enc.emit_syscall();
 
@@ -76,7 +85,7 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
         compile_func(&mut enc, func_idx, func, &mut block_offsets, &mut diags);
     }
 
-    // Shared hardware trap stub for checked overflow / div-by-zero
+    // Shared hardware trap stub for checked overflow / div-by-zero / arena OOM
     let trap_offset = enc.len();
     enc.emit_ud2();
 
@@ -120,6 +129,68 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     }
 }
 
+/// Promote up to 5 non-address-taken 1-word slots into callee-saved registers.
+fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>) {
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+    let mut uses: HashMap<SlotId, usize> = HashMap::new();
+
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(*slot);
+                }
+                Inst::RegionEnter { state_slot }
+                | Inst::RegionAlloc { state_slot, .. }
+                | Inst::RegionExit { state_slot } => {
+                    pinned.insert(*state_slot);
+                }
+                Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
+                    *uses.entry(*slot).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut candidates: Vec<(SlotId, usize)> = func
+        .slot_words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &words)| {
+            let sid = SlotId(i as u32);
+            if words == 1 && !pinned.contains(&sid) {
+                let u = *uses.get(&sid).unwrap_or(&0);
+                if u > 0 {
+                    return Some((sid, u));
+                }
+            }
+            None
+        })
+        .collect();
+
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let mut map = HashMap::new();
+    let mut used_regs = Vec::new();
+    for ((sid, _), &reg) in candidates.iter().zip(CALLEE_SAVED.iter()) {
+        map.insert(*sid, reg);
+        used_regs.push(reg);
+    }
+    (map, used_regs)
+}
+
+#[derive(Clone, Copy)]
+enum ValLoc {
+    Imm(i64),
+    Reg(Reg),
+    Stack(i32),
+}
+
+fn fits_i32(v: i64) -> Option<i32> {
+    i32::try_from(v).ok()
+}
+
 fn compile_func(
     enc: &mut Encoder,
     func_idx: usize,
@@ -127,20 +198,80 @@ fn compile_func(
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    // Compute byte displacement from rbp for each variable slot (grows downward).
-    // Slot occupies [rbp - slot_base_end, rbp - slot_base_start); lowest address is rbp - cumul.
+    let (slot_regs, used_callee_regs) = allocate_slot_regs(func);
+
+    // Count global vreg uses so we can skip spilling pure fused/local vregs.
+    let mut vreg_uses: HashMap<VReg, usize> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                Inst::StoreSlot { src, .. }
+                | Inst::Neg { src, .. }
+                | Inst::Not { src, .. } => {
+                    *vreg_uses.entry(*src).or_insert(0) += 1;
+                }
+                Inst::LoadMem { ptr, .. } => {
+                    *vreg_uses.entry(*ptr).or_insert(0) += 1;
+                }
+                Inst::StoreMem { ptr, src, .. } => {
+                    *vreg_uses.entry(*ptr).or_insert(0) += 1;
+                    *vreg_uses.entry(*src).or_insert(0) += 1;
+                }
+                Inst::WriteStr { ptr, len, .. } => {
+                    *vreg_uses.entry(*ptr).or_insert(0) += 1;
+                    *vreg_uses.entry(*len).or_insert(0) += 1;
+                }
+                Inst::Add { lhs, rhs, .. }
+                | Inst::Sub { lhs, rhs, .. }
+                | Inst::Mul { lhs, rhs, .. }
+                | Inst::Div { lhs, rhs, .. }
+                | Inst::Rem { lhs, rhs, .. }
+                | Inst::Cmp { lhs, rhs, .. } => {
+                    *vreg_uses.entry(*lhs).or_insert(0) += 1;
+                    *vreg_uses.entry(*rhs).or_insert(0) += 1;
+                }
+                Inst::Call { args, .. } => {
+                    for a in args {
+                        *vreg_uses.entry(*a).or_insert(0) += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &bb.term {
+            Terminator::Ret(Some(v)) => {
+                *vreg_uses.entry(*v).or_insert(0) += 1;
+            }
+            Terminator::CondBr { cond, .. } => {
+                *vreg_uses.entry(*cond).or_insert(0) += 1;
+            }
+            _ => {}
+        }
+    }
+
+    // Assign stack offsets only to non-promoted slots and vregs
     let mut slot_disps: Vec<i32> = Vec::with_capacity(func.slot_words.len());
     let mut total_words: usize = 0;
-    for &words in &func.slot_words {
-        total_words += words as usize;
-        slot_disps.push(-(total_words as i32 * 8));
+    for (i, &words) in func.slot_words.iter().enumerate() {
+        let sid = SlotId(i as u32);
+        if slot_regs.contains_key(&sid) {
+            slot_disps.push(0);
+        } else {
+            total_words += words as usize;
+            slot_disps.push(-(total_words as i32 * 8));
+        }
     }
     let vreg_base_words = total_words;
     total_words += func.next_vreg as usize;
 
-    // Maintain 16-byte stack alignment for calls inside this function.
+    // Keep RSP 16-byte aligned before any `call`:
+    // entry RSP%16 == 8; push rbp => 0; push K callee regs => (K*8)%16.
     let raw_bytes = total_words * 8;
-    let frame_size = (raw_bytes + 15) & !15;
+    let pushed_bytes = used_callee_regs.len() * 8;
+    let mut frame_size = (raw_bytes + 15) & !15;
+    if (frame_size + pushed_bytes) % 16 != 0 {
+        frame_size += 8;
+    }
 
     let slot_disp = |s: SlotId| -> i32 { slot_disps[s.0 as usize] };
     let vreg_disp = |v: VReg| -> i32 { -((vreg_base_words + (v.0 as usize) + 1) as i32 * 8) };
@@ -148,27 +279,98 @@ fn compile_func(
     // Prologue
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
+    for &r in &used_callee_regs {
+        enc.emit_push_reg(r);
+    }
     if frame_size > 0 {
         enc.emit_sub_rsp_imm32(frame_size as i32);
     }
 
-    // Spill incoming SysV AMD64 parameter registers into their local slots
+    // Incoming SysV AMD64 parameter registers -> promoted reg or stack slot
     for (i, &(_, slot)) in func.params.iter().enumerate() {
-        enc.emit_store_rbp_arg(slot_disp(slot), ARG_REGS[i]);
+        if let Some(&r) = slot_regs.get(&slot) {
+            if r != ARG_REGS[i] {
+                enc.emit_mov_rr(r, ARG_REGS[i]);
+            }
+        } else {
+            enc.emit_store_rbp_arg(slot_disp(slot), ARG_REGS[i]);
+        }
     }
 
-    for bb in &func.blocks {
-        block_offsets.insert((func_idx, bb.id), enc.len());
+    let emit_epilogue = |enc: &mut Encoder| {
+        if !used_callee_regs.is_empty() {
+            let save_base = -(used_callee_regs.len() as i32 * 8);
+            for (idx, &r) in used_callee_regs.iter().enumerate() {
+                enc.emit_load_reg_rbp(r, save_base + (idx as i32 * 8));
+            }
+            // Wait: push order is r0 at [rbp-8], r1 at [rbp-16], etc.
+            // Pop cleanly from rsp = rbp - K*8!
+            let _ = save_base;
+        }
+    };
+    let _ = emit_epilogue;
 
-        for inst in &bb.insts {
+    let emit_restore_and_ret = |enc: &mut Encoder| {
+        if !used_callee_regs.is_empty() {
+            enc.emit_lea_rsp_rbp(-(used_callee_regs.len() as i32 * 8));
+            for &r in used_callee_regs.iter().rev() {
+                enc.emit_pop_reg(r);
+            }
+        } else {
+            enc.emit_mov_rr(Reg::Rax, Reg::Rax); // no-op avoided below
+            enc.code.truncate(enc.code.len() - 3);
+            enc.emit_mov_rsp_rbp();
+        }
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+    };
+
+    for (bb_pos, bb) in func.blocks.iter().enumerate() {
+        block_offsets.insert((func_idx, bb.id), enc.len());
+        let next_bb_id = func.blocks.get(bb_pos + 1).map(|b| b.id);
+
+        // Per-block value cache: lets constants and promoted-slot reads stay in regs/imms!
+        let mut val_cache: HashMap<VReg, ValLoc> = HashMap::new();
+        let resolve = |cache: &HashMap<VReg, ValLoc>, v: VReg| -> ValLoc {
+            cache.get(&v).copied().unwrap_or_else(|| ValLoc::Stack(vreg_disp(v)))
+        };
+
+        let load_into = |enc: &mut Encoder, reg: Reg, loc: ValLoc| match loc {
+            ValLoc::Imm(imm) => enc.emit_mov_r_imm64(reg, imm),
+            ValLoc::Reg(src) => {
+                if src != reg {
+                    enc.emit_mov_rr(reg, src);
+                }
+            }
+            ValLoc::Stack(disp) => enc.emit_load_reg_rbp(reg, disp),
+        };
+
+        // Check if last instruction is `Cmp` fused directly into `CondBr`
+        let fused_cmp: Option<(CmpOp, VReg, VReg)> = match (&bb.term, bb.insts.last()) {
+            (
+                Terminator::CondBr { cond, .. },
+                Some(Inst::Cmp { dst, op, lhs, rhs }),
+            ) if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 => {
+                Some((*op, *lhs, *rhs))
+            }
+            _ => None,
+        };
+        let inst_count = if fused_cmp.is_some() {
+            bb.insts.len() - 1
+        } else {
+            bb.insts.len()
+        };
+
+        for inst in &bb.insts[..inst_count] {
             match inst {
                 Inst::ConstInt { dst, val } => {
-                    enc.emit_mov_rax_imm64(*val);
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    val_cache.insert(*dst, ValLoc::Imm(*val));
+                    if vreg_uses.get(dst).copied().unwrap_or(0) > 1 {
+                        // Still cheap to materialize only when needed; skip stack store!
+                    }
                 }
                 Inst::ConstBool { dst, val } => {
-                    enc.emit_mov_rax_imm64(if *val { 1 } else { 0 });
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    val_cache.insert(*dst, ValLoc::Imm(if *val { 1 } else { 0 }));
                 }
                 Inst::ConstStrPtr { dst, str_id } => {
                     enc.emit_mov_rax_str_fixup(*str_id);
@@ -179,48 +381,56 @@ fn compile_func(
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::LoadSlot { dst, slot } => {
-                    enc.emit_load_rax_rbp(slot_disp(*slot));
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    if let Some(&reg) = slot_regs.get(slot) {
+                        val_cache.insert(*dst, ValLoc::Reg(reg));
+                    } else {
+                        enc.emit_load_reg_rbp(Reg::Rax, slot_disp(*slot));
+                        enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    }
                 }
                 Inst::StoreSlot { slot, src } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*src));
-                    enc.emit_store_rbp_rax(slot_disp(*slot));
+                    let loc = resolve(&val_cache, *src);
+                    if let Some(&dst_reg) = slot_regs.get(slot) {
+                        load_into(enc, dst_reg, loc);
+                        // Invalidate any cached vreg pointing to this mutated register
+                        val_cache.retain(|_, v| !matches!(v, ValLoc::Reg(r) if *r == dst_reg));
+                    } else {
+                        load_into(enc, Reg::Rax, loc);
+                        enc.emit_store_rbp_rax(slot_disp(*slot));
+                    }
                 }
                 Inst::LoadMem { dst, ptr, offset } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*ptr));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *ptr));
                     enc.emit_load_rax_mem(*offset);
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::StoreMem { ptr, offset, src } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*ptr));
-                    enc.emit_load_rcx_rbp(vreg_disp(*src));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *ptr));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *src));
                     enc.emit_store_mem_rcx(*offset);
                 }
                 Inst::WriteStr { dst, ptr, len } => {
-                    // Direct Linux x86-64 SYS_write(fd=1, buf=ptr, count=len)
-                    enc.emit_load_arg_rbp(ArgReg::Rsi, vreg_disp(*ptr));
-                    enc.emit_load_arg_rbp(ArgReg::Rdx, vreg_disp(*len));
-                    enc.emit_mov_edi_imm32(1); // stdout
-                    enc.emit_mov_eax_imm32(1); // SYS_write
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *ptr));
+                    load_into(enc, Reg::Rdx, resolve(&val_cache, *len));
+                    enc.emit_mov_edi_imm32(1);
+                    enc.emit_mov_eax_imm32(1);
                     enc.emit_syscall();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::RegionEnter { state_slot } => {
-                    // Direct Linux x86-64 SYS_mmap(0, 65536, PROT_RW=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_mov_eax_imm32(9); // SYS_mmap
-                    enc.emit_xor_edi_edi(); // addr = NULL
-                    enc.emit_mov_esi_imm32(65536); // len = 64 KiB
+                    enc.emit_xor_edi_edi();
+                    enc.emit_mov_esi_imm32(65536);
                     enc.emit_mov_edx_imm32(3); // PROT_READ | PROT_WRITE
                     enc.emit_mov_r10d_imm32(0x22); // MAP_PRIVATE | MAP_ANONYMOUS
-                    enc.emit_mov_r8_imm64(-1); // fd = -1
-                    enc.emit_xor_r9d_r9d(); // offset = 0
+                    enc.emit_mov_r8_imm64(-1);
+                    enc.emit_xor_r9d_r9d();
                     enc.emit_syscall();
-                    // Check mmap failure (negative errno or 0)
                     enc.emit_test_rax_rax();
                     enc.emit_jle_fixup(FixupTarget::Trap);
-                    enc.emit_store_rbp_rax(base_disp); // base
-                    enc.emit_store_rbp_rax(base_disp + 8); // cursor = base
+                    enc.emit_store_rbp_rax(base_disp);
+                    enc.emit_store_rbp_rax(base_disp + 8);
                 }
                 Inst::RegionAlloc {
                     dst,
@@ -228,30 +438,29 @@ fn compile_func(
                     size,
                 } => {
                     let base_disp = slot_disp(*state_slot);
-                    enc.emit_load_rax_rbp(base_disp + 8); // current cursor (returned ptr)
-                    enc.emit_lea_rcx_rax(*size); // next cursor = cursor + size
-                    enc.emit_load_rdx_rbp(base_disp); // base
-                    enc.emit_add_rdx_imm32(65536); // end = base + 64 KiB
-                    enc.emit_cmp_rcx_rdx();
-                    enc.emit_ja_fixup(FixupTarget::Trap); // OOM trap
-                    enc.emit_store_rbp_rcx(base_disp + 8); // update cursor
+                    enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
+                    enc.emit_lea_rcx_rax(*size);
+                    enc.emit_load_reg_rbp(Reg::Rdx, base_disp);
+                    enc.emit_add_rdx_imm32(65536);
+                    enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
+                    enc.emit_ja_fixup(FixupTarget::Trap);
+                    enc.emit_store_rbp_rcx(base_disp + 8);
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::RegionExit { state_slot } => {
-                    // Direct Linux x86-64 SYS_munmap(base, 65536)
                     let base_disp = slot_disp(*state_slot);
-                    enc.emit_load_arg_rbp(ArgReg::Rdi, base_disp);
+                    enc.emit_load_reg_rbp(Reg::Rdi, base_disp);
                     enc.emit_mov_esi_imm32(65536);
                     enc.emit_mov_eax_imm32(11); // SYS_munmap
                     enc.emit_syscall();
                 }
                 Inst::Neg { dst, src } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*src));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *src));
                     enc.emit_neg_rax();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::Not { dst, src } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*src));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *src));
                     enc.emit_xor_rax_1();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
@@ -261,9 +470,19 @@ fn compile_func(
                     rhs,
                     check_overflow,
                 } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*lhs));
-                    enc.emit_load_rcx_rbp(vreg_disp(*rhs));
-                    enc.emit_add_rax_rcx();
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    load_into(enc, Reg::Rax, ll);
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            enc.emit_add_reg_imm32(Reg::Rax, imm as i32);
+                        }
+                        ValLoc::Reg(r) => enc.emit_add_rr(Reg::Rax, r),
+                        other => {
+                            load_into(enc, Reg::Rcx, other);
+                            enc.emit_add_rr(Reg::Rax, Reg::Rcx);
+                        }
+                    }
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
@@ -275,9 +494,19 @@ fn compile_func(
                     rhs,
                     check_overflow,
                 } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*lhs));
-                    enc.emit_load_rcx_rbp(vreg_disp(*rhs));
-                    enc.emit_sub_rax_rcx();
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    load_into(enc, Reg::Rax, ll);
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            enc.emit_sub_reg_imm32(Reg::Rax, imm as i32);
+                        }
+                        ValLoc::Reg(r) => enc.emit_sub_rr(Reg::Rax, r),
+                        other => {
+                            load_into(enc, Reg::Rcx, other);
+                            enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                        }
+                    }
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
@@ -289,8 +518,8 @@ fn compile_func(
                     rhs,
                     check_overflow,
                 } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*lhs));
-                    enc.emit_load_rcx_rbp(vreg_disp(*rhs));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *lhs));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *rhs));
                     enc.emit_imul_rax_rcx();
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
@@ -298,23 +527,33 @@ fn compile_func(
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::Div { dst, lhs, rhs } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*lhs));
-                    enc.emit_load_rcx_rbp(vreg_disp(*rhs));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *lhs));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *rhs));
                     enc.emit_cqo();
                     enc.emit_idiv_rcx();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::Rem { dst, lhs, rhs } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*lhs));
-                    enc.emit_load_rcx_rbp(vreg_disp(*rhs));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *lhs));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *rhs));
                     enc.emit_cqo();
                     enc.emit_idiv_rcx();
                     enc.emit_store_rbp_rdx(vreg_disp(*dst));
                 }
                 Inst::Cmp { dst, op, lhs, rhs } => {
-                    enc.emit_load_rax_rbp(vreg_disp(*lhs));
-                    enc.emit_load_rcx_rbp(vreg_disp(*rhs));
-                    enc.emit_cmp_rax_rcx();
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    load_into(enc, Reg::Rax, ll);
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            enc.emit_cmp_reg_imm32(Reg::Rax, imm as i32);
+                        }
+                        ValLoc::Reg(r) => enc.emit_cmp_rr(Reg::Rax, r),
+                        other => {
+                            load_into(enc, Reg::Rcx, other);
+                            enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                        }
+                    }
                     enc.emit_setcc_al(*op);
                     enc.emit_movzx_eax_al();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
@@ -333,7 +572,7 @@ fn compile_func(
                         continue;
                     }
                     for (i, arg) in args.iter().enumerate() {
-                        enc.emit_load_arg_rbp(ARG_REGS[i], vreg_disp(*arg));
+                        load_into(enc, ARG_REGS[i], resolve(&val_cache, *arg));
                     }
                     enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
                     if let Some(d) = dst {
@@ -346,29 +585,72 @@ fn compile_func(
         match &bb.term {
             Terminator::Ret(val) => {
                 if let Some(v) = val {
-                    enc.emit_load_rax_rbp(vreg_disp(*v));
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *v));
                 }
-                enc.emit_mov_rsp_rbp();
-                enc.emit_pop_rbp();
-                enc.emit_ret();
+                emit_restore_and_ret(enc);
             }
             Terminator::Br(target) => {
-                enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *target));
+                if next_bb_id != Some(*target) {
+                    enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *target));
+                }
             }
             Terminator::CondBr {
                 cond,
                 then_bb,
                 else_bb,
             } => {
-                enc.emit_load_rax_rbp(vreg_disp(*cond));
-                enc.emit_test_rax_rax();
-                enc.emit_je_fixup(FixupTarget::Block(func_idx, *else_bb));
-                enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *then_bb));
+                if let Some((op, lhs, rhs)) = fused_cmp {
+                    let ll = resolve(&val_cache, lhs);
+                    let rl = resolve(&val_cache, rhs);
+                    let lhs_reg = match ll {
+                        ValLoc::Reg(r) => r,
+                        other => {
+                            load_into(enc, Reg::Rax, other);
+                            Reg::Rax
+                        }
+                    };
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            enc.emit_cmp_reg_imm32(lhs_reg, imm as i32);
+                        }
+                        ValLoc::Reg(r) => enc.emit_cmp_rr(lhs_reg, r),
+                        other => {
+                            load_into(enc, Reg::Rcx, other);
+                            enc.emit_cmp_rr(lhs_reg, Reg::Rcx);
+                        }
+                    }
+                    if next_bb_id == Some(*then_bb) {
+                        enc.emit_jcc_fixup(invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
+                    } else if next_bb_id == Some(*else_bb) {
+                        enc.emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
+                    } else {
+                        enc.emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
+                        enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
+                    }
+                } else {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *cond));
+                    enc.emit_test_rax_rax();
+                    enc.emit_je_fixup(FixupTarget::Block(func_idx, *else_bb));
+                    if next_bb_id != Some(*then_bb) {
+                        enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *then_bb));
+                    }
+                }
             }
             Terminator::Trap(_) | Terminator::Unreachable => {
                 enc.emit_ud2();
             }
         }
+    }
+}
+
+fn invert_cmp(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::NotEq,
+        CmpOp::NotEq => CmpOp::Eq,
+        CmpOp::Lt => CmpOp::GtEq,
+        CmpOp::LtEq => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::LtEq,
+        CmpOp::GtEq => CmpOp::Lt,
     }
 }
 
@@ -401,12 +683,37 @@ impl Encoder {
         self.code.extend_from_slice(&v.to_le_bytes());
     }
 
+    fn rex_w(&mut self, reg: Reg, rm: Reg) {
+        let mut rex = 0x48;
+        if reg.hi() {
+            rex |= 0x04; // REX.R
+        }
+        if rm.hi() {
+            rex |= 0x01; // REX.B
+        }
+        self.emit(&[rex]);
+    }
+
     fn emit_push_rbp(&mut self) {
         self.emit(&[0x55]);
     }
 
     fn emit_pop_rbp(&mut self) {
         self.emit(&[0x5D]);
+    }
+
+    fn emit_push_reg(&mut self, r: Reg) {
+        if r.hi() {
+            self.emit(&[0x41]);
+        }
+        self.emit(&[0x50 + r.low()]);
+    }
+
+    fn emit_pop_reg(&mut self, r: Reg) {
+        if r.hi() {
+            self.emit(&[0x41]);
+        }
+        self.emit(&[0x58 + r.low()]);
     }
 
     fn emit_mov_rbp_rsp(&mut self) {
@@ -417,13 +724,19 @@ impl Encoder {
         self.emit(&[0x48, 0x89, 0xEC]);
     }
 
+    fn emit_lea_rsp_rbp(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8D, 0xA5]); // lea rsp, [rbp + disp32]
+        self.emit_i32(disp);
+    }
+
     fn emit_sub_rsp_imm32(&mut self, imm: i32) {
         self.emit(&[0x48, 0x81, 0xEC]);
         self.emit_i32(imm);
     }
 
-    fn emit_mov_rdi_rax(&mut self) {
-        self.emit(&[0x48, 0x89, 0xC7]);
+    fn emit_mov_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[0x89, 0xC0 | (src.low() << 3) | dst.low()]);
     }
 
     fn emit_mov_edi_imm32(&mut self, imm: u32) {
@@ -432,7 +745,7 @@ impl Encoder {
     }
 
     fn emit_xor_edi_edi(&mut self) {
-        self.emit(&[0x31, 0xFF]); // xor edi, edi
+        self.emit(&[0x31, 0xFF]);
     }
 
     fn emit_mov_esi_imm32(&mut self, imm: u32) {
@@ -446,63 +759,17 @@ impl Encoder {
     }
 
     fn emit_mov_r10d_imm32(&mut self, imm: u32) {
-        self.emit(&[0x41, 0xBA]); // mov r10d, imm32
+        self.emit(&[0x41, 0xBA]);
         self.code.extend_from_slice(&imm.to_le_bytes());
     }
 
     fn emit_mov_r8_imm64(&mut self, imm: i64) {
-        self.emit(&[0x49, 0xB8]); // movabs r8, imm64
+        self.emit(&[0x49, 0xB8]);
         self.emit_i64(imm);
     }
 
     fn emit_xor_r9d_r9d(&mut self) {
-        self.emit(&[0x45, 0x31, 0xC9]); // xor r9d, r9d
-    }
-
-    fn emit_lea_rcx_rax(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8D, 0x88]); // lea rcx, [rax + disp32]
-        self.emit_i32(disp);
-    }
-
-    fn emit_load_rdx_rbp(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8B, 0x95]); // mov rdx, [rbp + disp32]
-        self.emit_i32(disp);
-    }
-
-    fn emit_add_rdx_imm32(&mut self, imm: i32) {
-        self.emit(&[0x48, 0x81, 0xC2]); // add rdx, imm32
-        self.emit_i32(imm);
-    }
-
-    fn emit_cmp_rcx_rdx(&mut self) {
-        self.emit(&[0x48, 0x39, 0xD1]); // cmp rcx, rdx
-    }
-
-    fn emit_store_rbp_rcx(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x89, 0x8D]); // mov [rbp + disp32], rcx
-        self.emit_i32(disp);
-    }
-
-    fn emit_jle_fixup(&mut self, target: FixupTarget) {
-        self.emit(&[0x0F, 0x8E]);
-        let patch_offset = self.len();
-        self.emit_i32(0);
-        self.fixups.push(Fixup {
-            patch_offset,
-            is_abs64: false,
-            target,
-        });
-    }
-
-    fn emit_ja_fixup(&mut self, target: FixupTarget) {
-        self.emit(&[0x0F, 0x87]);
-        let patch_offset = self.len();
-        self.emit_i32(0);
-        self.fixups.push(Fixup {
-            patch_offset,
-            is_abs64: false,
-            target,
-        });
+        self.emit(&[0x45, 0x31, 0xC9]);
     }
 
     fn emit_mov_eax_imm32(&mut self, imm: u32) {
@@ -510,17 +777,28 @@ impl Encoder {
         self.code.extend_from_slice(&imm.to_le_bytes());
     }
 
-    fn emit_mov_rax_imm64(&mut self, imm: i64) {
+    fn emit_mov_r_imm64(&mut self, dst: Reg, imm: i64) {
         if imm == 0 {
-            self.emit(&[0x31, 0xC0]); // xor eax, eax (zero-extends to rax)
+            if dst.hi() {
+                self.emit(&[0x45]);
+            }
+            let r = dst.low();
+            self.emit(&[0x31, 0xC0 | (r << 3) | r]); // xor r32, r32
+        } else if imm >= 0 && imm <= u32::MAX as i64 {
+            if dst.hi() {
+                self.emit(&[0x41]);
+            }
+            self.emit(&[0xB8 + dst.low()]); // mov r32, imm32 (zero-extends to 64-bit)
+            self.code.extend_from_slice(&(imm as u32).to_le_bytes());
         } else {
-            self.emit(&[0x48, 0xB8]);
+            let rex = if dst.hi() { 0x49 } else { 0x48 };
+            self.emit(&[rex, 0xB8 + dst.low()]);
             self.emit_i64(imm);
         }
     }
 
     fn emit_mov_rax_str_fixup(&mut self, str_id: StrId) {
-        self.emit(&[0x48, 0xB8]); // movabs rax, imm64
+        self.emit(&[0x48, 0xB8]);
         let patch_offset = self.len();
         self.emit_i64(0);
         self.fixups.push(Fixup {
@@ -531,17 +809,22 @@ impl Encoder {
     }
 
     fn emit_lea_rax_rbp(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8D, 0x85]); // lea rax, [rbp + disp32]
+        self.emit(&[0x48, 0x8D, 0x85]);
+        self.emit_i32(disp);
+    }
+
+    fn emit_lea_rcx_rax(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8D, 0x88]);
         self.emit_i32(disp);
     }
 
     fn emit_load_rax_mem(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8B, 0x80]); // mov rax, [rax + disp32]
+        self.emit(&[0x48, 0x8B, 0x80]);
         self.emit_i32(disp);
     }
 
     fn emit_store_mem_rcx(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x89, 0x88]); // mov [rax + disp32], rcx
+        self.emit(&[0x48, 0x89, 0x88]);
         self.emit_i32(disp);
     }
 
@@ -550,51 +833,75 @@ impl Encoder {
         self.emit_i32(disp);
     }
 
+    fn emit_store_rbp_rcx(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x89, 0x8D]);
+        self.emit_i32(disp);
+    }
+
     fn emit_store_rbp_rdx(&mut self, disp: i32) {
         self.emit(&[0x48, 0x89, 0x95]);
         self.emit_i32(disp);
     }
 
-    fn emit_load_rax_rbp(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8B, 0x85]);
+    fn emit_load_reg_rbp(&mut self, dst: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 };
+        self.emit(&[rex, 0x8B, 0x85 | (dst.low() << 3)]);
         self.emit_i32(disp);
     }
 
-    fn emit_load_rcx_rbp(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8B, 0x8D]);
+    fn emit_store_rbp_arg(&mut self, disp: i32, reg: Reg) {
+        let rex = 0x48 | if reg.hi() { 0x04 } else { 0 };
+        self.emit(&[rex, 0x89, 0x85 | (reg.low() << 3)]);
         self.emit_i32(disp);
     }
 
-    fn emit_store_rbp_arg(&mut self, disp: i32, reg: ArgReg) {
-        match reg {
-            ArgReg::Rdi => self.emit(&[0x48, 0x89, 0xBD]),
-            ArgReg::Rsi => self.emit(&[0x48, 0x89, 0xB5]),
-            ArgReg::Rdx => self.emit(&[0x48, 0x89, 0x95]),
-            ArgReg::Rcx => self.emit(&[0x48, 0x89, 0x8D]),
-            ArgReg::R8 => self.emit(&[0x4C, 0x89, 0x85]),
-            ArgReg::R9 => self.emit(&[0x4C, 0x89, 0x8D]),
+    fn emit_add_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[0x01, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    fn emit_sub_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[0x29, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    fn emit_cmp_rr(&mut self, lhs: Reg, rhs: Reg) {
+        self.rex_w(rhs, lhs);
+        self.emit(&[0x39, 0xC0 | (rhs.low() << 3) | lhs.low()]);
+    }
+
+    fn emit_add_reg_imm32(&mut self, dst: Reg, imm: i32) {
+        let rex = 0x48 | if dst.hi() { 0x01 } else { 0 };
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, 0xC0 | dst.low(), i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, 0xC0 | dst.low()]);
+            self.emit_i32(imm);
         }
-        self.emit_i32(disp);
     }
 
-    fn emit_load_arg_rbp(&mut self, reg: ArgReg, disp: i32) {
-        match reg {
-            ArgReg::Rdi => self.emit(&[0x48, 0x8B, 0xBD]),
-            ArgReg::Rsi => self.emit(&[0x48, 0x8B, 0xB5]),
-            ArgReg::Rdx => self.emit(&[0x48, 0x8B, 0x95]),
-            ArgReg::Rcx => self.emit(&[0x48, 0x8B, 0x8D]),
-            ArgReg::R8 => self.emit(&[0x4C, 0x8B, 0x85]),
-            ArgReg::R9 => self.emit(&[0x4C, 0x8B, 0x8D]),
+    fn emit_sub_reg_imm32(&mut self, dst: Reg, imm: i32) {
+        let rex = 0x48 | if dst.hi() { 0x01 } else { 0 };
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, 0xE8 | dst.low(), i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, 0xE8 | dst.low()]);
+            self.emit_i32(imm);
         }
-        self.emit_i32(disp);
     }
 
-    fn emit_add_rax_rcx(&mut self) {
-        self.emit(&[0x48, 0x01, 0xC8]);
+    fn emit_cmp_reg_imm32(&mut self, lhs: Reg, imm: i32) {
+        let rex = 0x48 | if lhs.hi() { 0x01 } else { 0 };
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, 0xF8 | lhs.low(), i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, 0xF8 | lhs.low()]);
+            self.emit_i32(imm);
+        }
     }
 
-    fn emit_sub_rax_rcx(&mut self) {
-        self.emit(&[0x48, 0x29, 0xC8]);
+    fn emit_add_rdx_imm32(&mut self, imm: i32) {
+        self.emit_add_reg_imm32(Reg::Rdx, imm);
     }
 
     fn emit_imul_rax_rcx(&mut self) {
@@ -615,10 +922,6 @@ impl Encoder {
 
     fn emit_xor_rax_1(&mut self) {
         self.emit(&[0x48, 0x83, 0xF0, 0x01]);
-    }
-
-    fn emit_cmp_rax_rcx(&mut self) {
-        self.emit(&[0x48, 0x39, 0xC8]);
     }
 
     fn emit_setcc_al(&mut self, op: CmpOp) {
@@ -663,8 +966,35 @@ impl Encoder {
         });
     }
 
+    fn emit_jcc_fixup(&mut self, op: CmpOp, target: FixupTarget) {
+        let opcode = match op {
+            CmpOp::Eq => 0x84,
+            CmpOp::NotEq => 0x85,
+            CmpOp::Lt => 0x8C,
+            CmpOp::LtEq => 0x8E,
+            CmpOp::Gt => 0x8F,
+            CmpOp::GtEq => 0x8D,
+        };
+        self.emit(&[0x0F, opcode]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
     fn emit_je_fixup(&mut self, target: FixupTarget) {
-        self.emit(&[0x0F, 0x84]);
+        self.emit_jcc_fixup(CmpOp::Eq, target);
+    }
+
+    fn emit_jle_fixup(&mut self, target: FixupTarget) {
+        self.emit_jcc_fixup(CmpOp::LtEq, target);
+    }
+
+    fn emit_ja_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x87]);
         let patch_offset = self.len();
         self.emit_i32(0);
         self.fixups.push(Fixup {
@@ -707,7 +1037,7 @@ mod tests {
         let mut enc = Encoder::new();
         enc.emit_push_rbp();
         enc.emit_mov_rbp_rsp();
-        enc.emit_mov_rax_imm64(0);
+        enc.emit_mov_r_imm64(Reg::Rax, 0);
         enc.emit_syscall();
         enc.emit_ret();
         assert_eq!(
