@@ -75,6 +75,31 @@ impl Loader {
                 dep.push(seg);
             }
             dep.set_extension("zev");
+            if !dep.exists() && imp.path.first().map(|s| s.as_str()) == Some("std") {
+                // Fallback 1: CWD/std/...
+                let mut cwd_dep = PathBuf::new();
+                for seg in &imp.path {
+                    cwd_dep.push(seg);
+                }
+                cwd_dep.set_extension("zev");
+                if cwd_dep.exists() {
+                    dep = cwd_dep;
+                } else if let Ok(exe) = std::env::current_exe() {
+                    // Fallback 2: repo root relative to target/{debug,release}/zev
+                    let mut root = exe;
+                    for _ in 0..3 {
+                        root.pop();
+                    }
+                    let mut exe_dep = root;
+                    for seg in &imp.path {
+                        exe_dep.push(seg);
+                    }
+                    exe_dep.set_extension("zev");
+                    if exe_dep.exists() {
+                        dep = exe_dep;
+                    }
+                }
+            }
             self.load_file(&dep, imp.span)?;
         }
 

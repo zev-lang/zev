@@ -1,0 +1,46 @@
+fn bit_get(x: i64, idx: i64) -> bool {
+    return ((x >> idx) & 1) == 1
+}
+
+fn bit_set(x: i64, idx: i64) -> i64 {
+    return x | (1 << idx)
+}
+
+fn bit_clear(x: i64, idx: i64) -> i64 {
+    return x & (-1 ^ (1 << idx))
+}
+
+fn is_power_of_two(x: i64) -> bool {
+    return x > 0 && (x & (x - 1)) == 0
+}
+
+fn popcount(x: i64) -> i64 {
+    var n = x
+    var count = 0
+    while n != 0 {
+        n = n & (n - 1)
+        count = count + 1
+    }
+    return count
+}
+
+@test
+fn test_std_bits() -> i64 {
+    var flags = 0
+    flags = bit_set(flags, 3)
+    flags = bit_set(flags, 5)
+    if !bit_get(flags, 3) || !bit_get(flags, 5) || bit_get(flags, 2) {
+        return 1
+    }
+    if popcount(flags) != 2 {
+        return 2
+    }
+    flags = bit_clear(flags, 3)
+    if bit_get(flags, 3) || popcount(flags) != 1 {
+        return 3
+    }
+    if !is_power_of_two(64) || is_power_of_two(60) || is_power_of_two(0) {
+        return 4
+    }
+    return 0
+}

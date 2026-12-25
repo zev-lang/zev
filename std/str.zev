@@ -1,0 +1,46 @@
+fn str_is_empty(s: str) -> bool {
+    return str_len(s) == 0
+}
+
+fn str_starts_with(s: str, prefix: str) -> bool {
+    let slen = str_len(s)
+    let plen = str_len(prefix)
+    if plen > slen {
+        return false
+    }
+    for i in 0..plen {
+        if str_byte_at(s, i) != str_byte_at(prefix, i) {
+            return false
+        }
+    }
+    return true
+}
+
+fn str_ends_with(s: str, suffix: str) -> bool {
+    let slen = str_len(s)
+    let xlen = str_len(suffix)
+    if xlen > slen {
+        return false
+    }
+    let off = slen - xlen
+    for i in 0..xlen {
+        if str_byte_at(s, off + i) != str_byte_at(suffix, i) {
+            return false
+        }
+    }
+    return true
+}
+
+@test
+fn test_std_str_basic() -> i64 {
+    if !str_is_empty("") || str_is_empty("zev") {
+        return 1
+    }
+    if !str_starts_with("zev-lang", "zev") || str_starts_with("zev", "rust") {
+        return 2
+    }
+    if !str_ends_with("main.zev", ".zev") || str_ends_with("main.rs", ".zev") {
+        return 3
+    }
+    return 0
+}

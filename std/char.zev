@@ -1,0 +1,91 @@
+fn is_ascii_digit(b: i64) -> bool {
+    return b >= 48 && b <= 57
+}
+
+fn is_ascii_upper(b: i64) -> bool {
+    return b >= 65 && b <= 90
+}
+
+fn is_ascii_lower(b: i64) -> bool {
+    return b >= 97 && b <= 122
+}
+
+fn is_ascii_alpha(b: i64) -> bool {
+    return is_ascii_upper(b) || is_ascii_lower(b)
+}
+
+fn is_ascii_space(b: i64) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn to_ascii_lower(b: i64) -> i64 {
+    if is_ascii_upper(b) {
+        return b + 32
+    }
+    return b
+}
+
+fn to_ascii_upper(b: i64) -> i64 {
+    if is_ascii_lower(b) {
+        return b - 32
+    }
+    return b
+}
+
+fn parse_i64(s: str) -> Result[i64, i64] {
+    let n = str_len(s)
+    if n == 0 {
+        return Err(1)
+    }
+    var i = 0
+    var neg = false
+    let first = str_byte_at(s, 0)
+    if first == 45 {
+        neg = true
+        i = 1
+    } else if first == 43 {
+        i = 1
+    }
+    if i >= n {
+        return Err(2)
+    }
+    var acc = 0
+    while i < n {
+        let ch = str_byte_at(s, i)
+        if !is_ascii_digit(ch) {
+            return Err(3)
+        }
+        acc = acc * 10 + (ch - 48)
+        i = i + 1
+    }
+    if neg {
+        return Ok(-acc)
+    }
+    return Ok(acc)
+}
+
+@test
+fn test_std_char_and_parse() -> i64 {
+    if !is_ascii_digit(53) || is_ascii_digit(65) {
+        return 1
+    }
+    if !is_ascii_alpha(90) || !is_ascii_alpha(97) || is_ascii_alpha(48) {
+        return 2
+    }
+    if to_ascii_lower(65) != 97 || to_ascii_upper(122) != 90 {
+        return 3
+    }
+    if !is_ascii_space(32) || !is_ascii_space(10) || is_ascii_space(97) {
+        return 4
+    }
+    if unwrap_or(parse_i64("12345"), 0) != 12345 {
+        return 5
+    }
+    if unwrap_or(parse_i64("-42"), 0) != -42 {
+        return 6
+    }
+    if is_ok(parse_i64("")) || is_ok(parse_i64("12x")) {
+        return 7
+    }
+    return 0
+}

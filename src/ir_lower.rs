@@ -1553,8 +1553,18 @@ impl<'a> FuncLowerer<'a> {
             }
             ExprKind::Call { callee, args, .. } => {
                 let mut arg_regs = Vec::with_capacity(args.len());
-                for a in args {
-                    arg_regs.push(self.lower_expr(a));
+                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    if matches!(
+                        param_tys.get(i),
+                        Some(Type::Enum(_) | Type::OptionI64 | Type::ResultI64 | Type::Str)
+                    ) {
+                        let (t, v) = self.lower_pair_expr(a);
+                        arg_regs.push(t);
+                        arg_regs.push(v);
+                    } else {
+                        arg_regs.push(self.lower_expr(a));
+                    }
                 }
                 let dst_tag = self.new_vreg();
                 let dst_val = self.new_vreg();
