@@ -434,7 +434,8 @@ fn compile_func(
                 | Inst::VecLen { dst, .. }
                 | Inst::Argc { dst }
                 | Inst::StrEq { dst, .. }
-                | Inst::StrByteAt { dst, .. } => Some(*dst),
+                | Inst::StrByteAt { dst, .. }
+                | Inst::Cast { dst, .. } => Some(*dst),
                 _ => None,
             };
             if let Some(d) = def {
@@ -456,7 +457,8 @@ fn compile_func(
                 Inst::StoreSlot { src, .. }
                 | Inst::Neg { src, .. }
                 | Inst::FNeg { src, .. }
-                | Inst::Not { src, .. } => record_use(*src, bb.id),
+                | Inst::Not { src, .. }
+                | Inst::Cast { src, .. } => record_use(*src, bb.id),
                 Inst::LoadMem { ptr, .. } => record_use(*ptr, bb.id),
                 Inst::StoreMem { ptr, src, .. } => {
                     record_use(*ptr, bb.id);
@@ -971,6 +973,23 @@ fn compile_func(
                     enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                     enc.emit_jae_fixup(FixupTarget::Trap); // unsigned(idx) >= unsigned(len) => trap
                     enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::Cast { dst, kind, src } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *src));
+                    match kind {
+                        CastKind::Identity => {}
+                        CastKind::TruncU8 => enc.emit(&[0x0F, 0xB6, 0xC0]), // movzx eax, al
+                        CastKind::SignI32 => enc.emit(&[0x48, 0x63, 0xC0]), // movsxd rax, eax
+                        CastKind::IntToF64 => {
+                            enc.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+                            enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                        }
+                        CastKind::F64ToInt => {
+                            enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                            enc.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+                        }
+                    }
                     store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::RegionEnter { state_slot } => {

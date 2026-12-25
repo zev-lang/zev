@@ -170,6 +170,9 @@ impl Parser {
                 self.advance();
                 match name.as_str() {
                     "i64" => Ok(Type::I64),
+                    "i32" => Ok(Type::I32),
+                    "u64" => Ok(Type::U64),
+                    "u8" => Ok(Type::U8),
                     "f64" => Ok(Type::F64),
                     "bool" => Ok(Type::Bool),
                     "str" => Ok(Type::Str),
@@ -770,6 +773,17 @@ impl Parser {
                 let span = expr.span.merge(q.span);
                 expr = Expr {
                     kind: ExprKind::Try(Box::new(expr)),
+                    span,
+                };
+            } else if matches!(self.peek_kind(), TokenKind::As) {
+                self.advance();
+                let target = self.parse_type()?;
+                let span = expr.span;
+                expr = Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(expr),
+                        target,
+                    },
                     span,
                 };
             } else {

@@ -135,7 +135,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
 
 fn lower_type(ty: &Type) -> IrType {
     match ty {
-        Type::I64 | Type::F64 => IrType::I64,
+        Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str => IrType::Pair,
         Type::Struct(_) | Type::Vec(_) | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
@@ -356,6 +356,7 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
             ExprKind::Call { callee, .. } if callee == "Ok" || callee == "Err" => Type::ResultI64,
             ExprKind::Try(_) => Type::I64,
+            ExprKind::Cast { target, .. } => target.clone(),
             ExprKind::Call { callee, .. } if callee == "unwrap_or" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "is_ok" || callee == "is_some" => Type::Bool,
             ExprKind::Call {
@@ -1388,6 +1389,32 @@ impl<'a> FuncLowerer<'a> {
                 self.set_term(Terminator::Ret2(tag, val));
                 self.cur_bb = ok_bb;
                 val
+            }
+            ExprKind::Cast { expr: inner, target } => {
+                let src_ty = self.infer_expr_type(inner);
+                let src = self.lower_expr(inner);
+                let dst = self.new_vreg();
+                let kind = match (&src_ty, target) {
+                    (s, Type::F64) if s.is_int() || *s == Type::Bool => CastKind::IntToF64,
+                    (Type::F64, t) if t.is_int() => CastKind::F64ToInt,
+                    (_, Type::U8) => CastKind::TruncU8,
+                    (_, Type::I32) => CastKind::SignI32,
+                    _ => CastKind::Identity,
+                };
+                self.emit(Inst::Cast { dst, kind, src });
+                if matches!(target, Type::U8) {
+                    dst
+                } else if matches!(src_ty, Type::F64) && matches!(target, Type::U8) {
+                    let masked = self.new_vreg();
+                    self.emit(Inst::Cast {
+                        dst: masked,
+                        kind: CastKind::TruncU8,
+                        src: dst,
+                    });
+                    masked
+                } else {
+                    dst
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ pub enum TokenKind {
     Requires,
     Ensures,
     Import,
+    As,
     True,
     False,
 
@@ -158,6 +159,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 "requires" => TokenKind::Requires,
                 "ensures" => TokenKind::Ensures,
                 "import" => TokenKind::Import,
+                "as" => TokenKind::As,
                 "true" => TokenKind::True,
                 "false" => TokenKind::False,
                 _ => TokenKind::Ident(text.to_string()),

@@ -23,6 +23,15 @@ pub enum IrType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastKind {
+    Identity,
+    TruncU8,
+    SignI32,
+    IntToF64,
+    F64ToInt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpOp {
     Eq,
     NotEq,
@@ -291,6 +300,11 @@ pub enum Inst {
         op: CmpOp,
         lhs: VReg,
         rhs: VReg,
+    },
+    Cast {
+        dst: VReg,
+        kind: CastKind,
+        src: VReg,
     },
     Call {
         dst: Option<VReg>,

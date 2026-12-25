@@ -225,7 +225,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             }
             // All scalar/str fields are 8-byte aligned slots in v0.1
             let fsize = match &f.ty {
-                Type::I64 | Type::F64 | Type::Bool => 8,
+                Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 | Type::Bool => 8,
                 Type::Str | Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => 16,
                 Type::Vec(_) => 24,
                 Type::Unit => 0,
@@ -1080,9 +1080,8 @@ impl Checker {
             }
             ExprKind::Unary { op, expr: inner } => {
                 let inner_ty = self.check_expr(inner)?;
-                match (op, inner_ty) {
-                    (UnaryOp::Neg, Type::I64) => Some(Type::I64),
-                    (UnaryOp::Neg, Type::F64) => Some(Type::F64),
+                match (op, &inner_ty) {
+                    (UnaryOp::Neg, t) if t.is_int() || *t == Type::F64 => Some(inner_ty),
                     (UnaryOp::Not, Type::Bool) => Some(Type::Bool),
                     (_, other) => {
                         self.diags.push(Diagnostic::new(
@@ -1114,10 +1113,10 @@ impl Checker {
                     | BinaryOp::Sub
                     | BinaryOp::Mul
                     | BinaryOp::Div => {
-                        if lt != Type::I64 && lt != Type::F64 {
+                        if !lt.is_int() && lt != Type::F64 {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("arithmetic requires 'i64' or 'f64', found '{}'", lt.name()),
+                                format!("arithmetic requires numeric type, found '{}'", lt.name()),
                                 expr.span,
                             ));
                             return None;
@@ -1130,22 +1129,22 @@ impl Checker {
                     | BinaryOp::BitXor
                     | BinaryOp::Shl
                     | BinaryOp::Shr => {
-                        if lt != Type::I64 {
+                        if !lt.is_int() {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("bitwise/remainder operator requires 'i64', found '{}'", lt.name()),
+                                format!("bitwise/remainder operator requires integer type, found '{}'", lt.name()),
                                 expr.span,
                             ));
                             return None;
                         }
-                        Some(Type::I64)
+                        Some(lt)
                     }
                     BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                        if lt != Type::I64 && lt != Type::F64 {
+                        if !lt.is_int() && lt != Type::F64 {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "ordering comparison requires 'i64' or 'f64', found '{}'",
+                                    "ordering comparison requires numeric type, found '{}'",
                                     lt.name()
                                 ),
                                 expr.span,
@@ -1585,6 +1584,24 @@ impl Checker {
                     return None;
                 }
                 Some(Type::I64)
+            }
+            ExprKind::Cast { expr: inner, target } => {
+                let src_ty = self.check_expr(inner)?;
+                let target_ty = self.norm_ty(target);
+                let ok = (src_ty.is_int() && target_ty.is_int())
+                    || (src_ty.is_int() && target_ty == Type::F64)
+                    || (src_ty == Type::F64 && target_ty.is_int())
+                    || (src_ty == Type::Bool && target_ty.is_int())
+                    || src_ty == target_ty;
+                if !ok {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("cannot cast '{}' as '{}'", src_ty.name(), target_ty.name()),
+                        expr.span,
+                    ));
+                    return None;
+                }
+                Some(target_ty)
             }
         }
     }

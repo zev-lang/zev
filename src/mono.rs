@@ -87,6 +87,9 @@ fn mangle(name: &str, type_args: &[Type]) -> String {
 fn mangle_ty(ty: &Type) -> String {
     match ty {
         Type::I64 => "i64".to_string(),
+        Type::I32 => "i32".to_string(),
+        Type::U64 => "u64".to_string(),
+        Type::U8 => "u8".to_string(),
         Type::F64 => "f64".to_string(),
         Type::Bool => "bool".to_string(),
         Type::Str => "str".to_string(),
@@ -217,7 +220,9 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
                 subst_expr(a, map);
             }
         }
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Try(inner) => subst_expr(inner, map),
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. } => subst_expr(inner, map),
         ExprKind::Binary { lhs, rhs, .. } => {
             subst_expr(lhs, map);
             subst_expr(rhs, map);
@@ -385,6 +390,9 @@ fn rewrite_expr(
                     ));
                 }
             }
+        }
+        ExprKind::Cast { expr: inner, .. } => {
+            rewrite_expr(inner, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
         }
         ExprKind::Unary { expr: inner, .. } | ExprKind::Try(inner) => {
             rewrite_expr(inner, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);

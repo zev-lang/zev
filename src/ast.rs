@@ -3,6 +3,9 @@ use crate::diag::Span;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
+    I32,
+    U64,
+    U8,
     F64,
     Bool,
     Str,
@@ -21,6 +24,9 @@ impl Type {
     pub fn name(&self) -> String {
         match self {
             Type::I64 => "i64".to_string(),
+            Type::I32 => "i32".to_string(),
+            Type::U64 => "u64".to_string(),
+            Type::U8 => "u8".to_string(),
             Type::F64 => "f64".to_string(),
             Type::Bool => "bool".to_string(),
             Type::Str => "str".to_string(),
@@ -34,6 +40,10 @@ impl Type {
             Type::Ref(inner) => format!("ref {}", inner.name()),
             Type::Mut(inner) => format!("mut {}", inner.name()),
         }
+    }
+
+    pub fn is_int(&self) -> bool {
+        matches!(self, Type::I64 | Type::I32 | Type::U64 | Type::U8)
     }
 
     pub fn is_borrow(&self) -> bool {
@@ -239,6 +249,10 @@ pub enum ExprKind {
         payload: Option<Box<Expr>>,
     },
     Try(Box<Expr>),
+    Cast {
+        expr: Box<Expr>,
+        target: Type,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
