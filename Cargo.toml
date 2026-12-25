@@ -1,18 +1,6 @@
-[workspace]
-resolver = "2"
-members = [
-    "compiler/zev-cli",
-    "compiler/zev-diag",
-    "compiler/zev-syntax",
-    "compiler/zev-sema",
-    "compiler/zev-codegen",
-]
+[package]
+name = "zev"
+version = "0.1.0"
+edition = "2024"
 
-[workspace.package]
-license = "MIT"
-repository = "https://github.com/zev-lang/zev"
-
-[profile.release]
-lto = true
-codegen-units = 1
-strip = "symbols"
+[dependencies]

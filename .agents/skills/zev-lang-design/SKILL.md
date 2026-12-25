@@ -1,0 +1,91 @@
+---
+name: zev-lang-design
+description: >-
+  Canonical specification of the Zev programming language syntax, type system,
+  generics, error handling, integer overflow rules, and attributes. Load when
+  designing, parsing, type-checking, documenting, or generating Zev code.
+---
+
+# Zev Language Design Specification
+
+Every syntax choice in Zev optimizes for **unambiguous parsing (LL(1))**, **clean diffs**, **high human readability**, and **first-pass accuracy for AI agents**.
+
+## Core Syntax Rules
+1. **Braces `{}` for blocks** — never whitespace indentation (prevents patching/generation corruption).
+2. **No mandatory semicolons** — newline terminates statements (optional `;` allowed only as single-line separator if ever needed, never canonical).
+3. **`name: Type` everywhere** — consistent in `let`/`var`, function parameters, struct fields, and generic bounds.
+4. **Explicit mutability** — `let` is immutable binding, `var` is mutable binding.
+5. **Square-bracket generics `Vec[T]`** — eliminates `<` vs comparison parsing ambiguity completely.
+6. **One canonical form** — one way to declare functions, structs, enums, loops, matches, and imports.
+7. **No `null`, no exceptions, no implicit large copies, no hidden heap allocation.**
+
+## Primitive & Built-in Types
+- Signed integers: `i8`, `i16`, `i32`, `i64` (default integer literal type when unconstrained: `i64`)
+- Unsigned integers: `u8`, `u16`, `u32`, `u64`
+- Pointer-sized: `usize`, `isize`
+- Floating-point (IEEE-754 SSE/AVX): `f32`, `f64`
+- Other primitives: `bool`, `u8` (byte), `()` (unit)
+- Views / slices: `slice[T]` (fat pointer: `{ ptr, len }`), `str` (immutable UTF-8 byte slice)
+- Sum types: `Option[T]` (`Some(T)` | `None`), `Result[T, E]` (`Ok(T)` | `Err(E)`)
+
+## Overflow & Arithmetic Rules
+- Standard integer operators (`+`, `-`, `*`) **check overflow and trap** by default in safe code.
+- Explicit wrapping/saturating methods are always available for hot loops and bit math:
+  - `.wrap_add(b)`, `.wrap_sub(b)`, `.wrap_mul(b)`
+  - `.sat_add(b)`, `.sat_sub(b)`, `.sat_mul(b)`
+- Compiler range analysis eliminates overflow checks when proven impossible (e.g. bounded loop counters).
+
+## Error Handling
+- No exceptions, no hidden unwinding.
+- Fallible functions return `Result[T, E]`.
+- `?` postfix operator propagates `Err(e)` early to the caller.
+- Optional explicit contracts (`requires`, `ensures`) attach lightweight preconditions/postconditions without forcing full theorem proofs.
+
+## Attributes
+- `@entry` — marks program entry point (or default `fn main() -> i64`).
+- `@test` — marks inline unit test function run by compiler test mode.
+- `@inline` / `@noinline` — optimizer hints.
+- `@syscall` — restricted to audited `std.sys` for direct OS calls.
+
+## Canonical Example
+```zev
+struct Point {
+    x: f64
+    y: f64
+}
+
+fn distance_sq(a: ref Point, b: ref Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    return dx * dx + dy * dy
+}
+
+fn scale(p: mut Point, factor: f64) {
+    p.x *= factor
+    p.y *= factor
+}
+
+fn divide(a: i64, b: i64) -> Result[i64, str]
+    requires b != 0
+{
+    return Ok(a / b)
+}
+
+fn main() -> i64 {
+    var p = Point { x: 3.0, y: 4.0 }
+    let origin = Point { x: 0.0, y: 0.0 }
+    scale(mut p, 2.0)
+
+    let d = distance_sq(ref p, ref origin)
+    if d > 50.0 {
+        return 0
+    }
+    return 1
+}
+```
+
+## Grammar Checklist for Lexer & Parser
+- Keywords: `fn`, `let`, `var`, `struct`, `enum`, `impl`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `region`, `ref`, `mut`, `move`, `requires`, `ensures`, `unsafe`, `import`, `pub`, `true`, `false`
+- Comments: `//` line comments, `/* ... */` nestable block comments
+- Every AST node carries a `Span { start: u32, end: u32 }` for clear, source-accurate diagnostics.
+- Parse errors must include exact line/column, expected token, found token, and a concise fix hint.
