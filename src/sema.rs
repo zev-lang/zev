@@ -115,6 +115,13 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "str_len".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
         "print_i64".to_string(),
         FuncSig {
             params: vec![Type::I64],

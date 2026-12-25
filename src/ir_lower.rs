@@ -72,7 +72,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
                 other => other.clone(),
             };
-            if matches!(pty, Type::Enum(_) | Type::OptionI64 | Type::ResultI64) {
+            if matches!(pty, Type::Enum(_) | Type::OptionI64 | Type::ResultI64 | Type::Str) {
                 let tag_slot = lb.new_slot(1);
                 let val_slot = lb.new_slot(1);
                 lb.func.params.push((IrType::I64, tag_slot));
@@ -125,8 +125,8 @@ fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 => IrType::I64,
         Type::Bool => IrType::Bool,
-        Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => IrType::Pair,
-        Type::Str | Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
+        Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str => IrType::Pair,
+        Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
         Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
     }
@@ -382,10 +382,10 @@ impl<'a> FuncLowerer<'a> {
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
                 } else if matches!(
                     init.kind,
-                    ExprKind::Call { .. } | ExprKind::Ident(_) | ExprKind::VariantInit { .. }
+                    ExprKind::Call { .. } | ExprKind::Ident(_) | ExprKind::VariantInit { .. } | ExprKind::Str(_)
                 ) && matches!(
                     ty.clone().unwrap_or_else(|| self.infer_pair_type(init)),
-                    Type::OptionI64 | Type::ResultI64 | Type::Enum(_)
+                    Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str
                 ) {
                     let pty = ty.clone().unwrap_or_else(|| self.infer_pair_type(init));
                     let (tag, val) = self.lower_pair_expr(init);
@@ -757,7 +757,7 @@ impl<'a> FuncLowerer<'a> {
             Stmt::Return { value, .. } => {
                 if matches!(
                     self.ret_ty,
-                    Type::OptionI64 | Type::ResultI64 | Type::Enum(_)
+                    Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str
                 ) {
                     let expr = value.as_ref().expect("sema checked return value");
                     let (tag, val) = self.lower_pair_expr(expr);
@@ -1077,17 +1077,14 @@ impl<'a> FuncLowerer<'a> {
                 // Built-in direct Linux sys_write stdout (1) / stderr (2) (zero libc!)
                 if callee == "write_str" || callee == "eprint_str" {
                     let fd = if callee == "write_str" { 1 } else { 2 };
-                    let (str_id, len_val) = match &args[0].kind {
-                        ExprKind::Str(s) => self.intern_str(s),
-                        _ => unreachable!("non-literal str fat ptr not yet supported"),
-                    };
-                    let ptr = self.new_vreg();
-                    self.emit(Inst::ConstStrPtr { dst: ptr, str_id });
-                    let len = self.new_vreg();
-                    self.emit(Inst::ConstInt { dst: len, val: len_val });
+                    let (ptr, len) = self.lower_pair_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::WriteStr { dst, fd, ptr, len });
                     return dst;
+                }
+                if callee == "str_len" {
+                    let (_, len) = self.lower_pair_expr(&args[0]);
+                    return len;
                 }
                 if callee == "print_i64" {
                     let val = self.lower_expr(&args[0]);
@@ -1228,7 +1225,7 @@ impl<'a> FuncLowerer<'a> {
                 for (i, a) in args.iter().enumerate() {
                     if matches!(
                         param_tys.get(i),
-                        Some(Type::Enum(_) | Type::OptionI64 | Type::ResultI64)
+                        Some(Type::Enum(_) | Type::OptionI64 | Type::ResultI64 | Type::Str)
                     ) {
                         let (t, v) = self.lower_pair_expr(a);
                         arg_regs.push(t);
@@ -1281,6 +1278,7 @@ impl<'a> FuncLowerer<'a> {
 
     fn infer_pair_type(&self, expr: &Expr) -> Type {
         match &expr.kind {
+            ExprKind::Str(_) => Type::Str,
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
@@ -1304,6 +1302,14 @@ impl<'a> FuncLowerer<'a> {
     /// tag = 1 for Some/Ok, tag = 0 for None/Err.
     fn lower_pair_expr(&mut self, expr: &Expr) -> (VReg, VReg) {
         match &expr.kind {
+            ExprKind::Str(s) => {
+                let (str_id, len_val) = self.intern_str(s);
+                let ptr = self.new_vreg();
+                self.emit(Inst::ConstStrPtr { dst: ptr, str_id });
+                let len = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: len, val: len_val });
+                (ptr, len)
+            }
             ExprKind::Ident(name) if name == "None" => {
                 let tag = self.new_vreg();
                 let val = self.new_vreg();
