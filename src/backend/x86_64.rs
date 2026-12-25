@@ -89,6 +89,14 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     let trap_offset = enc.len();
     enc.emit_ud2();
 
+    // Runtime helper: __zev_print_i64(val: rdi) -> bytes_written: rax
+    func_offsets.insert("__zev_print_i64".to_string(), enc.len());
+    emit_print_i64_helper(&mut enc);
+
+    // Runtime helper: __zev_read_echo(fd: rdi) -> (tag: rax, total_or_errno: rdx)
+    func_offsets.insert("__zev_read_echo".to_string(), enc.len());
+    emit_read_echo_helper(&mut enc);
+
     // Append .rodata string literals right after .text inside the same PT_LOAD segment
     let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
     for s in &module.strings {
@@ -241,6 +249,11 @@ fn compile_func(
                     record_use(*ptr, bb.id);
                     record_use(*len, bb.id);
                 }
+                Inst::PrintI64 { val, .. } => record_use(*val, bb.id),
+                Inst::Exit { code } => record_use(*code, bb.id),
+                Inst::SysOpenRead { path_ptr, .. } => record_use(*path_ptr, bb.id),
+                Inst::SysClose { fd, .. } => record_use(*fd, bb.id),
+                Inst::SysReadEcho { fd, .. } => record_use(*fd, bb.id),
                 Inst::Add { lhs, rhs, .. }
                 | Inst::Sub { lhs, rhs, .. }
                 | Inst::Mul { lhs, rhs, .. }
@@ -458,13 +471,59 @@ fn compile_func(
                     load_into(enc, Reg::Rcx, resolve(&val_cache, *src));
                     enc.emit_store_mem_rcx(*offset);
                 }
-                Inst::WriteStr { dst, ptr, len } => {
+                Inst::WriteStr { dst, fd, ptr, len } => {
                     load_into(enc, Reg::Rsi, resolve(&val_cache, *ptr));
                     load_into(enc, Reg::Rdx, resolve(&val_cache, *len));
-                    enc.emit_mov_edi_imm32(1);
-                    enc.emit_mov_eax_imm32(1);
+                    enc.emit_mov_edi_imm32(*fd as u32);
+                    enc.emit_mov_eax_imm32(1); // SYS_write
                     enc.emit_syscall();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::PrintI64 { dst, val } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *val));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_print_i64".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::Exit { code } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *code));
+                    enc.emit_mov_eax_imm32(60); // SYS_exit
+                    enc.emit_syscall();
+                }
+                Inst::SysClose { dst, fd } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *fd));
+                    enc.emit_mov_eax_imm32(3); // SYS_close
+                    enc.emit_syscall();
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::SysOpenRead {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *path_ptr));
+                    enc.emit_xor_esi_esi(); // O_RDONLY = 0
+                    enc.emit_xor_edx_edx(); // mode = 0
+                    enc.emit_mov_eax_imm32(2); // SYS_open
+                    enc.emit_syscall();
+                    // rax >= 0 => Ok(fd): (1, rax); rax < 0 => Err(-rax): (0, -rax)
+                    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
+                    enc.emit(&[0x79, 0x07]); // jns +7 (skip neg + xor ecx + jmp)
+                    enc.emit_neg_rax(); // 3 bytes: rax = -errno
+                    enc.emit(&[0x31, 0xC9]); // 2 bytes: xor ecx, ecx (tag = 0)
+                    enc.emit(&[0xEB, 0x05]); // 2 bytes: jmp +5 (past mov ecx, 1)
+                    enc.emit(&[0xB9, 0x01, 0x00, 0x00, 0x00]); // 5 bytes: mov ecx, 1 (tag = 1)
+                    enc.emit_store_rbp_rcx(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_val));
+                }
+                Inst::SysReadEcho {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *fd));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
                 }
                 Inst::RegionEnter { state_slot } => {
                     let base_disp = slot_disp(*state_slot);
@@ -891,6 +950,14 @@ impl Encoder {
         self.emit(&[0x31, 0xFF]);
     }
 
+    fn emit_xor_esi_esi(&mut self) {
+        self.emit(&[0x31, 0xF6]);
+    }
+
+    fn emit_xor_edx_edx(&mut self) {
+        self.emit(&[0x31, 0xD2]);
+    }
+
     fn emit_mov_esi_imm32(&mut self, imm: u32) {
         self.emit(&[0xBE]);
         self.code.extend_from_slice(&imm.to_le_bytes());
@@ -1186,6 +1253,123 @@ impl Encoder {
     fn emit_ret(&mut self) {
         self.emit(&[0xC3]);
     }
+}
+
+/// Emit `__zev_print_i64(rdi: i64) -> rax: bytes_written` using a 32-byte stack buffer.
+/// Handles 0, positive, and negative integers (including i64::MIN via unsigned `div`).
+fn emit_print_i64_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(32); // buf at [rbp-32 .. rbp)
+
+    // r8 = sign flag (0 = positive, 1 = negative); rax = unsigned magnitude
+    enc.emit(&[0x45, 0x31, 0xC0]); // xor r8d, r8d
+    enc.emit_mov_rr(Reg::Rax, Reg::Rdi);
+    enc.emit_test_rax_rax();
+    let non_neg_patch = enc.len() + 1;
+    enc.emit(&[0x79, 0x00]); // jns .pos
+    enc.emit(&[0x41, 0xB0, 0x01]); // mov r8b, 1
+    enc.emit_neg_rax();
+    let pos_label = enc.len();
+    enc.code[non_neg_patch] = (pos_label - (non_neg_patch + 1)) as u8;
+
+    // rsi = end of buffer (rbp), rcx = 10
+    enc.emit(&[0x48, 0x89, 0xEE]); // mov rsi, rbp
+    enc.emit(&[0xB9, 10, 0, 0, 0]); // mov ecx, 10
+
+    // .loop:
+    let loop_start = enc.len();
+    enc.emit(&[0x48, 0xFF, 0xCE]); // dec rsi
+    enc.emit(&[0x31, 0xD2]); // xor edx, edx
+    enc.emit(&[0x48, 0xF7, 0xF1]); // div rcx (unsigned: rax = q, rdx = rem)
+    enc.emit(&[0x80, 0xC2, b'0']); // add dl, '0'
+    enc.emit(&[0x88, 0x16]); // mov [rsi], dl
+    enc.emit_test_rax_rax();
+    let jnz_rel = (loop_start as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0x75, jnz_rel as u8]); // jnz .loop
+
+    // If negative, prepend '-'
+    enc.emit(&[0x45, 0x84, 0xC0]); // test r8b, r8b
+    let no_minus_patch = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // jz .write
+    enc.emit(&[0x48, 0xFF, 0xCE]); // dec rsi
+    enc.emit(&[0xC6, 0x06, b'-']); // mov byte [rsi], '-'
+    let write_label = enc.len();
+    enc.code[no_minus_patch] = (write_label - (no_minus_patch + 1)) as u8;
+
+    // SYS_write(1, rsi, rbp - rsi)
+    enc.emit(&[0x48, 0x89, 0xEA]); // mov rdx, rbp
+    enc.emit(&[0x48, 0x29, 0xF2]); // sub rdx, rsi
+    enc.emit_mov_edi_imm32(1);
+    enc.emit_mov_eax_imm32(1);
+    enc.emit_syscall();
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `__zev_read_echo(rdi: fd) -> (rax: tag, rdx: total_or_errno)`.
+/// Reads in 4096-byte stack chunks via SYS_read and echoes each chunk to stdout via SYS_write.
+fn emit_read_echo_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_push_reg(Reg::Rbx); // fd
+    enc.emit_push_reg(Reg::R12); // total bytes
+    enc.emit_sub_rsp_imm32(4096); // stack buffer at [rsp .. rsp+4096]
+
+    enc.emit_mov_rr(Reg::Rbx, Reg::Rdi);
+    enc.emit_mov_r_imm64(Reg::R12, 0);
+
+    // .loop:
+    let loop_start = enc.len();
+    enc.emit_mov_rr(Reg::Rdi, Reg::Rbx); // fd
+    enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp (buf)
+    enc.emit_mov_edx_imm32(4096); // count
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax (SYS_read = 0)
+    enc.emit_syscall();
+
+    // If rax == 0 => EOF (done Ok(total))
+    enc.emit_test_rax_rax();
+    let eof_patch = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .eof
+    // If rax < 0 => Err(-rax)
+    let err_patch = enc.len() + 1;
+    enc.emit(&[0x78, 0x00]); // js .err
+
+    // total += rax; SYS_write(1, rsp, rax)
+    enc.emit_add_rr(Reg::R12, Reg::Rax);
+    enc.emit(&[0x48, 0x89, 0xC2]); // mov rdx, rax
+    enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+    enc.emit_mov_edi_imm32(1); // stdout
+    enc.emit_mov_eax_imm32(1); // SYS_write
+    enc.emit_syscall();
+    let jmp_back = (loop_start as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_back as u8]); // jmp .loop
+
+    // .eof: return (1, r12)
+    let eof_label = enc.len();
+    enc.code[eof_patch] = (eof_label - (eof_patch + 1)) as u8;
+    enc.emit_mov_eax_imm32(1);
+    enc.emit_mov_rr(Reg::Rdx, Reg::R12);
+    let done_patch = enc.len() + 1;
+    enc.emit(&[0xEB, 0x00]); // jmp .done
+
+    // .err: return (0, -rax)
+    let err_label = enc.len();
+    enc.code[err_patch] = (err_label - (err_patch + 1)) as u8;
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax
+
+    // .done:
+    let done_label = enc.len();
+    enc.code[done_patch] = (done_label - (done_patch + 1)) as u8;
+    enc.emit_lea_rsp_rbp(-16);
+    enc.emit_pop_reg(Reg::R12);
+    enc.emit_pop_reg(Reg::Rbx);
+    enc.emit_pop_rbp();
+    enc.emit_ret();
 }
 
 #[cfg(test)]

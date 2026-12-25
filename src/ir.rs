@@ -101,8 +101,35 @@ pub enum Inst {
     },
     WriteStr {
         dst: VReg,
+        fd: i32,
         ptr: VReg,
         len: VReg,
+    },
+    /// Formats a signed 64-bit integer onto stack and writes to stdout via SYS_write.
+    PrintI64 {
+        dst: VReg,
+        val: VReg,
+    },
+    /// Exits process immediately via Linux SYS_exit.
+    Exit {
+        code: VReg,
+    },
+    /// Opens a null-terminated path read-only via SYS_open -> (tag, fd_or_errno).
+    SysOpenRead {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+    },
+    /// Closes a file descriptor via SYS_close.
+    SysClose {
+        dst: VReg,
+        fd: VReg,
+    },
+    /// Reads all bytes from fd in 4 KiB stack chunks, echoing to stdout -> (tag, total_or_errno).
+    SysReadEcho {
+        dst_tag: VReg,
+        dst_val: VReg,
+        fd: VReg,
     },
     /// Allocates a 64 KiB anonymous mmap arena and stores base/cursor in `state_slot` (2 words).
     RegionEnter {

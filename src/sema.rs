@@ -49,12 +49,54 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         diags: Vec::new(),
     };
 
-    // Built-in direct syscall stdout writer (no libc!)
+    // Built-in direct syscall stdout/stderr writers & OS primitives (zero libc!)
     checker.funcs.insert(
         "write_str".to_string(),
         FuncSig {
             params: vec![Type::Str],
             ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
+        "eprint_str".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
+        "print_i64".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
+        "exit".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: Type::Unit,
+        },
+    );
+    checker.funcs.insert(
+        "sys_open_read".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: Type::ResultI64,
+        },
+    );
+    checker.funcs.insert(
+        "sys_close".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
+        "sys_read_echo".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: Type::ResultI64,
         },
     );
 

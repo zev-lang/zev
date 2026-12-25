@@ -279,6 +279,9 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => Type::I64,
                 _ => Type::Bool,
             },
+            ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
+                Type::ResultI64
+            }
             ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
             ExprKind::Call { callee, .. } if callee == "Ok" || callee == "Err" => Type::ResultI64,
             ExprKind::Try(_) => Type::I64,
@@ -954,18 +957,38 @@ impl<'a> FuncLowerer<'a> {
                 dst
             }
             ExprKind::Call { callee, args } => {
-                // Built-in direct Linux sys_write stdout (zero libc!)
-                if callee == "write_str" {
+                // Built-in direct Linux sys_write stdout (1) / stderr (2) (zero libc!)
+                if callee == "write_str" || callee == "eprint_str" {
+                    let fd = if callee == "write_str" { 1 } else { 2 };
                     let (str_id, len_val) = match &args[0].kind {
                         ExprKind::Str(s) => self.intern_str(s),
-                        _ => unreachable!("TODO: non-literal str fat ptr"),
+                        _ => unreachable!("non-literal str fat ptr not yet supported"),
                     };
                     let ptr = self.new_vreg();
                     self.emit(Inst::ConstStrPtr { dst: ptr, str_id });
                     let len = self.new_vreg();
                     self.emit(Inst::ConstInt { dst: len, val: len_val });
                     let dst = self.new_vreg();
-                    self.emit(Inst::WriteStr { dst, ptr, len });
+                    self.emit(Inst::WriteStr { dst, fd, ptr, len });
+                    return dst;
+                }
+                if callee == "print_i64" {
+                    let val = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::PrintI64 { dst, val });
+                    return dst;
+                }
+                if callee == "exit" {
+                    let code = self.lower_expr(&args[0]);
+                    self.emit(Inst::Exit { code });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "sys_close" {
+                    let fd = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysClose { dst, fd });
                     return dst;
                 }
 
@@ -1134,6 +1157,9 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
+                Type::ResultI64
+            }
             ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
             ExprKind::Call { callee, .. } if callee == "Ok" || callee == "Err" => Type::ResultI64,
             ExprKind::Call { callee, .. } => {
@@ -1187,6 +1213,37 @@ impl<'a> FuncLowerer<'a> {
                 self.emit(Inst::ConstInt { dst: tag, val: 0 });
                 let val = self.lower_expr(&args[0]);
                 (tag, val)
+            }
+            ExprKind::Call { callee, args } if callee == "sys_open_read" => {
+                let path_str = match &args[0].kind {
+                    ExprKind::Str(s) => format!("{}\0", s),
+                    _ => unreachable!("non-literal path str not yet supported"),
+                };
+                let (str_id, _) = self.intern_str(&path_str);
+                let path_ptr = self.new_vreg();
+                self.emit(Inst::ConstStrPtr {
+                    dst: path_ptr,
+                    str_id,
+                });
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysOpenRead {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args } if callee == "sys_read_echo" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadEcho {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                });
+                (dst_tag, dst_val)
             }
             ExprKind::Call { callee, args } => {
                 let mut arg_regs = Vec::with_capacity(args.len());

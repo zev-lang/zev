@@ -762,6 +762,104 @@ fn negative_try_in_wrong_return_type_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
+#[test]
+fn e2e_print_i64_zero_pos_neg_and_min() {
+    let src = r#"
+    fn main() -> i64 {
+        print_i64(0)
+        write_str(" ")
+        print_i64(42)
+        write_str(" ")
+        print_i64(-123456)
+        write_str(" ")
+        print_i64(-9223372036854775807 - 1)
+        write_str("\n")
+        return 0
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: false,
+        optimize: true,
+    };
+    let bin = compile_source(src, opts).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_pi64_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "0 42 -123456 -9223372036854775808\n"
+    );
+}
+
+#[test]
+fn e2e_eprint_str_stderr_and_early_exit() {
+    let src = r#"
+    fn main() -> i64 {
+        eprint_str("warn: zev\n")
+        exit(77)
+        return 0
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_err_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(77));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), "warn: zev\n");
+}
+
+#[test]
+fn e2e_file_cat_via_direct_syscalls() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let data_path = env::temp_dir().join(format!("zev_cat_in_{}_{}.txt", std::process::id(), id));
+    let payload = "hello direct linux syscalls!\n";
+    fs::write(&data_path, payload).unwrap();
+
+    let src = format!(
+        r#"
+        fn cat_file() -> Result[i64, i64] {{
+            let fd = sys_open_read("{}")?
+            let n = sys_read_echo(fd)?
+            sys_close(fd)
+            return Ok(n)
+        }}
+
+        fn main() -> i64 {{
+            return unwrap_or(cat_file(), 200)
+        }}
+        "#,
+        data_path.display()
+    );
+    let (code, stdout) = run_zev_output(&src);
+    let _ = fs::remove_file(&data_path);
+    assert_eq!(stdout, payload);
+    assert_eq!(code, payload.len() as i32);
+}
+
+#[test]
+fn e2e_file_open_missing_returns_err() {
+    let src = r#"
+    fn try_missing() -> Result[i64, i64] {
+        let fd = sys_open_read("/tmp/definitely_missing_zev_file_12345")?
+        return Ok(fd)
+    }
+
+    fn main() -> i64 {
+        if is_ok(try_missing()) {
+            return 1
+        }
+        return unwrap_or(try_missing(), 88)
+    }
+    "#;
+    assert_eq!(run_zev(src), 88);
+}
+
+
 
 
 
