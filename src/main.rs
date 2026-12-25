@@ -20,10 +20,15 @@ fn main() {
     let mut dump_ir = false;
     let mut release = false;
     let mut error_format = ErrorFormat::Human;
+    let mut run_args: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--" => {
+                run_args.extend_from_slice(&args[i + 1..]);
+                break;
+            }
             "-o" => {
                 i += 1;
                 if i >= args.len() {
@@ -109,7 +114,7 @@ fn main() {
                     eprintln!("error: failed to write temp binary: {}", e);
                     process::exit(1);
                 }
-                let status = Command::new(&tmp).status();
+                let status = Command::new(&tmp).args(&run_args).status();
                 let _ = fs::remove_file(&tmp);
                 match status {
                     Ok(st) => process::exit(st.code().unwrap_or(1)),
@@ -143,7 +148,7 @@ fn main() {
                         eprintln!("error: failed to write test binary: {}", e);
                         process::exit(1);
                     }
-                    let status = Command::new(&tmp).status();
+                    let status = Command::new(&tmp).args(&run_args).status();
                     let _ = fs::remove_file(&tmp);
                     match status {
                         Ok(st) if st.success() => {
@@ -189,7 +194,7 @@ fn default_out_path(input: &str) -> PathBuf {
 fn print_usage() {
     eprintln!("usage:");
     eprintln!("  zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--error-format=human|json]");
-    eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--error-format=human|json]");
+    eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev test  <file.zev> [--release] [--error-format=human|json]");
 }
