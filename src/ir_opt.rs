@@ -79,6 +79,41 @@ fn fold_constants(func: &mut IrFunc) {
                         }
                     }
                 }
+                Inst::BitAnd { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let res = a & b;
+                        *inst = Inst::ConstInt { dst, val: res };
+                        const_ints.insert(dst, res);
+                    }
+                }
+                Inst::BitOr { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let res = a | b;
+                        *inst = Inst::ConstInt { dst, val: res };
+                        const_ints.insert(dst, res);
+                    }
+                }
+                Inst::BitXor { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let res = a ^ b;
+                        *inst = Inst::ConstInt { dst, val: res };
+                        const_ints.insert(dst, res);
+                    }
+                }
+                Inst::Shl { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let res = a.wrapping_shl(b as u32);
+                        *inst = Inst::ConstInt { dst, val: res };
+                        const_ints.insert(dst, res);
+                    }
+                }
+                Inst::Shr { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let res = a.wrapping_shr(b as u32);
+                        *inst = Inst::ConstInt { dst, val: res };
+                        const_ints.insert(dst, res);
+                    }
+                }
                 Inst::Cmp { dst, op, lhs, rhs } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
                         let res = match op {

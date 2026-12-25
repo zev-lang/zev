@@ -63,6 +63,11 @@ pub enum TokenKind {
     Bang,
     AndAnd, // &&
     OrOr,   // ||
+    Amp,    // &
+    Pipe,   // |
+    Caret,  // ^
+    Shl,    // <<
+    Shr,    // >>
 
     Eof,
 }
@@ -220,6 +225,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             (b'>', Some(b'=')) => Some(TokenKind::GtEq),
             (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
             (b'|', Some(b'|')) => Some(TokenKind::OrOr),
+            (b'<', Some(b'<')) => Some(TokenKind::Shl),
+            (b'>', Some(b'>')) => Some(TokenKind::Shr),
             _ => None,
         };
         if let Some(kind) = two {
@@ -265,6 +272,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             b'/' => Some(TokenKind::Slash),
             b'%' => Some(TokenKind::Percent),
             b'!' => Some(TokenKind::Bang),
+            b'&' => Some(TokenKind::Amp),
+            b'|' => Some(TokenKind::Pipe),
+            b'^' => Some(TokenKind::Caret),
             _ => None,
         };
         if let Some(kind) = one {

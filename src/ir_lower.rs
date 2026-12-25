@@ -1077,6 +1077,31 @@ impl<'a> FuncLowerer<'a> {
                         lhs: l,
                         rhs: r,
                     }),
+                    BinaryOp::BitAnd => self.emit(Inst::BitAnd {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::BitOr => self.emit(Inst::BitOr {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::BitXor => self.emit(Inst::BitXor {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Shl => self.emit(Inst::Shl {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Shr => self.emit(Inst::Shr {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
                     BinaryOp::Eq => self.emit(Inst::Cmp {
                         dst,
                         op: CmpOp::Eq,

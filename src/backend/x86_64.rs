@@ -238,6 +238,11 @@ fn compile_func(
                 | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
                 | Inst::Rem { dst, .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. }
                 | Inst::Neg { dst, .. }
                 | Inst::FNeg { dst, .. }
                 | Inst::Not { dst, .. }
@@ -318,6 +323,11 @@ fn compile_func(
                 | Inst::Mul { lhs, rhs, .. }
                 | Inst::Div { lhs, rhs, .. }
                 | Inst::Rem { lhs, rhs, .. }
+                | Inst::BitAnd { lhs, rhs, .. }
+                | Inst::BitOr { lhs, rhs, .. }
+                | Inst::BitXor { lhs, rhs, .. }
+                | Inst::Shl { lhs, rhs, .. }
+                | Inst::Shr { lhs, rhs, .. }
                 | Inst::Cmp { lhs, rhs, .. }
                 | Inst::FAdd { lhs, rhs, .. }
                 | Inst::FSub { lhs, rhs, .. }
@@ -868,6 +878,71 @@ fn compile_func(
                     enc.emit_cqo();
                     enc.emit_idiv_rcx();
                     enc.emit_store_rbp_rdx(vreg_disp(*dst));
+                }
+                Inst::BitAnd { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x48, 0x21, 0xC8]); // and rax, rcx
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::BitOr { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x48, 0x09, 0xC8]); // or rax, rcx
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::BitXor { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x48, 0x31, 0xC8]); // xor rax, rcx
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::Shl { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x48, 0xD3, 0xE0]); // shl rax, cl
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::Shr { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x48, 0xD3, 0xF8]); // sar rax, cl
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Cmp { dst, op, lhs, rhs } => {
                     let ll = resolve(&val_cache, *lhs);

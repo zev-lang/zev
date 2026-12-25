@@ -1213,6 +1213,31 @@ fn e2e_generic_struct_monomorphized() {
     assert_eq!(run_zev(src), 47);
 }
 
+#[test]
+fn e2e_bitwise_ops_runtime_and_folded() {
+    let src = r#"
+    fn mix(a: i64, b: i64, s: i64) -> i64 {
+        let masked = a & b
+        let joined = a | b
+        let xored = a ^ b
+        let left = 3 << s
+        let right = 64 >> s
+        return masked + joined + xored + left + right
+    }
+
+    fn main() -> i64 {
+        let rt = mix(12, 10, 2)
+        // masked=8, joined=14, xored=6, left=12, right=16 => 56
+        let cf = (0b1100 & 0b1010) + (0b1100 | 0b1010) + (1 << 3)
+        // cf = 8 + 14 + 8 = 30
+        return rt + cf
+    }
+    "#;
+    // 56 + 30 = 86
+    assert_eq!(run_zev(src), 86);
+}
+
+
 
 
 

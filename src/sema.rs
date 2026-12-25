@@ -1124,11 +1124,16 @@ impl Checker {
                         }
                         Some(lt)
                     }
-                    BinaryOp::Rem => {
+                    BinaryOp::Rem
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr => {
                         if lt != Type::I64 {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("remainder '%' requires 'i64', found '{}'", lt.name()),
+                                format!("bitwise/remainder operator requires 'i64', found '{}'", lt.name()),
                                 expr.span,
                             ));
                             return None;

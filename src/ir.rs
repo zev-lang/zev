@@ -231,6 +231,31 @@ pub enum Inst {
         lhs: VReg,
         rhs: VReg,
     },
+    BitAnd {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    BitOr {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    BitXor {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    Shl {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    Shr {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
     Cmp {
         dst: VReg,
         op: CmpOp,
