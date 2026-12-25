@@ -20,8 +20,25 @@ impl StructLayout {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumLayout {
+    pub name: String,
+    /// (variant_name, tag_id, optional payload type)
+    pub variants: Vec<(String, i64, Option<Type>)>,
+}
+
+impl EnumLayout {
+    pub fn variant(&self, name: &str) -> Option<(i64, Option<&Type>)> {
+        self.variants
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, tag, p)| (*tag, p.as_ref()))
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct SemaResult {
     pub structs: HashMap<String, StructLayout>,
+    pub enums: HashMap<String, EnumLayout>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +58,7 @@ struct VarInfo {
 pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     let mut checker = Checker {
         structs: HashMap::new(),
+        enums: HashMap::new(),
         funcs: HashMap::new(),
         scopes: Vec::new(),
         regions: Vec::new(),
@@ -48,6 +66,38 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         loop_depth: 0,
         diags: Vec::new(),
     };
+
+    // 0. Register user-defined enum declarations (tagged union { tag, payload } = 16 bytes)
+    for e in &program.enums {
+        if checker.enums.contains_key(&e.name) {
+            checker.diags.push(Diagnostic::new(
+                "Z1001",
+                format!("duplicate enum '{}'", e.name),
+                e.span,
+            ));
+            continue;
+        }
+        let mut variants = Vec::new();
+        let mut seen = HashSet::new();
+        for (idx, v) in e.variants.iter().enumerate() {
+            if !seen.insert(&v.name) {
+                checker.diags.push(Diagnostic::new(
+                    "Z1001",
+                    format!("duplicate variant '{}' in enum '{}'", v.name, e.name),
+                    v.span,
+                ));
+                continue;
+            }
+            variants.push((v.name.clone(), idx as i64, v.payload.clone()));
+        }
+        checker.enums.insert(
+            e.name.clone(),
+            EnumLayout {
+                name: e.name.clone(),
+                variants,
+            },
+        );
+    }
 
     // Built-in direct syscall stdout/stderr writers & OS primitives (zero libc!)
     checker.funcs.insert(
@@ -141,10 +191,11 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             // All scalar/str fields are 8-byte aligned slots in v0.1
             let fsize = match &f.ty {
                 Type::I64 | Type::Bool => 8,
-                Type::Str | Type::OptionI64 | Type::ResultI64 => 16,
+                Type::Str | Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => 16,
                 Type::VecI64 => 24,
                 Type::Unit => 0,
                 Type::Struct(_) => 8, // validated in pass 2
+                Type::TypeParam(_) => 8,
                 Type::Ref(_) | Type::Mut(_) => unreachable!(),
             };
             fields.push((f.name.clone(), f.ty.clone(), offset));
@@ -211,8 +262,8 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         checker.funcs.insert(
             f.name.clone(),
             FuncSig {
-                params: f.params.iter().map(|p| p.ty.clone()).collect(),
-                ret_ty: f.ret_ty.clone(),
+                params: f.params.iter().map(|p| checker.norm_ty(&p.ty)).collect(),
+                ret_ty: checker.norm_ty(&f.ret_ty),
             },
         );
     }
@@ -244,6 +295,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     if checker.diags.is_empty() {
         Ok(SemaResult {
             structs: checker.structs,
+            enums: checker.enums,
         })
     } else {
         Err(checker.diags)
@@ -252,6 +304,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
 
 struct Checker {
     structs: HashMap<String, StructLayout>,
+    enums: HashMap<String, EnumLayout>,
     funcs: HashMap<String, FuncSig>,
     scopes: Vec<HashMap<String, VarInfo>>,
     regions: Vec<String>,
@@ -261,6 +314,14 @@ struct Checker {
 }
 
 impl Checker {
+    fn norm_ty(&self, ty: &Type) -> Type {
+        match ty {
+            Type::Struct(n) if self.enums.contains_key(n) => Type::Enum(n.clone()),
+            Type::Ref(inner) => Type::Ref(Box::new(self.norm_ty(inner))),
+            Type::Mut(inner) => Type::Mut(Box::new(self.norm_ty(inner))),
+            other => other.clone(),
+        }
+    }
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -291,7 +352,7 @@ impl Checker {
         match &expr.kind {
             ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
             ExprKind::Borrow { name, .. } => self.lookup_var(name).and_then(|v| v.region_depth),
-            ExprKind::Call { callee, args } if callee == "arena_new" || callee == "vec_new" => {
+            ExprKind::Call { callee, args, .. } if callee == "arena_new" || callee == "vec_new" => {
                 if let Some(Expr {
                     kind: ExprKind::Ident(rname),
                     ..
@@ -307,17 +368,18 @@ impl Checker {
     }
 
     fn check_func(&mut self, f: &FuncDecl) {
-        self.current_ret = f.ret_ty.clone();
+        self.current_ret = self.norm_ty(&f.ret_ty);
         self.loop_depth = 0;
         self.regions.clear();
         self.push_scope();
         for p in &f.params {
-            let mutable = matches!(p.ty, Type::Mut(_));
+            let pty = self.norm_ty(&p.ty);
+            let mutable = matches!(pty, Type::Mut(_));
             if let Some(scope) = self.scopes.last_mut() {
                 scope.insert(
                     p.name.clone(),
                     VarInfo {
-                        ty: p.ty.clone(),
+                        ty: pty,
                         mutable,
                         region_depth: None,
                         decl_region_depth: 0,
@@ -402,7 +464,8 @@ impl Checker {
                 span,
             } => {
                 let init_ty = self.check_expr(init);
-                let final_ty = match (ty, init_ty) {
+                let ty_norm = ty.as_ref().map(|t| self.norm_ty(t));
+                let final_ty = match (&ty_norm, init_ty) {
                     (Some(annotated), Some(actual)) => {
                         if *annotated != actual {
                             self.diags.push(Diagnostic::new(
@@ -664,13 +727,61 @@ impl Checker {
                 let mut has_wildcard = false;
                 let mut has_true = false;
                 let mut has_false = false;
+                let mut matched_variants: HashSet<String> = HashSet::new();
                 let mut all_return = !arms.is_empty();
                 for arm in arms {
+                    let mut arm_binding: Option<(String, Type)> = None;
                     match (&arm.pattern, &scrut_ty) {
                         (Pattern::Wildcard, _) => has_wildcard = true,
                         (Pattern::Int(_), Some(Type::I64)) => {}
                         (Pattern::Bool(true), Some(Type::Bool)) => has_true = true,
                         (Pattern::Bool(false), Some(Type::Bool)) => has_false = true,
+                        (
+                            Pattern::Variant {
+                                enum_name,
+                                variant,
+                                binding,
+                            },
+                            Some(Type::Enum(sc_enum)),
+                        ) => {
+                            if enum_name != sc_enum {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "pattern enum '{}' does not match scrutinee enum '{}'",
+                                        enum_name, sc_enum
+                                    ),
+                                    arm.span,
+                                ));
+                            } else if let Some(layout) = self.enums.get(enum_name).cloned() {
+                                match layout.variant(variant) {
+                                    None => self.diags.push(Diagnostic::new(
+                                        "Z1003",
+                                        format!("enum '{}' has no variant '{}'", enum_name, variant),
+                                        arm.span,
+                                    )),
+                                    Some((_, payload_ty)) => {
+                                        matched_variants.insert(variant.clone());
+                                        match (binding, payload_ty) {
+                                            (Some(b), Some(pt)) => {
+                                                arm_binding = Some((b.clone(), pt.clone()));
+                                            }
+                                            (Some(_), None) => self.diags.push(Diagnostic::new(
+                                                "Z1005",
+                                                format!("variant '{}.{}' carries no payload", enum_name, variant),
+                                                arm.span,
+                                            )),
+                                            (None, Some(_)) => self.diags.push(Diagnostic::new(
+                                                "Z1005",
+                                                format!("variant '{}.{}' requires a payload binding", enum_name, variant),
+                                                arm.span,
+                                            )),
+                                            (None, None) => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         (pat, Some(ty)) => {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
@@ -680,12 +791,43 @@ impl Checker {
                         }
                         _ => {}
                     }
-                    if !self.check_block(&arm.body) {
+                    self.push_scope();
+                    if let Some((bname, bty)) = arm_binding {
+                        let decl_depth = self.regions.len();
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope.insert(
+                                bname,
+                                VarInfo {
+                                    ty: bty,
+                                    mutable: false,
+                                    region_depth: None,
+                                    decl_region_depth: decl_depth,
+                                },
+                            );
+                        }
+                    }
+                    let mut arm_ret = false;
+                    for stmt in &arm.body.stmts {
+                        if self.check_stmt(stmt) {
+                            arm_ret = true;
+                        }
+                    }
+                    self.pop_scope();
+                    if !arm_ret {
                         all_return = false;
                     }
                 }
+                let enum_exhaustive = match &scrut_ty {
+                    Some(Type::Enum(en)) => self
+                        .enums
+                        .get(en)
+                        .map(|l| matched_variants.len() == l.variants.len())
+                        .unwrap_or(false),
+                    _ => false,
+                };
                 let exhaustive = has_wildcard
-                    || (scrut_ty == Some(Type::Bool) && has_true && has_false);
+                    || (scrut_ty == Some(Type::Bool) && has_true && has_false)
+                    || enum_exhaustive;
                 exhaustive && all_return
             }
             Stmt::Region { name, body, .. } => {
@@ -974,7 +1116,67 @@ impl Checker {
                     }
                 }
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::VariantInit {
+                enum_name,
+                variant,
+                payload,
+            } => {
+                let layout = match self.enums.get(enum_name).cloned() {
+                    Some(l) => l,
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown enum '{}'", enum_name),
+                            expr.span,
+                        ));
+                        return None;
+                    }
+                };
+                match layout.variant(variant) {
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("enum '{}' has no variant '{}'", enum_name, variant),
+                            expr.span,
+                        ));
+                        None
+                    }
+                    Some((_, expected_payload)) => {
+                        match (payload, expected_payload) {
+                            (Some(pexpr), Some(expected_ty)) => {
+                                if let Some(at) = self.check_expr(pexpr) {
+                                    if at != *expected_ty {
+                                        self.diags.push(Diagnostic::new(
+                                            "Z1005",
+                                            format!(
+                                                "variant '{}.{}' expects payload '{}', found '{}'",
+                                                enum_name,
+                                                variant,
+                                                expected_ty.name(),
+                                                at.name()
+                                            ),
+                                            pexpr.span,
+                                        ));
+                                    }
+                                }
+                            }
+                            (Some(_), None) => self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("variant '{}.{}' takes no payload", enum_name, variant),
+                                expr.span,
+                            )),
+                            (None, Some(_)) => self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("variant '{}.{}' requires a payload", enum_name, variant),
+                                expr.span,
+                            )),
+                            (None, None) => {}
+                        }
+                        Some(Type::Enum(enum_name.clone()))
+                    }
+                }
+            }
+            ExprKind::Call { callee, args, .. } => {
                 // Option/Result constructors & helpers
                 if callee == "Some" {
                     if args.len() != 1 {

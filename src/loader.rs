@@ -13,12 +13,14 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
         visiting: HashSet::new(),
         visited: HashSet::new(),
         structs: Vec::new(),
+        enums: Vec::new(),
         functions: Vec::new(),
     };
     loader.load_file(root_path, Span::new(0, 0))?;
     Ok(Program {
         imports: Vec::new(),
         structs: loader.structs,
+        enums: loader.enums,
         functions: loader.functions,
     })
 }
@@ -27,6 +29,7 @@ struct Loader {
     visiting: HashSet<PathBuf>,
     visited: HashSet<PathBuf>,
     structs: Vec<crate::ast::StructDecl>,
+    enums: Vec<crate::ast::EnumDecl>,
     functions: Vec<crate::ast::FuncDecl>,
 }
 
@@ -76,6 +79,7 @@ impl Loader {
         }
 
         self.structs.extend(prog.structs);
+        self.enums.extend(prog.enums);
         self.functions.extend(prog.functions);
 
         self.visiting.remove(&canonical);

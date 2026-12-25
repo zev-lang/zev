@@ -7,6 +7,8 @@ pub enum Type {
     Str,
     Unit,
     Struct(String),
+    Enum(String),
+    TypeParam(String),
     VecI64,
     OptionI64,
     ResultI64,
@@ -22,6 +24,8 @@ impl Type {
             Type::Str => "str".to_string(),
             Type::Unit => "()".to_string(),
             Type::Struct(n) => n.clone(),
+            Type::Enum(n) => n.clone(),
+            Type::TypeParam(n) => n.clone(),
             Type::VecI64 => "Vec[i64]".to_string(),
             Type::OptionI64 => "Option[i64]".to_string(),
             Type::ResultI64 => "Result[i64, i64]".to_string(),
@@ -45,7 +49,22 @@ pub struct ImportDecl {
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDecl>,
+    pub enums: Vec<EnumDecl>,
     pub functions: Vec<FuncDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantDecl {
+    pub name: String,
+    pub payload: Option<Type>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +84,7 @@ pub struct FieldDecl {
 #[derive(Debug, Clone)]
 pub struct FuncDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret_ty: Type,
     pub requires: Vec<Expr>,
@@ -104,6 +124,11 @@ pub struct MatchArm {
 pub enum Pattern {
     Int(i64),
     Bool(bool),
+    Variant {
+        enum_name: String,
+        variant: String,
+        binding: Option<String>,
+    },
     Wildcard,
 }
 
@@ -200,7 +225,13 @@ pub enum ExprKind {
     },
     Call {
         callee: String,
+        type_args: Vec<Type>,
         args: Vec<Expr>,
+    },
+    VariantInit {
+        enum_name: String,
+        variant: String,
+        payload: Option<Box<Expr>>,
     },
     Try(Box<Expr>),
 }

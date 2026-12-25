@@ -5,6 +5,7 @@ pub enum TokenKind {
     // Keywords
     Fn,
     Struct,
+    Enum,
     Let,
     Var,
     Ref,
@@ -133,6 +134,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             let kind = match text {
                 "fn" => TokenKind::Fn,
                 "struct" => TokenKind::Struct,
+                "enum" => TokenKind::Enum,
                 "let" => TokenKind::Let,
                 "var" => TokenKind::Var,
                 "ref" => TokenKind::Ref,

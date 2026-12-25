@@ -859,6 +859,107 @@ fn e2e_file_open_missing_returns_err() {
     assert_eq!(run_zev(src), 88);
 }
 
+#[test]
+fn e2e_generic_functions_monomorphized() {
+    let src = r#"
+    fn identity[T](x: T) -> T {
+        return x
+    }
+
+    fn wrap[T](x: T) -> T {
+        return identity[T](x)
+    }
+
+    fn main() -> i64 {
+        let n = wrap[i64](42)
+        let ok = wrap[bool](true)
+        if ok {
+            return n
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn e2e_user_defined_enum_with_payload_and_match() {
+    let src = r#"
+    enum Shape {
+        Point
+        Circle(i64)
+        Square(i64)
+    }
+
+    fn make_circle(r: i64) -> Shape {
+        return Shape.Circle(r)
+    }
+
+    fn metric(s: Shape) -> i64 {
+        match s {
+            Shape.Point => return 1,
+            Shape.Circle(r) => return r * 2,
+            Shape.Square(side) => return side * 4,
+        }
+    }
+
+    fn main() -> i64 {
+        let p = Shape.Point
+        let c = make_circle(10)
+        let sq = Shape.Square(5)
+        return metric(p) + metric(c) + metric(sq)
+    }
+    "#;
+    // Wait: passing enum `s` as param — verify!
+    // 1 + 20 + 20 = 41
+    assert_eq!(run_zev(src), 41);
+}
+
+#[test]
+fn e2e_user_defined_enum_unit_match_exhaustive() {
+    let src = r#"
+    enum Color {
+        Red
+        Green
+        Blue
+    }
+
+    fn code(c: Color) -> i64 {
+        match c {
+            Color.Red => return 10,
+            Color.Green => return 20,
+            Color.Blue => return 30,
+        }
+    }
+
+    fn main() -> i64 {
+        return code(Color.Red) + code(Color.Blue)
+    }
+    "#;
+    assert_eq!(run_zev(src), 40);
+}
+
+#[test]
+fn negative_enum_missing_payload_binding_rejected() {
+    let src = r#"
+    enum Shape {
+        Point
+        Circle(i64)
+    }
+    fn main() -> i64 {
+        let s = Shape.Circle(5)
+        match s {
+            Shape.Point => return 0,
+            Shape.Circle => return 1,
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
+
 
 
 

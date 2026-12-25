@@ -2,14 +2,36 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::ir::*;
-use crate::sema::{SemaResult, StructLayout};
+use crate::sema::{EnumLayout, SemaResult, StructLayout};
 
 pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrModule {
     let mut strings: Vec<Vec<u8>> = Vec::new();
     let func_ret_tys: HashMap<String, IrType> = program
         .functions
         .iter()
-        .map(|fd| (fd.name.clone(), lower_type(&fd.ret_ty)))
+        .map(|fd| {
+            let rt = match &fd.ret_ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
+                other => lower_type(other),
+            };
+            (fd.name.clone(), rt)
+        })
+        .collect();
+
+    let func_param_tys: HashMap<String, Vec<Type>> = program
+        .functions
+        .iter()
+        .map(|fd| {
+            let pts = fd
+                .params
+                .iter()
+                .map(|p| match &p.ty {
+                    Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                    other => other.clone(),
+                })
+                .collect();
+            (fd.name.clone(), pts)
+        })
         .collect();
 
     let mut funcs = Vec::with_capacity(program.functions.len());
@@ -18,7 +40,10 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             func: IrFunc {
                 name: f.name.clone(),
                 params: Vec::new(),
-                ret_ty: lower_type(&f.ret_ty),
+                ret_ty: match &f.ret_ty {
+                    Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
+                    other => lower_type(other),
+                },
                 slot_words: Vec::new(),
                 next_vreg: 0,
                 blocks: Vec::new(),
@@ -28,19 +53,45 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             loops: Vec::new(),
             regions: Vec::new(),
             ensures: if check_overflow { f.ensures.clone() } else { Vec::new() },
-            ret_ty: f.ret_ty.clone(),
+            ret_ty: match &f.ret_ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            },
             check_overflow,
             func_ret_tys: &func_ret_tys,
+            func_param_tys: &func_param_tys,
             structs: &sema.structs,
+            enums: &sema.enums,
             strings: &mut strings,
         };
         let entry = lb.new_block();
         lb.cur_bb = entry;
 
         for p in &f.params {
-            let slot = lb.new_slot(1);
-            lb.func.params.push((lower_type(&p.ty), slot));
-            lb.define_var(p.name.clone(), slot, p.ty.clone());
+            let pty = match &p.ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            };
+            if matches!(pty, Type::Enum(_) | Type::OptionI64 | Type::ResultI64) {
+                let tag_slot = lb.new_slot(1);
+                let val_slot = lb.new_slot(1);
+                lb.func.params.push((IrType::I64, tag_slot));
+                lb.func.params.push((IrType::I64, val_slot));
+                let pair_slot = lb.new_slot(2);
+                let t = lb.new_vreg();
+                let v = lb.new_vreg();
+                let ptr = lb.new_vreg();
+                lb.emit(Inst::LoadSlot { dst: t, slot: tag_slot });
+                lb.emit(Inst::LoadSlot { dst: v, slot: val_slot });
+                lb.emit(Inst::AddrOfSlot { dst: ptr, slot: pair_slot });
+                lb.emit(Inst::StoreMem { ptr, offset: 0, src: t });
+                lb.emit(Inst::StoreMem { ptr, offset: 8, src: v });
+                lb.define_var(p.name.clone(), pair_slot, pty);
+            } else {
+                let slot = lb.new_slot(1);
+                lb.func.params.push((lower_type(&pty), slot));
+                lb.define_var(p.name.clone(), slot, pty);
+            }
         }
 
         if check_overflow {
@@ -74,9 +125,10 @@ fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 => IrType::I64,
         Type::Bool => IrType::Bool,
-        Type::OptionI64 | Type::ResultI64 => IrType::Pair,
+        Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => IrType::Pair,
         Type::Str | Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
+        Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
     }
 }
 
@@ -107,7 +159,9 @@ struct FuncLowerer<'a> {
     ret_ty: Type,
     check_overflow: bool,
     func_ret_tys: &'a HashMap<String, IrType>,
+    func_param_tys: &'a HashMap<String, Vec<Type>>,
     structs: &'a HashMap<String, StructLayout>,
+    enums: &'a HashMap<String, EnumLayout>,
     strings: &'a mut Vec<Vec<u8>>,
 }
 
@@ -237,6 +291,7 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Int(_) => Type::I64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
+            ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
             ExprKind::Borrow { mutable, name } => {
@@ -287,11 +342,11 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Try(_) => Type::I64,
             ExprKind::Call { callee, .. } if callee == "unwrap_or" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "is_ok" || callee == "is_some" => Type::Bool,
-            ExprKind::Call { callee, args } if callee == "vec_new" => Type::VecI64,
+            ExprKind::Call { callee, args, .. } if callee == "vec_new" => Type::VecI64,
             ExprKind::Call { callee, .. } if callee == "vec_push" || callee == "vec_set" => {
                 Type::Unit
             }
-            ExprKind::Call { callee, args } if callee == "arena_new" => {
+            ExprKind::Call { callee, args, .. } if callee == "arena_new" => {
                 if let ExprKind::StructInit { name, .. } = &args[1].kind {
                     Type::Struct(name.clone())
                 } else {
@@ -327,10 +382,10 @@ impl<'a> FuncLowerer<'a> {
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
                 } else if matches!(
                     init.kind,
-                    ExprKind::Call { .. } | ExprKind::Ident(_)
+                    ExprKind::Call { .. } | ExprKind::Ident(_) | ExprKind::VariantInit { .. }
                 ) && matches!(
                     ty.clone().unwrap_or_else(|| self.infer_pair_type(init)),
-                    Type::OptionI64 | Type::ResultI64
+                    Type::OptionI64 | Type::ResultI64 | Type::Enum(_)
                 ) {
                     let pty = ty.clone().unwrap_or_else(|| self.infer_pair_type(init));
                     let (tag, val) = self.lower_pair_expr(init);
@@ -348,7 +403,7 @@ impl<'a> FuncLowerer<'a> {
                         src: val,
                     });
                     self.define_var_ext(name.clone(), slot, pty, false);
-                } else if let ExprKind::Call { callee, args } = &init.kind {
+                } else if let ExprKind::Call { callee, args, .. } = &init.kind {
                     if callee == "arena_new" {
                         let sname = match &args[1].kind {
                             ExprKind::StructInit { name, .. } => name.clone(),
@@ -565,7 +620,15 @@ impl<'a> FuncLowerer<'a> {
                 self.cur_bb = exit_bb;
             }
             Stmt::Match { expr, arms, .. } => {
-                let scrut = self.lower_expr(expr);
+                let is_variant_match = arms
+                    .iter()
+                    .any(|a| matches!(a.pattern, Pattern::Variant { .. }));
+                let (scrut_tag, scrut_payload) = if is_variant_match {
+                    let (t, p) = self.lower_pair_expr(expr);
+                    (t, Some(p))
+                } else {
+                    (self.lower_expr(expr), None)
+                };
                 let merge_bb = self.new_block();
                 for arm in arms {
                     match &arm.pattern {
@@ -576,6 +639,53 @@ impl<'a> FuncLowerer<'a> {
                             }
                             break;
                         }
+                        Pattern::Variant {
+                            enum_name,
+                            variant,
+                            binding,
+                        } => {
+                            let tag_val = self
+                                .enums
+                                .get(enum_name)
+                                .and_then(|l| l.variant(variant))
+                                .map(|(t, _)| t)
+                                .expect("sema validated variant");
+                            let pat_v = self.new_vreg();
+                            self.emit(Inst::ConstInt {
+                                dst: pat_v,
+                                val: tag_val,
+                            });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::Cmp {
+                                dst: cmp_v,
+                                op: CmpOp::Eq,
+                                lhs: scrut_tag,
+                                rhs: pat_v,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.push_scope();
+                            if let (Some(bname), Some(pv)) = (binding, scrut_payload) {
+                                let bslot = self.new_slot(1);
+                                self.emit(Inst::StoreSlot {
+                                    slot: bslot,
+                                    src: pv,
+                                });
+                                self.define_var(bname.clone(), bslot, Type::I64);
+                            }
+                            self.lower_block(&arm.body);
+                            self.pop_scope();
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
                         Pattern::Int(val) => {
                             let pat_v = self.new_vreg();
                             self.emit(Inst::ConstInt { dst: pat_v, val: *val });
@@ -583,7 +693,7 @@ impl<'a> FuncLowerer<'a> {
                             self.emit(Inst::Cmp {
                                 dst: cmp_v,
                                 op: CmpOp::Eq,
-                                lhs: scrut,
+                                lhs: scrut_tag,
                                 rhs: pat_v,
                             });
                             let arm_bb = self.new_block();
@@ -607,7 +717,7 @@ impl<'a> FuncLowerer<'a> {
                             self.emit(Inst::Cmp {
                                 dst: cmp_v,
                                 op: CmpOp::Eq,
-                                lhs: scrut,
+                                lhs: scrut_tag,
                                 rhs: pat_v,
                             });
                             let arm_bb = self.new_block();
@@ -645,7 +755,10 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Return { value, .. } => {
-                if matches!(self.ret_ty, Type::OptionI64 | Type::ResultI64) {
+                if matches!(
+                    self.ret_ty,
+                    Type::OptionI64 | Type::ResultI64 | Type::Enum(_)
+                ) {
                     let expr = value.as_ref().expect("sema checked return value");
                     let (tag, val) = self.lower_pair_expr(expr);
                     let active: Vec<SlotId> =
@@ -956,7 +1069,11 @@ impl<'a> FuncLowerer<'a> {
                 }
                 dst
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::VariantInit { .. } => {
+                let (t, _) = self.lower_pair_expr(expr);
+                t
+            }
+            ExprKind::Call { callee, args, .. } => {
                 // Built-in direct Linux sys_write stdout (1) / stderr (2) (zero libc!)
                 if callee == "write_str" || callee == "eprint_str" {
                     let fd = if callee == "write_str" { 1 } else { 2 };
@@ -1107,8 +1224,18 @@ impl<'a> FuncLowerer<'a> {
                 }
 
                 let mut arg_regs = Vec::with_capacity(args.len());
-                for a in args {
-                    arg_regs.push(self.lower_expr(a));
+                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    if matches!(
+                        param_tys.get(i),
+                        Some(Type::Enum(_) | Type::OptionI64 | Type::ResultI64)
+                    ) {
+                        let (t, v) = self.lower_pair_expr(a);
+                        arg_regs.push(t);
+                        arg_regs.push(v);
+                    } else {
+                        arg_regs.push(self.lower_expr(a));
+                    }
                 }
                 let ret_ty = *self.func_ret_tys.get(callee).unwrap_or(&IrType::Void);
                 if ret_ty == IrType::Void {
@@ -1154,7 +1281,7 @@ impl<'a> FuncLowerer<'a> {
 
     fn infer_pair_type(&self, expr: &Expr) -> Type {
         match &expr.kind {
-            ExprKind::Ident(name) if name == "None" => Type::OptionI64,
+            ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
             ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
@@ -1202,19 +1329,44 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (tag, val)
             }
-            ExprKind::Call { callee, args } if callee == "Some" || callee == "Ok" => {
+            ExprKind::VariantInit {
+                enum_name,
+                variant,
+                payload,
+            } => {
+                let tag_val = self
+                    .enums
+                    .get(enum_name)
+                    .and_then(|l| l.variant(variant))
+                    .map(|(t, _)| t)
+                    .expect("sema validated variant");
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt {
+                    dst: tag,
+                    val: tag_val,
+                });
+                let val = if let Some(pexpr) = payload {
+                    self.lower_expr(pexpr)
+                } else {
+                    let z = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: z, val: 0 });
+                    z
+                };
+                (tag, val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Some" || callee == "Ok" => {
                 let tag = self.new_vreg();
                 self.emit(Inst::ConstInt { dst: tag, val: 1 });
                 let val = self.lower_expr(&args[0]);
                 (tag, val)
             }
-            ExprKind::Call { callee, args } if callee == "Err" => {
+            ExprKind::Call { callee, args, .. } if callee == "Err" => {
                 let tag = self.new_vreg();
                 self.emit(Inst::ConstInt { dst: tag, val: 0 });
                 let val = self.lower_expr(&args[0]);
                 (tag, val)
             }
-            ExprKind::Call { callee, args } if callee == "sys_open_read" => {
+            ExprKind::Call { callee, args, .. } if callee == "sys_open_read" => {
                 let path_str = match &args[0].kind {
                     ExprKind::Str(s) => format!("{}\0", s),
                     _ => unreachable!("non-literal path str not yet supported"),
@@ -1234,7 +1386,7 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
-            ExprKind::Call { callee, args } if callee == "sys_read_echo" => {
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_echo" => {
                 let fd = self.lower_expr(&args[0]);
                 let dst_tag = self.new_vreg();
                 let dst_val = self.new_vreg();
@@ -1245,7 +1397,7 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 let mut arg_regs = Vec::with_capacity(args.len());
                 for a in args {
                     arg_regs.push(self.lower_expr(a));

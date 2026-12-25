@@ -7,6 +7,7 @@ pub mod ir_lower;
 pub mod ir_opt;
 pub mod lexer;
 pub mod loader;
+pub mod mono;
 pub mod parser;
 pub mod sema;
 
@@ -43,14 +44,16 @@ pub struct CompiledTest {
 
 pub fn check_source(source: &str) -> Result<IrModule, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
-    let ast = parser::parse(tokens)?;
+    let mut ast = parser::parse(tokens)?;
+    mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let ir = ir_lower::lower(&ast, &sema_res, true);
     Ok(ir)
 }
 
 pub fn check_file(path: &Path) -> Result<IrModule, Vec<Diagnostic>> {
-    let ast = loader::load_program(path)?;
+    let mut ast = loader::load_program(path)?;
+    mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let ir = ir_lower::lower(&ast, &sema_res, true);
     Ok(ir)
@@ -60,8 +63,10 @@ pub fn compile_program(
     ast: &Program,
     opts: CompileOptions,
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
-    let sema_res = sema::check(ast)?;
-    let mut ir = ir_lower::lower(ast, &sema_res, opts.check_overflow);
+    let mut ast = ast.clone();
+    mono::monomorphize(&mut ast)?;
+    let sema_res = sema::check(&ast)?;
+    let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     if opts.optimize {
         ir_opt::optimize(&mut ir);
     }
@@ -107,6 +112,7 @@ pub fn compile_tests_file(
         let call_expr = Expr {
             kind: ExprKind::Call {
                 callee: name.clone(),
+                type_args: Vec::new(),
                 args: Vec::new(),
             },
             span: Span::new(0, 0),
@@ -134,6 +140,7 @@ pub fn compile_tests_file(
 
         prog.functions.push(FuncDecl {
             name: "main".to_string(),
+            type_params: Vec::new(),
             params: Vec::new(),
             ret_ty: Type::I64,
             requires: Vec::new(),
