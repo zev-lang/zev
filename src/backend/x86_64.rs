@@ -218,7 +218,19 @@ fn compile_func(
             let def = match inst {
                 Inst::ConstInt { dst, .. }
                 | Inst::ConstBool { dst, .. }
-                | Inst::LoadSlot { dst, .. } => Some(*dst),
+                | Inst::LoadSlot { dst, .. }
+                | Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Mul { dst, .. }
+                | Inst::Div { dst, .. }
+                | Inst::Rem { dst, .. }
+                | Inst::Neg { dst, .. }
+                | Inst::Not { dst, .. }
+                | Inst::Cmp { dst, .. }
+                | Inst::Call { dst: Some(dst), .. }
+                | Inst::LoadMem { dst, .. }
+                | Inst::VecGet { dst, .. }
+                | Inst::VecLen { dst, .. } => Some(*dst),
                 _ => None,
             };
             if let Some(d) = def {
@@ -410,7 +422,42 @@ fn compile_func(
             bb.insts.len()
         };
 
-        for inst in &bb.insts[..inst_count] {
+        for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
+            // Helper: true when `d` is used ONLY by the immediately following instruction
+            // or block terminator in this same basic block — safe to keep live in `rax` without spilling!
+            let used_only_next = |d: VReg| -> bool {
+                if vreg_uses.get(&d).copied().unwrap_or(0) != 1 || cross_block_vregs.contains(&d) {
+                    return false;
+                }
+                if inst_idx + 1 == inst_count {
+                    return matches!(&bb.term, Terminator::Ret(Some(v)) if *v == d)
+                        || matches!(&bb.term, Terminator::CondBr { cond, .. } if *cond == d);
+                }
+                let next = &bb.insts[inst_idx + 1];
+                match next {
+                    Inst::StoreSlot { src, .. }
+                    | Inst::Neg { src, .. }
+                    | Inst::Not { src, .. } => *src == d,
+                    Inst::Call { args, .. } => args.len() == 1 && args[0] == d,
+                    Inst::Add { lhs, rhs, .. }
+                    | Inst::Sub { lhs, rhs, .. }
+                    | Inst::Mul { lhs, rhs, .. }
+                    | Inst::Cmp { lhs, rhs, .. } => {
+                        (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d)
+                    }
+                    _ => false,
+                }
+            };
+            let store_rax_if_needed = |enc: &mut Encoder,
+                                       cache: &mut HashMap<VReg, ValLoc>,
+                                       dst: VReg| {
+                if used_only_next(dst) {
+                    cache.insert(dst, ValLoc::Reg(Reg::Rax));
+                } else {
+                    enc.emit_store_rbp_rax(vreg_disp(dst));
+                }
+            };
+
             match inst {
                 Inst::ConstInt { dst, val } => {
                     if cross_block_vregs.contains(dst) {
@@ -644,8 +691,14 @@ fn compile_func(
                 } => {
                     let ll = resolve(&val_cache, *lhs);
                     let rl = resolve(&val_cache, *rhs);
-                    load_into(enc, Reg::Rax, ll);
-                    match rl {
+                    // If `rhs` is already in `rax`, commute operands so we don't clobber `rax`!
+                    let (first, second) = if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        (rl, ll)
+                    } else {
+                        (ll, rl)
+                    };
+                    load_into(enc, Reg::Rax, first);
+                    match second {
                         ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
                             enc.emit_add_reg_imm32(Reg::Rax, imm as i32);
                         }
@@ -658,7 +711,7 @@ fn compile_func(
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Sub {
                     dst,
@@ -668,21 +721,27 @@ fn compile_func(
                 } => {
                     let ll = resolve(&val_cache, *lhs);
                     let rl = resolve(&val_cache, *rhs);
-                    load_into(enc, Reg::Rax, ll);
-                    match rl {
-                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
-                            enc.emit_sub_reg_imm32(Reg::Rax, imm as i32);
-                        }
-                        ValLoc::Reg(r) => enc.emit_sub_rr(Reg::Rax, r),
-                        other => {
-                            load_into(enc, Reg::Rcx, other);
-                            enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                        enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        match rl {
+                            ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                                enc.emit_sub_reg_imm32(Reg::Rax, imm as i32);
+                            }
+                            ValLoc::Reg(r) => enc.emit_sub_rr(Reg::Rax, r),
+                            other => {
+                                load_into(enc, Reg::Rcx, other);
+                                enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                            }
                         }
                     }
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Mul {
                     dst,
@@ -703,7 +762,7 @@ fn compile_func(
                     load_into(enc, Reg::Rcx, resolve(&val_cache, *rhs));
                     enc.emit_cqo();
                     enc.emit_idiv_rcx();
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Rem { dst, lhs, rhs } => {
                     load_into(enc, Reg::Rax, resolve(&val_cache, *lhs));
@@ -748,7 +807,7 @@ fn compile_func(
                     }
                     enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
                     if let Some(d) = dst {
-                        enc.emit_store_rbp_rax(vreg_disp(*d));
+                        store_rax_if_needed(enc, &mut val_cache, *d);
                     }
                 }
                 Inst::Call2 {

@@ -61,12 +61,14 @@ cargo build --release
 ```
 
 ## Benchmarks (Linux x86-64, GCC 15.2.0, rustc 1.101.0)
+Reproduce with `./benchmarks/run.sh`:
+
 | Metric | Zev | GCC `-O3 -march=x86-64-v3` | Rust `-O -C target-cpu=x86-64-v3` |
 |---|---|---|---|
-| **Binary size** (`fib`) | **4.3 KB** | 16 KB | 4.4 MB |
-| **Compile time** (`fib`) | **0.00s** (<10 ms) | 0.11s | 0.12s |
+| **Binary size** (`fib`) | **4.4 KB** | 16 KB | 4.4 MB |
+| **Compile time** (`fib`) | **0.00s** (<10 ms) | 0.13s | 0.14s |
 | **Loop 100M** | 0.09s | 0.00s (closed-form folded) | — |
-| **Fib(38)** | 0.53s | 0.10s | 0.15s |
+| **Fib(38)** | 0.50s | 0.10s | 0.15s |
 
 ## Tests
 ```bash
