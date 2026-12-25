@@ -8,15 +8,20 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
         pos: 0,
         diags: Vec::new(),
     };
+    let mut imports = Vec::new();
     let mut structs = Vec::new();
     let mut functions = Vec::new();
     while !p.is_eof() {
         match p.peek_kind() {
+            TokenKind::Import => match p.parse_import() {
+                Ok(imp) => imports.push(imp),
+                Err(()) => p.sync_to_top(),
+            },
             TokenKind::Struct => match p.parse_struct() {
                 Ok(s) => structs.push(s),
                 Err(()) => p.sync_to_top(),
             },
-            TokenKind::Fn => match p.parse_func() {
+            TokenKind::Fn | TokenKind::At => match p.parse_func() {
                 Ok(f) => functions.push(f),
                 Err(()) => p.sync_to_top(),
             },
@@ -24,7 +29,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 let tok = p.peek().clone();
                 p.error(
                     "Z0101",
-                    format!("expected 'fn' or 'struct', found {:?}", tok.kind),
+                    format!("expected 'import', 'fn', '@test', or 'struct', found {:?}", tok.kind),
                     tok.span,
                 );
                 p.advance();
@@ -32,7 +37,11 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
         }
     }
     if p.diags.is_empty() {
-        Ok(Program { structs, functions })
+        Ok(Program {
+            imports,
+            structs,
+            functions,
+        })
     } else {
         Err(p.diags)
     }
@@ -106,11 +115,30 @@ impl Parser {
 
     fn sync_to_top(&mut self) {
         while !self.is_eof() {
-            if matches!(self.peek_kind(), TokenKind::Fn | TokenKind::Struct) {
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Fn | TokenKind::Struct | TokenKind::Import | TokenKind::At
+            ) {
                 return;
             }
             self.advance();
         }
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, ()> {
+        let kw = self.expect(&TokenKind::Import, "'import'")?;
+        let (first, mut end) = self.expect_ident("module path")?;
+        let mut path = vec![first];
+        while matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (seg, seg_span) = self.expect_ident("module segment")?;
+            end = seg_span;
+            path.push(seg);
+        }
+        Ok(ImportDecl {
+            path,
+            span: kw.span.merge(end),
+        })
     }
 
     fn parse_type(&mut self) -> Result<Type, ()> {
@@ -179,7 +207,27 @@ impl Parser {
     }
 
     fn parse_func(&mut self) -> Result<FuncDecl, ()> {
+        let mut is_test = false;
+        let mut attr_start: Option<Span> = None;
+        while matches!(self.peek_kind(), TokenKind::At) {
+            let at = self.advance();
+            if attr_start.is_none() {
+                attr_start = Some(at.span);
+            }
+            let (attr_name, attr_span) = self.expect_ident("attribute name")?;
+            if attr_name == "test" {
+                is_test = true;
+            } else {
+                self.error(
+                    "Z0106",
+                    format!("unknown attribute '@{}'", attr_name),
+                    attr_span,
+                );
+                return Err(());
+            }
+        }
         let fn_tok = self.expect(&TokenKind::Fn, "'fn'")?;
+        let start_span = attr_start.unwrap_or(fn_tok.span);
         let (name, _) = self.expect_ident("function name")?;
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
@@ -221,13 +269,14 @@ impl Parser {
             }
         }
         let body = self.parse_block()?;
-        let span = fn_tok.span.merge(body.span);
+        let span = start_span.merge(body.span);
         Ok(FuncDecl {
             name,
             params,
             ret_ty,
             requires,
             ensures,
+            is_test,
             body,
             span,
         })

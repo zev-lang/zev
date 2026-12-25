@@ -21,6 +21,7 @@ pub enum TokenKind {
     Region,
     Requires,
     Ensures,
+    Import,
     True,
     False,
 
@@ -44,6 +45,7 @@ pub enum TokenKind {
     Arrow,    // ->
     FatArrow, // =>
     Question, // ?
+    At,       // @
     Eq,       // =
     EqEq,  // ==
     NotEq, // !=
@@ -147,6 +149,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 "region" => TokenKind::Region,
                 "requires" => TokenKind::Requires,
                 "ensures" => TokenKind::Ensures,
+                "import" => TokenKind::Import,
                 "true" => TokenKind::True,
                 "false" => TokenKind::False,
                 _ => TokenKind::Ident(text.to_string()),
@@ -215,6 +218,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             b',' => Some(TokenKind::Comma),
             b'.' => Some(TokenKind::Dot),
             b'?' => Some(TokenKind::Question),
+            b'@' => Some(TokenKind::At),
             b';' => Some(TokenKind::Semicolon),
             b'=' => Some(TokenKind::Eq),
             b'<' => Some(TokenKind::Lt),

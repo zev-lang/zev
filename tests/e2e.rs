@@ -601,6 +601,98 @@ fn negative_non_bool_contract_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
+#[test]
+fn e2e_multifile_import_and_diamond_dedup() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("zev_mod_{}_{}", std::process::id(), id));
+    fs::create_dir_all(dir.join("math")).unwrap();
+    fs::write(
+        dir.join("math/base.zev"),
+        "fn base_val() -> i64 { return 10 }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("math/left.zev"),
+        "import base\nfn left_val() -> i64 { return base_val() + 5 }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("math/right.zev"),
+        "import base\nfn right_val() -> i64 { return base_val() * 2 }\n",
+    )
+    .unwrap();
+    let main_path = dir.join("main.zev");
+    fs::write(
+        &main_path,
+        "import math.left\nimport math.right\nfn main() -> i64 { return left_val() + right_val() }\n",
+    )
+    .unwrap();
+
+    let bin = zev::compile_file(&main_path, CompileOptions::default()).unwrap();
+    let exe = dir.join("app");
+    write_executable(&exe, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&exe);
+    let _ = fs::remove_dir_all(&dir);
+    // (10+5) + (10*2) = 35
+    assert_eq!(out.status.code(), Some(35));
+}
+
+#[test]
+fn negative_circular_import_rejected() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("zev_cyc_{}_{}", std::process::id(), id));
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.zev");
+    let b = dir.join("b.zev");
+    fs::write(&a, "import b\nfn main() -> i64 { return 0 }\n").unwrap();
+    fs::write(&b, "import a\nfn helper() -> i64 { return 1 }\n").unwrap();
+
+    let err = zev::compile_file(&a, CompileOptions::default()).err().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(err[0].code, "Z1010");
+}
+
+#[test]
+fn e2e_at_test_harness_runs_native_tests() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("zev_at_test_{}_{}", std::process::id(), id));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("suite.zev");
+    fs::write(
+        &path,
+        r#"
+        fn add(a: i64, b: i64) -> i64 { return a + b }
+
+        @test
+        fn test_add_passes() -> i64 {
+            if add(2, 3) == 5 { return 0 }
+            return 1
+        }
+
+        @test
+        fn test_add_fails() -> i64 {
+            return 1
+        }
+        "#,
+    )
+    .unwrap();
+
+    let tests = zev::compile_tests_file(&path, CompileOptions::default()).unwrap();
+    assert_eq!(tests.len(), 2);
+
+    let bin0 = dir.join("t0");
+    let bin1 = dir.join("t1");
+    write_executable(&bin0, &tests[0].elf_bytes).unwrap();
+    write_executable(&bin1, &tests[1].elf_bytes).unwrap();
+    let o0 = exec_with_retry(&bin0);
+    let o1 = exec_with_retry(&bin1);
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(o0.status.code(), Some(0));
+    assert_eq!(o1.status.code(), Some(1));
+}
+
+
 
 
 

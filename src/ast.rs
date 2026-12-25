@@ -32,7 +32,14 @@ impl Type {
 }
 
 #[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
+    pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDecl>,
     pub functions: Vec<FuncDecl>,
 }
@@ -58,6 +65,7 @@ pub struct FuncDecl {
     pub ret_ty: Type,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    pub is_test: bool,
     pub body: Block,
     pub span: Span,
 }

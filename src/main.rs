@@ -5,7 +5,7 @@ use std::process::{self, Command};
 
 use zev::diag::{render_diagnostics, ErrorFormat};
 use zev::elf::write_executable;
-use zev::{check_source, compile_source, CompileOptions};
+use zev::{check_file, compile_file, compile_tests_file, CompileOptions};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -57,13 +57,8 @@ fn main() {
         process::exit(2);
     };
 
-    let source = match fs::read_to_string(&file_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: failed to read '{}': {}", file_path, e);
-            process::exit(1);
-        }
-    };
+    let path = Path::new(&file_path);
+    let source = fs::read_to_string(path).unwrap_or_default();
 
     let opts = CompileOptions {
         check_overflow: !release,
@@ -71,7 +66,7 @@ fn main() {
     };
 
     match cmd {
-        "check" => match check_source(&source) {
+        "check" => match check_file(path) {
             Ok(ir) => {
                 if dump_ir {
                     print!("{}", ir);
@@ -85,7 +80,7 @@ fn main() {
                 process::exit(1);
             }
         },
-        "build" => match compile_source(&source, opts) {
+        "build" => match compile_file(path, opts) {
             Ok(bin) => {
                 if dump_ir {
                     print!("{}", bin.ir);
@@ -104,7 +99,7 @@ fn main() {
                 process::exit(1);
             }
         },
-        "run" => match compile_source(&source, opts) {
+        "run" => match compile_file(path, opts) {
             Ok(bin) => {
                 if dump_ir {
                     print!("{}", bin.ir);
@@ -122,6 +117,48 @@ fn main() {
                         eprintln!("error: failed to run binary: {}", e);
                         process::exit(1);
                     }
+                }
+            }
+            Err(diags) => {
+                eprintln!(
+                    "{}",
+                    render_diagnostics(&diags, &file_path, &source, error_format)
+                );
+                process::exit(1);
+            }
+        },
+        "test" => match compile_tests_file(path, opts) {
+            Ok(tests) => {
+                if tests.is_empty() {
+                    println!("running 0 tests");
+                    return;
+                }
+                let mut passed = 0usize;
+                let mut failed = 0usize;
+                println!("running {} test(s)", tests.len());
+                for (idx, t) in tests.iter().enumerate() {
+                    let tmp =
+                        env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx));
+                    if let Err(e) = write_executable(&tmp, &t.elf_bytes) {
+                        eprintln!("error: failed to write test binary: {}", e);
+                        process::exit(1);
+                    }
+                    let status = Command::new(&tmp).status();
+                    let _ = fs::remove_file(&tmp);
+                    match status {
+                        Ok(st) if st.success() => {
+                            println!("  test {} ... ok", t.name);
+                            passed += 1;
+                        }
+                        _ => {
+                            println!("  test {} ... FAILED", t.name);
+                            failed += 1;
+                        }
+                    }
+                }
+                println!("test result: {} passed; {} failed", passed, failed);
+                if failed > 0 {
+                    process::exit(1);
                 }
             }
             Err(diags) => {
@@ -154,4 +191,5 @@ fn print_usage() {
     eprintln!("  zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
+    eprintln!("  zev test  <file.zev> [--release] [--error-format=human|json]");
 }

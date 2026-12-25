@@ -6,10 +6,14 @@ pub mod ir;
 pub mod ir_lower;
 pub mod ir_opt;
 pub mod lexer;
+pub mod loader;
 pub mod parser;
 pub mod sema;
 
-use diag::Diagnostic;
+use std::path::Path;
+
+use ast::{Block, Expr, ExprKind, FuncDecl, Program, Stmt, Type};
+use diag::{Diagnostic, Span};
 use ir::IrModule;
 
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +36,11 @@ pub struct CompiledBinary {
     pub elf_bytes: Vec<u8>,
 }
 
+pub struct CompiledTest {
+    pub name: String,
+    pub elf_bytes: Vec<u8>,
+}
+
 pub fn check_source(source: &str) -> Result<IrModule, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
     let ast = parser::parse(tokens)?;
@@ -40,15 +49,108 @@ pub fn check_source(source: &str) -> Result<IrModule, Vec<Diagnostic>> {
     Ok(ir)
 }
 
-pub fn compile_source(source: &str, opts: CompileOptions) -> Result<CompiledBinary, Vec<Diagnostic>> {
-    let tokens = lexer::lex(source)?;
-    let ast = parser::parse(tokens)?;
+pub fn check_file(path: &Path) -> Result<IrModule, Vec<Diagnostic>> {
+    let ast = loader::load_program(path)?;
     let sema_res = sema::check(&ast)?;
-    let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
+    let ir = ir_lower::lower(&ast, &sema_res, true);
+    Ok(ir)
+}
+
+pub fn compile_program(
+    ast: &Program,
+    opts: CompileOptions,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    let sema_res = sema::check(ast)?;
+    let mut ir = ir_lower::lower(ast, &sema_res, opts.check_overflow);
     if opts.optimize {
         ir_opt::optimize(&mut ir);
     }
     let asm = backend::x86_64::compile_module(&ir)?;
     let elf_bytes = elf::emit_elf64(&asm.code, asm.entry_offset);
     Ok(CompiledBinary { ir, elf_bytes })
+}
+
+pub fn compile_source(
+    source: &str,
+    opts: CompileOptions,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    let tokens = lexer::lex(source)?;
+    let ast = parser::parse(tokens)?;
+    compile_program(&ast, opts)
+}
+
+pub fn compile_file(path: &Path, opts: CompileOptions) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    let ast = loader::load_program(path)?;
+    compile_program(&ast, opts)
+}
+
+/// Compile every `@test` function in `path` (and its imports) into its own standalone ELF64 binary.
+/// Each test passes when it exits with code 0.
+pub fn compile_tests_file(
+    path: &Path,
+    opts: CompileOptions,
+) -> Result<Vec<CompiledTest>, Vec<Diagnostic>> {
+    let base_ast = loader::load_program(path)?;
+    let test_fns: Vec<(String, Type)> = base_ast
+        .functions
+        .iter()
+        .filter(|f| f.is_test)
+        .map(|f| (f.name.clone(), f.ret_ty.clone()))
+        .collect();
+
+    let mut out = Vec::with_capacity(test_fns.len());
+    for (name, ret_ty) in test_fns {
+        let mut prog = base_ast.clone();
+        // Drop any user-defined `main` so our synthetic test harness owns the entry point.
+        prog.functions.retain(|f| f.name != "main");
+
+        let call_expr = Expr {
+            kind: ExprKind::Call {
+                callee: name.clone(),
+                args: Vec::new(),
+            },
+            span: Span::new(0, 0),
+        };
+        let stmts = if ret_ty == Type::I64 {
+            vec![Stmt::Return {
+                value: Some(call_expr),
+                span: Span::new(0, 0),
+            }]
+        } else {
+            vec![
+                Stmt::Expr {
+                    expr: call_expr,
+                    span: Span::new(0, 0),
+                },
+                Stmt::Return {
+                    value: Some(Expr {
+                        kind: ExprKind::Int(0),
+                        span: Span::new(0, 0),
+                    }),
+                    span: Span::new(0, 0),
+                },
+            ]
+        };
+
+        prog.functions.push(FuncDecl {
+            name: "main".to_string(),
+            params: Vec::new(),
+            ret_ty: Type::I64,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            is_test: false,
+            body: Block {
+                stmts,
+                span: Span::new(0, 0),
+            },
+            span: Span::new(0, 0),
+        });
+
+        let bin = compile_program(&prog, opts)?;
+        out.push(CompiledTest {
+            name,
+            elf_bytes: bin.elf_bytes,
+        });
+    }
+    Ok(out)
 }
