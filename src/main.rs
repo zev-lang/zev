@@ -18,6 +18,7 @@ fn main() {
     let mut file: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut dump_ir = false;
+    let mut dump_asm = false;
     let mut release = false;
     let mut error_format = ErrorFormat::Human;
     let mut run_args: Vec<String> = Vec::new();
@@ -38,6 +39,7 @@ fn main() {
                 output = Some(PathBuf::from(&args[i]));
             }
             "--dump-ir" => dump_ir = true,
+            "--dump-asm" => dump_asm = true,
             "--release" => release = true,
             "--error-format=json" => error_format = ErrorFormat::Json,
             "--error-format=human" => error_format = ErrorFormat::Human,
@@ -90,6 +92,9 @@ fn main() {
                 if dump_ir {
                     print!("{}", bin.ir);
                 }
+                if dump_asm {
+                    print_asm_dump(&bin.code, bin.entry_offset);
+                }
                 let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
                 if let Err(e) = write_executable(&out_path, &bin.elf_bytes) {
                     eprintln!("error: failed to write '{}': {}", out_path.display(), e);
@@ -108,6 +113,9 @@ fn main() {
             Ok(bin) => {
                 if dump_ir {
                     print!("{}", bin.ir);
+                }
+                if dump_asm {
+                    print_asm_dump(&bin.code, bin.entry_offset);
                 }
                 let tmp = env::temp_dir().join(format!("zev_run_{}", process::id()));
                 if let Err(e) = write_executable(&tmp, &bin.elf_bytes) {
@@ -182,6 +190,17 @@ fn main() {
     }
 }
 
+fn print_asm_dump(code: &[u8], entry_offset: usize) {
+    println!("text+rodata: {} bytes (entry offset: 0x{:x})", code.len(), entry_offset);
+    for (i, chunk) in code.chunks(16).enumerate() {
+        print!("  {:04x}:", i * 16);
+        for b in chunk {
+            print!(" {:02x}", b);
+        }
+        println!();
+    }
+}
+
 fn default_out_path(input: &str) -> PathBuf {
     let p = Path::new(input);
     PathBuf::from(
@@ -193,8 +212,8 @@ fn default_out_path(input: &str) -> PathBuf {
 
 fn print_usage() {
     eprintln!("usage:");
-    eprintln!("  zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--error-format=human|json]");
-    eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--error-format=human|json] [-- <args...>]");
+    eprintln!("  zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
+    eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev test  <file.zev> [--release] [--error-format=human|json]");
 }

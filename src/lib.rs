@@ -34,6 +34,8 @@ impl Default for CompileOptions {
 
 pub struct CompiledBinary {
     pub ir: IrModule,
+    pub code: Vec<u8>,
+    pub entry_offset: usize,
     pub elf_bytes: Vec<u8>,
 }
 
@@ -72,7 +74,12 @@ pub fn compile_program(
     }
     let asm = backend::x86_64::compile_module(&ir)?;
     let elf_bytes = elf::emit_elf64(&asm.code, asm.entry_offset);
-    Ok(CompiledBinary { ir, elf_bytes })
+    Ok(CompiledBinary {
+        ir,
+        code: asm.code,
+        entry_offset: asm.entry_offset,
+        elf_bytes,
+    })
 }
 
 pub fn compile_source(
