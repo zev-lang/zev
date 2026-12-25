@@ -3,6 +3,7 @@ use std::io;
 use std::path::Path;
 
 const VADDR_BASE: u64 = 0x0040_0000;
+const BSS_VADDR: u64 = 0x0060_0000;
 const ELF_HEADER_SIZE: u64 = 64;
 const PHDR_SIZE: u64 = 56;
 const CODE_OFFSET: u64 = 0x1000;
@@ -29,7 +30,7 @@ pub fn emit_elf64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     write_u32(&mut buf, 48, 0); // e_flags
     write_u16(&mut buf, 52, ELF_HEADER_SIZE as u16); // e_ehsize
     write_u16(&mut buf, 54, PHDR_SIZE as u16); // e_phentsize
-    write_u16(&mut buf, 56, 1); // e_phnum: 1 PT_LOAD segment
+    write_u16(&mut buf, 56, 2); // e_phnum: 2 PT_LOAD segments (RX code+rodata, RW bss)
     write_u16(&mut buf, 58, 0); // e_shentsize
     write_u16(&mut buf, 60, 0); // e_shnum
     write_u16(&mut buf, 62, 0); // e_shstrndx
@@ -44,6 +45,17 @@ pub fn emit_elf64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     write_u64(&mut buf, ph + 32, total_file_size); // p_filesz
     write_u64(&mut buf, ph + 40, total_file_size); // p_memsz
     write_u64(&mut buf, ph + 48, 0x1000); // p_align
+
+    // Program Header 1: PT_LOAD (PF_R | PF_W) zero-filled .bss (argc/argv storage)
+    let ph1 = (ELF_HEADER_SIZE + PHDR_SIZE) as usize;
+    write_u32(&mut buf, ph1, 1); // p_type: PT_LOAD
+    write_u32(&mut buf, ph1 + 4, 6); // p_flags: PF_R | PF_W
+    write_u64(&mut buf, ph1 + 8, 0); // p_offset
+    write_u64(&mut buf, ph1 + 16, BSS_VADDR); // p_vaddr
+    write_u64(&mut buf, ph1 + 24, BSS_VADDR); // p_paddr
+    write_u64(&mut buf, ph1 + 32, 0); // p_filesz (zero-filled BSS)
+    write_u64(&mut buf, ph1 + 40, 0x1000); // p_memsz (4 KiB page)
+    write_u64(&mut buf, ph1 + 48, 0x1000); // p_align
 
     buf.extend_from_slice(code);
     buf

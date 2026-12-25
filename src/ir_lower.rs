@@ -348,6 +348,8 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => self.infer_expr_type(lhs),
                 _ => Type::Bool,
             },
+            ExprKind::Call { callee, .. } if callee == "arg_at" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
                 Type::ResultI64
             }
@@ -1131,6 +1133,11 @@ impl<'a> FuncLowerer<'a> {
                     let (_, len) = self.lower_pair_expr(&args[0]);
                     return len;
                 }
+                if callee == "argc" {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::Argc { dst });
+                    return dst;
+                }
                 if callee == "print_i64" {
                     let val = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
@@ -1327,6 +1334,8 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Call { callee, .. } if callee == "arg_at" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
                 Type::ResultI64
             }
@@ -1416,6 +1425,17 @@ impl<'a> FuncLowerer<'a> {
                 self.emit(Inst::ConstInt { dst: tag, val: 0 });
                 let val = self.lower_expr(&args[0]);
                 (tag, val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "arg_at" => {
+                let idx = self.lower_expr(&args[0]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::ArgAt {
+                    dst_ptr,
+                    dst_len,
+                    idx,
+                });
+                (dst_ptr, dst_len)
             }
             ExprKind::Call { callee, args, .. } if callee == "sys_open_read" => {
                 let path_str = match &args[0].kind {

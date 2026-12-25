@@ -131,6 +131,16 @@ pub enum Inst {
         dst_val: VReg,
         fd: VReg,
     },
+    /// Loads process argc from BSS saved by `_start`.
+    Argc {
+        dst: VReg,
+    },
+    /// Bounds-checked argv[idx] -> (ptr, len) str fat pointer.
+    ArgAt {
+        dst_ptr: VReg,
+        dst_len: VReg,
+        idx: VReg,
+    },
     /// Allocates a 64 KiB anonymous mmap arena and stores base/cursor in `state_slot` (2 words).
     RegionEnter {
         state_slot: SlotId,

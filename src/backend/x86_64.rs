@@ -4,6 +4,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::ir::*;
 
 const VADDR_BASE: u64 = 0x0040_0000;
+const BSS_VADDR: u64 = 0x0060_0000;
 const CODE_OFFSET: u64 = 0x1000;
 
 /// Hardware x86-64 GPR encoding (0..=15).
@@ -58,8 +59,13 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     let mut enc = Encoder::new();
     let mut diags = Vec::new();
 
-    // _start stub at offset 0: call main; mov rdi, rax; mov eax, 60; syscall
+    // _start stub at offset 0: save argc/argv to BSS, call main, sys_exit
     let entry_offset = enc.len();
+    enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp] (argc)
+    enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
+    enc.emit(&[0x48, 0x89, 0x01]); // mov [rcx], rax
+    enc.emit(&[0x48, 0x8D, 0x44, 0x24, 0x08]); // lea rax, [rsp + 8] (argv)
+    enc.emit(&[0x48, 0x89, 0x41, 0x08]); // mov [rcx + 8], rax
     enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
     enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
     enc.emit_mov_eax_imm32(60); // Linux x86-64 SYS_exit
@@ -236,7 +242,8 @@ fn compile_func(
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::LoadMem { dst, .. }
                 | Inst::VecGet { dst, .. }
-                | Inst::VecLen { dst, .. } => Some(*dst),
+                | Inst::VecLen { dst, .. }
+                | Inst::Argc { dst } => Some(*dst),
                 _ => None,
             };
             if let Some(d) = def {
@@ -273,6 +280,7 @@ fn compile_func(
                 Inst::SysOpenRead { path_ptr, .. } => record_use(*path_ptr, bb.id),
                 Inst::SysClose { fd, .. } => record_use(*fd, bb.id),
                 Inst::SysReadEcho { fd, .. } => record_use(*fd, bb.id),
+                Inst::ArgAt { idx, .. } => record_use(*idx, bb.id),
                 Inst::Add { lhs, rhs, .. }
                 | Inst::Sub { lhs, rhs, .. }
                 | Inst::Mul { lhs, rhs, .. }
@@ -588,6 +596,32 @@ fn compile_func(
                     enc.emit_call_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
                     enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
                     enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::Argc { dst } => {
+                    enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
+                    enc.emit(&[0x48, 0x8B, 0x01]); // mov rax, [rcx]
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::ArgAt {
+                    dst_ptr,
+                    dst_len,
+                    idx,
+                } => {
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *idx));
+                    enc.emit_mov_r_imm64(Reg::Rdx, BSS_VADDR as i64);
+                    enc.emit(&[0x48, 0x8B, 0x0A]); // mov rcx, [rdx] (argc)
+                    enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                    enc.emit_jae_fixup(FixupTarget::Trap); // bounds check: 0 <= idx < argc
+                    enc.emit(&[0x48, 0x8B, 0x52, 0x08]); // mov rdx, [rdx + 8] (argv)
+                    enc.emit(&[0x48, 0x8B, 0x04, 0xF2]); // mov rax, [rdx + rsi*8] (cstr ptr)
+                    // Inline strlen: rcx = len
+                    enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+                    enc.emit(&[0x80, 0x3C, 0x08, 0x00]); // cmp byte [rax + rcx], 0
+                    enc.emit(&[0x74, 0x06]); // je +6 (.done)
+                    enc.emit(&[0x48, 0x83, 0xC1, 0x01]); // add rcx, 1
+                    enc.emit(&[0xEB, 0xF4]); // jmp -12 (.len_loop)
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_ptr));
+                    enc.emit_store_rbp_rcx(vreg_disp(*dst_len));
                 }
                 Inst::RegionEnter { state_slot } => {
                     let base_disp = slot_disp(*state_slot);

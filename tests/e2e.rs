@@ -1062,6 +1062,59 @@ fn negative_f64_mixed_with_i64_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
+#[test]
+fn e2e_cli_argc_and_arg_at() {
+    let src = r#"
+    fn main() -> i64 {
+        let n = argc()
+        for i in 1..n {
+            write_str(arg_at(i))
+            write_str("\n")
+        }
+        return n
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_argv_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let mut out = None;
+    for _ in 0..50 {
+        match Command::new(&path).args(["hello", "zev"]).output() {
+            Ok(o) => {
+                out = Some(o);
+                break;
+            }
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => panic!("exec failed: {}", e),
+        }
+    }
+    let _ = fs::remove_file(&path);
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "hello\nzev\n");
+}
+
+#[test]
+fn negative_arg_at_oob_traps() {
+    let src = r#"
+    fn main() -> i64 {
+        write_str(arg_at(99))
+        return 0
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_argoob_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected arg_at out-of-bounds trap (SIGILL)");
+}
+
+
 
 
 

@@ -122,6 +122,20 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "argc".to_string(),
+        FuncSig {
+            params: Vec::new(),
+            ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
+        "arg_at".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: Type::Str,
+        },
+    );
+    checker.funcs.insert(
         "print_i64".to_string(),
         FuncSig {
             params: vec![Type::I64],
