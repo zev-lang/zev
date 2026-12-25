@@ -35,16 +35,16 @@ pub struct CompiledBinary {
 pub fn check_source(source: &str) -> Result<IrModule, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
     let ast = parser::parse(tokens)?;
-    sema::check(&ast)?;
-    let ir = ir_lower::lower(&ast, true);
+    let sema_res = sema::check(&ast)?;
+    let ir = ir_lower::lower(&ast, &sema_res, true);
     Ok(ir)
 }
 
 pub fn compile_source(source: &str, opts: CompileOptions) -> Result<CompiledBinary, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
     let ast = parser::parse(tokens)?;
-    sema::check(&ast)?;
-    let mut ir = ir_lower::lower(&ast, opts.check_overflow);
+    let sema_res = sema::check(&ast)?;
+    let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     if opts.optimize {
         ir_opt::optimize(&mut ir);
     }

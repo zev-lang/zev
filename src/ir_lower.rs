@@ -2,16 +2,24 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::ir::*;
+use crate::sema::{SemaResult, StructLayout};
 
-pub fn lower(program: &Program, check_overflow: bool) -> IrModule {
+pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrModule {
+    let mut strings: Vec<Vec<u8>> = Vec::new();
+    let func_ret_tys: HashMap<String, IrType> = program
+        .functions
+        .iter()
+        .map(|fd| (fd.name.clone(), lower_type(&fd.ret_ty)))
+        .collect();
+
     let mut funcs = Vec::with_capacity(program.functions.len());
     for f in &program.functions {
         let mut lb = FuncLowerer {
             func: IrFunc {
                 name: f.name.clone(),
                 params: Vec::new(),
-                ret_ty: lower_type(f.ret_ty),
-                num_slots: 0,
+                ret_ty: lower_type(&f.ret_ty),
+                slot_words: Vec::new(),
                 next_vreg: 0,
                 blocks: Vec::new(),
             },
@@ -19,19 +27,17 @@ pub fn lower(program: &Program, check_overflow: bool) -> IrModule {
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             check_overflow,
-            func_ret_tys: program
-                .functions
-                .iter()
-                .map(|fd| (fd.name.clone(), lower_type(fd.ret_ty)))
-                .collect(),
+            func_ret_tys: &func_ret_tys,
+            structs: &sema.structs,
+            strings: &mut strings,
         };
         let entry = lb.new_block();
         lb.cur_bb = entry;
 
         for p in &f.params {
-            let slot = lb.new_slot();
-            lb.func.params.push((lower_type(p.ty), slot));
-            lb.define_var(p.name.clone(), slot);
+            let slot = lb.new_slot(1);
+            lb.func.params.push((lower_type(&p.ty), slot));
+            lb.define_var(p.name.clone(), slot, p.ty.clone());
         }
 
         lb.lower_block(&f.body);
@@ -42,15 +48,21 @@ pub fn lower(program: &Program, check_overflow: bool) -> IrModule {
 
         funcs.push(lb.func);
     }
-    IrModule { funcs }
+    IrModule { strings, funcs }
 }
 
-fn lower_type(ty: Type) -> IrType {
+fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 => IrType::I64,
         Type::Bool => IrType::Bool,
+        Type::Str | Type::Struct(_) | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
     }
+}
+
+struct VarBinding {
+    slot: SlotId,
+    ty: Type,
 }
 
 struct LoopTargets {
@@ -58,26 +70,36 @@ struct LoopTargets {
     continue_bb: BlockId,
 }
 
-struct FuncLowerer {
+struct FuncLowerer<'a> {
     func: IrFunc,
     cur_bb: BlockId,
-    scopes: Vec<HashMap<String, SlotId>>,
+    scopes: Vec<HashMap<String, VarBinding>>,
     loops: Vec<LoopTargets>,
     check_overflow: bool,
-    func_ret_tys: HashMap<String, IrType>,
+    func_ret_tys: &'a HashMap<String, IrType>,
+    structs: &'a HashMap<String, StructLayout>,
+    strings: &'a mut Vec<Vec<u8>>,
 }
 
-impl FuncLowerer {
+impl<'a> FuncLowerer<'a> {
     fn new_vreg(&mut self) -> VReg {
         let v = VReg(self.func.next_vreg);
         self.func.next_vreg += 1;
         v
     }
 
-    fn new_slot(&mut self) -> SlotId {
-        let s = SlotId(self.func.num_slots);
-        self.func.num_slots += 1;
+    fn new_slot(&mut self, words: u32) -> SlotId {
+        let s = SlotId(self.func.slot_words.len() as u32);
+        self.func.slot_words.push(words.max(1));
         s
+    }
+
+    fn intern_str(&mut self, s: &str) -> (StrId, i64) {
+        let id = StrId(self.strings.len() as u32);
+        let bytes = s.as_bytes().to_vec();
+        let len = bytes.len() as i64;
+        self.strings.push(bytes);
+        (id, len)
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -121,19 +143,27 @@ impl FuncLowerer {
         self.scopes.pop();
     }
 
-    fn define_var(&mut self, name: String, slot: SlotId) {
+    fn define_var(&mut self, name: String, slot: SlotId, ty: Type) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, slot);
+            scope.insert(name, VarBinding { slot, ty });
         }
     }
 
-    fn lookup_var(&self, name: &str) -> SlotId {
+    fn lookup_var(&self, name: &str) -> (SlotId, Type) {
         for scope in self.scopes.iter().rev() {
-            if let Some(&slot) = scope.get(name) {
-                return slot;
+            if let Some(b) = scope.get(name) {
+                return (b.slot, b.ty.clone());
             }
         }
         panic!("sema should have validated variable '{}'", name);
+    }
+
+    fn struct_offset(&self, struct_name: &str, field: &str) -> usize {
+        self.structs
+            .get(struct_name)
+            .and_then(|l| l.field(field))
+            .map(|(_, off)| off)
+            .expect("sema validated struct field")
     }
 
     fn lower_block(&mut self, block: &Block) {
@@ -147,19 +177,120 @@ impl FuncLowerer {
         self.pop_scope();
     }
 
+    fn infer_expr_type(&self, expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::Int(_) => Type::I64,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Borrow { mutable, name } => {
+                let inner = match self.lookup_var(name).1 {
+                    Type::Ref(t) | Type::Mut(t) => *t,
+                    other => other,
+                };
+                if *mutable {
+                    Type::Mut(Box::new(inner))
+                } else {
+                    Type::Ref(Box::new(inner))
+                }
+            }
+            ExprKind::StructInit { name, .. } => Type::Struct(name.clone()),
+            ExprKind::Field { base, field } => {
+                let bt = self.infer_expr_type(base);
+                let sname = match bt {
+                    Type::Struct(s) => s,
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Struct(s) => s,
+                        _ => unreachable!(),
+                    },
+                    _ => unreachable!(),
+                };
+                self.structs
+                    .get(&sname)
+                    .and_then(|l| l.field(field))
+                    .map(|(t, _)| t.clone())
+                    .expect("sema validated")
+            }
+            ExprKind::Unary { op, .. } => match op {
+                UnaryOp::Neg => Type::I64,
+                UnaryOp::Not => Type::Bool,
+            },
+            ExprKind::Binary { op, .. } => match op {
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem => Type::I64,
+                _ => Type::Bool,
+            },
+            ExprKind::Call { .. } => Type::I64,
+        }
+    }
+
     fn lower_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, init, .. } => {
-                let val = self.lower_expr(init);
-                let slot = self.new_slot();
-                self.define_var(name.clone(), slot);
-                self.emit(Inst::StoreSlot { slot, src: val });
+            Stmt::Let { name, init, ty, .. } => {
+                if let ExprKind::StructInit {
+                    name: sname,
+                    fields,
+                } = &init.kind
+                {
+                    let layout = self.structs.get(sname).expect("sema validated").clone();
+                    let words = (layout.size + 7) / 8;
+                    let slot = self.new_slot(words as u32);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    for (fname, fexpr) in fields {
+                        let off = layout.field(fname).expect("sema validated").1;
+                        let val = self.lower_expr(fexpr);
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: off as i32,
+                            src: val,
+                        });
+                    }
+                    self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
+                } else {
+                    let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
+                    let val = self.lower_expr(init);
+                    let slot = self.new_slot(1);
+                    self.define_var(name.clone(), slot, var_ty);
+                    self.emit(Inst::StoreSlot { slot, src: val });
+                }
             }
-            Stmt::Assign { name, value, .. } => {
-                let val = self.lower_expr(value);
-                let slot = self.lookup_var(name);
-                self.emit(Inst::StoreSlot { slot, src: val });
-            }
+            Stmt::Assign { target, value, .. } => match target {
+                AssignTarget::Var(name) => {
+                    let val = self.lower_expr(value);
+                    let (slot, _) = self.lookup_var(name);
+                    self.emit(Inst::StoreSlot { slot, src: val });
+                }
+                AssignTarget::Field { base, field } => {
+                    let val = self.lower_expr(value);
+                    let (slot, bty) = self.lookup_var(base);
+                    let (ptr, sname) = match bty {
+                        Type::Struct(s) => {
+                            let p = self.new_vreg();
+                            self.emit(Inst::AddrOfSlot { dst: p, slot });
+                            (p, s)
+                        }
+                        Type::Mut(inner) | Type::Ref(inner) => match *inner {
+                            Type::Struct(s) => {
+                                let p = self.new_vreg();
+                                self.emit(Inst::LoadSlot { dst: p, slot });
+                                (p, s)
+                            }
+                            _ => unreachable!(),
+                        },
+                        _ => unreachable!(),
+                    };
+                    let off = self.struct_offset(&sname, field);
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: off as i32,
+                        src: val,
+                    });
+                }
+            },
             Stmt::If {
                 cond,
                 then_bb,
@@ -251,10 +382,91 @@ impl FuncLowerer {
                 self.emit(Inst::ConstBool { dst, val: *val });
                 dst
             }
+            ExprKind::Str(s) => {
+                let (str_id, _) = self.intern_str(s);
+                let dst = self.new_vreg();
+                self.emit(Inst::ConstStrPtr { dst, str_id });
+                dst
+            }
             ExprKind::Ident(name) => {
-                let slot = self.lookup_var(name);
+                let (slot, _) = self.lookup_var(name);
                 let dst = self.new_vreg();
                 self.emit(Inst::LoadSlot { dst, slot });
+                dst
+            }
+            ExprKind::Borrow { name, .. } => {
+                let (slot, ty) = self.lookup_var(name);
+                let dst = self.new_vreg();
+                match ty {
+                    Type::Ref(_) | Type::Mut(_) => {
+                        // Already a pointer in slot — forward it!
+                        self.emit(Inst::LoadSlot { dst, slot });
+                    }
+                    _ => {
+                        self.emit(Inst::AddrOfSlot { dst, slot });
+                    }
+                }
+                dst
+            }
+            ExprKind::StructInit { name, fields } => {
+                let layout = self.structs.get(name).expect("sema validated").clone();
+                let words = (layout.size + 7) / 8;
+                let slot = self.new_slot(words as u32);
+                let ptr = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                for (fname, fexpr) in fields {
+                    let off = layout.field(fname).expect("sema validated").1;
+                    let val = self.lower_expr(fexpr);
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: off as i32,
+                        src: val,
+                    });
+                }
+                ptr
+            }
+            ExprKind::Field { base, field } => {
+                let (ptr, sname) = match &base.kind {
+                    ExprKind::Ident(name) => {
+                        let (slot, bty) = self.lookup_var(name);
+                        match bty {
+                            Type::Struct(s) => {
+                                let p = self.new_vreg();
+                                self.emit(Inst::AddrOfSlot { dst: p, slot });
+                                (p, s)
+                            }
+                            Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                                Type::Struct(s) => {
+                                    let p = self.new_vreg();
+                                    self.emit(Inst::LoadSlot { dst: p, slot });
+                                    (p, s)
+                                }
+                                _ => unreachable!(),
+                            },
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => {
+                        let bt = self.infer_expr_type(base);
+                        let sname = match bt {
+                            Type::Struct(s) => s,
+                            Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                                Type::Struct(s) => s,
+                                _ => unreachable!(),
+                            },
+                            _ => unreachable!(),
+                        };
+                        let p = self.lower_expr(base);
+                        (p, sname)
+                    }
+                };
+                let off = self.struct_offset(&sname, field);
+                let dst = self.new_vreg();
+                self.emit(Inst::LoadMem {
+                    dst,
+                    ptr,
+                    offset: off as i32,
+                });
                 dst
             }
             ExprKind::Unary { op, expr: inner } => {
@@ -267,9 +479,8 @@ impl FuncLowerer {
                 dst
             }
             ExprKind::Binary { op, lhs, rhs } => {
-                // Short-circuiting && and ||
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
-                    let result_slot = self.new_slot();
+                    let result_slot = self.new_slot(1);
                     let lv = self.lower_expr(lhs);
                     let rhs_bb = self.new_block();
                     let short_bb = self.new_block();
@@ -396,6 +607,21 @@ impl FuncLowerer {
                 dst
             }
             ExprKind::Call { callee, args } => {
+                // Built-in direct Linux sys_write stdout (zero libc!)
+                if callee == "write_str" {
+                    let (str_id, len_val) = match &args[0].kind {
+                        ExprKind::Str(s) => self.intern_str(s),
+                        _ => unreachable!("TODO: non-literal str fat ptr"),
+                    };
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::ConstStrPtr { dst: ptr, str_id });
+                    let len = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: len, val: len_val });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::WriteStr { dst, ptr, len });
+                    return dst;
+                }
+
                 let mut arg_regs = Vec::with_capacity(args.len());
                 for a in args {
                     arg_regs.push(self.lower_expr(a));

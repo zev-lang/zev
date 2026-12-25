@@ -4,8 +4,11 @@ use crate::diag::{Diagnostic, Span};
 pub enum TokenKind {
     // Keywords
     Fn,
+    Struct,
     Let,
     Var,
+    Ref,
+    Mut,
     If,
     Else,
     While,
@@ -18,6 +21,7 @@ pub enum TokenKind {
     // Identifiers & literals
     Ident(String),
     Int(i64),
+    Str(String),
 
     // Punctuation & operators
     LParen,
@@ -26,6 +30,7 @@ pub enum TokenKind {
     RBrace,
     Colon,
     Comma,
+    Dot,
     Semicolon,
     Arrow, // ->
     Eq,    // =
@@ -114,8 +119,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             let text = &source[start..pos];
             let kind = match text {
                 "fn" => TokenKind::Fn,
+                "struct" => TokenKind::Struct,
                 "let" => TokenKind::Let,
                 "var" => TokenKind::Var,
+                "ref" => TokenKind::Ref,
+                "mut" => TokenKind::Mut,
                 "if" => TokenKind::If,
                 "else" => TokenKind::Else,
                 "while" => TokenKind::While,
@@ -165,6 +173,17 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
+        // String literal
+        if b == b'"' {
+            let (s, end) = lex_string(source, start, &mut diags);
+            pos = end;
+            tokens.push(Token {
+                kind: TokenKind::Str(s),
+                span: Span::new(start, pos),
+            });
+            continue;
+        }
+
         // Single-char tokens
         let one = match b {
             b'(' => Some(TokenKind::LParen),
@@ -173,6 +192,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             b'}' => Some(TokenKind::RBrace),
             b':' => Some(TokenKind::Colon),
             b',' => Some(TokenKind::Comma),
+            b'.' => Some(TokenKind::Dot),
             b';' => Some(TokenKind::Semicolon),
             b'=' => Some(TokenKind::Eq),
             b'<' => Some(TokenKind::Lt),
@@ -212,6 +232,50 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
     } else {
         Err(diags)
     }
+}
+
+fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (String, usize) {
+    let bytes = source.as_bytes();
+    let mut pos = start + 1; // skip opening '"'
+    let mut out = String::new();
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == b'"' {
+            return (out, pos + 1);
+        }
+        if b == b'\\' {
+            pos += 1;
+            if pos >= bytes.len() {
+                break;
+            }
+            match bytes[pos] {
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'\\' => out.push('\\'),
+                b'"' => out.push('"'),
+                b'0' => out.push('\0'),
+                other => {
+                    diags.push(Diagnostic::new(
+                        "Z0004",
+                        format!("unknown escape sequence '\\{}'", other as char),
+                        Span::new(pos - 1, pos + 1),
+                    ));
+                }
+            }
+            pos += 1;
+        } else {
+            let ch = source[pos..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            pos += ch.len_utf8();
+        }
+    }
+    diags.push(Diagnostic::new(
+        "Z0005",
+        "unterminated string literal",
+        Span::new(start, pos),
+    ));
+    (out, pos)
 }
 
 fn lex_int(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (i64, usize) {

@@ -9,15 +9,28 @@ use zev::{compile_source, CompileOptions};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+fn exec_with_retry(path: &std::path::Path) -> std::process::Output {
+    for _ in 0..50 {
+        match Command::new(path).output() {
+            Ok(out) => return out,
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => panic!("failed to execute elf64: {}", e),
+        }
+    }
+    panic!("executable remained busy (ETXTBSY)");
+}
+
 fn run_zev(source: &str) -> i32 {
     let bin = compile_source(source, CompileOptions::default())
         .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_e2e_{}_{}", std::process::id(), id));
     write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
-    let status = Command::new(&path).status().expect("failed to execute elf64");
+    let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    status.code().expect("process terminated by signal")
+    out.status.code().expect("process terminated by signal")
 }
 
 #[test]
@@ -161,7 +174,119 @@ fn negative_overflow_traps_in_safe_mode() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_ovf_{}_{}", std::process::id(), id));
     write_executable(&path, &bin.elf_bytes).unwrap();
-    let status = Command::new(&path).status().unwrap();
+    let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!status.success(), "expected overflow trap (SIGILL)");
+    assert!(!out.status.success(), "expected overflow trap (SIGILL)");
 }
+
+fn run_zev_output(source: &str) -> (i32, String) {
+    let bin = compile_source(source, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_out_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    (
+        out.status.code().expect("process terminated by signal"),
+        String::from_utf8(out.stdout).expect("stdout utf8"),
+    )
+}
+
+#[test]
+fn e2e_direct_syscall_write_str_stdout() {
+    let src = r#"
+    fn main() -> i64 {
+        let n = write_str("hello from zev!\n")
+        return n
+    }
+    "#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(stdout, "hello from zev!\n");
+    assert_eq!(code, 16);
+}
+
+#[test]
+fn e2e_struct_and_scoped_ref_mut_borrows() {
+    let src = r#"
+    struct Point {
+        x: i64
+        y: i64
+    }
+
+    fn scale(p: mut Point, factor: i64) {
+        p.x = p.x * factor
+        p.y = p.y * factor
+    }
+
+    fn sum_coords(p: ref Point) -> i64 {
+        return p.x + p.y
+    }
+
+    fn main() -> i64 {
+        var pt = Point { x: 3, y: 4 }
+        scale(mut pt, 5)
+        return sum_coords(ref pt)
+    }
+    "#;
+    // (3*5) + (4*5) = 15 + 20 = 35
+    assert_eq!(run_zev(src), 35);
+}
+
+#[test]
+fn negative_return_borrow_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    fn bad(p: ref Point) -> ref Point {
+        return p
+    }
+    fn main() -> i64 { return 0 }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z2002");
+}
+
+#[test]
+fn negative_struct_storing_borrow_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    struct Holder { p: ref Point }
+    fn main() -> i64 { return 0 }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z2003");
+}
+
+#[test]
+fn negative_conflicting_borrow_aliasing_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    fn clash(a: mut Point, b: ref Point) -> i64 {
+        return a.x + b.x
+    }
+    fn main() -> i64 {
+        var pt = Point { x: 1 }
+        return clash(mut pt, ref pt)
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z2004");
+}
+
+#[test]
+fn negative_mut_borrow_of_immutable_let_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    fn bump(p: mut Point) {
+        p.x = p.x + 1
+    }
+    fn main() -> i64 {
+        let pt = Point { x: 1 }
+        bump(mut pt)
+        return pt.x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z2005");
+}
+

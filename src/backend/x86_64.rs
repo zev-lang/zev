@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use crate::diag::{Diagnostic, Span};
 use crate::ir::*;
 
+const VADDR_BASE: u64 = 0x0040_0000;
+const CODE_OFFSET: u64 = 0x1000;
+
 /// SysV AMD64 integer argument registers.
 #[derive(Debug, Clone, Copy)]
 enum ArgReg {
@@ -25,13 +28,15 @@ const ARG_REGS: [ArgReg; 6] = [
 
 enum FixupTarget {
     Func(String),
-    Block(usize, BlockId), // (func_idx, block_id)
+    Block(usize, BlockId),
     Trap,
+    StrAddr(StrId),
 }
 
 struct Fixup {
-    /// Byte offset of the 32-bit signed displacement to patch.
+    /// Byte offset of the displacement or imm64 to patch.
     patch_offset: usize,
+    is_abs64: bool,
     target: FixupTarget,
 }
 
@@ -75,17 +80,34 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     let trap_offset = enc.len();
     enc.emit_ud2();
 
-    // Patch all relative 32-bit fixups
+    // Append .rodata string literals right after .text inside the same PT_LOAD segment
+    let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
+    for s in &module.strings {
+        str_offsets.push(enc.len());
+        enc.emit(s);
+    }
+
+    // Patch all fixups (rel32 branches/calls and abs64 rodata string addresses)
     for fx in enc.fixups {
-        let target_addr = match fx.target {
-            FixupTarget::Func(name) => *func_offsets.get(&name).unwrap_or(&trap_offset),
-            FixupTarget::Block(fi, bi) => *block_offsets.get(&(fi, bi)).unwrap_or(&trap_offset),
-            FixupTarget::Trap => trap_offset,
-        };
-        let next_ip = fx.patch_offset + 4;
-        let rel = (target_addr as i64) - (next_ip as i64);
-        let rel32 = i32::try_from(rel).expect("branch target out of rel32 range");
-        enc.code[fx.patch_offset..fx.patch_offset + 4].copy_from_slice(&rel32.to_le_bytes());
+        if fx.is_abs64 {
+            let StrId(sid) = match fx.target {
+                FixupTarget::StrAddr(id) => id,
+                _ => unreachable!(),
+            };
+            let vaddr = VADDR_BASE + CODE_OFFSET + str_offsets[sid as usize] as u64;
+            enc.code[fx.patch_offset..fx.patch_offset + 8].copy_from_slice(&vaddr.to_le_bytes());
+        } else {
+            let target_addr = match fx.target {
+                FixupTarget::Func(name) => *func_offsets.get(&name).unwrap_or(&trap_offset),
+                FixupTarget::Block(fi, bi) => *block_offsets.get(&(fi, bi)).unwrap_or(&trap_offset),
+                FixupTarget::Trap => trap_offset,
+                FixupTarget::StrAddr(_) => unreachable!(),
+            };
+            let next_ip = fx.patch_offset + 4;
+            let rel = (target_addr as i64) - (next_ip as i64);
+            let rel32 = i32::try_from(rel).expect("branch target out of rel32 range");
+            enc.code[fx.patch_offset..fx.patch_offset + 4].copy_from_slice(&rel32.to_le_bytes());
+        }
     }
 
     if diags.is_empty() {
@@ -105,15 +127,23 @@ fn compile_func(
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let slot_count = func.num_slots as usize;
-    let vreg_count = func.next_vreg as usize;
-    let total_words = slot_count + vreg_count;
+    // Compute byte displacement from rbp for each variable slot (grows downward).
+    // Slot occupies [rbp - slot_base_end, rbp - slot_base_start); lowest address is rbp - cumul.
+    let mut slot_disps: Vec<i32> = Vec::with_capacity(func.slot_words.len());
+    let mut total_words: usize = 0;
+    for &words in &func.slot_words {
+        total_words += words as usize;
+        slot_disps.push(-(total_words as i32 * 8));
+    }
+    let vreg_base_words = total_words;
+    total_words += func.next_vreg as usize;
+
     // Maintain 16-byte stack alignment for calls inside this function.
     let raw_bytes = total_words * 8;
     let frame_size = (raw_bytes + 15) & !15;
 
-    let slot_disp = |s: SlotId| -> i32 { -(((s.0 as usize) + 1) as i32 * 8) };
-    let vreg_disp = |v: VReg| -> i32 { -((slot_count + (v.0 as usize) + 1) as i32 * 8) };
+    let slot_disp = |s: SlotId| -> i32 { slot_disps[s.0 as usize] };
+    let vreg_disp = |v: VReg| -> i32 { -((vreg_base_words + (v.0 as usize) + 1) as i32 * 8) };
 
     // Prologue
     enc.emit_push_rbp();
@@ -140,6 +170,14 @@ fn compile_func(
                     enc.emit_mov_rax_imm64(if *val { 1 } else { 0 });
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
+                Inst::ConstStrPtr { dst, str_id } => {
+                    enc.emit_mov_rax_str_fixup(*str_id);
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::AddrOfSlot { dst, slot } => {
+                    enc.emit_lea_rax_rbp(slot_disp(*slot));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
                 Inst::LoadSlot { dst, slot } => {
                     enc.emit_load_rax_rbp(slot_disp(*slot));
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
@@ -147,6 +185,25 @@ fn compile_func(
                 Inst::StoreSlot { slot, src } => {
                     enc.emit_load_rax_rbp(vreg_disp(*src));
                     enc.emit_store_rbp_rax(slot_disp(*slot));
+                }
+                Inst::LoadMem { dst, ptr, offset } => {
+                    enc.emit_load_rax_rbp(vreg_disp(*ptr));
+                    enc.emit_load_rax_mem(*offset);
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::StoreMem { ptr, offset, src } => {
+                    enc.emit_load_rax_rbp(vreg_disp(*ptr));
+                    enc.emit_load_rcx_rbp(vreg_disp(*src));
+                    enc.emit_store_mem_rcx(*offset);
+                }
+                Inst::WriteStr { dst, ptr, len } => {
+                    // Direct Linux x86-64 SYS_write(fd=1, buf=ptr, count=len)
+                    enc.emit_load_arg_rbp(ArgReg::Rsi, vreg_disp(*ptr));
+                    enc.emit_load_arg_rbp(ArgReg::Rdx, vreg_disp(*len));
+                    enc.emit_mov_edi_imm32(1); // stdout
+                    enc.emit_mov_eax_imm32(1); // SYS_write
+                    enc.emit_syscall();
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::Neg { dst, src } => {
                     enc.emit_load_rax_rbp(vreg_disp(*src));
@@ -268,10 +325,7 @@ fn compile_func(
                 enc.emit_je_fixup(FixupTarget::Block(func_idx, *else_bb));
                 enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *then_bb));
             }
-            Terminator::Trap(_) => {
-                enc.emit_ud2();
-            }
-            Terminator::Unreachable => {
+            Terminator::Trap(_) | Terminator::Unreachable => {
                 enc.emit_ud2();
             }
         }
@@ -332,6 +386,11 @@ impl Encoder {
         self.emit(&[0x48, 0x89, 0xC7]);
     }
 
+    fn emit_mov_edi_imm32(&mut self, imm: u32) {
+        self.emit(&[0xBF]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
     fn emit_mov_eax_imm32(&mut self, imm: u32) {
         self.emit(&[0xB8]);
         self.code.extend_from_slice(&imm.to_le_bytes());
@@ -344,6 +403,32 @@ impl Encoder {
             self.emit(&[0x48, 0xB8]);
             self.emit_i64(imm);
         }
+    }
+
+    fn emit_mov_rax_str_fixup(&mut self, str_id: StrId) {
+        self.emit(&[0x48, 0xB8]); // movabs rax, imm64
+        let patch_offset = self.len();
+        self.emit_i64(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: true,
+            target: FixupTarget::StrAddr(str_id),
+        });
+    }
+
+    fn emit_lea_rax_rbp(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8D, 0x85]); // lea rax, [rbp + disp32]
+        self.emit_i32(disp);
+    }
+
+    fn emit_load_rax_mem(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8B, 0x80]); // mov rax, [rax + disp32]
+        self.emit_i32(disp);
+    }
+
+    fn emit_store_mem_rcx(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x89, 0x88]); // mov [rax + disp32], rcx
+        self.emit_i32(disp);
     }
 
     fn emit_store_rbp_rax(&mut self, disp: i32) {
@@ -424,12 +509,12 @@ impl Encoder {
 
     fn emit_setcc_al(&mut self, op: CmpOp) {
         let opcode = match op {
-            CmpOp::Eq => 0x94,    // sete
-            CmpOp::NotEq => 0x95, // setne
-            CmpOp::Lt => 0x9C,    // setl
-            CmpOp::LtEq => 0x9E,  // setle
-            CmpOp::Gt => 0x9F,    // setg
-            CmpOp::GtEq => 0x9D,  // setge
+            CmpOp::Eq => 0x94,
+            CmpOp::NotEq => 0x95,
+            CmpOp::Lt => 0x9C,
+            CmpOp::LtEq => 0x9E,
+            CmpOp::Gt => 0x9F,
+            CmpOp::GtEq => 0x9D,
         };
         self.emit(&[0x0F, opcode, 0xC0]);
     }
@@ -448,6 +533,7 @@ impl Encoder {
         self.emit_i32(0);
         self.fixups.push(Fixup {
             patch_offset,
+            is_abs64: false,
             target,
         });
     }
@@ -458,6 +544,7 @@ impl Encoder {
         self.emit_i32(0);
         self.fixups.push(Fixup {
             patch_offset,
+            is_abs64: false,
             target,
         });
     }
@@ -468,6 +555,7 @@ impl Encoder {
         self.emit_i32(0);
         self.fixups.push(Fixup {
             patch_offset,
+            is_abs64: false,
             target,
         });
     }
@@ -478,6 +566,7 @@ impl Encoder {
         self.emit_i32(0);
         self.fixups.push(Fixup {
             patch_offset,
+            is_abs64: false,
             target,
         });
     }

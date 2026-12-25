@@ -1,7 +1,28 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
+
+#[derive(Debug, Clone)]
+pub struct StructLayout {
+    pub name: String,
+    pub fields: Vec<(String, Type, usize)>, // (name, ty, byte_offset)
+    pub size: usize,
+}
+
+impl StructLayout {
+    pub fn field(&self, name: &str) -> Option<(&Type, usize)> {
+        self.fields
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, ty, off)| (ty, *off))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SemaResult {
+    pub structs: HashMap<String, StructLayout>,
+}
 
 #[derive(Debug, Clone)]
 struct FuncSig {
@@ -15,8 +36,9 @@ struct VarInfo {
     mutable: bool,
 }
 
-pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
+pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     let mut checker = Checker {
+        structs: HashMap::new(),
         funcs: HashMap::new(),
         scopes: Vec::new(),
         current_ret: Type::Unit,
@@ -24,6 +46,99 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
         diags: Vec::new(),
     };
 
+    // Built-in direct syscall stdout writer (no libc!)
+    checker.funcs.insert(
+        "write_str".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: Type::I64,
+        },
+    );
+
+    // 1. Register struct declarations and reject borrow fields (second-class borrows!)
+    for s in &program.structs {
+        if checker.structs.contains_key(&s.name) {
+            checker.diags.push(Diagnostic::new(
+                "Z1001",
+                format!("duplicate struct '{}'", s.name),
+                s.span,
+            ));
+            continue;
+        }
+        let mut fields = Vec::new();
+        let mut offset = 0usize;
+        let mut seen = HashSet::new();
+        for f in &s.fields {
+            if !seen.insert(&f.name) {
+                checker.diags.push(Diagnostic::new(
+                    "Z1001",
+                    format!("duplicate field '{}' in struct '{}'", f.name, s.name),
+                    f.span,
+                ));
+                continue;
+            }
+            if f.ty.is_borrow() {
+                checker.diags.push(
+                    Diagnostic::new(
+                        "Z2003",
+                        format!(
+                            "cannot store borrowed type '{}' in struct field '{}.{}'",
+                            f.ty.name(),
+                            s.name,
+                            f.name
+                        ),
+                        f.span,
+                    )
+                    .with_help("references are second-class in Zev; store an owned value instead"),
+                );
+                continue;
+            }
+            // All scalar/str fields are 8-byte aligned slots in v0.1
+            let fsize = match &f.ty {
+                Type::I64 | Type::Bool => 8,
+                Type::Str => 16,
+                Type::Unit => 0,
+                Type::Struct(_) => 8, // validated in pass 2
+                Type::Ref(_) | Type::Mut(_) => unreachable!(),
+            };
+            fields.push((f.name.clone(), f.ty.clone(), offset));
+            offset += fsize;
+        }
+        checker.structs.insert(
+            s.name.clone(),
+            StructLayout {
+                name: s.name.clone(),
+                fields,
+                size: offset.max(8),
+            },
+        );
+    }
+
+    // 2. Validate struct field types exist (and nested struct sizes if any)
+    for s in &program.structs {
+        for f in &s.fields {
+            if let Type::Struct(ref target) = f.ty {
+                if !checker.structs.contains_key(target) {
+                    checker.diags.push(Diagnostic::new(
+                        "Z1003",
+                        format!("unknown struct type '{}'", target),
+                        f.span,
+                    ));
+                } else {
+                    checker.diags.push(Diagnostic::new(
+                        "Z1009",
+                        format!(
+                            "nested struct field '{}.{}' is not yet supported in v0.1",
+                            s.name, f.name
+                        ),
+                        f.span,
+                    ));
+                }
+            }
+        }
+    }
+
+    // 3. Register function signatures and reject returning borrows
     for f in &program.functions {
         if checker.funcs.contains_key(&f.name) {
             checker.diags.push(Diagnostic::new(
@@ -33,11 +148,25 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
             ));
             continue;
         }
+        if f.ret_ty.is_borrow() {
+            checker.diags.push(
+                Diagnostic::new(
+                    "Z2002",
+                    format!(
+                        "function '{}' cannot return borrowed type '{}'",
+                        f.name,
+                        f.ret_ty.name()
+                    ),
+                    f.span,
+                )
+                .with_help("references cannot escape functions in Zev; return an owned value instead"),
+            );
+        }
         checker.funcs.insert(
             f.name.clone(),
             FuncSig {
-                params: f.params.iter().map(|p| p.ty).collect(),
-                ret_ty: f.ret_ty,
+                params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                ret_ty: f.ret_ty.clone(),
             },
         );
     }
@@ -67,13 +196,16 @@ pub fn check(program: &Program) -> Result<(), Vec<Diagnostic>> {
     }
 
     if checker.diags.is_empty() {
-        Ok(())
+        Ok(SemaResult {
+            structs: checker.structs,
+        })
     } else {
         Err(checker.diags)
     }
 }
 
 struct Checker {
+    structs: HashMap<String, StructLayout>,
     funcs: HashMap<String, FuncSig>,
     scopes: Vec<HashMap<String, VarInfo>>,
     current_ret: Type,
@@ -100,16 +232,17 @@ impl Checker {
     }
 
     fn check_func(&mut self, f: &FuncDecl) {
-        self.current_ret = f.ret_ty;
+        self.current_ret = f.ret_ty.clone();
         self.loop_depth = 0;
         self.push_scope();
         for p in &f.params {
+            let mutable = matches!(p.ty, Type::Mut(_));
             if let Some(scope) = self.scopes.last_mut() {
                 scope.insert(
                     p.name.clone(),
                     VarInfo {
-                        ty: p.ty,
-                        mutable: false,
+                        ty: p.ty.clone(),
+                        mutable,
                     },
                 );
             }
@@ -165,9 +298,9 @@ impl Checker {
                                 *span,
                             ));
                         }
-                        *annotated
+                        annotated.clone()
                     }
-                    (Some(annotated), None) => *annotated,
+                    (Some(annotated), None) => annotated.clone(),
                     (None, Some(actual)) => {
                         if actual == Type::Unit {
                             self.diags.push(Diagnostic::new(
@@ -180,6 +313,13 @@ impl Checker {
                     }
                     (None, None) => Type::I64,
                 };
+                if final_ty.is_borrow() {
+                    self.diags.push(Diagnostic::new(
+                        "Z2003",
+                        "cannot bind a borrowed reference to a local variable in v0.1",
+                        *span,
+                    ));
+                }
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.insert(
                         name.clone(),
@@ -191,40 +331,114 @@ impl Checker {
                 }
                 false
             }
-            Stmt::Assign { name, value, span } => {
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => {
                 let val_ty = self.check_expr(value);
-                match self.lookup_var(name).cloned() {
-                    None => self.diags.push(Diagnostic::new(
-                        "Z1003",
-                        format!("unknown variable '{}'", name),
-                        *span,
-                    )),
-                    Some(info) => {
-                        if !info.mutable {
-                            self.diags.push(
-                                Diagnostic::new(
-                                    "Z2001",
-                                    format!("cannot assign to immutable variable '{}'", name),
-                                    *span,
-                                )
-                                .with_help(format!("declare '{}' with `var` instead of `let`", name)),
-                            );
-                        }
-                        if let Some(vt) = val_ty {
-                            if vt != info.ty {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1005",
-                                    format!(
-                                        "cannot assign '{}' to variable '{}' of type '{}'",
-                                        vt.name(),
-                                        name,
-                                        info.ty.name()
-                                    ),
-                                    *span,
-                                ));
+                match target {
+                    AssignTarget::Var(name) => match self.lookup_var(name).cloned() {
+                        None => self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown variable '{}'", name),
+                            *span,
+                        )),
+                        Some(info) => {
+                            if !info.mutable {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "Z2001",
+                                        format!("cannot assign to immutable variable '{}'", name),
+                                        *span,
+                                    )
+                                    .with_help(format!(
+                                        "declare '{}' with `var` instead of `let`",
+                                        name
+                                    )),
+                                );
+                            }
+                            if let Some(vt) = val_ty {
+                                if vt != info.ty {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        format!(
+                                            "cannot assign '{}' to variable '{}' of type '{}'",
+                                            vt.name(),
+                                            name,
+                                            info.ty.name()
+                                        ),
+                                        *span,
+                                    ));
+                                }
                             }
                         }
-                    }
+                    },
+                    AssignTarget::Field { base, field } => match self.lookup_var(base).cloned() {
+                        None => self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown variable '{}'", base),
+                            *span,
+                        )),
+                        Some(info) => {
+                            let (struct_name, can_mutate) = match &info.ty {
+                                Type::Struct(s) => (Some(s.clone()), info.mutable),
+                                Type::Mut(inner) => match inner.as_ref() {
+                                    Type::Struct(s) => (Some(s.clone()), true),
+                                    _ => (None, false),
+                                },
+                                Type::Ref(inner) => match inner.as_ref() {
+                                    Type::Struct(s) => (Some(s.clone()), false),
+                                    _ => (None, false),
+                                },
+                                _ => (None, false),
+                            };
+                            let Some(sname) = struct_name else {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!("cannot access field '{}' on type '{}'", field, info.ty.name()),
+                                    *span,
+                                ));
+                                return false;
+                            };
+                            if !can_mutate {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "Z2005",
+                                        format!("cannot mutate field '{}.{}' through immutable binding", base, field),
+                                        *span,
+                                    )
+                                    .with_help(format!("use `var {}` or parameter type `mut {}`", base, sname)),
+                                );
+                            }
+                            if let Some(layout) = self.structs.get(&sname) {
+                                match layout.field(field) {
+                                    None => self.diags.push(Diagnostic::new(
+                                        "Z1003",
+                                        format!("struct '{}' has no field '{}'", sname, field),
+                                        *span,
+                                    )),
+                                    Some((fty, _)) => {
+                                        if let Some(vt) = val_ty {
+                                            if vt != *fty {
+                                                self.diags.push(Diagnostic::new(
+                                                    "Z1005",
+                                                    format!(
+                                                        "field '{}.{}' expects '{}', found '{}'",
+                                                        sname,
+                                                        field,
+                                                        fty.name(),
+                                                        vt.name()
+                                                    ),
+                                                    *span,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
                 }
                 false
             }
@@ -266,7 +480,7 @@ impl Checker {
                 false
             }
             Stmt::Return { value, span } => {
-                match (value, self.current_ret) {
+                match (value, self.current_ret.clone()) {
                     (None, Type::Unit) => {}
                     (None, expected) => self.diags.push(Diagnostic::new(
                         "Z1005",
@@ -322,8 +536,9 @@ impl Checker {
         match &expr.kind {
             ExprKind::Int(_) => Some(Type::I64),
             ExprKind::Bool(_) => Some(Type::Bool),
+            ExprKind::Str(_) => Some(Type::Str),
             ExprKind::Ident(name) => match self.lookup_var(name) {
-                Some(info) => Some(info.ty),
+                Some(info) => Some(info.ty.clone()),
                 None => {
                     self.diags.push(Diagnostic::new(
                         "Z1003",
@@ -333,15 +548,139 @@ impl Checker {
                     None
                 }
             },
+            ExprKind::Borrow { mutable, name } => {
+                let info = match self.lookup_var(name).cloned() {
+                    Some(i) => i,
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown variable '{}'", name),
+                            expr.span,
+                        ));
+                        return None;
+                    }
+                };
+                if *mutable && !info.mutable {
+                    self.diags.push(
+                        Diagnostic::new(
+                            "Z2005",
+                            format!("cannot borrow immutable variable '{}' as 'mut'", name),
+                            expr.span,
+                        )
+                        .with_help(format!("declare '{}' with `var` instead of `let`", name)),
+                    );
+                }
+                let inner = match info.ty {
+                    Type::Ref(t) | Type::Mut(t) => *t,
+                    other => other,
+                };
+                Some(if *mutable {
+                    Type::Mut(Box::new(inner))
+                } else {
+                    Type::Ref(Box::new(inner))
+                })
+            }
+            ExprKind::StructInit { name, fields } => {
+                let layout = match self.structs.get(name).cloned() {
+                    Some(l) => l,
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown struct '{}'", name),
+                            expr.span,
+                        ));
+                        return None;
+                    }
+                };
+                let mut provided = HashSet::new();
+                for (fname, fexpr) in fields {
+                    provided.insert(fname.as_str());
+                    let actual = self.check_expr(fexpr);
+                    match layout.field(fname) {
+                        None => self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("struct '{}' has no field '{}'", name, fname),
+                            fexpr.span,
+                        )),
+                        Some((expected, _)) => {
+                            if let Some(at) = actual {
+                                if at != *expected {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        format!(
+                                            "field '{}.{}' expects '{}', found '{}'",
+                                            name,
+                                            fname,
+                                            expected.name(),
+                                            at.name()
+                                        ),
+                                        fexpr.span,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (expected_name, _, _) in &layout.fields {
+                    if !provided.contains(expected_name.as_str()) {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!(
+                                "missing field '{}' in initializer for struct '{}'",
+                                expected_name, name
+                            ),
+                            expr.span,
+                        ));
+                    }
+                }
+                Some(Type::Struct(name.clone()))
+            }
+            ExprKind::Field { base, field } => {
+                let base_ty = self.check_expr(base)?;
+                let struct_name = match base_ty {
+                    Type::Struct(s) => s,
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Struct(s) => s,
+                        other => {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("cannot access field '{}' on '{}'", field, other.name()),
+                                expr.span,
+                            ));
+                            return None;
+                        }
+                    },
+                    other => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("cannot access field '{}' on '{}'", field, other.name()),
+                            expr.span,
+                        ));
+                        return None;
+                    }
+                };
+                let layout = self.structs.get(&struct_name)?;
+                match layout.field(field) {
+                    Some((fty, _)) => Some(fty.clone()),
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("struct '{}' has no field '{}'", struct_name, field),
+                            expr.span,
+                        ));
+                        None
+                    }
+                }
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let inner_ty = self.check_expr(inner)?;
                 match (op, inner_ty) {
                     (UnaryOp::Neg, Type::I64) => Some(Type::I64),
                     (UnaryOp::Not, Type::Bool) => Some(Type::Bool),
-                    _ => {
+                    (_, other) => {
                         self.diags.push(Diagnostic::new(
                             "Z1005",
-                            format!("invalid unary operand type '{}'", inner_ty.name()),
+                            format!("invalid unary operand type '{}'", other.name()),
                             expr.span,
                         ));
                         None
@@ -383,7 +722,10 @@ impl Checker {
                         if lt != Type::I64 {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("ordering comparison requires 'i64', found '{}'", lt.name()),
+                                format!(
+                                    "ordering comparison requires 'i64', found '{}'",
+                                    lt.name()
+                                ),
                                 expr.span,
                             ));
                             return None;
@@ -431,10 +773,46 @@ impl Checker {
                         expr.span,
                     ));
                 }
+
+                // Aliasing exclusivity check across arguments in the same call (Z2004)
+                let mut ref_borrows: HashSet<&str> = HashSet::new();
+                let mut mut_borrows: HashSet<&str> = HashSet::new();
+                for arg in args {
+                    if let ExprKind::Borrow { mutable, name } = &arg.kind {
+                        if *mutable {
+                            if mut_borrows.contains(name.as_str())
+                                || ref_borrows.contains(name.as_str())
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z2004",
+                                    format!(
+                                        "conflicting borrow of '{}' in call to '{}'",
+                                        name, callee
+                                    ),
+                                    arg.span,
+                                ).with_help("a variable cannot be borrowed as `mut` alongside any other borrow in the same call"));
+                            }
+                            mut_borrows.insert(name.as_str());
+                        } else {
+                            if mut_borrows.contains(name.as_str()) {
+                                self.diags.push(Diagnostic::new(
+                                    "Z2004",
+                                    format!(
+                                        "conflicting borrow of '{}' in call to '{}'",
+                                        name, callee
+                                    ),
+                                    arg.span,
+                                ).with_help("a variable cannot be borrowed as `ref` while also borrowed as `mut`"));
+                            }
+                            ref_borrows.insert(name.as_str());
+                        }
+                    }
+                }
+
                 for (i, arg) in args.iter().enumerate() {
                     if let Some(at) = self.check_expr(arg) {
-                        if let Some(&expected) = sig.params.get(i) {
-                            if at != expected {
+                        if let Some(expected) = sig.params.get(i) {
+                            if at != *expected {
                                 self.diags.push(Diagnostic::new(
                                     "Z1005",
                                     format!(

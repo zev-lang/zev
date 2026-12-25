@@ -1,25 +1,52 @@
 use crate::diag::Span;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
     Bool,
+    Str,
     Unit,
+    Struct(String),
+    Ref(Box<Type>),
+    Mut(Box<Type>),
 }
 
 impl Type {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Type::I64 => "i64",
-            Type::Bool => "bool",
-            Type::Unit => "()",
+            Type::I64 => "i64".to_string(),
+            Type::Bool => "bool".to_string(),
+            Type::Str => "str".to_string(),
+            Type::Unit => "()".to_string(),
+            Type::Struct(n) => n.clone(),
+            Type::Ref(inner) => format!("ref {}", inner.name()),
+            Type::Mut(inner) => format!("mut {}", inner.name()),
         }
+    }
+
+    pub fn is_borrow(&self) -> bool {
+        matches!(self, Type::Ref(_) | Type::Mut(_))
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub structs: Vec<StructDecl>,
     pub functions: Vec<FuncDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDecl {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +72,12 @@ pub struct Block {
 }
 
 #[derive(Debug, Clone)]
+pub enum AssignTarget {
+    Var(String),
+    Field { base: String, field: String },
+}
+
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Let {
         name: String,
@@ -54,7 +87,7 @@ pub enum Stmt {
         span: Span,
     },
     Assign {
-        name: String,
+        target: AssignTarget,
         value: Expr,
         span: Span,
     },
@@ -95,7 +128,20 @@ pub struct Expr {
 pub enum ExprKind {
     Int(i64),
     Bool(bool),
+    Str(String),
     Ident(String),
+    Borrow {
+        mutable: bool,
+        name: String,
+    },
+    StructInit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    Field {
+        base: Box<Expr>,
+        field: String,
+    },
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,

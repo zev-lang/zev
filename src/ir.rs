@@ -9,10 +9,14 @@ pub struct BlockId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StrId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrType {
     I64,
     Bool,
+    Ptr,
     Void,
 }
 
@@ -34,6 +38,7 @@ pub enum TrapKind {
 
 #[derive(Debug, Clone)]
 pub struct IrModule {
+    pub strings: Vec<Vec<u8>>,
     pub funcs: Vec<IrFunc>,
 }
 
@@ -42,7 +47,8 @@ pub struct IrFunc {
     pub name: String,
     pub params: Vec<(IrType, SlotId)>,
     pub ret_ty: IrType,
-    pub num_slots: u32,
+    /// Size in 8-byte words of each stack slot (index = SlotId.0).
+    pub slot_words: Vec<u32>,
     pub next_vreg: u32,
     pub blocks: Vec<BasicBlock>,
 }
@@ -64,6 +70,14 @@ pub enum Inst {
         dst: VReg,
         val: bool,
     },
+    ConstStrPtr {
+        dst: VReg,
+        str_id: StrId,
+    },
+    AddrOfSlot {
+        dst: VReg,
+        slot: SlotId,
+    },
     LoadSlot {
         dst: VReg,
         slot: SlotId,
@@ -71,6 +85,21 @@ pub enum Inst {
     StoreSlot {
         slot: SlotId,
         src: VReg,
+    },
+    LoadMem {
+        dst: VReg,
+        ptr: VReg,
+        offset: i32,
+    },
+    StoreMem {
+        ptr: VReg,
+        offset: i32,
+        src: VReg,
+    },
+    WriteStr {
+        dst: VReg,
+        ptr: VReg,
+        len: VReg,
     },
     Neg {
         dst: VReg,
@@ -136,8 +165,21 @@ pub enum Terminator {
 
 impl fmt::Display for IrModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.strings.is_empty() {
+            writeln!(f, "rodata:")?;
+            for (i, s) in self.strings.iter().enumerate() {
+                writeln!(f, "  str{} = {:?}", i, String::from_utf8_lossy(s))?;
+            }
+            writeln!(f)?;
+        }
         for func in &self.funcs {
-            writeln!(f, "fn {} (slots={}) -> {:?}:", func.name, func.num_slots, func.ret_ty)?;
+            writeln!(
+                f,
+                "fn {} (slots={}) -> {:?}:",
+                func.name,
+                func.slot_words.len(),
+                func.ret_ty
+            )?;
             for bb in &func.blocks {
                 writeln!(f, "  bb{}:", bb.id.0)?;
                 for inst in &bb.insts {
