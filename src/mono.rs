@@ -3,13 +3,25 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 
-/// Monomorphize all generic functions (`fn f[T](...)`) into concrete mangled functions
-/// (`f__i64`) before semantic analysis and codegen. Zero runtime boxing or overhead.
+/// Monomorphize all generic structs (`struct S[T]`) and generic functions (`fn f[T](...)`)
+/// into concrete mangled definitions (`S__i64`, `f__i64`) before semantic analysis and codegen.
 pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
+    let mut struct_templates: HashMap<String, StructDecl> = HashMap::new();
+    let mut concrete_structs: Vec<StructDecl> = Vec::new();
+    let mut instantiated_structs: HashSet<String> = HashSet::new();
+    let mut diags: Vec<Diagnostic> = Vec::new();
+
+    for s in program.structs.drain(..) {
+        if s.type_params.is_empty() {
+            concrete_structs.push(s);
+        } else {
+            struct_templates.insert(s.name.clone(), s);
+        }
+    }
+
     let mut templates: HashMap<String, FuncDecl> = HashMap::new();
     let mut concrete: Vec<FuncDecl> = Vec::new();
     let mut instantiated: HashSet<String> = HashSet::new();
-    let mut diags: Vec<Diagnostic> = Vec::new();
 
     for f in program.functions.drain(..) {
         if f.type_params.is_empty() {
@@ -19,7 +31,8 @@ pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
         }
     }
 
-    if templates.is_empty() {
+    if templates.is_empty() && struct_templates.is_empty() {
+        program.structs = concrete_structs;
         program.functions = concrete;
         return Ok(());
     }
@@ -29,7 +42,10 @@ pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
         rewrite_func_calls(
             f,
             &templates,
+            &struct_templates,
             &mut instantiated,
+            &mut instantiated_structs,
+            &mut concrete_structs,
             &mut queue,
             &mut diags,
         );
@@ -41,7 +57,10 @@ pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
         rewrite_func_calls(
             &mut f,
             &templates,
+            &struct_templates,
             &mut instantiated,
+            &mut instantiated_structs,
+            &mut concrete_structs,
             &mut queue,
             &mut diags,
         );
@@ -50,6 +69,7 @@ pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
     }
 
     concrete.extend(queue);
+    program.structs = concrete_structs;
     program.functions = concrete;
 
     if diags.is_empty() {
@@ -202,7 +222,12 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
             subst_expr(rhs, map);
         }
         ExprKind::Field { base, .. } => subst_expr(base, map),
-        ExprKind::StructInit { fields, .. } => {
+        ExprKind::StructInit {
+            type_args, fields, ..
+        } => {
+            for ta in type_args {
+                *ta = subst_type(ta, map);
+            }
             for (_, fe) in fields {
                 subst_expr(fe, map);
             }
@@ -219,30 +244,63 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
 fn rewrite_func_calls(
     func: &mut FuncDecl,
     templates: &HashMap<String, FuncDecl>,
+    struct_templates: &HashMap<String, StructDecl>,
     instantiated: &mut HashSet<String>,
+    instantiated_structs: &mut HashSet<String>,
+    concrete_structs: &mut Vec<StructDecl>,
     queue: &mut Vec<FuncDecl>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    rewrite_block(&mut func.body, templates, instantiated, queue, diags);
+    rewrite_block(
+        &mut func.body,
+        templates,
+        struct_templates,
+        instantiated,
+        instantiated_structs,
+        concrete_structs,
+        queue,
+        diags,
+    );
     for r in &mut func.requires {
-        rewrite_expr(r, templates, instantiated, queue, diags);
+        rewrite_expr(
+            r,
+            templates,
+            struct_templates,
+            instantiated,
+            instantiated_structs,
+            concrete_structs,
+            queue,
+            diags,
+        );
     }
     for e in &mut func.ensures {
-        rewrite_expr(e, templates, instantiated, queue, diags);
+        rewrite_expr(
+            e,
+            templates,
+            struct_templates,
+            instantiated,
+            instantiated_structs,
+            concrete_structs,
+            queue,
+            diags,
+        );
     }
 }
 
 fn rewrite_block(
     block: &mut Block,
     templates: &HashMap<String, FuncDecl>,
+    struct_templates: &HashMap<String, StructDecl>,
     instantiated: &mut HashSet<String>,
+    instantiated_structs: &mut HashSet<String>,
+    concrete_structs: &mut Vec<StructDecl>,
     queue: &mut Vec<FuncDecl>,
     diags: &mut Vec<Diagnostic>,
 ) {
     for stmt in &mut block.stmts {
         match stmt {
             Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } => {
-                rewrite_expr(init, templates, instantiated, queue, diags);
+                rewrite_expr(init, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
             Stmt::If {
                 cond,
@@ -250,39 +308,39 @@ fn rewrite_block(
                 else_bb,
                 ..
             } => {
-                rewrite_expr(cond, templates, instantiated, queue, diags);
-                rewrite_block(then_bb, templates, instantiated, queue, diags);
+                rewrite_expr(cond, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_block(then_bb, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
                 if let Some(eb) = else_bb {
-                    rewrite_block(eb, templates, instantiated, queue, diags);
+                    rewrite_block(eb, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                rewrite_expr(cond, templates, instantiated, queue, diags);
-                rewrite_block(body, templates, instantiated, queue, diags);
+                rewrite_expr(cond, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_block(body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
-                rewrite_expr(start, templates, instantiated, queue, diags);
-                rewrite_expr(end, templates, instantiated, queue, diags);
-                rewrite_block(body, templates, instantiated, queue, diags);
+                rewrite_expr(start, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(end, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_block(body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
             Stmt::Match { expr, arms, .. } => {
-                rewrite_expr(expr, templates, instantiated, queue, diags);
+                rewrite_expr(expr, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
                 for arm in arms {
-                    rewrite_block(&mut arm.body, templates, instantiated, queue, diags);
+                    rewrite_block(&mut arm.body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
                 }
             }
             Stmt::Region { body, .. } => {
-                rewrite_block(body, templates, instantiated, queue, diags);
+                rewrite_block(body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
             Stmt::Return { value, .. } => {
                 if let Some(e) = value {
-                    rewrite_expr(e, templates, instantiated, queue, diags);
+                    rewrite_expr(e, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
                 }
             }
             Stmt::Expr { expr, .. } => {
-                rewrite_expr(expr, templates, instantiated, queue, diags);
+                rewrite_expr(expr, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
@@ -292,7 +350,10 @@ fn rewrite_block(
 fn rewrite_expr(
     expr: &mut Expr,
     templates: &HashMap<String, FuncDecl>,
+    struct_templates: &HashMap<String, StructDecl>,
     instantiated: &mut HashSet<String>,
+    instantiated_structs: &mut HashSet<String>,
+    concrete_structs: &mut Vec<StructDecl>,
     queue: &mut Vec<FuncDecl>,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -304,7 +365,7 @@ fn rewrite_expr(
             args,
         } => {
             for a in args.iter_mut() {
-                rewrite_expr(a, templates, instantiated, queue, diags);
+                rewrite_expr(a, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
             if !type_args.is_empty() {
                 if let Some(tpl) = templates.get(callee.as_str()) {
@@ -325,23 +386,67 @@ fn rewrite_expr(
             }
         }
         ExprKind::Unary { expr: inner, .. } | ExprKind::Try(inner) => {
-            rewrite_expr(inner, templates, instantiated, queue, diags);
+            rewrite_expr(inner, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
         }
         ExprKind::Binary { lhs, rhs, .. } => {
-            rewrite_expr(lhs, templates, instantiated, queue, diags);
-            rewrite_expr(rhs, templates, instantiated, queue, diags);
+            rewrite_expr(lhs, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+            rewrite_expr(rhs, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
         }
         ExprKind::Field { base, .. } => {
-            rewrite_expr(base, templates, instantiated, queue, diags);
+            rewrite_expr(base, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
         }
-        ExprKind::StructInit { fields, .. } => {
-            for (_, fe) in fields {
-                rewrite_expr(fe, templates, instantiated, queue, diags);
+        ExprKind::StructInit {
+            name,
+            type_args,
+            fields,
+        } => {
+            for (_, fe) in fields.iter_mut() {
+                rewrite_expr(fe, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+            }
+            if !type_args.is_empty() {
+                if let Some(stpl) = struct_templates.get(name.as_str()) {
+                    if type_args.len() != stpl.type_params.len() {
+                        diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!(
+                                "generic struct '{}' expects {} type argument(s), found {}",
+                                stpl.name,
+                                stpl.type_params.len(),
+                                type_args.len()
+                            ),
+                            span,
+                        ));
+                    }
+                    let mangled = mangle(name, type_args);
+                    if instantiated_structs.insert(mangled.clone()) {
+                        let map: HashMap<String, Type> = stpl
+                            .type_params
+                            .iter()
+                            .zip(type_args.iter())
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        let mut s = stpl.clone();
+                        s.name = mangled.clone();
+                        s.type_params.clear();
+                        for f in &mut s.fields {
+                            f.ty = subst_type(&f.ty, &map);
+                        }
+                        concrete_structs.push(s);
+                    }
+                    *name = mangled;
+                    type_args.clear();
+                } else {
+                    diags.push(Diagnostic::new(
+                        "Z1003",
+                        format!("unknown generic struct '{}'", name),
+                        span,
+                    ));
+                }
             }
         }
         ExprKind::VariantInit { payload, .. } => {
             if let Some(p) = payload {
-                rewrite_expr(p, templates, instantiated, queue, diags);
+                rewrite_expr(p, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
             }
         }
         _ => {}

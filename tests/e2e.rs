@@ -1185,6 +1185,35 @@ fn e2e_real_cli_cat_example_on_runtime_argv() {
     assert_eq!(String::from_utf8(out.stdout).unwrap(), content);
 }
 
+#[test]
+fn e2e_generic_struct_monomorphized() {
+    let src = r#"
+    struct Pair[T, U] {
+        first: T
+        second: U
+    }
+
+    fn get_first_scaled(p: ref Pair[i64, f64]) -> i64 {
+        if p.second == 2.5 {
+            return p.first * 2
+        }
+        return 0
+    }
+
+    fn main() -> i64 {
+        let p1 = Pair[i64, f64] { first: 21, second: 2.5 }
+        let p2 = Pair[i64, bool] { first: 5, second: true }
+        if p2.second {
+            return get_first_scaled(ref p1) + p2.first
+        }
+        return 0
+    }
+    "#;
+    // 21*2 + 5 = 47
+    assert_eq!(run_zev(src), 47);
+}
+
+
 
 
 

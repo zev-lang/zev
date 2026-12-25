@@ -72,6 +72,7 @@ pub struct VariantDecl {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
@@ -211,6 +212,7 @@ pub enum ExprKind {
     },
     StructInit {
         name: String,
+        type_args: Vec<Type>,
         fields: Vec<(String, Expr)>,
     },
     Field {

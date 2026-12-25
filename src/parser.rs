@@ -195,7 +195,26 @@ impl Parser {
                         }
                         Ok(Type::ResultI64)
                     }
-                    _ => Ok(Type::Struct(name)),
+                    other => {
+                        if matches!(self.peek_kind(), TokenKind::LBracket) {
+                            self.advance();
+                            let mut type_args = Vec::new();
+                            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                                type_args.push(self.parse_type()?);
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                            self.expect(&TokenKind::RBracket, "']'")?;
+                            let mangled_args: Vec<String> =
+                                type_args.iter().map(|t| t.name().replace(' ', "_")).collect();
+                            Ok(Type::Struct(format!("{}__{}", other, mangled_args.join("_"))))
+                        } else {
+                            Ok(Type::Struct(other.to_string()))
+                        }
+                    }
                 }
             }
             _ => {
@@ -244,6 +263,20 @@ impl Parser {
     fn parse_struct(&mut self) -> Result<StructDecl, ()> {
         let kw = self.expect(&TokenKind::Struct, "'struct'")?;
         let (name, _) = self.expect_ident("struct name")?;
+        let mut type_params = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LBracket) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                let (tp, _) = self.expect_ident("type parameter")?;
+                type_params.push(tp);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket, "']'")?;
+        }
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
@@ -262,6 +295,7 @@ impl Parser {
         let close = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(StructDecl {
             name,
+            type_params,
             fields,
             span: kw.span.merge(close.span),
         })
@@ -775,7 +809,7 @@ impl Parser {
                 })
             }
             TokenKind::Ident(name) => {
-                // Generic call: `name[T, U](args...)`
+                // Generic call `name[T, U](args...)` OR generic struct init `Name[T, U] { ... }`
                 if matches!(self.peek_kind(), TokenKind::LBracket) {
                     self.advance();
                     let mut type_args = Vec::new();
@@ -788,25 +822,50 @@ impl Parser {
                         }
                     }
                     self.expect(&TokenKind::RBracket, "']'")?;
-                    self.expect(&TokenKind::LParen, "'('")?;
-                    let mut args = Vec::new();
-                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                        args.push(self.parse_expr(0)?);
-                        if matches!(self.peek_kind(), TokenKind::Comma) {
-                            self.advance();
-                        } else {
-                            break;
+                    if self.looks_like_struct_init() {
+                        self.advance(); // '{'
+                        let mut fields = Vec::new();
+                        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+                            let (fname, _) = self.expect_ident("field name")?;
+                            self.expect(&TokenKind::Colon, "':'")?;
+                            let val = self.parse_expr(0)?;
+                            fields.push((fname, val));
+                            if matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                            } else {
+                                break;
+                            }
                         }
+                        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+                        Ok(Expr {
+                            kind: ExprKind::StructInit {
+                                name,
+                                type_args,
+                                fields,
+                            },
+                            span: tok.span.merge(close.span),
+                        })
+                    } else {
+                        self.expect(&TokenKind::LParen, "'('")?;
+                        let mut args = Vec::new();
+                        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                            args.push(self.parse_expr(0)?);
+                            if matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                            } else {
+                                break;
+                            }
+                        }
+                        let close = self.expect(&TokenKind::RParen, "')'")?;
+                        Ok(Expr {
+                            kind: ExprKind::Call {
+                                callee: name,
+                                type_args,
+                                args,
+                            },
+                            span: tok.span.merge(close.span),
+                        })
                     }
-                    let close = self.expect(&TokenKind::RParen, "')'")?;
-                    Ok(Expr {
-                        kind: ExprKind::Call {
-                            callee: name,
-                            type_args,
-                            args,
-                        },
-                        span: tok.span.merge(close.span),
-                    })
                 } else if matches!(self.peek_kind(), TokenKind::LParen) {
                     self.advance();
                     let mut args = Vec::new();
@@ -869,7 +928,11 @@ impl Parser {
                     }
                     let close = self.expect(&TokenKind::RBrace, "'}'")?;
                     Ok(Expr {
-                        kind: ExprKind::StructInit { name, fields },
+                        kind: ExprKind::StructInit {
+                            name,
+                            type_args: Vec::new(),
+                            fields,
+                        },
                         span: tok.span.merge(close.span),
                     })
                 } else {

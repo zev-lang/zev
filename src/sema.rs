@@ -986,7 +986,7 @@ impl Checker {
                     Type::Ref(Box::new(inner))
                 })
             }
-            ExprKind::StructInit { name, fields } => {
+            ExprKind::StructInit { name, fields, .. } => {
                 let layout = match self.structs.get(name).cloned() {
                     Some(l) => l,
                     None => {

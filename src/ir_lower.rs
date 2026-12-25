@@ -383,6 +383,7 @@ impl<'a> FuncLowerer<'a> {
                 if let ExprKind::StructInit {
                     name: sname,
                     fields,
+                    ..
                 } = &init.kind
                 {
                     let layout = self.structs.get(sname).expect("sema validated").clone();
@@ -895,7 +896,7 @@ impl<'a> FuncLowerer<'a> {
                 }
                 dst
             }
-            ExprKind::StructInit { name, fields } => {
+            ExprKind::StructInit { name, fields, .. } => {
                 let layout = self.structs.get(name).expect("sema validated").clone();
                 let words = (layout.size + 7) / 8;
                 let slot = self.new_slot(words as u32);
@@ -1269,7 +1270,7 @@ impl<'a> FuncLowerer<'a> {
                     };
                     let state_slot = self.lookup_region_slot(&rname);
                     let (sname, fields) = match &args[1].kind {
-                        ExprKind::StructInit { name, fields } => (name.clone(), fields),
+                        ExprKind::StructInit { name, fields, .. } => (name.clone(), fields),
                         _ => unreachable!(),
                     };
                     let layout = self.structs.get(&sname).expect("sema validated").clone();
