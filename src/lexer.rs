@@ -1,0 +1,292 @@
+use crate::diag::{Diagnostic, Span};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenKind {
+    // Keywords
+    Fn,
+    Let,
+    Var,
+    If,
+    Else,
+    While,
+    Break,
+    Continue,
+    Return,
+    True,
+    False,
+
+    // Identifiers & literals
+    Ident(String),
+    Int(i64),
+
+    // Punctuation & operators
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Colon,
+    Comma,
+    Semicolon,
+    Arrow, // ->
+    Eq,    // =
+    EqEq,  // ==
+    NotEq, // !=
+    Lt,    // <
+    LtEq,  // <=
+    Gt,    // >
+    GtEq,  // >=
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Bang,
+    AndAnd, // &&
+    OrOr,   // ||
+
+    Eof,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
+    let bytes = source.as_bytes();
+    let mut pos = 0usize;
+    let mut tokens = Vec::new();
+    let mut diags = Vec::new();
+
+    while pos < bytes.len() {
+        let b = bytes[pos];
+
+        // Skip whitespace
+        if b.is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+
+        // Line comment
+        if b == b'/' && pos + 1 < bytes.len() && bytes[pos + 1] == b'/' {
+            pos += 2;
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+
+        // Nestable block comment
+        if b == b'/' && pos + 1 < bytes.len() && bytes[pos + 1] == b'*' {
+            let start = pos;
+            pos += 2;
+            let mut depth = 1usize;
+            while pos < bytes.len() && depth > 0 {
+                if bytes[pos] == b'/' && pos + 1 < bytes.len() && bytes[pos + 1] == b'*' {
+                    depth += 1;
+                    pos += 2;
+                } else if bytes[pos] == b'*' && pos + 1 < bytes.len() && bytes[pos + 1] == b'/' {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            if depth > 0 {
+                diags.push(Diagnostic::new(
+                    "Z0001",
+                    "unterminated block comment",
+                    Span::new(start, pos),
+                ));
+            }
+            continue;
+        }
+
+        let start = pos;
+
+        // Identifier or keyword
+        if b.is_ascii_alphabetic() || b == b'_' {
+            pos += 1;
+            while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+                pos += 1;
+            }
+            let text = &source[start..pos];
+            let kind = match text {
+                "fn" => TokenKind::Fn,
+                "let" => TokenKind::Let,
+                "var" => TokenKind::Var,
+                "if" => TokenKind::If,
+                "else" => TokenKind::Else,
+                "while" => TokenKind::While,
+                "break" => TokenKind::Break,
+                "continue" => TokenKind::Continue,
+                "return" => TokenKind::Return,
+                "true" => TokenKind::True,
+                "false" => TokenKind::False,
+                _ => TokenKind::Ident(text.to_string()),
+            };
+            tokens.push(Token {
+                kind,
+                span: Span::new(start, pos),
+            });
+            continue;
+        }
+
+        // Integer literal (supports decimal, 0x hex, 0b binary, '_' separators)
+        if b.is_ascii_digit() {
+            let (value, end) = lex_int(source, start, &mut diags);
+            pos = end;
+            tokens.push(Token {
+                kind: TokenKind::Int(value),
+                span: Span::new(start, pos),
+            });
+            continue;
+        }
+
+        // Two-char operators
+        let next = bytes.get(pos + 1).copied();
+        let two = match (b, next) {
+            (b'-', Some(b'>')) => Some(TokenKind::Arrow),
+            (b'=', Some(b'=')) => Some(TokenKind::EqEq),
+            (b'!', Some(b'=')) => Some(TokenKind::NotEq),
+            (b'<', Some(b'=')) => Some(TokenKind::LtEq),
+            (b'>', Some(b'=')) => Some(TokenKind::GtEq),
+            (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
+            (b'|', Some(b'|')) => Some(TokenKind::OrOr),
+            _ => None,
+        };
+        if let Some(kind) = two {
+            pos += 2;
+            tokens.push(Token {
+                kind,
+                span: Span::new(start, pos),
+            });
+            continue;
+        }
+
+        // Single-char tokens
+        let one = match b {
+            b'(' => Some(TokenKind::LParen),
+            b')' => Some(TokenKind::RParen),
+            b'{' => Some(TokenKind::LBrace),
+            b'}' => Some(TokenKind::RBrace),
+            b':' => Some(TokenKind::Colon),
+            b',' => Some(TokenKind::Comma),
+            b';' => Some(TokenKind::Semicolon),
+            b'=' => Some(TokenKind::Eq),
+            b'<' => Some(TokenKind::Lt),
+            b'>' => Some(TokenKind::Gt),
+            b'+' => Some(TokenKind::Plus),
+            b'-' => Some(TokenKind::Minus),
+            b'*' => Some(TokenKind::Star),
+            b'/' => Some(TokenKind::Slash),
+            b'%' => Some(TokenKind::Percent),
+            b'!' => Some(TokenKind::Bang),
+            _ => None,
+        };
+        if let Some(kind) = one {
+            pos += 1;
+            tokens.push(Token {
+                kind,
+                span: Span::new(start, pos),
+            });
+        } else {
+            let ch = source[pos..].chars().next().unwrap_or('\0');
+            pos += ch.len_utf8();
+            diags.push(Diagnostic::new(
+                "Z0002",
+                format!("unexpected character '{}'", ch),
+                Span::new(start, pos),
+            ));
+        }
+    }
+
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        span: Span::new(pos, pos),
+    });
+
+    if diags.is_empty() {
+        Ok(tokens)
+    } else {
+        Err(diags)
+    }
+}
+
+fn lex_int(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (i64, usize) {
+    let bytes = source.as_bytes();
+    let mut pos = start;
+    let radix = if bytes[pos] == b'0' && pos + 1 < bytes.len() {
+        match bytes[pos + 1] {
+            b'x' | b'X' => {
+                pos += 2;
+                16
+            }
+            b'b' | b'B' => {
+                pos += 2;
+                2
+            }
+            _ => 10,
+        }
+    } else {
+        10
+    };
+
+    let digits_start = pos;
+    while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+        pos += 1;
+    }
+
+    let cleaned: String = source[digits_start..pos]
+        .chars()
+        .filter(|&c| c != '_')
+        .collect();
+
+    match i64::from_str_radix(&cleaned, radix) {
+        Ok(v) => (v, pos),
+        Err(_) => {
+            diags.push(Diagnostic::new(
+                "Z0003",
+                format!("invalid integer literal '{}'", &source[start..pos]),
+                Span::new(start, pos),
+            ));
+            (0, pos)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lex_simple_main() {
+        let src = "fn main() -> i64 { return 42 // comment\n}";
+        let toks = lex(src).unwrap();
+        let kinds: Vec<_> = toks.into_iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TokenKind::Fn,
+                TokenKind::Ident("main".into()),
+                TokenKind::LParen,
+                TokenKind::RParen,
+                TokenKind::Arrow,
+                TokenKind::Ident("i64".into()),
+                TokenKind::LBrace,
+                TokenKind::Return,
+                TokenKind::Int(42),
+                TokenKind::RBrace,
+                TokenKind::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn lex_nested_block_comment_and_hex() {
+        let src = "/* outer /* inner */ still */ 0x2A";
+        let toks = lex(src).unwrap();
+        assert_eq!(toks[0].kind, TokenKind::Int(42));
+    }
+}

@@ -1,0 +1,167 @@
+use std::env;
+use std::fs;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use zev::diag::{render_diagnostics, ErrorFormat};
+use zev::elf::write_executable;
+use zev::{compile_source, CompileOptions};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn run_zev(source: &str) -> i32 {
+    let bin = compile_source(source, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_e2e_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
+    let status = Command::new(&path).status().expect("failed to execute elf64");
+    let _ = fs::remove_file(&path);
+    status.code().expect("process terminated by signal")
+}
+
+#[test]
+fn e2e_return_constant() {
+    assert_eq!(run_zev("fn main() -> i64 { return 42 }"), 42);
+}
+
+#[test]
+fn e2e_arithmetic_and_precedence() {
+    let src = r#"
+    fn main() -> i64 {
+        let a = 10 + 5 * 4
+        let b = (a - 6) / 2
+        let c = b % 10
+        return a + b + c
+    }
+    "#;
+    // a = 30, b = 12, c = 2 => 44
+    assert_eq!(run_zev(src), 44);
+}
+
+#[test]
+fn e2e_if_else_and_short_circuit() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 0
+        if x != 0 && (10 / x > 1) {
+            return 1
+        } else if x == 0 || (10 / x > 1) {
+            return 77
+        }
+        return 2
+    }
+    "#;
+    assert_eq!(run_zev(src), 77);
+}
+
+#[test]
+fn e2e_while_sum_and_break_continue() {
+    let src = r#"
+    fn main() -> i64 {
+        var i = 0
+        var sum = 0
+        while i < 20 {
+            i = i + 1
+            if i == 5 {
+                continue
+            }
+            if i > 10 {
+                break
+            }
+            sum = sum + i
+        }
+        return sum
+    }
+    "#;
+    // 1..=10 minus 5 = 55 - 5 = 50
+    assert_eq!(run_zev(src), 50);
+}
+
+#[test]
+fn e2e_recursion_fibonacci() {
+    let src = r#"
+    fn fib(n: i64) -> i64 {
+        if n <= 1 {
+            return n
+        }
+        return fib(n - 1) + fib(n - 2)
+    }
+
+    fn main() -> i64 {
+        return fib(10)
+    }
+    "#;
+    assert_eq!(run_zev(src), 55);
+}
+
+#[test]
+fn e2e_six_arguments_sysv_abi() {
+    let src = r#"
+    fn sum6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+        return a + b + c + d + e + f
+    }
+
+    fn main() -> i64 {
+        return sum6(1, 2, 3, 4, 5, 6)
+    }
+    "#;
+    assert_eq!(run_zev(src), 21);
+}
+
+#[test]
+fn negative_immutable_assign_rejected_with_json() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 10
+        x = 20
+        return x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z2001");
+    let json = render_diagnostics(&err, "test.zev", src, ErrorFormat::Json);
+    assert!(json.contains("\"code\":\"Z2001\""));
+}
+
+#[test]
+fn negative_type_mismatch_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        let x: i64 = true
+        return x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
+#[test]
+fn negative_missing_return_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 5
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1008");
+}
+
+#[test]
+fn negative_overflow_traps_in_safe_mode() {
+    let src = r#"
+    fn main() -> i64 {
+        let big = 9223372036854775807
+        let one = 1
+        return big + one
+    }
+    "#;
+    // Wait: constant folder only folds when checked_add is Some, so overflow stays in IR and traps via ud2!
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_ovf_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let status = Command::new(&path).status().unwrap();
+    let _ = fs::remove_file(&path);
+    assert!(!status.success(), "expected overflow trap (SIGILL)");
+}

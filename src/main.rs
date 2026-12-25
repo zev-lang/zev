@@ -1,3 +1,157 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+
+use zev::diag::{render_diagnostics, ErrorFormat};
+use zev::elf::write_executable;
+use zev::{check_source, compile_source, CompileOptions};
+
 fn main() {
-    println!("Hello, world!");
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        print_usage();
+        process::exit(if args.is_empty() { 2 } else { 0 });
+    }
+
+    let cmd = args[0].as_str();
+    let mut file: Option<String> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut dump_ir = false;
+    let mut release = false;
+    let mut error_format = ErrorFormat::Human;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing path after -o");
+                    process::exit(2);
+                }
+                output = Some(PathBuf::from(&args[i]));
+            }
+            "--dump-ir" => dump_ir = true,
+            "--release" => release = true,
+            "--error-format=json" => error_format = ErrorFormat::Json,
+            "--error-format=human" => error_format = ErrorFormat::Human,
+            flag if flag.starts_with('-') => {
+                eprintln!("error: unknown flag '{}'", flag);
+                process::exit(2);
+            }
+            path => {
+                if file.is_some() {
+                    eprintln!("error: unexpected extra argument '{}'", path);
+                    process::exit(2);
+                }
+                file = Some(path.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let Some(file_path) = file else {
+        eprintln!("error: missing input .zev file");
+        print_usage();
+        process::exit(2);
+    };
+
+    let source = match fs::read_to_string(&file_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to read '{}': {}", file_path, e);
+            process::exit(1);
+        }
+    };
+
+    let opts = CompileOptions {
+        check_overflow: !release,
+        optimize: true,
+    };
+
+    match cmd {
+        "check" => match check_source(&source) {
+            Ok(ir) => {
+                if dump_ir {
+                    print!("{}", ir);
+                }
+            }
+            Err(diags) => {
+                eprintln!(
+                    "{}",
+                    render_diagnostics(&diags, &file_path, &source, error_format)
+                );
+                process::exit(1);
+            }
+        },
+        "build" => match compile_source(&source, opts) {
+            Ok(bin) => {
+                if dump_ir {
+                    print!("{}", bin.ir);
+                }
+                let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
+                if let Err(e) = write_executable(&out_path, &bin.elf_bytes) {
+                    eprintln!("error: failed to write '{}': {}", out_path.display(), e);
+                    process::exit(1);
+                }
+            }
+            Err(diags) => {
+                eprintln!(
+                    "{}",
+                    render_diagnostics(&diags, &file_path, &source, error_format)
+                );
+                process::exit(1);
+            }
+        },
+        "run" => match compile_source(&source, opts) {
+            Ok(bin) => {
+                if dump_ir {
+                    print!("{}", bin.ir);
+                }
+                let tmp = env::temp_dir().join(format!("zev_run_{}", process::id()));
+                if let Err(e) = write_executable(&tmp, &bin.elf_bytes) {
+                    eprintln!("error: failed to write temp binary: {}", e);
+                    process::exit(1);
+                }
+                let status = Command::new(&tmp).status();
+                let _ = fs::remove_file(&tmp);
+                match status {
+                    Ok(st) => process::exit(st.code().unwrap_or(1)),
+                    Err(e) => {
+                        eprintln!("error: failed to run binary: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+            Err(diags) => {
+                eprintln!(
+                    "{}",
+                    render_diagnostics(&diags, &file_path, &source, error_format)
+                );
+                process::exit(1);
+            }
+        },
+        other => {
+            eprintln!("error: unknown command '{}'", other);
+            print_usage();
+            process::exit(2);
+        }
+    }
+}
+
+fn default_out_path(input: &str) -> PathBuf {
+    let p = Path::new(input);
+    PathBuf::from(
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("a.out"),
+    )
+}
+
+fn print_usage() {
+    eprintln!("usage:");
+    eprintln!("  zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--error-format=human|json]");
+    eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--error-format=human|json]");
+    eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
 }
