@@ -464,5 +464,68 @@ fn negative_vec_escape_region_rejected() {
     assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
 }
 
+#[test]
+fn e2e_for_range_with_continue_and_break() {
+    let src = r#"
+    fn main() -> i64 {
+        var sum = 0
+        for i in 1..20 {
+            if i == 5 {
+                continue
+            }
+            if i > 10 {
+                break
+            }
+            sum = sum + i
+        }
+        return sum
+    }
+    "#;
+    // 1..=10 minus 5 = 50
+    assert_eq!(run_zev(src), 50);
+}
+
+#[test]
+fn e2e_match_int_and_bool_exhaustive() {
+    let src = r#"
+    fn classify(x: i64) -> i64 {
+        match x {
+            -1 => return 10,
+            0 => return 20,
+            42 => return 30,
+            _ => return 40,
+        }
+    }
+
+    fn flag(b: bool) -> i64 {
+        match b {
+            true => return 7,
+            false => return 3,
+        }
+    }
+
+    fn main() -> i64 {
+        return classify(-1) + classify(42) + classify(99) + flag(true) + flag(false)
+    }
+    "#;
+    // 10 + 30 + 40 + 7 + 3 = 90
+    assert_eq!(run_zev(src), 90);
+}
+
+#[test]
+fn negative_for_loop_var_immutable() {
+    let src = r#"
+    fn main() -> i64 {
+        for i in 0..5 {
+            i = 10
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z2001");
+}
+
+
 
 

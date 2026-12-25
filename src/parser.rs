@@ -238,6 +238,8 @@ impl Parser {
             TokenKind::Let | TokenKind::Var => self.parse_let(),
             TokenKind::If => self.parse_if(),
             TokenKind::While => self.parse_while(),
+            TokenKind::For => self.parse_for(),
+            TokenKind::Match => self.parse_match(),
             TokenKind::Region => self.parse_region(),
             TokenKind::Return => self.parse_return(),
             TokenKind::Break => {
@@ -351,6 +353,89 @@ impl Parser {
             cond,
             body: body.clone(),
             span: kw.span.merge(body.span),
+        })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::For, "'for'")?;
+        let (var, _) = self.expect_ident("loop variable name")?;
+        self.expect(&TokenKind::In, "'in'")?;
+        let start = self.parse_expr(0)?;
+        self.expect(&TokenKind::DotDot, "'..'")?;
+        let end = self.parse_expr(0)?;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Ok(Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+            span,
+        })
+    }
+
+    fn parse_match(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::Match, "'match'")?;
+        let expr = self.parse_expr(0)?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut arms = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let ptok = self.advance();
+            let pattern = match ptok.kind {
+                TokenKind::Int(v) => Pattern::Int(v),
+                TokenKind::Minus => match self.advance().kind {
+                    TokenKind::Int(v) => Pattern::Int(-v),
+                    other => {
+                        self.error("Z0105", format!("expected integer after '-', found {:?}", other), ptok.span);
+                        return Err(());
+                    }
+                },
+                TokenKind::True => Pattern::Bool(true),
+                TokenKind::False => Pattern::Bool(false),
+                TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
+                other => {
+                    self.error("Z0105", format!("expected match pattern, found {:?}", other), ptok.span);
+                    return Err(());
+                }
+            };
+            self.expect(&TokenKind::FatArrow, "'=>'")?;
+            let body = if matches!(self.peek_kind(), TokenKind::LBrace) {
+                self.parse_block()?
+            } else {
+                let stmt = self.parse_stmt()?;
+                let sspan = match &stmt {
+                    Stmt::Return { span, .. }
+                    | Stmt::Assign { span, .. }
+                    | Stmt::Expr { span, .. }
+                    | Stmt::Break { span }
+                    | Stmt::Continue { span }
+                    | Stmt::Let { span, .. }
+                    | Stmt::If { span, .. }
+                    | Stmt::While { span, .. }
+                    | Stmt::ForRange { span, .. }
+                    | Stmt::Match { span, .. }
+                    | Stmt::Region { span, .. } => *span,
+                };
+                Block {
+                    stmts: vec![stmt],
+                    span: sspan,
+                }
+            };
+            let arm_span = ptok.span.merge(body.span);
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: arm_span,
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            }
+        }
+        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(Stmt::Match {
+            expr,
+            arms,
+            span: kw.span.merge(close.span),
         })
     }
 

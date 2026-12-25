@@ -12,6 +12,9 @@ pub enum TokenKind {
     If,
     Else,
     While,
+    For,
+    In,
+    Match,
     Break,
     Continue,
     Return,
@@ -29,12 +32,17 @@ pub enum TokenKind {
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
     Colon,
     Comma,
     Dot,
+    DotDot,   // ..
     Semicolon,
-    Arrow, // ->
-    Eq,    // =
+    Arrow,    // ->
+    FatArrow, // =>
+    Question, // ?
+    Eq,       // =
     EqEq,  // ==
     NotEq, // !=
     Lt,    // <
@@ -128,6 +136,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
                 "if" => TokenKind::If,
                 "else" => TokenKind::Else,
                 "while" => TokenKind::While,
+                "for" => TokenKind::For,
+                "in" => TokenKind::In,
+                "match" => TokenKind::Match,
                 "break" => TokenKind::Break,
                 "continue" => TokenKind::Continue,
                 "return" => TokenKind::Return,
@@ -158,6 +169,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
         let next = bytes.get(pos + 1).copied();
         let two = match (b, next) {
             (b'-', Some(b'>')) => Some(TokenKind::Arrow),
+            (b'=', Some(b'>')) => Some(TokenKind::FatArrow),
+            (b'.', Some(b'.')) => Some(TokenKind::DotDot),
             (b'=', Some(b'=')) => Some(TokenKind::EqEq),
             (b'!', Some(b'=')) => Some(TokenKind::NotEq),
             (b'<', Some(b'=')) => Some(TokenKind::LtEq),
@@ -192,9 +205,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             b')' => Some(TokenKind::RParen),
             b'{' => Some(TokenKind::LBrace),
             b'}' => Some(TokenKind::RBrace),
+            b'[' => Some(TokenKind::LBracket),
+            b']' => Some(TokenKind::RBracket),
             b':' => Some(TokenKind::Colon),
             b',' => Some(TokenKind::Comma),
             b'.' => Some(TokenKind::Dot),
+            b'?' => Some(TokenKind::Question),
             b';' => Some(TokenKind::Semicolon),
             b'=' => Some(TokenKind::Eq),
             b'<' => Some(TokenKind::Lt),

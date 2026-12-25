@@ -423,6 +423,161 @@ impl<'a> FuncLowerer<'a> {
 
                 self.cur_bb = exit_bb;
             }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                let start_v = self.lower_expr(start);
+                let end_v = self.lower_expr(end);
+                let var_slot = self.new_slot(1);
+                let end_slot = self.new_slot(1);
+                self.emit(Inst::StoreSlot {
+                    slot: var_slot,
+                    src: start_v,
+                });
+                self.emit(Inst::StoreSlot {
+                    slot: end_slot,
+                    src: end_v,
+                });
+
+                let cond_bb = self.new_block();
+                let body_bb = self.new_block();
+                let step_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.set_term(Terminator::Br(cond_bb));
+
+                self.cur_bb = cond_bb;
+                let cur_v = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: cur_v,
+                    slot: var_slot,
+                });
+                let lim_v = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: lim_v,
+                    slot: end_slot,
+                });
+                let cond_v = self.new_vreg();
+                self.emit(Inst::Cmp {
+                    dst: cond_v,
+                    op: CmpOp::Lt,
+                    lhs: cur_v,
+                    rhs: lim_v,
+                });
+                self.set_term(Terminator::CondBr {
+                    cond: cond_v,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.push_scope();
+                self.define_var(var.clone(), var_slot, Type::I64);
+                self.loops.push(LoopTargets {
+                    break_bb: exit_bb,
+                    continue_bb: step_bb,
+                });
+                self.cur_bb = body_bb;
+                self.lower_block(body);
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(step_bb));
+                }
+                self.loops.pop();
+                self.pop_scope();
+
+                self.cur_bb = step_bb;
+                let cur2 = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: cur2,
+                    slot: var_slot,
+                });
+                let one = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: one, val: 1 });
+                let next_v = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: next_v,
+                    lhs: cur2,
+                    rhs: one,
+                    check_overflow: self.check_overflow,
+                });
+                self.emit(Inst::StoreSlot {
+                    slot: var_slot,
+                    src: next_v,
+                });
+                self.set_term(Terminator::Br(cond_bb));
+
+                self.cur_bb = exit_bb;
+            }
+            Stmt::Match { expr, arms, .. } => {
+                let scrut = self.lower_expr(expr);
+                let merge_bb = self.new_block();
+                for arm in arms {
+                    match &arm.pattern {
+                        Pattern::Wildcard => {
+                            self.lower_block(&arm.body);
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            break;
+                        }
+                        Pattern::Int(val) => {
+                            let pat_v = self.new_vreg();
+                            self.emit(Inst::ConstInt { dst: pat_v, val: *val });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::Cmp {
+                                dst: cmp_v,
+                                op: CmpOp::Eq,
+                                lhs: scrut,
+                                rhs: pat_v,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.lower_block(&arm.body);
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
+                        Pattern::Bool(val) => {
+                            let pat_v = self.new_vreg();
+                            self.emit(Inst::ConstBool { dst: pat_v, val: *val });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::Cmp {
+                                dst: cmp_v,
+                                op: CmpOp::Eq,
+                                lhs: scrut,
+                                rhs: pat_v,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.lower_block(&arm.body);
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
+                    }
+                }
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(merge_bb));
+                }
+                self.cur_bb = merge_bb;
+            }
             Stmt::Region { name, body, .. } => {
                 let state_slot = self.new_slot(2); // [base_ptr, cursor_ptr]
                 self.emit(Inst::RegionEnter { state_slot });

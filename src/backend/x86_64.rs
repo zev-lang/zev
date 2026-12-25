@@ -201,26 +201,45 @@ fn compile_func(
 ) {
     let (slot_regs, used_callee_regs) = allocate_slot_regs(func);
 
-    // Count global vreg uses so we can skip spilling pure fused/local vregs.
+    // Count global vreg uses and detect cross-block vregs (must be spilled to stack slot).
+    let mut vreg_def_bb: HashMap<VReg, BlockId> = HashMap::new();
     let mut vreg_uses: HashMap<VReg, usize> = HashMap::new();
+    let mut cross_block_vregs: HashSet<VReg> = HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            let def = match inst {
+                Inst::ConstInt { dst, .. }
+                | Inst::ConstBool { dst, .. }
+                | Inst::LoadSlot { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(d) = def {
+                vreg_def_bb.insert(d, bb.id);
+            }
+        }
+    }
+    let mut record_use = |v: VReg, bb_id: BlockId| {
+        *vreg_uses.entry(v).or_insert(0) += 1;
+        if let Some(&def_bb) = vreg_def_bb.get(&v) {
+            if def_bb != bb_id {
+                cross_block_vregs.insert(v);
+            }
+        }
+    };
     for bb in &func.blocks {
         for inst in &bb.insts {
             match inst {
                 Inst::StoreSlot { src, .. }
                 | Inst::Neg { src, .. }
-                | Inst::Not { src, .. } => {
-                    *vreg_uses.entry(*src).or_insert(0) += 1;
-                }
-                Inst::LoadMem { ptr, .. } => {
-                    *vreg_uses.entry(*ptr).or_insert(0) += 1;
-                }
+                | Inst::Not { src, .. } => record_use(*src, bb.id),
+                Inst::LoadMem { ptr, .. } => record_use(*ptr, bb.id),
                 Inst::StoreMem { ptr, src, .. } => {
-                    *vreg_uses.entry(*ptr).or_insert(0) += 1;
-                    *vreg_uses.entry(*src).or_insert(0) += 1;
+                    record_use(*ptr, bb.id);
+                    record_use(*src, bb.id);
                 }
                 Inst::WriteStr { ptr, len, .. } => {
-                    *vreg_uses.entry(*ptr).or_insert(0) += 1;
-                    *vreg_uses.entry(*len).or_insert(0) += 1;
+                    record_use(*ptr, bb.id);
+                    record_use(*len, bb.id);
                 }
                 Inst::Add { lhs, rhs, .. }
                 | Inst::Sub { lhs, rhs, .. }
@@ -228,43 +247,35 @@ fn compile_func(
                 | Inst::Div { lhs, rhs, .. }
                 | Inst::Rem { lhs, rhs, .. }
                 | Inst::Cmp { lhs, rhs, .. } => {
-                    *vreg_uses.entry(*lhs).or_insert(0) += 1;
-                    *vreg_uses.entry(*rhs).or_insert(0) += 1;
+                    record_use(*lhs, bb.id);
+                    record_use(*rhs, bb.id);
                 }
                 Inst::Call { args, .. } => {
                     for a in args {
-                        *vreg_uses.entry(*a).or_insert(0) += 1;
+                        record_use(*a, bb.id);
                     }
                 }
-                Inst::VecNew { cap, .. } => {
-                    *vreg_uses.entry(*cap).or_insert(0) += 1;
-                }
+                Inst::VecNew { cap, .. } => record_use(*cap, bb.id),
                 Inst::VecPush { vec_ptr, val } => {
-                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
-                    *vreg_uses.entry(*val).or_insert(0) += 1;
+                    record_use(*vec_ptr, bb.id);
+                    record_use(*val, bb.id);
                 }
                 Inst::VecGet { vec_ptr, idx, .. } => {
-                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
-                    *vreg_uses.entry(*idx).or_insert(0) += 1;
+                    record_use(*vec_ptr, bb.id);
+                    record_use(*idx, bb.id);
                 }
                 Inst::VecSet { vec_ptr, idx, val } => {
-                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
-                    *vreg_uses.entry(*idx).or_insert(0) += 1;
-                    *vreg_uses.entry(*val).or_insert(0) += 1;
+                    record_use(*vec_ptr, bb.id);
+                    record_use(*idx, bb.id);
+                    record_use(*val, bb.id);
                 }
-                Inst::VecLen { vec_ptr, .. } => {
-                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
-                }
+                Inst::VecLen { vec_ptr, .. } => record_use(*vec_ptr, bb.id),
                 _ => {}
             }
         }
         match &bb.term {
-            Terminator::Ret(Some(v)) => {
-                *vreg_uses.entry(*v).or_insert(0) += 1;
-            }
-            Terminator::CondBr { cond, .. } => {
-                *vreg_uses.entry(*cond).or_insert(0) += 1;
-            }
+            Terminator::Ret(Some(v)) => record_use(*v, bb.id),
+            Terminator::CondBr { cond, .. } => record_use(*cond, bb.id),
             _ => {}
         }
     }
@@ -384,13 +395,21 @@ fn compile_func(
         for inst in &bb.insts[..inst_count] {
             match inst {
                 Inst::ConstInt { dst, val } => {
-                    val_cache.insert(*dst, ValLoc::Imm(*val));
-                    if vreg_uses.get(dst).copied().unwrap_or(0) > 1 {
-                        // Still cheap to materialize only when needed; skip stack store!
+                    if cross_block_vregs.contains(dst) {
+                        enc.emit_mov_r_imm64(Reg::Rax, *val);
+                        enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    } else {
+                        val_cache.insert(*dst, ValLoc::Imm(*val));
                     }
                 }
                 Inst::ConstBool { dst, val } => {
-                    val_cache.insert(*dst, ValLoc::Imm(if *val { 1 } else { 0 }));
+                    let iv = if *val { 1 } else { 0 };
+                    if cross_block_vregs.contains(dst) {
+                        enc.emit_mov_r_imm64(Reg::Rax, iv);
+                        enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    } else {
+                        val_cache.insert(*dst, ValLoc::Imm(iv));
+                    }
                 }
                 Inst::ConstStrPtr { dst, str_id } => {
                     enc.emit_mov_rax_str_fixup(*str_id);
@@ -402,7 +421,12 @@ fn compile_func(
                 }
                 Inst::LoadSlot { dst, slot } => {
                     if let Some(&reg) = slot_regs.get(slot) {
-                        val_cache.insert(*dst, ValLoc::Reg(reg));
+                        if cross_block_vregs.contains(dst) {
+                            enc.emit_mov_rr(Reg::Rax, reg);
+                            enc.emit_store_rbp_rax(vreg_disp(*dst));
+                        } else {
+                            val_cache.insert(*dst, ValLoc::Reg(reg));
+                        }
                     } else {
                         enc.emit_load_reg_rbp(Reg::Rax, slot_disp(*slot));
                         enc.emit_store_rbp_rax(vreg_disp(*dst));

@@ -534,6 +534,79 @@ impl Checker {
                 self.loop_depth -= 1;
                 false
             }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                if let Some(st) = self.check_expr(start) {
+                    if st != Type::I64 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("for range start must be 'i64', found '{}'", st.name()),
+                            start.span,
+                        ));
+                    }
+                }
+                if let Some(et) = self.check_expr(end) {
+                    if et != Type::I64 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("for range end must be 'i64', found '{}'", et.name()),
+                            end.span,
+                        ));
+                    }
+                }
+                let decl_depth = self.regions.len();
+                self.push_scope();
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(
+                        var.clone(),
+                        VarInfo {
+                            ty: Type::I64,
+                            mutable: false,
+                            region_depth: None,
+                            decl_region_depth: decl_depth,
+                        },
+                    );
+                }
+                self.loop_depth += 1;
+                self.check_block(body);
+                self.loop_depth -= 1;
+                self.pop_scope();
+                false
+            }
+            Stmt::Match { expr, arms, .. } => {
+                let scrut_ty = self.check_expr(expr);
+                let mut has_wildcard = false;
+                let mut has_true = false;
+                let mut has_false = false;
+                let mut all_return = !arms.is_empty();
+                for arm in arms {
+                    match (&arm.pattern, &scrut_ty) {
+                        (Pattern::Wildcard, _) => has_wildcard = true,
+                        (Pattern::Int(_), Some(Type::I64)) => {}
+                        (Pattern::Bool(true), Some(Type::Bool)) => has_true = true,
+                        (Pattern::Bool(false), Some(Type::Bool)) => has_false = true,
+                        (pat, Some(ty)) => {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("pattern {:?} does not match type '{}'", pat, ty.name()),
+                                arm.span,
+                            ));
+                        }
+                        _ => {}
+                    }
+                    if !self.check_block(&arm.body) {
+                        all_return = false;
+                    }
+                }
+                let exhaustive = has_wildcard
+                    || (scrut_ty == Some(Type::Bool) && has_true && has_false);
+                exhaustive && all_return
+            }
             Stmt::Region { name, body, .. } => {
                 self.regions.push(name.clone());
                 let returns = self.check_block(body);

@@ -80,6 +80,20 @@ pub enum AssignTarget {
 }
 
 #[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Int(i64),
+    Bool(bool),
+    Wildcard,
+}
+
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Let {
         name: String,
@@ -102,6 +116,18 @@ pub enum Stmt {
     While {
         cond: Expr,
         body: Block,
+        span: Span,
+    },
+    ForRange {
+        var: String,
+        start: Expr,
+        end: Expr,
+        body: Block,
+        span: Span,
+    },
+    Match {
+        expr: Expr,
+        arms: Vec<MatchArm>,
         span: Span,
     },
     Region {
