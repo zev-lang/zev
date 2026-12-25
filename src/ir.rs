@@ -114,11 +114,12 @@ pub enum Inst {
     Exit {
         code: VReg,
     },
-    /// Opens a null-terminated path read-only via SYS_open -> (tag, fd_or_errno).
+    /// Opens a path fat-pointer `(path_ptr, path_len)` read-only via stack-copied NUL buffer + SYS_open.
     SysOpenRead {
         dst_tag: VReg,
         dst_val: VReg,
         path_ptr: VReg,
+        path_len: VReg,
     },
     /// Closes a file descriptor via SYS_close.
     SysClose {
@@ -139,6 +140,21 @@ pub enum Inst {
     ArgAt {
         dst_ptr: VReg,
         dst_len: VReg,
+        idx: VReg,
+    },
+    /// Compares two str fat pointers for exact byte equality -> bool.
+    StrEq {
+        dst: VReg,
+        a_ptr: VReg,
+        a_len: VReg,
+        b_ptr: VReg,
+        b_len: VReg,
+    },
+    /// Bounds-checked byte load from str fat pointer -> i64 (0..=255).
+    StrByteAt {
+        dst: VReg,
+        ptr: VReg,
+        len: VReg,
         idx: VReg,
     },
     /// Allocates a 64 KiB anonymous mmap arena and stores base/cursor in `state_slot` (2 words).

@@ -103,6 +103,14 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     func_offsets.insert("__zev_read_echo".to_string(), enc.len());
     emit_read_echo_helper(&mut enc);
 
+    // Runtime helper: __zev_open_read(path_ptr: rdi, path_len: rsi) -> (tag: rax, fd_or_errno: rdx)
+    func_offsets.insert("__zev_open_read".to_string(), enc.len());
+    emit_open_read_helper(&mut enc);
+
+    // Runtime helper: __zev_str_eq(a_ptr: rdi, a_len: rsi, b_ptr: rdx, b_len: rcx) -> bool: rax
+    func_offsets.insert("__zev_str_eq".to_string(), enc.len());
+    emit_str_eq_helper(&mut enc);
+
     // Append .rodata string literals right after .text inside the same PT_LOAD segment
     let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
     for s in &module.strings {
@@ -243,7 +251,9 @@ fn compile_func(
                 | Inst::LoadMem { dst, .. }
                 | Inst::VecGet { dst, .. }
                 | Inst::VecLen { dst, .. }
-                | Inst::Argc { dst } => Some(*dst),
+                | Inst::Argc { dst }
+                | Inst::StrEq { dst, .. }
+                | Inst::StrByteAt { dst, .. } => Some(*dst),
                 _ => None,
             };
             if let Some(d) = def {
@@ -277,10 +287,32 @@ fn compile_func(
                 }
                 Inst::PrintI64 { val, .. } => record_use(*val, bb.id),
                 Inst::Exit { code } => record_use(*code, bb.id),
-                Inst::SysOpenRead { path_ptr, .. } => record_use(*path_ptr, bb.id),
+                Inst::SysOpenRead {
+                    path_ptr, path_len, ..
+                } => {
+                    record_use(*path_ptr, bb.id);
+                    record_use(*path_len, bb.id);
+                }
                 Inst::SysClose { fd, .. } => record_use(*fd, bb.id),
                 Inst::SysReadEcho { fd, .. } => record_use(*fd, bb.id),
                 Inst::ArgAt { idx, .. } => record_use(*idx, bb.id),
+                Inst::StrEq {
+                    a_ptr,
+                    a_len,
+                    b_ptr,
+                    b_len,
+                    ..
+                } => {
+                    record_use(*a_ptr, bb.id);
+                    record_use(*a_len, bb.id);
+                    record_use(*b_ptr, bb.id);
+                    record_use(*b_len, bb.id);
+                }
+                Inst::StrByteAt { ptr, len, idx, .. } => {
+                    record_use(*ptr, bb.id);
+                    record_use(*len, bb.id);
+                    record_use(*idx, bb.id);
+                }
                 Inst::Add { lhs, rhs, .. }
                 | Inst::Sub { lhs, rhs, .. }
                 | Inst::Mul { lhs, rhs, .. }
@@ -571,21 +603,13 @@ fn compile_func(
                     dst_tag,
                     dst_val,
                     path_ptr,
+                    path_len,
                 } => {
                     load_into(enc, Reg::Rdi, resolve(&val_cache, *path_ptr));
-                    enc.emit_xor_esi_esi(); // O_RDONLY = 0
-                    enc.emit_xor_edx_edx(); // mode = 0
-                    enc.emit_mov_eax_imm32(2); // SYS_open
-                    enc.emit_syscall();
-                    // rax >= 0 => Ok(fd): (1, rax); rax < 0 => Err(-rax): (0, -rax)
-                    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
-                    enc.emit(&[0x79, 0x07]); // jns +7 (skip neg + xor ecx + jmp)
-                    enc.emit_neg_rax(); // 3 bytes: rax = -errno
-                    enc.emit(&[0x31, 0xC9]); // 2 bytes: xor ecx, ecx (tag = 0)
-                    enc.emit(&[0xEB, 0x05]); // 2 bytes: jmp +5 (past mov ecx, 1)
-                    enc.emit(&[0xB9, 0x01, 0x00, 0x00, 0x00]); // 5 bytes: mov ecx, 1 (tag = 1)
-                    enc.emit_store_rbp_rcx(vreg_disp(*dst_tag));
-                    enc.emit_store_rbp_rax(vreg_disp(*dst_val));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *path_len));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_open_read".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
                 }
                 Inst::SysReadEcho {
                     dst_tag,
@@ -622,6 +646,29 @@ fn compile_func(
                     enc.emit(&[0xEB, 0xF4]); // jmp -12 (.len_loop)
                     enc.emit_store_rbp_rax(vreg_disp(*dst_ptr));
                     enc.emit_store_rbp_rcx(vreg_disp(*dst_len));
+                }
+                Inst::StrEq {
+                    dst,
+                    a_ptr,
+                    a_len,
+                    b_ptr,
+                    b_len,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *a_ptr));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *a_len));
+                    load_into(enc, Reg::Rdx, resolve(&val_cache, *b_ptr));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *b_len));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_str_eq".to_string()));
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::StrByteAt { dst, ptr, len, idx } => {
+                    load_into(enc, Reg::Rdx, resolve(&val_cache, *ptr));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *len));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *idx));
+                    enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                    enc.emit_jae_fixup(FixupTarget::Trap); // unsigned(idx) >= unsigned(len) => trap
+                    enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::RegionEnter { state_slot } => {
                     let base_disp = slot_disp(*state_slot);
@@ -1575,6 +1622,71 @@ fn emit_read_echo_helper(enc: &mut Encoder) {
     enc.emit_pop_reg(Reg::Rbx);
     enc.emit_pop_rbp();
     enc.emit_ret();
+}
+
+/// Emit `__zev_open_read(rdi: path_ptr, rsi: path_len) -> (rax: tag, rdx: fd_or_errno)`.
+/// Copies up to 4095 bytes into a NUL-terminated stack buffer and invokes Linux SYS_open(O_RDONLY).
+fn emit_open_read_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(4096);
+
+    // Trap if path_len >= 4096
+    enc.emit_cmp_reg_imm32(Reg::Rsi, 4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+
+    // Copy path_len bytes from rsi/rdi -> rsp using `rep movsb`
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi); // count = path_len
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdi); // src = path_ptr
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp (dst = buf)
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // mov byte ptr [rdi], 0 (NUL terminator)
+
+    // SYS_open(rsp, O_RDONLY=0, mode=0)
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    enc.emit_xor_esi_esi();
+    enc.emit_xor_edx_edx();
+    enc.emit_mov_eax_imm32(2); // SYS_open
+    enc.emit_syscall();
+
+    // rax >= 0 => (1, rax); rax < 0 => (0, -rax)
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x79, 0x0A]); // jns +10
+    enc.emit_neg_rax(); // 3 bytes
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // 3 bytes
+    enc.emit(&[0x31, 0xC0]); // 2 bytes: xor eax, eax (tag = 0)
+    enc.emit(&[0xEB, 0x08]); // 2 bytes: jmp +8
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // 3 bytes
+    enc.emit_mov_eax_imm32(1); // 5 bytes: mov eax, 1 (tag = 1)
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `__zev_str_eq(rdi: a_ptr, rsi: a_len, rdx: b_ptr, rcx: b_len) -> rax: 0|1`.
+fn emit_str_eq_helper(enc: &mut Encoder) {
+    enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+    let jne1 = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]); // jne .false
+    enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+    let je_true = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .true
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdx); // rsi = b_ptr
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA6]); // repe cmpsb
+    let jne2 = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]); // jne .false
+    let true_lbl = enc.len();
+    enc.code[je_true] = (true_lbl - (je_true + 1)) as u8;
+    enc.emit(&[0xB8, 0x01, 0x00, 0x00, 0x00]); // mov eax, 1
+    enc.emit(&[0xC3]); // ret
+    let false_lbl = enc.len();
+    enc.code[jne1] = (false_lbl - (jne1 + 1)) as u8;
+    enc.code[jne2] = (false_lbl - (jne2 + 1)) as u8;
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax
+    enc.emit(&[0xC3]); // ret
 }
 
 #[cfg(test)]

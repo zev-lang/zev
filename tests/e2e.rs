@@ -1114,6 +1114,78 @@ fn negative_arg_at_oob_traps() {
     assert!(!out.status.success(), "expected arg_at out-of-bounds trap (SIGILL)");
 }
 
+#[test]
+fn e2e_str_eq_and_str_byte_at() {
+    let src = r#"
+    fn main() -> i64 {
+        let a = "zev"
+        let b = "zev"
+        let c = "zig"
+        let empty1 = ""
+        let empty2 = ""
+        if str_eq(a, b) && !str_eq(a, c) && str_eq(empty1, empty2) && !str_eq(a, empty1) {
+            return str_byte_at(a, 0) + str_byte_at(a, 1) + str_byte_at(a, 2) - 256
+        }
+        return 1
+    }
+    "#;
+    // 'z'(122) + 'e'(101) + 'v'(118) = 341; 341 - 256 = 85
+    assert_eq!(run_zev(src), 85);
+}
+
+#[test]
+fn negative_str_byte_at_oob_traps() {
+    let src = r#"
+    fn main() -> i64 {
+        return str_byte_at("hi", 2)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_sboob_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected str_byte_at OOB trap (SIGILL)");
+}
+
+#[test]
+fn e2e_real_cli_cat_example_on_runtime_argv() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("zev_catcli_{}_{}", std::process::id(), id));
+    fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("sample.txt");
+    let content = "standalone zev cat utility works!\n";
+    fs::write(&data, content).unwrap();
+
+    let bin = zev::compile_file(
+        std::path::Path::new("examples/cat.zev"),
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let exe = dir.join("cat");
+    write_executable(&exe, &bin.elf_bytes).unwrap();
+
+    let mut out = None;
+    for _ in 0..50 {
+        match Command::new(&exe).arg(&data).output() {
+            Ok(o) => {
+                out = Some(o);
+                break;
+            }
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => panic!("exec failed: {}", e),
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), content);
+}
+
+
 
 
 

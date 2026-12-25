@@ -1133,6 +1133,26 @@ impl<'a> FuncLowerer<'a> {
                     let (_, len) = self.lower_pair_expr(&args[0]);
                     return len;
                 }
+                if callee == "str_eq" {
+                    let (a_ptr, a_len) = self.lower_pair_expr(&args[0]);
+                    let (b_ptr, b_len) = self.lower_pair_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::StrEq {
+                        dst,
+                        a_ptr,
+                        a_len,
+                        b_ptr,
+                        b_len,
+                    });
+                    return dst;
+                }
+                if callee == "str_byte_at" {
+                    let (ptr, len) = self.lower_pair_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::StrByteAt { dst, ptr, len, idx });
+                    return dst;
+                }
                 if callee == "argc" {
                     let dst = self.new_vreg();
                     self.emit(Inst::Argc { dst });
@@ -1438,22 +1458,14 @@ impl<'a> FuncLowerer<'a> {
                 (dst_ptr, dst_len)
             }
             ExprKind::Call { callee, args, .. } if callee == "sys_open_read" => {
-                let path_str = match &args[0].kind {
-                    ExprKind::Str(s) => format!("{}\0", s),
-                    _ => unreachable!("non-literal path str not yet supported"),
-                };
-                let (str_id, _) = self.intern_str(&path_str);
-                let path_ptr = self.new_vreg();
-                self.emit(Inst::ConstStrPtr {
-                    dst: path_ptr,
-                    str_id,
-                });
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
                 let dst_tag = self.new_vreg();
                 let dst_val = self.new_vreg();
                 self.emit(Inst::SysOpenRead {
                     dst_tag,
                     dst_val,
                     path_ptr,
+                    path_len,
                 });
                 (dst_tag, dst_val)
             }

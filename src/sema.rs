@@ -122,6 +122,20 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "str_eq".to_string(),
+        FuncSig {
+            params: vec![Type::Str, Type::Str],
+            ret_ty: Type::Bool,
+        },
+    );
+    checker.funcs.insert(
+        "str_byte_at".to_string(),
+        FuncSig {
+            params: vec![Type::Str, Type::I64],
+            ret_ty: Type::I64,
+        },
+    );
+    checker.funcs.insert(
         "argc".to_string(),
         FuncSig {
             params: Vec::new(),
