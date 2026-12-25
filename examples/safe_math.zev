@@ -1,0 +1,37 @@
+fn safe_div(a: i64, b: i64) -> Result[i64, i64]
+    requires b != 0
+{
+    return Ok(a / b)
+}
+
+fn try_div(a: i64, b: i64) -> Result[i64, i64] {
+    if b == 0 {
+        return Err(1)
+    }
+    let q = safe_div(a, b)?
+    return Ok(q)
+}
+
+@test
+fn test_try_div_ok() -> i64 {
+    if unwrap_or(try_div(84, 2), 0) == 42 {
+        return 0
+    }
+    return 1
+}
+
+@test
+fn test_try_div_err() -> i64 {
+    if is_ok(try_div(10, 0)) {
+        return 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    let ans = unwrap_or(try_div(84, 2), 0)
+    write_str("84 / 2 = ")
+    print_i64(ans)
+    write_str("\n")
+    return 0
+}

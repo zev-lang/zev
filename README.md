@@ -1,0 +1,74 @@
+# Zev
+
+**Zev** is a memory-safe, high-performance systems programming language that **compiles directly to native Linux x86-64 machine code (ELF64)** — no C compiler, no LLVM/clang, no libc, and no Rust runtime in compiled outputs.
+
+## Why Zev?
+| Language | Strength | Gap Zev Targets |
+|---|---|---|
+| **C** | Simple, raw speed | Zero memory safety, UB, external toolchain |
+| **Rust** | Memory safety + LLVM speed | Complex `'a` lifetimes, slow compiles, heavy LLVM dep |
+| **Rattle** | Verified self-hosted x86-64 backend | Mandatory theorem proving slows day-to-day dev |
+| **Blood** | No-lifetime ownership, effects, AI ergonomics | Pre-alpha ownership gaps, contract traps |
+| **Zev** | Direct native code, zero deps, second-class borrows + `region` arenas, clean AI-friendly syntax | Pragmatic safety & speed without `'a` lifetimes or proof walls |
+
+## Architecture
+```text
+.zev source
+  → Lexer (tokens + spans)
+  → LL(1) Parser (AST)
+  → DAG Module Loader (`import foo.bar`, cycle detection)
+  → Sema & Safety (types, second-class borrows, region escape checks, contracts)
+  → Zev IR (typed 3-address IR + const/branch folding)
+  → Direct x86-64 Backend (callee-save regalloc, cmp+jcc fusion, direct syscalls)
+  → Standalone ELF64 Emitter (`ET_EXEC`, ~4.3 KB, zero external deps)
+```
+
+The bootstrap compiler is written in **pure Rust `std` only** (zero external crates).
+
+## Key Features Implemented
+- **Zero-dependency native binaries:** Direct Linux x86-64 ELF64 output with `_start → main → sys_exit`.
+- **Memory safety without `'a` lifetimes:**
+  - Single-ownership / explicit `let` (immutable) vs `var` (mutable)
+  - Second-class scoped borrows (`ref T`, `mut T`) — cannot return borrows (`Z2002`), cannot store in structs (`Z2003`), no conflicting aliasing in calls (`Z2004`), cannot mut-borrow immutable bindings (`Z2005`)
+  - Lexical `region` bump arenas backed by `sys_mmap` / `sys_munmap` with static escape checks (`Z2006`)
+  - Region-backed `Vec[i64]` with runtime bounds checks (`jae trap`)
+- **Explicit error handling & contracts:**
+  - `Option[i64]` / `Result[i64, i64]` (returned in `rax:rdx`) with `?` propagation and `unwrap_or`
+  - Lightweight `requires` / `ensures` contracts (traps via `ud2` in safe mode)
+- **Clean control flow:** `if`/`else`, `while`, `for i in start..end`, `break`/`continue`, `match` (int, bool, `_`), short-circuit `&&`/`||`.
+- **Direct Linux syscall I/O:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_read_echo`, `sys_close`.
+- **Tooling:** Multi-file DAG `import` (`Z1010` cycle detection), `@test` attribute + `zev test`, `--dump-ir`, `--release`, stable `Z0xxx–Z3xxx` error codes, and `--error-format=json`.
+
+## Quickstart
+```bash
+cargo build --release
+
+# Run an example
+./target/release/zev run examples/hello.zev
+./target/release/zev run examples/prime_sieve.zev
+./target/release/zev run examples/region_structs.zev
+
+# Run inline @test functions
+./target/release/zev test examples/safe_math.zev
+
+# Build a standalone native ELF64 binary
+./target/release/zev build examples/hello.zev -o hello --release
+./hello
+
+# Inspect IR or emit structured JSON diagnostics
+./target/release/zev check examples/hello.zev --dump-ir
+./target/release/zev check broken.zev --error-format=json
+```
+
+## Benchmarks (Linux x86-64, GCC 15.2.0, rustc 1.101.0)
+| Metric | Zev | GCC `-O3 -march=x86-64-v3` | Rust `-O -C target-cpu=x86-64-v3` |
+|---|---|---|---|
+| **Binary size** (`fib`) | **4.3 KB** | 16 KB | 4.4 MB |
+| **Compile time** (`fib`) | **0.00s** (<10 ms) | 0.11s | 0.12s |
+| **Loop 100M** | 0.09s | 0.00s (closed-form folded) | — |
+| **Fib(38)** | 0.53s | 0.10s | 0.15s |
+
+## Tests
+```bash
+cargo test   # 46/46 passing (unit + native ELF64 E2E + negative safety tests)
+```

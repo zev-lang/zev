@@ -1,0 +1,4 @@
+fn main() -> i64 {
+    write_str("Hello from Zev (native x86-64 ELF64, zero libc)!\n")
+    return 0
+}

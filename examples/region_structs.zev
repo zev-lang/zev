@@ -1,0 +1,25 @@
+struct Point {
+    x: i64
+    y: i64
+}
+
+fn scale(p: mut Point, factor: i64) {
+    p.x = p.x * factor
+    p.y = p.y * factor
+}
+
+fn manhattan(p: ref Point) -> i64 {
+    return p.x + p.y
+}
+
+fn main() -> i64 {
+    region arena {
+        var pt = arena_new(arena, Point { x: 3, y: 4 })
+        scale(mut pt, 6)
+        write_str("Scaled Manhattan distance: ")
+        print_i64(manhattan(ref pt))
+        write_str("\n")
+        return 0
+    }
+    return 1
+}
