@@ -74,6 +74,7 @@ fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 => IrType::I64,
         Type::Bool => IrType::Bool,
+        Type::OptionI64 | Type::ResultI64 => IrType::Pair,
         Type::Str | Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
     }
@@ -236,6 +237,7 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Int(_) => Type::I64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
+            ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
             ExprKind::Borrow { mutable, name } => {
                 let inner = match self.lookup_var(name).1 {
@@ -277,6 +279,11 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => Type::I64,
                 _ => Type::Bool,
             },
+            ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
+            ExprKind::Call { callee, .. } if callee == "Ok" || callee == "Err" => Type::ResultI64,
+            ExprKind::Try(_) => Type::I64,
+            ExprKind::Call { callee, .. } if callee == "unwrap_or" => Type::I64,
+            ExprKind::Call { callee, .. } if callee == "is_ok" || callee == "is_some" => Type::Bool,
             ExprKind::Call { callee, args } if callee == "vec_new" => Type::VecI64,
             ExprKind::Call { callee, .. } if callee == "vec_push" || callee == "vec_set" => {
                 Type::Unit
@@ -315,6 +322,29 @@ impl<'a> FuncLowerer<'a> {
                         });
                     }
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
+                } else if matches!(
+                    init.kind,
+                    ExprKind::Call { .. } | ExprKind::Ident(_)
+                ) && matches!(
+                    ty.clone().unwrap_or_else(|| self.infer_pair_type(init)),
+                    Type::OptionI64 | Type::ResultI64
+                ) {
+                    let pty = ty.clone().unwrap_or_else(|| self.infer_pair_type(init));
+                    let (tag, val) = self.lower_pair_expr(init);
+                    let slot = self.new_slot(2);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: 0,
+                        src: tag,
+                    });
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: 8,
+                        src: val,
+                    });
+                    self.define_var_ext(name.clone(), slot, pty, false);
                 } else if let ExprKind::Call { callee, args } = &init.kind {
                     if callee == "arena_new" {
                         let sname = match &args[1].kind {
@@ -612,6 +642,17 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Return { value, .. } => {
+                if matches!(self.ret_ty, Type::OptionI64 | Type::ResultI64) {
+                    let expr = value.as_ref().expect("sema checked return value");
+                    let (tag, val) = self.lower_pair_expr(expr);
+                    let active: Vec<SlotId> =
+                        self.regions.iter().rev().map(|r| r.state_slot).collect();
+                    for state_slot in active {
+                        self.emit(Inst::RegionExit { state_slot });
+                    }
+                    self.set_term(Terminator::Ret2(tag, val));
+                    return;
+                }
                 let mut v = value.as_ref().map(|e| self.lower_expr(e));
                 if !self.ensures.is_empty() {
                     let res_slot = self.new_slot(1);
@@ -928,6 +969,43 @@ impl<'a> FuncLowerer<'a> {
                     return dst;
                 }
 
+                if callee == "unwrap_or" {
+                    let (tag, val) = self.lower_pair_expr(&args[0]);
+                    let def_v = self.lower_expr(&args[1]);
+                    let res_slot = self.new_slot(1);
+                    let ok_bb = self.new_block();
+                    let def_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.set_term(Terminator::CondBr {
+                        cond: tag,
+                        then_bb: ok_bb,
+                        else_bb: def_bb,
+                    });
+                    self.cur_bb = ok_bb;
+                    self.emit(Inst::StoreSlot {
+                        slot: res_slot,
+                        src: val,
+                    });
+                    self.set_term(Terminator::Br(merge_bb));
+                    self.cur_bb = def_bb;
+                    self.emit(Inst::StoreSlot {
+                        slot: res_slot,
+                        src: def_v,
+                    });
+                    self.set_term(Terminator::Br(merge_bb));
+                    self.cur_bb = merge_bb;
+                    let out = self.new_vreg();
+                    self.emit(Inst::LoadSlot {
+                        dst: out,
+                        slot: res_slot,
+                    });
+                    return out;
+                }
+                if callee == "is_ok" || callee == "is_some" {
+                    let (tag, _) = self.lower_pair_expr(&args[0]);
+                    return tag;
+                }
+
                 if callee == "vec_new" {
                     let rname = match &args[0].kind {
                         ExprKind::Ident(n) => n.clone(),
@@ -1029,6 +1107,103 @@ impl<'a> FuncLowerer<'a> {
                     dst
                 }
             }
+            ExprKind::Try(inner) => {
+                let (tag, val) = self.lower_pair_expr(inner);
+                let ok_bb = self.new_block();
+                let err_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: tag,
+                    then_bb: ok_bb,
+                    else_bb: err_bb,
+                });
+                self.cur_bb = err_bb;
+                let active: Vec<SlotId> =
+                    self.regions.iter().rev().map(|r| r.state_slot).collect();
+                for state_slot in active {
+                    self.emit(Inst::RegionExit { state_slot });
+                }
+                self.set_term(Terminator::Ret2(tag, val));
+                self.cur_bb = ok_bb;
+                val
+            }
+        }
+    }
+
+    fn infer_pair_type(&self, expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::Ident(name) if name == "None" => Type::OptionI64,
+            ExprKind::Ident(name) if name == "None" => Type::OptionI64,
+            ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
+            ExprKind::Call { callee, .. } if callee == "Ok" || callee == "Err" => Type::ResultI64,
+            ExprKind::Call { callee, .. } => {
+                if self.func_ret_tys.get(callee) == Some(&IrType::Pair) {
+                    Type::ResultI64
+                } else {
+                    Type::I64
+                }
+            }
+            _ => Type::I64,
+        }
+    }
+
+    /// Lower an Option[i64] or Result[i64, i64] expression to `(tag_vreg, payload_vreg)`.
+    /// tag = 1 for Some/Ok, tag = 0 for None/Err.
+    fn lower_pair_expr(&mut self, expr: &Expr) -> (VReg, VReg) {
+        match &expr.kind {
+            ExprKind::Ident(name) if name == "None" => {
+                let tag = self.new_vreg();
+                let val = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 0 });
+                self.emit(Inst::ConstInt { dst: val, val: 0 });
+                (tag, val)
+            }
+            ExprKind::Ident(name) => {
+                let (slot, _) = self.lookup_var(name);
+                let ptr = self.new_vreg();
+                let tag = self.new_vreg();
+                let val = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                self.emit(Inst::LoadMem {
+                    dst: tag,
+                    ptr,
+                    offset: 0,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: val,
+                    ptr,
+                    offset: 8,
+                });
+                (tag, val)
+            }
+            ExprKind::Call { callee, args } if callee == "Some" || callee == "Ok" => {
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 1 });
+                let val = self.lower_expr(&args[0]);
+                (tag, val)
+            }
+            ExprKind::Call { callee, args } if callee == "Err" => {
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 0 });
+                let val = self.lower_expr(&args[0]);
+                (tag, val)
+            }
+            ExprKind::Call { callee, args } => {
+                let mut arg_regs = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_regs.push(self.lower_expr(a));
+                }
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::Call2 {
+                    dst_tag,
+                    dst_val,
+                    callee: callee.clone(),
+                    args: arg_regs,
+                });
+                (dst_tag, dst_val)
+            }
+            other => panic!("unexpected pair expression: {:?}", other),
         }
     }
 }

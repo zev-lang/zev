@@ -8,6 +8,8 @@ pub enum Type {
     Unit,
     Struct(String),
     VecI64,
+    OptionI64,
+    ResultI64,
     Ref(Box<Type>),
     Mut(Box<Type>),
 }
@@ -21,6 +23,8 @@ impl Type {
             Type::Unit => "()".to_string(),
             Type::Struct(n) => n.clone(),
             Type::VecI64 => "Vec[i64]".to_string(),
+            Type::OptionI64 => "Option[i64]".to_string(),
+            Type::ResultI64 => "Result[i64, i64]".to_string(),
             Type::Ref(inner) => format!("ref {}", inner.name()),
             Type::Mut(inner) => format!("mut {}", inner.name()),
         }
@@ -198,6 +202,7 @@ pub enum ExprKind {
         callee: String,
         args: Vec<Expr>,
     },
+    Try(Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

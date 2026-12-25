@@ -166,6 +166,28 @@ impl Parser {
                     "i64" => Ok(Type::I64),
                     "bool" => Ok(Type::Bool),
                     "str" => Ok(Type::Str),
+                    "Option" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let inner = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        if inner != Type::I64 {
+                            self.error("Z0103", "Option[T] currently supports Option[i64]", tok.span);
+                            return Err(());
+                        }
+                        Ok(Type::OptionI64)
+                    }
+                    "Result" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let ok_t = self.parse_type()?;
+                        self.expect(&TokenKind::Comma, "','")?;
+                        let err_t = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        if ok_t != Type::I64 || err_t != Type::I64 {
+                            self.error("Z0103", "Result[T, E] currently supports Result[i64, i64]", tok.span);
+                            return Err(());
+                        }
+                        Ok(Type::ResultI64)
+                    }
                     _ => Ok(Type::Struct(name)),
                 }
             }
@@ -615,17 +637,28 @@ impl Parser {
 
     fn parse_postfix(&mut self) -> Result<Expr, ()> {
         let mut expr = self.parse_primary()?;
-        while matches!(self.peek_kind(), TokenKind::Dot) {
-            self.advance();
-            let (field, fspan) = self.expect_ident("field name")?;
-            let span = expr.span.merge(fspan);
-            expr = Expr {
-                kind: ExprKind::Field {
-                    base: Box::new(expr),
-                    field,
-                },
-                span,
-            };
+        loop {
+            if matches!(self.peek_kind(), TokenKind::Dot) {
+                self.advance();
+                let (field, fspan) = self.expect_ident("field name")?;
+                let span = expr.span.merge(fspan);
+                expr = Expr {
+                    kind: ExprKind::Field {
+                        base: Box::new(expr),
+                        field,
+                    },
+                    span,
+                };
+            } else if matches!(self.peek_kind(), TokenKind::Question) {
+                let q = self.advance();
+                let span = expr.span.merge(q.span);
+                expr = Expr {
+                    kind: ExprKind::Try(Box::new(expr)),
+                    span,
+                };
+            } else {
+                break;
+            }
         }
         Ok(expr)
     }

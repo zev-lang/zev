@@ -250,7 +250,7 @@ fn compile_func(
                     record_use(*lhs, bb.id);
                     record_use(*rhs, bb.id);
                 }
-                Inst::Call { args, .. } => {
+                Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
                     for a in args {
                         record_use(*a, bb.id);
                     }
@@ -275,14 +275,19 @@ fn compile_func(
         }
         match &bb.term {
             Terminator::Ret(Some(v)) => record_use(*v, bb.id),
+            Terminator::Ret2(t, v) => {
+                record_use(*t, bb.id);
+                record_use(*v, bb.id);
+            }
             Terminator::CondBr { cond, .. } => record_use(*cond, bb.id),
             _ => {}
         }
     }
 
-    // Assign stack offsets only to non-promoted slots and vregs
+    // Reserve space for saved callee-saved registers at [rbp - 8*K .. rbp - 8]
+    // before allocating non-promoted stack slots and vregs.
     let mut slot_disps: Vec<i32> = Vec::with_capacity(func.slot_words.len());
-    let mut total_words: usize = 0;
+    let mut total_words: usize = used_callee_regs.len();
     for (i, &words) in func.slot_words.iter().enumerate() {
         let sid = SlotId(i as u32);
         if slot_regs.contains_key(&sid) {
@@ -687,6 +692,31 @@ fn compile_func(
                         enc.emit_store_rbp_rax(vreg_disp(*d));
                     }
                 }
+                Inst::Call2 {
+                    dst_tag,
+                    dst_val,
+                    callee,
+                    args,
+                } => {
+                    if args.len() > ARG_REGS.len() {
+                        diags.push(Diagnostic::new(
+                            "Z3001",
+                            format!(
+                                "call to '{}' has {} arguments (v0.1 supports up to 6)",
+                                callee,
+                                args.len()
+                            ),
+                            Span::new(0, 0),
+                        ));
+                        continue;
+                    }
+                    for (i, arg) in args.iter().enumerate() {
+                        load_into(enc, ARG_REGS[i], resolve(&val_cache, *arg));
+                    }
+                    enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
             }
         }
 
@@ -695,6 +725,11 @@ fn compile_func(
                 if let Some(v) = val {
                     load_into(enc, Reg::Rax, resolve(&val_cache, *v));
                 }
+                emit_restore_and_ret(enc);
+            }
+            Terminator::Ret2(tag, val) => {
+                load_into(enc, Reg::Rax, resolve(&val_cache, *tag));
+                load_into(enc, Reg::Rdx, resolve(&val_cache, *val));
                 emit_restore_and_ret(enc);
             }
             Terminator::Br(target) => {

@@ -99,7 +99,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             // All scalar/str fields are 8-byte aligned slots in v0.1
             let fsize = match &f.ty {
                 Type::I64 | Type::Bool => 8,
-                Type::Str => 16,
+                Type::Str | Type::OptionI64 | Type::ResultI64 => 16,
                 Type::VecI64 => 24,
                 Type::Unit => 0,
                 Type::Struct(_) => 8, // validated in pass 2
@@ -722,6 +722,7 @@ impl Checker {
             ExprKind::Int(_) => Some(Type::I64),
             ExprKind::Bool(_) => Some(Type::Bool),
             ExprKind::Str(_) => Some(Type::Str),
+            ExprKind::Ident(name) if name == "None" => Some(Type::OptionI64),
             ExprKind::Ident(name) => match self.lookup_var(name) {
                 Some(info) => Some(info.ty.clone()),
                 None => {
@@ -932,6 +933,55 @@ impl Checker {
                 }
             }
             ExprKind::Call { callee, args } => {
+                // Option/Result constructors & helpers
+                if callee == "Some" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'Some' expects 1 argument", expr.span));
+                    } else if let Some(t) = self.check_expr(&args[0]) {
+                        if t != Type::I64 {
+                            self.diags.push(Diagnostic::new("Z1005", format!("'Some' expects 'i64', found '{}'", t.name()), args[0].span));
+                        }
+                    }
+                    return Some(Type::OptionI64);
+                }
+                if callee == "Ok" || callee == "Err" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", format!("'{}' expects 1 argument", callee), expr.span));
+                    } else if let Some(t) = self.check_expr(&args[0]) {
+                        if t != Type::I64 {
+                            self.diags.push(Diagnostic::new("Z1005", format!("'{}' expects 'i64', found '{}'", callee, t.name()), args[0].span));
+                        }
+                    }
+                    return Some(Type::ResultI64);
+                }
+                if callee == "unwrap_or" {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new("Z1006", "'unwrap_or' expects 2 arguments (opt/res, default)", expr.span));
+                        return Some(Type::I64);
+                    }
+                    let ot = self.check_expr(&args[0]);
+                    if !matches!(ot, Some(Type::OptionI64) | Some(Type::ResultI64)) {
+                        self.diags.push(Diagnostic::new("Z1005", "'unwrap_or' requires Option[i64] or Result[i64, i64]", args[0].span));
+                    }
+                    let dt = self.check_expr(&args[1]);
+                    if dt != Some(Type::I64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'unwrap_or' default must be 'i64'", args[1].span));
+                    }
+                    return Some(Type::I64);
+                }
+                if callee == "is_some" || callee == "is_ok" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", format!("'{}' expects 1 argument", callee), expr.span));
+                        return Some(Type::Bool);
+                    }
+                    let expected = if callee == "is_some" { Type::OptionI64 } else { Type::ResultI64 };
+                    let ot = self.check_expr(&args[0]);
+                    if ot != Some(expected.clone()) {
+                        self.diags.push(Diagnostic::new("Z1005", format!("'{}' expects '{}'", callee, expected.name()), args[0].span));
+                    }
+                    return Some(Type::Bool);
+                }
+
                 // Built-in region Vec allocation: vec_new(region_name, cap: i64) -> Vec[i64]
                 if callee == "vec_new" {
                     if args.len() != 2 {
@@ -1152,6 +1202,33 @@ impl Checker {
                     }
                 }
                 Some(sig.ret_ty)
+            }
+            ExprKind::Try(inner) => {
+                let it = self.check_expr(inner)?;
+                if !matches!(it, Type::OptionI64 | Type::ResultI64) {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("'?' requires Option[i64] or Result[i64, i64], found '{}'", it.name()),
+                        expr.span,
+                    ));
+                    return None;
+                }
+                if self.current_ret != it {
+                    self.diags.push(
+                        Diagnostic::new(
+                            "Z1005",
+                            format!(
+                                "'?' cannot propagate '{}' inside function returning '{}'",
+                                it.name(),
+                                self.current_ret.name()
+                            ),
+                            expr.span,
+                        )
+                        .with_help(format!("change return type to `{}` or use `unwrap_or`", it.name())),
+                    );
+                    return None;
+                }
+                Some(Type::I64)
             }
         }
     }

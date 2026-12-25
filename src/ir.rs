@@ -17,6 +17,8 @@ pub enum IrType {
     I64,
     Bool,
     Ptr,
+    /// 2-word tagged union (tag, payload) returned in rax:rdx.
+    Pair,
     Void,
 }
 
@@ -187,11 +189,20 @@ pub enum Inst {
         callee: String,
         args: Vec<VReg>,
     },
+    /// Call a function returning a 2-word Pair (tag in rax, payload in rdx).
+    Call2 {
+        dst_tag: VReg,
+        dst_val: VReg,
+        callee: String,
+        args: Vec<VReg>,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub enum Terminator {
     Ret(Option<VReg>),
+    /// Return a 2-word Pair (tag in rax, payload in rdx).
+    Ret2(VReg, VReg),
     Br(BlockId),
     CondBr {
         cond: VReg,

@@ -692,6 +692,77 @@ fn e2e_at_test_harness_runs_native_tests() {
     assert_eq!(o1.status.code(), Some(1));
 }
 
+#[test]
+fn e2e_result_ok_err_try_propagation() {
+    let src = r#"
+    fn safe_div(a: i64, b: i64) -> Result[i64, i64] {
+        if b == 0 {
+            return Err(99)
+        }
+        return Ok(a / b)
+    }
+
+    fn compute(x: i64, y: i64) -> Result[i64, i64] {
+        let q = safe_div(x, y)?
+        return Ok(q + 10)
+    }
+
+    fn main() -> i64 {
+        let ok_val = unwrap_or(compute(40, 2), 0)
+        let err_val = unwrap_or(compute(40, 0), 5)
+        let is_good = is_ok(compute(40, 2))
+        if is_good {
+            return ok_val + err_val
+        }
+        return 0
+    }
+    "#;
+    // ok_val = 20 + 10 = 30; err_val = 5 => 35
+    assert_eq!(run_zev(src), 35);
+}
+
+#[test]
+fn e2e_option_some_none_and_try() {
+    let src = r#"
+    fn half_even(n: i64) -> Option[i64] {
+        if n % 2 != 0 {
+            return None
+        }
+        return Some(n / 2)
+    }
+
+    fn quarter(n: i64) -> Option[i64] {
+        let h = half_even(n)?
+        return half_even(h)
+    }
+
+    fn main() -> i64 {
+        let a = unwrap_or(quarter(80), 1)
+        let b = unwrap_or(quarter(10), 7)
+        if is_some(quarter(80)) && !is_some(quarter(10)) {
+            return a + b
+        }
+        return 0
+    }
+    "#;
+    // a = 20, b = 7 => 27
+    assert_eq!(run_zev(src), 27);
+}
+
+#[test]
+fn negative_try_in_wrong_return_type_rejected() {
+    let src = r#"
+    fn might_fail() -> Result[i64, i64] { return Err(1) }
+    fn main() -> i64 {
+        let x = might_fail()?
+        return x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
+
 
 
 
