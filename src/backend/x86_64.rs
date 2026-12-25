@@ -225,8 +225,14 @@ fn compile_func(
                 | Inst::Div { dst, .. }
                 | Inst::Rem { dst, .. }
                 | Inst::Neg { dst, .. }
+                | Inst::FNeg { dst, .. }
                 | Inst::Not { dst, .. }
                 | Inst::Cmp { dst, .. }
+                | Inst::FCmp { dst, .. }
+                | Inst::FAdd { dst, .. }
+                | Inst::FSub { dst, .. }
+                | Inst::FMul { dst, .. }
+                | Inst::FDiv { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::LoadMem { dst, .. }
                 | Inst::VecGet { dst, .. }
@@ -251,6 +257,7 @@ fn compile_func(
             match inst {
                 Inst::StoreSlot { src, .. }
                 | Inst::Neg { src, .. }
+                | Inst::FNeg { src, .. }
                 | Inst::Not { src, .. } => record_use(*src, bb.id),
                 Inst::LoadMem { ptr, .. } => record_use(*ptr, bb.id),
                 Inst::StoreMem { ptr, src, .. } => {
@@ -271,7 +278,12 @@ fn compile_func(
                 | Inst::Mul { lhs, rhs, .. }
                 | Inst::Div { lhs, rhs, .. }
                 | Inst::Rem { lhs, rhs, .. }
-                | Inst::Cmp { lhs, rhs, .. } => {
+                | Inst::Cmp { lhs, rhs, .. }
+                | Inst::FAdd { lhs, rhs, .. }
+                | Inst::FSub { lhs, rhs, .. }
+                | Inst::FMul { lhs, rhs, .. }
+                | Inst::FDiv { lhs, rhs, .. }
+                | Inst::FCmp { lhs, rhs, .. } => {
                     record_use(*lhs, bb.id);
                     record_use(*rhs, bb.id);
                 }
@@ -442,7 +454,12 @@ fn compile_func(
                     Inst::Add { lhs, rhs, .. }
                     | Inst::Sub { lhs, rhs, .. }
                     | Inst::Mul { lhs, rhs, .. }
-                    | Inst::Cmp { lhs, rhs, .. } => {
+                    | Inst::Cmp { lhs, rhs, .. }
+                | Inst::FAdd { lhs, rhs, .. }
+                | Inst::FSub { lhs, rhs, .. }
+                | Inst::FMul { lhs, rhs, .. }
+                | Inst::FDiv { lhs, rhs, .. }
+                | Inst::FCmp { lhs, rhs, .. } => {
                         (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d)
                     }
                     _ => false,
@@ -786,6 +803,101 @@ fn compile_func(
                         }
                     }
                     enc.emit_setcc_al(*op);
+                    enc.emit_movzx_eax_al();
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::FNeg { dst, src } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *src));
+                    enc.emit_mov_r_imm64(Reg::Rcx, i64::MIN); // sign bit mask 0x8000_0000_0000_0000
+                    enc.emit(&[0x48, 0x31, 0xC8]); // xor rax, rcx
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::FAdd { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                    enc.emit(&[0xF2, 0x0F, 0x58, 0xC1]); // addsd xmm0, xmm1
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::FSub { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                    enc.emit(&[0xF2, 0x0F, 0x5C, 0xC1]); // subsd xmm0, xmm1
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::FMul { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                    enc.emit(&[0xF2, 0x0F, 0x59, 0xC1]); // mulsd xmm0, xmm1
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::FDiv { dst, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                    enc.emit(&[0xF2, 0x0F, 0x5E, 0xC1]); // divsd xmm0, xmm1
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::FCmp { dst, op, lhs, rhs } => {
+                    let ll = resolve(&val_cache, *lhs);
+                    let rl = resolve(&val_cache, *rhs);
+                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        load_into(enc, Reg::Rax, ll);
+                    } else {
+                        load_into(enc, Reg::Rax, ll);
+                        load_into(enc, Reg::Rcx, rl);
+                    }
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                    enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+                    enc.emit(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                    let cc = match op {
+                        CmpOp::Eq => 0x94,    // sete
+                        CmpOp::NotEq => 0x95, // setne
+                        CmpOp::Lt => 0x92,    // setb
+                        CmpOp::LtEq => 0x96,  // setbe
+                        CmpOp::Gt => 0x97,    // seta
+                        CmpOp::GtEq => 0x93,  // setae
+                    };
+                    enc.emit(&[0x0F, cc, 0xC0]);
                     enc.emit_movzx_eax_al();
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }

@@ -150,52 +150,6 @@ fn negative_type_mismatch_rejected() {
 }
 
 
-#[test]
-fn e2e_str_fat_pointer_pass_return_and_len() {
-    let src = r#"
-    fn pick_msg(ok: bool) -> str {
-        if ok {
-            return "hello fat ptr!\n"
-        }
-        return "no!\n"
-    }
-
-    fn greet(msg: str) -> i64 {
-        write_str(msg)
-        return str_len(msg)
-    }
-
-    fn main() -> i64 {
-        let m = pick_msg(true)
-        let n = greet(m)
-        let m2 = pick_msg(false)
-        write_str(m2)
-        return n + str_len(m2)
-    }
-    "#;
-    let (code, stdout) = run_zev_output(src);
-    assert_eq!(stdout, "hello fat ptr!\nno!\n");
-    assert_eq!(code, 19);
-}
-
-#[test]
-fn e2e_str_local_var_eprint_stderr() {
-    let src = r#"
-    fn main() -> i64 {
-        let msg = "stderr var\n"
-        eprint_str(msg)
-        return str_len(msg)
-    }
-    "#;
-    let bin = compile_source(src, CompileOptions::default()).unwrap();
-    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!("zev_str_err_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
-    let out = exec_with_retry(&path);
-    let _ = fs::remove_file(&path);
-    assert_eq!(out.status.code(), Some(11));
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "stderr var\n");
-}
 
 
 #[test]
@@ -651,52 +605,6 @@ fn negative_non_bool_contract_rejected() {
 }
 
 
-#[test]
-fn e2e_str_fat_pointer_pass_return_and_len() {
-    let src = r#"
-    fn pick_msg(ok: bool) -> str {
-        if ok {
-            return "hello fat ptr!\n"
-        }
-        return "no!\n"
-    }
-
-    fn greet(msg: str) -> i64 {
-        write_str(msg)
-        return str_len(msg)
-    }
-
-    fn main() -> i64 {
-        let m = pick_msg(true)
-        let n = greet(m)
-        let m2 = pick_msg(false)
-        write_str(m2)
-        return n + str_len(m2)
-    }
-    "#;
-    let (code, stdout) = run_zev_output(src);
-    assert_eq!(stdout, "hello fat ptr!\nno!\n");
-    assert_eq!(code, 19);
-}
-
-#[test]
-fn e2e_str_local_var_eprint_stderr() {
-    let src = r#"
-    fn main() -> i64 {
-        let msg = "stderr var\n"
-        eprint_str(msg)
-        return str_len(msg)
-    }
-    "#;
-    let bin = compile_source(src, CompileOptions::default()).unwrap();
-    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!("zev_str_err_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
-    let out = exec_with_retry(&path);
-    let _ = fs::remove_file(&path);
-    assert_eq!(out.status.code(), Some(11));
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "stderr var\n");
-}
 
 
 #[test]
@@ -861,52 +769,6 @@ fn negative_try_in_wrong_return_type_rejected() {
 }
 
 
-#[test]
-fn e2e_str_fat_pointer_pass_return_and_len() {
-    let src = r#"
-    fn pick_msg(ok: bool) -> str {
-        if ok {
-            return "hello fat ptr!\n"
-        }
-        return "no!\n"
-    }
-
-    fn greet(msg: str) -> i64 {
-        write_str(msg)
-        return str_len(msg)
-    }
-
-    fn main() -> i64 {
-        let m = pick_msg(true)
-        let n = greet(m)
-        let m2 = pick_msg(false)
-        write_str(m2)
-        return n + str_len(m2)
-    }
-    "#;
-    let (code, stdout) = run_zev_output(src);
-    assert_eq!(stdout, "hello fat ptr!\nno!\n");
-    assert_eq!(code, 19);
-}
-
-#[test]
-fn e2e_str_local_var_eprint_stderr() {
-    let src = r#"
-    fn main() -> i64 {
-        let msg = "stderr var\n"
-        eprint_str(msg)
-        return str_len(msg)
-    }
-    "#;
-    let bin = compile_source(src, CompileOptions::default()).unwrap();
-    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!("zev_str_err_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
-    let out = exec_with_retry(&path);
-    let _ = fs::remove_file(&path);
-    assert_eq!(out.status.code(), Some(11));
-    assert_eq!(String::from_utf8(out.stderr).unwrap(), "stderr var\n");
-}
 
 
 #[test]
@@ -1152,6 +1014,54 @@ fn e2e_str_local_var_eprint_stderr() {
     assert_eq!(out.status.code(), Some(11));
     assert_eq!(String::from_utf8(out.stderr).unwrap(), "stderr var\n");
 }
+
+#[test]
+fn e2e_f64_sse2_math_and_struct_distance() {
+    let src = r#"
+    struct Point {
+        x: f64
+        y: f64
+    }
+
+    fn distance_sq(a: ref Point, b: ref Point) -> f64 {
+        let dx = a.x - b.x
+        let dy = a.y - b.y
+        return dx * dx + dy * dy
+    }
+
+    fn scale(p: mut Point, factor: f64) {
+        p.x = p.x * factor
+        p.y = p.y * factor
+    }
+
+    fn main() -> i64 {
+        var p = Point { x: 3.0, y: 4.0 }
+        let origin = Point { x: 0.0, y: 0.0 }
+        scale(mut p, 2.0)
+        let d = distance_sq(ref p, ref origin)
+        // d = 6^2 + 8^2 = 100.0
+        let neg = -2.5
+        if d == 100.0 && d > 99.5 && (d / 4.0) == 25.0 && neg < 0.0 && (-neg) == 2.5 {
+            return 42
+        }
+        return 1
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn negative_f64_mixed_with_i64_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 1 + 2.0
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
 
 
 

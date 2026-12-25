@@ -197,7 +197,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             }
             // All scalar/str fields are 8-byte aligned slots in v0.1
             let fsize = match &f.ty {
-                Type::I64 | Type::Bool => 8,
+                Type::I64 | Type::F64 | Type::Bool => 8,
                 Type::Str | Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => 16,
                 Type::VecI64 => 24,
                 Type::Unit => 0,
@@ -911,6 +911,7 @@ impl Checker {
     fn check_expr(&mut self, expr: &Expr) -> Option<Type> {
         match &expr.kind {
             ExprKind::Int(_) => Some(Type::I64),
+            ExprKind::FloatBits(_) => Some(Type::F64),
             ExprKind::Bool(_) => Some(Type::Bool),
             ExprKind::Str(_) => Some(Type::Str),
             ExprKind::Ident(name) if name == "None" => Some(Type::OptionI64),
@@ -1053,6 +1054,7 @@ impl Checker {
                 let inner_ty = self.check_expr(inner)?;
                 match (op, inner_ty) {
                     (UnaryOp::Neg, Type::I64) => Some(Type::I64),
+                    (UnaryOp::Neg, Type::F64) => Some(Type::F64),
                     (UnaryOp::Not, Type::Bool) => Some(Type::Bool),
                     (_, other) => {
                         self.diags.push(Diagnostic::new(
@@ -1083,12 +1085,22 @@ impl Checker {
                     BinaryOp::Add
                     | BinaryOp::Sub
                     | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Rem => {
+                    | BinaryOp::Div => {
+                        if lt != Type::I64 && lt != Type::F64 {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("arithmetic requires 'i64' or 'f64', found '{}'", lt.name()),
+                                expr.span,
+                            ));
+                            return None;
+                        }
+                        Some(lt)
+                    }
+                    BinaryOp::Rem => {
                         if lt != Type::I64 {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("arithmetic requires 'i64', found '{}'", lt.name()),
+                                format!("remainder '%' requires 'i64', found '{}'", lt.name()),
                                 expr.span,
                             ));
                             return None;
@@ -1096,11 +1108,11 @@ impl Checker {
                         Some(Type::I64)
                     }
                     BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                        if lt != Type::I64 {
+                        if lt != Type::I64 && lt != Type::F64 {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "ordering comparison requires 'i64', found '{}'",
+                                    "ordering comparison requires 'i64' or 'f64', found '{}'",
                                     lt.name()
                                 ),
                                 expr.span,

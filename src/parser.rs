@@ -170,6 +170,7 @@ impl Parser {
                 self.advance();
                 match name.as_str() {
                     "i64" => Ok(Type::I64),
+                    "f64" => Ok(Type::F64),
                     "bool" => Ok(Type::Bool),
                     "str" => Ok(Type::Str),
                     "Option" => {
@@ -747,6 +748,10 @@ impl Parser {
         match tok.kind {
             TokenKind::Int(v) => Ok(Expr {
                 kind: ExprKind::Int(v),
+                span: tok.span,
+            }),
+            TokenKind::FloatBits(bits) => Ok(Expr {
+                kind: ExprKind::FloatBits(bits),
                 span: tok.span,
             }),
             TokenKind::True => Ok(Expr {

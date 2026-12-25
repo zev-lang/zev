@@ -67,6 +67,7 @@ fn mangle(name: &str, type_args: &[Type]) -> String {
 fn mangle_ty(ty: &Type) -> String {
     match ty {
         Type::I64 => "i64".to_string(),
+        Type::F64 => "f64".to_string(),
         Type::Bool => "bool".to_string(),
         Type::Str => "str".to_string(),
         Type::Unit => "unit".to_string(),

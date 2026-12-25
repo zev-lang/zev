@@ -17,6 +17,17 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             (fd.name.clone(), rt)
         })
         .collect();
+    let func_ast_ret_tys: HashMap<String, Type> = program
+        .functions
+        .iter()
+        .map(|fd| {
+            let rt = match &fd.ret_ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            };
+            (fd.name.clone(), rt)
+        })
+        .collect();
 
     let func_param_tys: HashMap<String, Vec<Type>> = program
         .functions
@@ -59,6 +70,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             },
             check_overflow,
             func_ret_tys: &func_ret_tys,
+            func_ast_ret_tys: &func_ast_ret_tys,
             func_param_tys: &func_param_tys,
             structs: &sema.structs,
             enums: &sema.enums,
@@ -123,7 +135,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
 
 fn lower_type(ty: &Type) -> IrType {
     match ty {
-        Type::I64 => IrType::I64,
+        Type::I64 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str => IrType::Pair,
         Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
@@ -159,6 +171,7 @@ struct FuncLowerer<'a> {
     ret_ty: Type,
     check_overflow: bool,
     func_ret_tys: &'a HashMap<String, IrType>,
+    func_ast_ret_tys: &'a HashMap<String, Type>,
     func_param_tys: &'a HashMap<String, Vec<Type>>,
     structs: &'a HashMap<String, StructLayout>,
     enums: &'a HashMap<String, EnumLayout>,
@@ -289,6 +302,7 @@ impl<'a> FuncLowerer<'a> {
     fn infer_expr_type(&self, expr: &Expr) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::I64,
+            ExprKind::FloatBits(_) => Type::F64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
@@ -322,16 +336,16 @@ impl<'a> FuncLowerer<'a> {
                     .map(|(t, _)| t.clone())
                     .expect("sema validated")
             }
-            ExprKind::Unary { op, .. } => match op {
-                UnaryOp::Neg => Type::I64,
+            ExprKind::Unary { op, expr } => match op {
+                UnaryOp::Neg => self.infer_expr_type(expr),
                 UnaryOp::Not => Type::Bool,
             },
-            ExprKind::Binary { op, .. } => match op {
+            ExprKind::Binary { op, lhs, .. } => match op {
                 BinaryOp::Add
                 | BinaryOp::Sub
                 | BinaryOp::Mul
                 | BinaryOp::Div
-                | BinaryOp::Rem => Type::I64,
+                | BinaryOp::Rem => self.infer_expr_type(lhs),
                 _ => Type::Bool,
             },
             ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
@@ -353,7 +367,11 @@ impl<'a> FuncLowerer<'a> {
                     unreachable!()
                 }
             }
-            ExprKind::Call { .. } => Type::I64,
+            ExprKind::Call { callee, .. } => self
+                .func_ast_ret_tys
+                .get(callee)
+                .cloned()
+                .unwrap_or(Type::I64),
         }
     }
 
@@ -834,6 +852,14 @@ impl<'a> FuncLowerer<'a> {
                 self.emit(Inst::ConstInt { dst, val: *val });
                 dst
             }
+            ExprKind::FloatBits(bits) => {
+                let dst = self.new_vreg();
+                self.emit(Inst::ConstInt {
+                    dst,
+                    val: *bits as i64,
+                });
+                dst
+            }
             ExprKind::Bool(val) => {
                 let dst = self.new_vreg();
                 self.emit(Inst::ConstBool { dst, val: *val });
@@ -933,9 +959,11 @@ impl<'a> FuncLowerer<'a> {
                 dst
             }
             ExprKind::Unary { op, expr: inner } => {
+                let is_float = self.infer_expr_type(inner) == Type::F64;
                 let src = self.lower_expr(inner);
                 let dst = self.new_vreg();
                 match op {
+                    UnaryOp::Neg if is_float => self.emit(Inst::FNeg { dst, src }),
                     UnaryOp::Neg => self.emit(Inst::Neg { dst, src }),
                     UnaryOp::Not => self.emit(Inst::Not { dst, src }),
                 }
@@ -996,10 +1024,27 @@ impl<'a> FuncLowerer<'a> {
                     return out;
                 }
 
+                let is_float = self.infer_expr_type(lhs) == Type::F64;
                 let l = self.lower_expr(lhs);
                 let r = self.lower_expr(rhs);
                 let dst = self.new_vreg();
                 let check = self.check_overflow;
+                if is_float {
+                    match op {
+                        BinaryOp::Add => self.emit(Inst::FAdd { dst, lhs: l, rhs: r }),
+                        BinaryOp::Sub => self.emit(Inst::FSub { dst, lhs: l, rhs: r }),
+                        BinaryOp::Mul => self.emit(Inst::FMul { dst, lhs: l, rhs: r }),
+                        BinaryOp::Div => self.emit(Inst::FDiv { dst, lhs: l, rhs: r }),
+                        BinaryOp::Eq => self.emit(Inst::FCmp { dst, op: CmpOp::Eq, lhs: l, rhs: r }),
+                        BinaryOp::NotEq => self.emit(Inst::FCmp { dst, op: CmpOp::NotEq, lhs: l, rhs: r }),
+                        BinaryOp::Lt => self.emit(Inst::FCmp { dst, op: CmpOp::Lt, lhs: l, rhs: r }),
+                        BinaryOp::LtEq => self.emit(Inst::FCmp { dst, op: CmpOp::LtEq, lhs: l, rhs: r }),
+                        BinaryOp::Gt => self.emit(Inst::FCmp { dst, op: CmpOp::Gt, lhs: l, rhs: r }),
+                        BinaryOp::GtEq => self.emit(Inst::FCmp { dst, op: CmpOp::GtEq, lhs: l, rhs: r }),
+                        _ => unreachable!(),
+                    }
+                    return dst;
+                }
                 match op {
                     BinaryOp::Add => self.emit(Inst::Add {
                         dst,

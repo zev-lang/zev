@@ -211,6 +211,36 @@ pub enum Inst {
         lhs: VReg,
         rhs: VReg,
     },
+    FAdd {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    FSub {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    FMul {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    FDiv {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    FNeg {
+        dst: VReg,
+        src: VReg,
+    },
+    FCmp {
+        dst: VReg,
+        op: CmpOp,
+        lhs: VReg,
+        rhs: VReg,
+    },
     Call {
         dst: Option<VReg>,
         callee: String,

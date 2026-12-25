@@ -29,6 +29,7 @@ pub enum TokenKind {
     // Identifiers & literals
     Ident(String),
     Int(i64),
+    FloatBits(u64),
     Str(String),
 
     // Punctuation & operators
@@ -163,10 +164,43 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
-        // Integer literal (supports decimal, 0x hex, 0b binary, '_' separators)
+        // Integer or float literal (don't consume `..` range operator!)
         if b.is_ascii_digit() {
-            let (value, end) = lex_int(source, start, &mut diags);
-            pos = end;
+            let mut end = start;
+            if bytes[end] == b'0' && end + 1 < bytes.len() && matches!(bytes[end + 1], b'x' | b'X' | b'b' | b'B') {
+                let (value, new_end) = lex_int(source, start, &mut diags);
+                pos = new_end;
+                tokens.push(Token {
+                    kind: TokenKind::Int(value),
+                    span: Span::new(start, pos),
+                });
+                continue;
+            }
+            while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'_') {
+                end += 1;
+            }
+            if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
+                end += 1; // skip '.'
+                while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'_') {
+                    end += 1;
+                }
+                let cleaned: String = source[start..end].chars().filter(|&c| c != '_').collect();
+                match cleaned.parse::<f64>() {
+                    Ok(v) => tokens.push(Token {
+                        kind: TokenKind::FloatBits(v.to_bits()),
+                        span: Span::new(start, end),
+                    }),
+                    Err(_) => diags.push(Diagnostic::new(
+                        "Z0003",
+                        format!("invalid float literal '{}'", &source[start..end]),
+                        Span::new(start, end),
+                    )),
+                }
+                pos = end;
+                continue;
+            }
+            let (value, new_end) = lex_int(source, start, &mut diags);
+            pos = new_end;
             tokens.push(Token {
                 kind: TokenKind::Int(value),
                 span: Span::new(start, pos),

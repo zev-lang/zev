@@ -3,6 +3,7 @@ use crate::diag::Span;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
+    F64,
     Bool,
     Str,
     Unit,
@@ -20,6 +21,7 @@ impl Type {
     pub fn name(&self) -> String {
         match self {
             Type::I64 => "i64".to_string(),
+            Type::F64 => "f64".to_string(),
             Type::Bool => "bool".to_string(),
             Type::Str => "str".to_string(),
             Type::Unit => "()".to_string(),
@@ -199,6 +201,7 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
+    FloatBits(u64),
     Bool(bool),
     Str(String),
     Ident(String),
