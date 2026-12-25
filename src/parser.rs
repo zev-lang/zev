@@ -205,12 +205,29 @@ impl Parser {
         } else {
             Type::Unit
         };
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            match self.peek_kind() {
+                TokenKind::Requires => {
+                    self.advance();
+                    requires.push(self.parse_expr(0)?);
+                }
+                TokenKind::Ensures => {
+                    self.advance();
+                    ensures.push(self.parse_expr(0)?);
+                }
+                _ => break,
+            }
+        }
         let body = self.parse_block()?;
         let span = fn_tok.span.merge(body.span);
         Ok(FuncDecl {
             name,
             params,
             ret_ty,
+            requires,
+            ensures,
             body,
             span,
         })

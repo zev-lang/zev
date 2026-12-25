@@ -27,6 +27,8 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             regions: Vec::new(),
+            ensures: if check_overflow { f.ensures.clone() } else { Vec::new() },
+            ret_ty: f.ret_ty.clone(),
             check_overflow,
             func_ret_tys: &func_ret_tys,
             structs: &sema.structs,
@@ -39,6 +41,22 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             let slot = lb.new_slot(1);
             lb.func.params.push((lower_type(&p.ty), slot));
             lb.define_var(p.name.clone(), slot, p.ty.clone());
+        }
+
+        if check_overflow {
+            for req in &f.requires {
+                let cond = lb.lower_expr(req);
+                let ok_bb = lb.new_block();
+                let trap_bb = lb.new_block();
+                lb.set_term(Terminator::CondBr {
+                    cond,
+                    then_bb: ok_bb,
+                    else_bb: trap_bb,
+                });
+                lb.cur_bb = trap_bb;
+                lb.set_term(Terminator::Trap(TrapKind::Contract));
+                lb.cur_bb = ok_bb;
+            }
         }
 
         lb.lower_block(&f.body);
@@ -84,6 +102,8 @@ struct FuncLowerer<'a> {
     scopes: Vec<HashMap<String, VarBinding>>,
     loops: Vec<LoopTargets>,
     regions: Vec<ActiveRegion>,
+    ensures: Vec<Expr>,
+    ret_ty: Type,
     check_overflow: bool,
     func_ret_tys: &'a HashMap<String, IrType>,
     structs: &'a HashMap<String, StructLayout>,
@@ -592,7 +612,43 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Return { value, .. } => {
-                let v = value.as_ref().map(|e| self.lower_expr(e));
+                let mut v = value.as_ref().map(|e| self.lower_expr(e));
+                if !self.ensures.is_empty() {
+                    let res_slot = self.new_slot(1);
+                    if let Some(rv) = v {
+                        self.emit(Inst::StoreSlot {
+                            slot: res_slot,
+                            src: rv,
+                        });
+                    }
+                    self.push_scope();
+                    if self.ret_ty != Type::Unit {
+                        self.define_var("result".to_string(), res_slot, self.ret_ty.clone());
+                    }
+                    let ensures = self.ensures.clone();
+                    for ens in &ensures {
+                        let cond = self.lower_expr(ens);
+                        let ok_bb = self.new_block();
+                        let trap_bb = self.new_block();
+                        self.set_term(Terminator::CondBr {
+                            cond,
+                            then_bb: ok_bb,
+                            else_bb: trap_bb,
+                        });
+                        self.cur_bb = trap_bb;
+                        self.set_term(Terminator::Trap(TrapKind::Contract));
+                        self.cur_bb = ok_bb;
+                    }
+                    self.pop_scope();
+                    if v.is_some() {
+                        let reloaded = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: reloaded,
+                            slot: res_slot,
+                        });
+                        v = Some(reloaded);
+                    }
+                }
                 // Cleanly unmap all active lexical regions in reverse order before returning
                 let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
                 for state_slot in active {

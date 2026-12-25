@@ -34,6 +34,7 @@ pub enum CmpOp {
 pub enum TrapKind {
     Overflow,
     DivByZero,
+    Contract,
 }
 
 #[derive(Debug, Clone)]

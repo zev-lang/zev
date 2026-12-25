@@ -526,6 +526,82 @@ fn negative_for_loop_var_immutable() {
     assert_eq!(err[0].code, "Z2001");
 }
 
+#[test]
+fn e2e_contracts_requires_and_ensures_pass() {
+    let src = r#"
+    fn divide_pos(a: i64, b: i64) -> i64
+        requires b > 0
+        ensures result >= 0
+    {
+        return a / b
+    }
+
+    fn main() -> i64 {
+        return divide_pos(84, 2)
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn negative_requires_contract_traps() {
+    let src = r#"
+    fn divide_pos(a: i64, b: i64) -> i64
+        requires b > 0
+    {
+        return a / b
+    }
+
+    fn main() -> i64 {
+        return divide_pos(10, 0)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_req_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected requires contract trap (SIGILL)");
+}
+
+#[test]
+fn negative_ensures_contract_traps() {
+    let src = r#"
+    fn bad_abs(x: i64) -> i64
+        ensures result >= 0
+    {
+        return x
+    }
+
+    fn main() -> i64 {
+        return bad_abs(-5)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_ens_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected ensures contract trap (SIGILL)");
+}
+
+#[test]
+fn negative_non_bool_contract_rejected() {
+    let src = r#"
+    fn bad(x: i64) -> i64
+        requires x
+    {
+        return x
+    }
+    fn main() -> i64 { return bad(1) }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
+
 
 
 

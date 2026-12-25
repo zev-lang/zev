@@ -283,6 +283,45 @@ impl Checker {
                 );
             }
         }
+        for req in &f.requires {
+            if let Some(rt) = self.check_expr(req) {
+                if rt != Type::Bool {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("'requires' contract must be 'bool', found '{}'", rt.name()),
+                        req.span,
+                    ));
+                }
+            }
+        }
+        if !f.ensures.is_empty() {
+            self.push_scope();
+            if f.ret_ty != Type::Unit {
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(
+                        "result".to_string(),
+                        VarInfo {
+                            ty: f.ret_ty.clone(),
+                            mutable: false,
+                            region_depth: None,
+                            decl_region_depth: 0,
+                        },
+                    );
+                }
+            }
+            for ens in &f.ensures {
+                if let Some(et) = self.check_expr(ens) {
+                    if et != Type::Bool {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("'ensures' contract must be 'bool', found '{}'", et.name()),
+                            ens.span,
+                        ));
+                    }
+                }
+            }
+            self.pop_scope();
+        }
         let always_returns = self.check_block(&f.body);
         self.pop_scope();
 

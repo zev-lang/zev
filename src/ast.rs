@@ -56,6 +56,8 @@ pub struct FuncDecl {
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Type,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
     pub body: Block,
     pub span: Span,
 }
