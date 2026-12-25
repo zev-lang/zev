@@ -56,7 +56,7 @@ fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 => IrType::I64,
         Type::Bool => IrType::Bool,
-        Type::Str | Type::Struct(_) | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
+        Type::Str | Type::Struct(_) | Type::VecI64 | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
     }
 }
@@ -257,6 +257,10 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => Type::I64,
                 _ => Type::Bool,
             },
+            ExprKind::Call { callee, args } if callee == "vec_new" => Type::VecI64,
+            ExprKind::Call { callee, .. } if callee == "vec_push" || callee == "vec_set" => {
+                Type::Unit
+            }
             ExprKind::Call { callee, args } if callee == "arena_new" => {
                 if let ExprKind::StructInit { name, .. } = &args[1].kind {
                     Type::Struct(name.clone())
@@ -300,6 +304,11 @@ impl<'a> FuncLowerer<'a> {
                         let ptr = self.lower_expr(init);
                         let slot = self.new_slot(1);
                         self.define_var_ext(name.clone(), slot, Type::Struct(sname), true);
+                        self.emit(Inst::StoreSlot { slot, src: ptr });
+                    } else if callee == "vec_new" {
+                        let ptr = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var_ext(name.clone(), slot, Type::VecI64, true);
                         self.emit(Inst::StoreSlot { slot, src: ptr });
                     } else {
                         let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
@@ -705,6 +714,52 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::ConstInt { dst: len, val: len_val });
                     let dst = self.new_vreg();
                     self.emit(Inst::WriteStr { dst, ptr, len });
+                    return dst;
+                }
+
+                if callee == "vec_new" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let cap = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecNew {
+                        dst,
+                        state_slot,
+                        cap,
+                    });
+                    return dst;
+                }
+                if callee == "vec_push" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let val = self.lower_expr(&args[1]);
+                    self.emit(Inst::VecPush { vec_ptr, val });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "vec_get" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecGet { dst, vec_ptr, idx });
+                    return dst;
+                }
+                if callee == "vec_set" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let val = self.lower_expr(&args[2]);
+                    self.emit(Inst::VecSet { vec_ptr, idx, val });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "vec_len" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecLen { dst, vec_ptr });
                     return dst;
                 }
 

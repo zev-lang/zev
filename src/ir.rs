@@ -115,6 +115,30 @@ pub enum Inst {
     RegionExit {
         state_slot: SlotId,
     },
+    /// Allocates a Vec[i64] header (24 bytes) + backing buffer (cap * 8 bytes) in `state_slot`.
+    VecNew {
+        dst: VReg,
+        state_slot: SlotId,
+        cap: VReg,
+    },
+    VecPush {
+        vec_ptr: VReg,
+        val: VReg,
+    },
+    VecGet {
+        dst: VReg,
+        vec_ptr: VReg,
+        idx: VReg,
+    },
+    VecSet {
+        vec_ptr: VReg,
+        idx: VReg,
+        val: VReg,
+    },
+    VecLen {
+        dst: VReg,
+        vec_ptr: VReg,
+    },
     Neg {
         dst: VReg,
         src: VReg,

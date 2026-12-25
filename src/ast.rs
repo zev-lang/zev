@@ -7,6 +7,7 @@ pub enum Type {
     Str,
     Unit,
     Struct(String),
+    VecI64,
     Ref(Box<Type>),
     Mut(Box<Type>),
 }
@@ -19,6 +20,7 @@ impl Type {
             Type::Str => "str".to_string(),
             Type::Unit => "()".to_string(),
             Type::Struct(n) => n.clone(),
+            Type::VecI64 => "Vec[i64]".to_string(),
             Type::Ref(inner) => format!("ref {}", inner.name()),
             Type::Mut(inner) => format!("mut {}", inner.name()),
         }

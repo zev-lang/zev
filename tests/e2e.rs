@@ -369,4 +369,100 @@ fn negative_region_escape_outer_assign_rejected() {
     assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
 }
 
+#[test]
+fn e2e_vec_push_get_set_len_in_region() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var v = vec_new(arena, 8)
+            vec_push(mut v, 10)
+            vec_push(mut v, 20)
+            vec_push(mut v, 12)
+            vec_set(mut v, 1, 25)
+            return vec_get(ref v, 0) + vec_get(ref v, 1) + vec_get(ref v, 2) + vec_len(ref v)
+        }
+        return 0
+    }
+    "#;
+    // 10 + 25 + 12 + 3 = 50
+    assert_eq!(run_zev(src), 50);
+}
+
+#[test]
+fn e2e_vec_prime_sieve_100() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            let limit = 100
+            var is_prime = vec_new(arena, 101)
+            var i = 0
+            while i <= limit {
+                vec_push(mut is_prime, 1)
+                i = i + 1
+            }
+            vec_set(mut is_prime, 0, 0)
+            vec_set(mut is_prime, 1, 0)
+            var p = 2
+            while p * p <= limit {
+                if vec_get(ref is_prime, p) == 1 {
+                    var m = p * p
+                    while m <= limit {
+                        vec_set(mut is_prime, m, 0)
+                        m = m + p
+                    }
+                }
+                p = p + 1
+            }
+            var count = 0
+            var k = 0
+            while k <= limit {
+                count = count + vec_get(ref is_prime, k)
+                k = k + 1
+            }
+            return count
+        }
+        return 0
+    }
+    "#;
+    // There are 25 primes <= 100!
+    assert_eq!(run_zev(src), 25);
+}
+
+#[test]
+fn negative_vec_oob_traps() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var v = vec_new(arena, 4)
+            vec_push(mut v, 7)
+            return vec_get(ref v, 1)
+        }
+        return 0
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_oob_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected out-of-bounds trap (SIGILL)");
+}
+
+#[test]
+fn negative_vec_escape_region_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var v = vec_new(arena, 4)
+            return v
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+}
+
+
 

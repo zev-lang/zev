@@ -142,7 +142,8 @@ fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>) {
                 }
                 Inst::RegionEnter { state_slot }
                 | Inst::RegionAlloc { state_slot, .. }
-                | Inst::RegionExit { state_slot } => {
+                | Inst::RegionExit { state_slot }
+                | Inst::VecNew { state_slot, .. } => {
                     pinned.insert(*state_slot);
                 }
                 Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
@@ -234,6 +235,25 @@ fn compile_func(
                     for a in args {
                         *vreg_uses.entry(*a).or_insert(0) += 1;
                     }
+                }
+                Inst::VecNew { cap, .. } => {
+                    *vreg_uses.entry(*cap).or_insert(0) += 1;
+                }
+                Inst::VecPush { vec_ptr, val } => {
+                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
+                    *vreg_uses.entry(*val).or_insert(0) += 1;
+                }
+                Inst::VecGet { vec_ptr, idx, .. } => {
+                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
+                    *vreg_uses.entry(*idx).or_insert(0) += 1;
+                }
+                Inst::VecSet { vec_ptr, idx, val } => {
+                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
+                    *vreg_uses.entry(*idx).or_insert(0) += 1;
+                    *vreg_uses.entry(*val).or_insert(0) += 1;
+                }
+                Inst::VecLen { vec_ptr, .. } => {
+                    *vreg_uses.entry(*vec_ptr).or_insert(0) += 1;
                 }
                 _ => {}
             }
@@ -453,6 +473,70 @@ fn compile_func(
                     enc.emit_mov_esi_imm32(65536);
                     enc.emit_mov_eax_imm32(11); // SYS_munmap
                     enc.emit_syscall();
+                }
+                Inst::VecNew {
+                    dst,
+                    state_slot,
+                    cap,
+                } => {
+                    let base_disp = slot_disp(*state_slot);
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *cap));
+                    // Guard negative or huge capacity (max 8189 elements in 64 KiB arena)
+                    enc.emit_cmp_reg_imm32(Reg::Rcx, 8189);
+                    enc.emit_ja_fixup(FixupTarget::Trap); // unsigned > 8189 catches negative too!
+                    enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 24, 0, 0, 0]); // lea rsi, [rcx*8 + 24]
+                    enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8); // cursor
+                    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    enc.emit_add_rr(Reg::Rdx, Reg::Rsi); // next_cursor
+                    enc.emit_load_reg_rbp(Reg::Rsi, base_disp); // base
+                    enc.emit_add_reg_imm32(Reg::Rsi, 65536); // end
+                    enc.emit_cmp_rr(Reg::Rdx, Reg::Rsi);
+                    enc.emit_ja_fixup(FixupTarget::Trap);
+                    enc.emit(&[0x48, 0x89, 0x95]); // mov [rbp+base+8], rdx
+                    enc.emit_i32(base_disp + 8);
+                    // Init header: data_ptr = rax+24, len = 0, cap = rcx
+                    enc.emit(&[0x48, 0x8D, 0x50, 24]); // lea rdx, [rax + 24]
+                    enc.emit(&[0x48, 0x89, 0x10]); // mov [rax], rdx
+                    enc.emit(&[0x48, 0xC7, 0x40, 8, 0, 0, 0, 0]); // mov qword [rax + 8], 0
+                    enc.emit(&[0x48, 0x89, 0x48, 16]); // mov [rax + 16], rcx
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::VecPush { vec_ptr, val } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
+                    enc.emit_load_rax_mem_to(Reg::Rdx, 16); // cap
+                    enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
+                    enc.emit_jae_fixup(FixupTarget::Trap); // len >= cap => trap
+                    enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *val));
+                    enc.emit(&[0x48, 0x89, 0x34, 0xCA]); // mov [rdx + rcx*8], rsi
+                    enc.emit_add_reg_imm32(Reg::Rcx, 1);
+                    enc.emit(&[0x48, 0x89, 0x48, 8]); // mov [rax + 8], rcx
+                }
+                Inst::VecGet { dst, vec_ptr, idx } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *idx));
+                    enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                    enc.emit_jae_fixup(FixupTarget::Trap); // unsigned(idx) >= unsigned(len) => trap
+                    enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
+                    enc.emit(&[0x48, 0x8B, 0x04, 0xF2]); // mov rax, [rdx + rsi*8]
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::VecSet { vec_ptr, idx, val } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *idx));
+                    enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                    enc.emit_jae_fixup(FixupTarget::Trap); // unsigned(idx) >= unsigned(len) => trap
+                    enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *val));
+                    enc.emit(&[0x48, 0x89, 0x0C, 0xF2]); // mov [rdx + rsi*8], rcx
+                }
+                Inst::VecLen { dst, vec_ptr } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit_load_rax_mem(8);
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::Neg { dst, src } => {
                     load_into(enc, Reg::Rax, resolve(&val_cache, *src));
@@ -821,6 +905,23 @@ impl Encoder {
     fn emit_load_rax_mem(&mut self, disp: i32) {
         self.emit(&[0x48, 0x8B, 0x80]);
         self.emit_i32(disp);
+    }
+
+    fn emit_load_rax_mem_to(&mut self, dst: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 };
+        self.emit(&[rex, 0x8B, 0x80 | (dst.low() << 3)]);
+        self.emit_i32(disp);
+    }
+
+    fn emit_jae_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x83]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
     }
 
     fn emit_store_mem_rcx(&mut self, disp: i32) {

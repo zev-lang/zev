@@ -100,6 +100,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             let fsize = match &f.ty {
                 Type::I64 | Type::Bool => 8,
                 Type::Str => 16,
+                Type::VecI64 => 24,
                 Type::Unit => 0,
                 Type::Struct(_) => 8, // validated in pass 2
                 Type::Ref(_) | Type::Mut(_) => unreachable!(),
@@ -248,7 +249,7 @@ impl Checker {
         match &expr.kind {
             ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
             ExprKind::Borrow { name, .. } => self.lookup_var(name).and_then(|v| v.region_depth),
-            ExprKind::Call { callee, args } if callee == "arena_new" => {
+            ExprKind::Call { callee, args } if callee == "arena_new" || callee == "vec_new" => {
                 if let Some(Expr {
                     kind: ExprKind::Ident(rname),
                     ..
@@ -819,6 +820,106 @@ impl Checker {
                 }
             }
             ExprKind::Call { callee, args } => {
+                // Built-in region Vec allocation: vec_new(region_name, cap: i64) -> Vec[i64]
+                if callee == "vec_new" {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("'vec_new' expects 2 arguments (region, cap), found {}", args.len()),
+                            expr.span,
+                        ));
+                        return None;
+                    }
+                    match &args[0].kind {
+                        ExprKind::Ident(rname) => {
+                            if self.lookup_region(rname).is_none() {
+                                self.diags.push(Diagnostic::new(
+                                    "Z2006",
+                                    format!("unknown or out-of-scope region '{}'", rname),
+                                    args[0].span,
+                                ));
+                            }
+                        }
+                        _ => self.diags.push(Diagnostic::new(
+                            "Z2006",
+                            "first argument to 'vec_new' must be a region name",
+                            args[0].span,
+                        )),
+                    }
+                    if let Some(ct) = self.check_expr(&args[1]) {
+                        if ct != Type::I64 {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("'vec_new' capacity must be 'i64', found '{}'", ct.name()),
+                                args[1].span,
+                            ));
+                        }
+                    }
+                    return Some(Type::VecI64);
+                }
+
+                // Built-in Vec ops: vec_push(mut v, val), vec_get(ref v, idx), vec_set(mut v, idx, val), vec_len(ref v)
+                if callee == "vec_push" {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_push' expects (mut v, val)", expr.span));
+                        return Some(Type::Unit);
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    if vt != Some(Type::Mut(Box::new(Type::VecI64))) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_push' requires first arg 'mut Vec[i64]'", args[0].span));
+                    }
+                    let val_t = self.check_expr(&args[1]);
+                    if val_t != Some(Type::I64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_push' value must be 'i64'", args[1].span));
+                    }
+                    return Some(Type::Unit);
+                }
+                if callee == "vec_get" {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_get' expects (ref v, idx)", expr.span));
+                        return Some(Type::I64);
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if **t == Type::VecI64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_get' requires first arg 'ref Vec[i64]' or 'mut Vec[i64]'", args[0].span));
+                    }
+                    let it = self.check_expr(&args[1]);
+                    if it != Some(Type::I64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_get' index must be 'i64'", args[1].span));
+                    }
+                    return Some(Type::I64);
+                }
+                if callee == "vec_set" {
+                    if args.len() != 3 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_set' expects (mut v, idx, val)", expr.span));
+                        return Some(Type::Unit);
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    if vt != Some(Type::Mut(Box::new(Type::VecI64))) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_set' requires first arg 'mut Vec[i64]'", args[0].span));
+                    }
+                    let it = self.check_expr(&args[1]);
+                    if it != Some(Type::I64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_set' index must be 'i64'", args[1].span));
+                    }
+                    let val_t = self.check_expr(&args[2]);
+                    if val_t != Some(Type::I64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_set' value must be 'i64'", args[2].span));
+                    }
+                    return Some(Type::Unit);
+                }
+                if callee == "vec_len" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_len' expects (ref v)", expr.span));
+                        return Some(Type::I64);
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if **t == Type::VecI64) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_len' requires 'ref Vec[i64]' or 'mut Vec[i64]'", args[0].span));
+                    }
+                    return Some(Type::I64);
+                }
+
                 // Built-in region bump allocation: arena_new(region_name, Struct { ... })
                 if callee == "arena_new" {
                     if args.len() != 2 {
