@@ -1,0 +1,277 @@
+use crate::ast::*;
+use crate::lexer::TokenKind;
+
+use super::Parser;
+
+impl Parser {
+    pub(super) fn parse_block(&mut self) -> Result<Block, ()> {
+        let open = self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut stmts = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            if matches!(self.peek_kind(), TokenKind::Semicolon) {
+                self.advance();
+                continue;
+            }
+            stmts.push(self.parse_stmt()?);
+        }
+        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(Block {
+            stmts,
+            span: open.span.merge(close.span),
+        })
+    }
+
+    pub(super) fn parse_stmt(&mut self) -> Result<Stmt, ()> {
+        match self.peek_kind().clone() {
+            TokenKind::Let | TokenKind::Var => self.parse_let(),
+            TokenKind::If => self.parse_if(),
+            TokenKind::While => self.parse_while(),
+            TokenKind::For => self.parse_for(),
+            TokenKind::Match => self.parse_match(),
+            TokenKind::Region => self.parse_region(),
+            TokenKind::Return => self.parse_return(),
+            TokenKind::Break => {
+                let tok = self.advance();
+                Ok(Stmt::Break { span: tok.span })
+            }
+            TokenKind::Continue => {
+                let tok = self.advance();
+                Ok(Stmt::Continue { span: tok.span })
+            }
+            TokenKind::Ident(name) => {
+                // `ident = expr`
+                if self.peek_at(1) == Some(&TokenKind::Eq) {
+                    let start = self.advance().span;
+                    self.advance();
+                    let value = self.parse_expr(0)?;
+                    let span = start.merge(value.span);
+                    Ok(Stmt::Assign {
+                        target: AssignTarget::Var(name),
+                        value,
+                        span,
+                    })
+                } else if self.peek_at(1) == Some(&TokenKind::Dot)
+                    && matches!(self.peek_at(2), Some(TokenKind::Ident(_)))
+                    && self.peek_at(3) == Some(&TokenKind::Eq)
+                {
+                    // `ident.field = expr`
+                    let start = self.advance().span;
+                    self.advance(); // '.'
+                    let (field, _) = self.expect_ident("field name")?;
+                    self.advance(); // '='
+                    let value = self.parse_expr(0)?;
+                    let span = start.merge(value.span);
+                    Ok(Stmt::Assign {
+                        target: AssignTarget::Field { base: name, field },
+                        value,
+                        span,
+                    })
+                } else {
+                    let expr = self.parse_expr(0)?;
+                    let span = expr.span;
+                    Ok(Stmt::Expr { expr, span })
+                }
+            }
+            _ => {
+                let expr = self.parse_expr(0)?;
+                let span = expr.span;
+                Ok(Stmt::Expr { expr, span })
+            }
+        }
+    }
+
+    fn parse_let(&mut self) -> Result<Stmt, ()> {
+        let kw = self.advance();
+        let mutable = matches!(kw.kind, TokenKind::Var);
+        let (name, _) = self.expect_ident("variable name")?;
+        let ty = if matches!(self.peek_kind(), TokenKind::Colon) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        self.expect(&TokenKind::Eq, "'='")?;
+        let init = self.parse_expr(0)?;
+        let span = kw.span.merge(init.span);
+        Ok(Stmt::Let {
+            name,
+            mutable,
+            ty,
+            init,
+            span,
+        })
+    }
+
+    fn parse_if(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::If, "'if'")?;
+        let cond = self.parse_expr(0)?;
+        let then_bb = self.parse_block()?;
+        let else_bb = if matches!(self.peek_kind(), TokenKind::Else) {
+            self.advance();
+            if matches!(self.peek_kind(), TokenKind::If) {
+                let nested = self.parse_if()?;
+                let span = match &nested {
+                    Stmt::If { span, .. } => *span,
+                    _ => kw.span,
+                };
+                Some(Block {
+                    stmts: vec![nested],
+                    span,
+                })
+            } else {
+                Some(self.parse_block()?)
+            }
+        } else {
+            None
+        };
+        let end = else_bb.as_ref().map(|b| b.span).unwrap_or(then_bb.span);
+        Ok(Stmt::If {
+            cond,
+            then_bb,
+            else_bb,
+            span: kw.span.merge(end),
+        })
+    }
+
+    fn parse_while(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::While, "'while'")?;
+        let cond = self.parse_expr(0)?;
+        let body = self.parse_block()?;
+        Ok(Stmt::While {
+            cond,
+            body: body.clone(),
+            span: kw.span.merge(body.span),
+        })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::For, "'for'")?;
+        let (var, _) = self.expect_ident("loop variable name")?;
+        self.expect(&TokenKind::In, "'in'")?;
+        let start = self.parse_expr(0)?;
+        self.expect(&TokenKind::DotDot, "'..'")?;
+        let end = self.parse_expr(0)?;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(body.span);
+        Ok(Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+            span,
+        })
+    }
+
+    fn parse_match(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::Match, "'match'")?;
+        let expr = self.parse_expr(0)?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut arms = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let ptok = self.advance();
+            let pattern = match ptok.kind {
+                TokenKind::Int(v) => Pattern::Int(v),
+                TokenKind::Minus => match self.advance().kind {
+                    TokenKind::Int(v) => Pattern::Int(-v),
+                    other => {
+                        self.error("Z0105", format!("expected integer after '-', found {:?}", other), ptok.span);
+                        return Err(());
+                    }
+                },
+                TokenKind::True => Pattern::Bool(true),
+                TokenKind::False => Pattern::Bool(false),
+                TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
+                TokenKind::Ident(enum_name) if matches!(self.peek_kind(), TokenKind::Dot) => {
+                    self.advance(); // '.'
+                    let (variant, _) = self.expect_ident("variant name")?;
+                    let binding = if matches!(self.peek_kind(), TokenKind::LParen) {
+                        self.advance();
+                        let (bname, _) = self.expect_ident("binding name")?;
+                        self.expect(&TokenKind::RParen, "')'")?;
+                        Some(bname)
+                    } else {
+                        None
+                    };
+                    Pattern::Variant {
+                        enum_name,
+                        variant,
+                        binding,
+                    }
+                }
+                other => {
+                    self.error("Z0105", format!("expected match pattern, found {:?}", other), ptok.span);
+                    return Err(());
+                }
+            };
+            self.expect(&TokenKind::FatArrow, "'=>'")?;
+            let body = if matches!(self.peek_kind(), TokenKind::LBrace) {
+                self.parse_block()?
+            } else {
+                let stmt = self.parse_stmt()?;
+                let sspan = match &stmt {
+                    Stmt::Return { span, .. }
+                    | Stmt::Assign { span, .. }
+                    | Stmt::Expr { span, .. }
+                    | Stmt::Break { span }
+                    | Stmt::Continue { span }
+                    | Stmt::Let { span, .. }
+                    | Stmt::If { span, .. }
+                    | Stmt::While { span, .. }
+                    | Stmt::ForRange { span, .. }
+                    | Stmt::Match { span, .. }
+                    | Stmt::Region { span, .. } => *span,
+                };
+                Block {
+                    stmts: vec![stmt],
+                    span: sspan,
+                }
+            };
+            let arm_span = ptok.span.merge(body.span);
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: arm_span,
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            }
+        }
+        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(Stmt::Match {
+            expr,
+            arms,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    fn parse_region(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::Region, "'region'")?;
+        let (name, _) = self.expect_ident("region name")?;
+        let body = self.parse_block()?;
+        Ok(Stmt::Region {
+            name,
+            body: body.clone(),
+            span: kw.span.merge(body.span),
+        })
+    }
+
+    fn parse_return(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::Return, "'return'")?;
+        if matches!(
+            self.peek_kind(),
+            TokenKind::RBrace | TokenKind::Semicolon | TokenKind::Eof
+        ) {
+            return Ok(Stmt::Return {
+                value: None,
+                span: kw.span,
+            });
+        }
+        let expr = self.parse_expr(0)?;
+        let span = kw.span.merge(expr.span);
+        Ok(Stmt::Return {
+            value: Some(expr),
+            span,
+        })
+    }
+
+}

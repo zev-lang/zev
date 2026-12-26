@@ -70,53 +70,14 @@ impl Loader {
 
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
         for imp in &prog.imports {
-            let mut dep = base_dir.to_path_buf();
-            for seg in &imp.path {
-                dep.push(seg);
-            }
-            dep.set_extension("zev");
-            if !dep.exists() && imp.path.first().map(|s| s.as_str()) == Some("std") {
-                // Fallback 1: walk ancestor directories of the importing file
-                let mut found = None;
-                for anc in base_dir.ancestors() {
-                    let mut anc_dep = anc.to_path_buf();
-                    for seg in &imp.path {
-                        anc_dep.push(seg);
-                    }
-                    anc_dep.set_extension("zev");
-                    if anc_dep.exists() {
-                        found = Some(anc_dep);
-                        break;
-                    }
+            let dep = resolve_import_path(base_dir, &imp.path).unwrap_or_else(|| {
+                let mut d = base_dir.to_path_buf();
+                for seg in &imp.path {
+                    d.push(seg);
                 }
-                if let Some(anc_dep) = found {
-                    dep = anc_dep;
-                } else {
-                    // Fallback 2: CWD/std/...
-                    let mut cwd_dep = PathBuf::new();
-                    for seg in &imp.path {
-                        cwd_dep.push(seg);
-                    }
-                    cwd_dep.set_extension("zev");
-                    if cwd_dep.exists() {
-                        dep = cwd_dep;
-                    } else if let Ok(exe) = std::env::current_exe() {
-                        // Fallback 3: repo root relative to target/{debug,release}/zev
-                        let mut root = exe;
-                        for _ in 0..3 {
-                            root.pop();
-                        }
-                        let mut exe_dep = root;
-                        for seg in &imp.path {
-                            exe_dep.push(seg);
-                        }
-                        exe_dep.set_extension("zev");
-                        if exe_dep.exists() {
-                            dep = exe_dep;
-                        }
-                    }
-                }
-            }
+                d.set_extension("zev");
+                d
+            });
             self.load_file(&dep, imp.span)?;
         }
 
@@ -128,4 +89,52 @@ impl Loader {
         self.visited.insert(canonical);
         Ok(())
     }
+}
+
+/// Resolve an `import seg.seg2` path relative to `base_dir`, with `std.*` fallbacks
+/// (ancestor directories, current working directory, and repo root relative to the compiler binary).
+pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> {
+    let mut dep = base_dir.to_path_buf();
+    for seg in segs {
+        dep.push(seg);
+    }
+    dep.set_extension("zev");
+    if dep.exists() {
+        return Some(dep);
+    }
+    if segs.first().map(|s| s.as_str()) == Some("std") {
+        for anc in base_dir.ancestors() {
+            let mut anc_dep = anc.to_path_buf();
+            for seg in segs {
+                anc_dep.push(seg);
+            }
+            anc_dep.set_extension("zev");
+            if anc_dep.exists() {
+                return Some(anc_dep);
+            }
+        }
+        let mut cwd_dep = PathBuf::new();
+        for seg in segs {
+            cwd_dep.push(seg);
+        }
+        cwd_dep.set_extension("zev");
+        if cwd_dep.exists() {
+            return Some(cwd_dep);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let mut root = exe;
+            for _ in 0..3 {
+                root.pop();
+            }
+            let mut exe_dep = root;
+            for seg in segs {
+                exe_dep.push(seg);
+            }
+            exe_dep.set_extension("zev");
+            if exe_dep.exists() {
+                return Some(exe_dep);
+            }
+        }
+    }
+    None
 }

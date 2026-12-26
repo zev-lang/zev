@@ -1,0 +1,307 @@
+mod expr;
+mod pair;
+mod place;
+mod stmt;
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::ir::*;
+use crate::sema::{EnumLayout, SemaResult, StructLayout};
+
+pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrModule {
+    let mut strings: Vec<Vec<u8>> = Vec::new();
+    let func_ret_tys: HashMap<String, IrType> = program
+        .functions
+        .iter()
+        .map(|fd| {
+            let rt = match &fd.ret_ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
+                other => lower_type(other),
+            };
+            (fd.name.clone(), rt)
+        })
+        .collect();
+    let func_ast_ret_tys: HashMap<String, Type> = program
+        .functions
+        .iter()
+        .map(|fd| {
+            let rt = match &fd.ret_ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            };
+            (fd.name.clone(), rt)
+        })
+        .collect();
+
+    let func_param_tys: HashMap<String, Vec<Type>> = program
+        .functions
+        .iter()
+        .map(|fd| {
+            let pts = fd
+                .params
+                .iter()
+                .map(|p| match &p.ty {
+                    Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                    other => other.clone(),
+                })
+                .collect();
+            (fd.name.clone(), pts)
+        })
+        .collect();
+
+    let mut funcs = Vec::with_capacity(program.functions.len());
+    for f in &program.functions {
+        let mut lb = FuncLowerer {
+            func: IrFunc {
+                name: f.name.clone(),
+                params: Vec::new(),
+                ret_ty: match &f.ret_ty {
+                    Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
+                    other => lower_type(other),
+                },
+                slot_words: Vec::new(),
+                next_vreg: 0,
+                blocks: Vec::new(),
+            },
+            cur_bb: BlockId(0),
+            scopes: vec![HashMap::new()],
+            loops: Vec::new(),
+            regions: Vec::new(),
+            ensures: if check_overflow { f.ensures.clone() } else { Vec::new() },
+            ret_ty: match &f.ret_ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            },
+            check_overflow,
+            func_ret_tys: &func_ret_tys,
+            func_ast_ret_tys: &func_ast_ret_tys,
+            func_param_tys: &func_param_tys,
+            structs: &sema.structs,
+            enums: &sema.enums,
+            strings: &mut strings,
+        };
+        let entry = lb.new_block();
+        lb.cur_bb = entry;
+
+        for p in &f.params {
+            let pty = match &p.ty {
+                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            };
+            if matches!(pty, Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str) {
+                let tag_slot = lb.new_slot(1);
+                let val_slot = lb.new_slot(1);
+                lb.func.params.push((IrType::I64, tag_slot));
+                lb.func.params.push((IrType::I64, val_slot));
+                let pair_slot = lb.new_slot(2);
+                let t = lb.new_vreg();
+                let v = lb.new_vreg();
+                let ptr = lb.new_vreg();
+                lb.emit(Inst::LoadSlot { dst: t, slot: tag_slot });
+                lb.emit(Inst::LoadSlot { dst: v, slot: val_slot });
+                lb.emit(Inst::AddrOfSlot { dst: ptr, slot: pair_slot });
+                lb.emit(Inst::StoreMem { ptr, offset: 0, src: t });
+                lb.emit(Inst::StoreMem { ptr, offset: 8, src: v });
+                lb.define_var(p.name.clone(), pair_slot, pty);
+            } else {
+                let slot = lb.new_slot(1);
+                lb.func.params.push((lower_type(&pty), slot));
+                lb.define_var(p.name.clone(), slot, pty);
+            }
+        }
+
+        if check_overflow {
+            for req in &f.requires {
+                let cond = lb.lower_expr(req);
+                let ok_bb = lb.new_block();
+                let trap_bb = lb.new_block();
+                lb.set_term(Terminator::CondBr {
+                    cond,
+                    then_bb: ok_bb,
+                    else_bb: trap_bb,
+                });
+                lb.cur_bb = trap_bb;
+                lb.set_term(Terminator::Trap(TrapKind::Contract));
+                lb.cur_bb = ok_bb;
+            }
+        }
+
+        lb.lower_block(&f.body);
+
+        if matches!(lb.cur_block().term, Terminator::Unreachable) && f.ret_ty == Type::Unit {
+            lb.set_term(Terminator::Ret(None));
+        }
+
+        funcs.push(lb.func);
+    }
+    IrModule { strings, funcs }
+}
+
+pub(super) fn lower_type(ty: &Type) -> IrType {
+    match ty {
+        Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
+        Type::Bool => IrType::Bool,
+        Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str => IrType::Pair,
+        Type::Struct(_) | Type::Vec(_) | Type::StrBuf | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
+        Type::Unit => IrType::Void,
+        Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
+    }
+}
+
+pub(super) struct VarBinding {
+    pub(super) slot: SlotId,
+    pub(super) ty: Type,
+    /// True if this slot holds a pointer to a struct (e.g. region-allocated) rather than inline bytes.
+    pub(super) is_indirect: bool,
+}
+
+pub(super) struct LoopTargets {
+    pub(super) break_bb: BlockId,
+    pub(super) continue_bb: BlockId,
+}
+
+pub(super) struct ActiveRegion {
+    pub(super) name: String,
+    pub(super) state_slot: SlotId,
+}
+
+pub(super) struct FuncLowerer<'a> {
+    pub(super) func: IrFunc,
+    pub(super) cur_bb: BlockId,
+    pub(super) scopes: Vec<HashMap<String, VarBinding>>,
+    pub(super) loops: Vec<LoopTargets>,
+    pub(super) regions: Vec<ActiveRegion>,
+    pub(super) ensures: Vec<Expr>,
+    pub(super) ret_ty: Type,
+    pub(super) check_overflow: bool,
+    pub(super) func_ret_tys: &'a HashMap<String, IrType>,
+    pub(super) func_ast_ret_tys: &'a HashMap<String, Type>,
+    pub(super) func_param_tys: &'a HashMap<String, Vec<Type>>,
+    pub(super) structs: &'a HashMap<String, StructLayout>,
+    pub(super) enums: &'a HashMap<String, EnumLayout>,
+    pub(super) strings: &'a mut Vec<Vec<u8>>,
+}
+
+impl<'a> FuncLowerer<'a> {
+    pub(super) fn new_vreg(&mut self) -> VReg {
+        let v = VReg(self.func.next_vreg);
+        self.func.next_vreg += 1;
+        v
+    }
+
+    pub(super) fn new_slot(&mut self, words: u32) -> SlotId {
+        let s = SlotId(self.func.slot_words.len() as u32);
+        self.func.slot_words.push(words.max(1));
+        s
+    }
+
+    pub(super) fn intern_str(&mut self, s: &str) -> (StrId, i64) {
+        let id = StrId(self.strings.len() as u32);
+        let bytes = s.as_bytes().to_vec();
+        let len = bytes.len() as i64;
+        self.strings.push(bytes);
+        (id, len)
+    }
+
+    pub(super) fn new_block(&mut self) -> BlockId {
+        let id = BlockId(self.func.blocks.len() as u32);
+        self.func.blocks.push(BasicBlock {
+            id,
+            insts: Vec::new(),
+            term: Terminator::Unreachable,
+        });
+        id
+    }
+
+    pub(super) fn cur_block(&mut self) -> &mut BasicBlock {
+        &mut self.func.blocks[self.cur_bb.0 as usize]
+    }
+
+    pub(super) fn emit(&mut self, inst: Inst) {
+        if matches!(self.cur_block().term, Terminator::Unreachable) {
+            self.cur_block().insts.push(inst);
+        }
+    }
+
+    pub(super) fn set_term(&mut self, term: Terminator) {
+        if matches!(self.cur_block().term, Terminator::Unreachable) {
+            self.cur_block().term = term;
+        }
+    }
+
+    pub(super) fn is_terminated(&self) -> bool {
+        !matches!(
+            self.func.blocks[self.cur_bb.0 as usize].term,
+            Terminator::Unreachable
+        )
+    }
+
+    pub(super) fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub(super) fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub(super) fn define_var(&mut self, name: String, slot: SlotId, ty: Type) {
+        self.define_var_ext(name, slot, ty, false);
+    }
+
+    pub(super) fn define_var_ext(&mut self, name: String, slot: SlotId, ty: Type, is_indirect: bool) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(
+                name,
+                VarBinding {
+                    slot,
+                    ty,
+                    is_indirect,
+                },
+            );
+        }
+    }
+
+    pub(super) fn lookup_var(&self, name: &str) -> (SlotId, Type) {
+        let (slot, ty, _) = self.lookup_var_ext(name);
+        (slot, ty)
+    }
+
+    pub(super) fn lookup_var_ext(&self, name: &str) -> (SlotId, Type, bool) {
+        for scope in self.scopes.iter().rev() {
+            if let Some(b) = scope.get(name) {
+                return (b.slot, b.ty.clone(), b.is_indirect);
+            }
+        }
+        panic!("sema should have validated variable '{}'", name);
+    }
+
+    pub(super) fn lookup_region_slot(&self, name: &str) -> SlotId {
+        for r in self.regions.iter().rev() {
+            if r.name == name {
+                return r.state_slot;
+            }
+        }
+        panic!("sema should have validated region '{}'", name);
+    }
+
+    pub(super) fn struct_offset(&self, struct_name: &str, field: &str) -> usize {
+        self.structs
+            .get(struct_name)
+            .and_then(|l| l.field(field))
+            .map(|(_, off)| off)
+            .expect("sema validated struct field")
+    }
+
+    pub(super) fn lower_block(&mut self, block: &Block) {
+        self.push_scope();
+        for stmt in &block.stmts {
+            if self.is_terminated() {
+                break;
+            }
+            self.lower_stmt(stmt);
+        }
+        self.pop_scope();
+    }
+
+}

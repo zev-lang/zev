@@ -1,0 +1,557 @@
+use crate::ast::*;
+use crate::ir::*;
+
+use super::FuncLowerer;
+
+impl<'a> FuncLowerer<'a> {
+    pub(super) fn lower_expr(&mut self, expr: &Expr) -> VReg {
+        match &expr.kind {
+            ExprKind::Int(val) => {
+                let dst = self.new_vreg();
+                self.emit(Inst::ConstInt { dst, val: *val });
+                dst
+            }
+            ExprKind::FloatBits(bits) => {
+                let dst = self.new_vreg();
+                self.emit(Inst::ConstInt {
+                    dst,
+                    val: *bits as i64,
+                });
+                dst
+            }
+            ExprKind::Bool(val) => {
+                let dst = self.new_vreg();
+                self.emit(Inst::ConstBool { dst, val: *val });
+                dst
+            }
+            ExprKind::Str(s) => {
+                let (str_id, _) = self.intern_str(s);
+                let dst = self.new_vreg();
+                self.emit(Inst::ConstStrPtr { dst, str_id });
+                dst
+            }
+            ExprKind::Ident(name) => {
+                let (slot, _) = self.lookup_var(name);
+                let dst = self.new_vreg();
+                self.emit(Inst::LoadSlot { dst, slot });
+                dst
+            }
+            ExprKind::Borrow { name, .. } => {
+                let (slot, ty, is_indirect) = self.lookup_var_ext(name);
+                let dst = self.new_vreg();
+                match ty {
+                    Type::Ref(_) | Type::Mut(_) => {
+                        self.emit(Inst::LoadSlot { dst, slot });
+                    }
+                    _ if is_indirect => {
+                        self.emit(Inst::LoadSlot { dst, slot });
+                    }
+                    _ => {
+                        self.emit(Inst::AddrOfSlot { dst, slot });
+                    }
+                }
+                dst
+            }
+            ExprKind::StructInit { name, fields, .. } => {
+                let layout = self.structs.get(name).expect("sema validated").clone();
+                let words = layout.size.div_ceil(8);
+                let slot = self.new_slot(words as u32);
+                let ptr = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                for (fname, fexpr) in fields {
+                    let off = layout.field(fname).expect("sema validated").1;
+                    let val = self.lower_expr(fexpr);
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: off as i32,
+                        src: val,
+                    });
+                }
+                ptr
+            }
+            ExprKind::Field { .. } => {
+                let (ptr, off, _fty) = self.lower_field_addr(expr);
+                let dst = self.new_vreg();
+                self.emit(Inst::LoadMem {
+                    dst,
+                    ptr,
+                    offset: off,
+                });
+                dst
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let is_float = self.infer_expr_type(inner) == Type::F64;
+                let src = self.lower_expr(inner);
+                let dst = self.new_vreg();
+                match op {
+                    UnaryOp::Neg if is_float => self.emit(Inst::FNeg { dst, src }),
+                    UnaryOp::Neg => self.emit(Inst::Neg { dst, src }),
+                    UnaryOp::Not => self.emit(Inst::Not { dst, src }),
+                }
+                dst
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let result_slot = self.new_slot(1);
+                    let lv = self.lower_expr(lhs);
+                    let rhs_bb = self.new_block();
+                    let short_bb = self.new_block();
+                    let merge_bb = self.new_block();
+
+                    if matches!(op, BinaryOp::And) {
+                        self.set_term(Terminator::CondBr {
+                            cond: lv,
+                            then_bb: rhs_bb,
+                            else_bb: short_bb,
+                        });
+                        self.cur_bb = short_bb;
+                        let f = self.new_vreg();
+                        self.emit(Inst::ConstBool { dst: f, val: false });
+                        self.emit(Inst::StoreSlot {
+                            slot: result_slot,
+                            src: f,
+                        });
+                        self.set_term(Terminator::Br(merge_bb));
+                    } else {
+                        self.set_term(Terminator::CondBr {
+                            cond: lv,
+                            then_bb: short_bb,
+                            else_bb: rhs_bb,
+                        });
+                        self.cur_bb = short_bb;
+                        let t = self.new_vreg();
+                        self.emit(Inst::ConstBool { dst: t, val: true });
+                        self.emit(Inst::StoreSlot {
+                            slot: result_slot,
+                            src: t,
+                        });
+                        self.set_term(Terminator::Br(merge_bb));
+                    }
+
+                    self.cur_bb = rhs_bb;
+                    let rv = self.lower_expr(rhs);
+                    self.emit(Inst::StoreSlot {
+                        slot: result_slot,
+                        src: rv,
+                    });
+                    self.set_term(Terminator::Br(merge_bb));
+
+                    self.cur_bb = merge_bb;
+                    let out = self.new_vreg();
+                    self.emit(Inst::LoadSlot {
+                        dst: out,
+                        slot: result_slot,
+                    });
+                    return out;
+                }
+
+                let is_float = self.infer_expr_type(lhs) == Type::F64;
+                let l = self.lower_expr(lhs);
+                let r = self.lower_expr(rhs);
+                let dst = self.new_vreg();
+                let check = self.check_overflow;
+                if is_float {
+                    match op {
+                        BinaryOp::Add => self.emit(Inst::FAdd { dst, lhs: l, rhs: r }),
+                        BinaryOp::Sub => self.emit(Inst::FSub { dst, lhs: l, rhs: r }),
+                        BinaryOp::Mul => self.emit(Inst::FMul { dst, lhs: l, rhs: r }),
+                        BinaryOp::Div => self.emit(Inst::FDiv { dst, lhs: l, rhs: r }),
+                        BinaryOp::Eq => self.emit(Inst::FCmp { dst, op: CmpOp::Eq, lhs: l, rhs: r }),
+                        BinaryOp::NotEq => self.emit(Inst::FCmp { dst, op: CmpOp::NotEq, lhs: l, rhs: r }),
+                        BinaryOp::Lt => self.emit(Inst::FCmp { dst, op: CmpOp::Lt, lhs: l, rhs: r }),
+                        BinaryOp::LtEq => self.emit(Inst::FCmp { dst, op: CmpOp::LtEq, lhs: l, rhs: r }),
+                        BinaryOp::Gt => self.emit(Inst::FCmp { dst, op: CmpOp::Gt, lhs: l, rhs: r }),
+                        BinaryOp::GtEq => self.emit(Inst::FCmp { dst, op: CmpOp::GtEq, lhs: l, rhs: r }),
+                        _ => unreachable!(),
+                    }
+                    return dst;
+                }
+                match op {
+                    BinaryOp::Add => self.emit(Inst::Add {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                        check_overflow: check,
+                    }),
+                    BinaryOp::Sub => self.emit(Inst::Sub {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                        check_overflow: check,
+                    }),
+                    BinaryOp::Mul => self.emit(Inst::Mul {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                        check_overflow: check,
+                    }),
+                    BinaryOp::Div => self.emit(Inst::Div {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Rem => self.emit(Inst::Rem {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::BitAnd => self.emit(Inst::BitAnd {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::BitOr => self.emit(Inst::BitOr {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::BitXor => self.emit(Inst::BitXor {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Shl => self.emit(Inst::Shl {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Shr => self.emit(Inst::Shr {
+                        dst,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Eq => self.emit(Inst::Cmp {
+                        dst,
+                        op: CmpOp::Eq,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::NotEq => self.emit(Inst::Cmp {
+                        dst,
+                        op: CmpOp::NotEq,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Lt => self.emit(Inst::Cmp {
+                        dst,
+                        op: CmpOp::Lt,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::LtEq => self.emit(Inst::Cmp {
+                        dst,
+                        op: CmpOp::LtEq,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::Gt => self.emit(Inst::Cmp {
+                        dst,
+                        op: CmpOp::Gt,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::GtEq => self.emit(Inst::Cmp {
+                        dst,
+                        op: CmpOp::GtEq,
+                        lhs: l,
+                        rhs: r,
+                    }),
+                    BinaryOp::And | BinaryOp::Or => unreachable!(),
+                }
+                dst
+            }
+            ExprKind::VariantInit { .. } => {
+                let (t, _) = self.lower_pair_expr(expr);
+                t
+            }
+            ExprKind::Call { callee, args, .. } => {
+                // Built-in direct Linux sys_write stdout (1) / stderr (2) (zero libc!)
+                if callee == "write_str" || callee == "eprint_str" {
+                    let fd = if callee == "write_str" { 1 } else { 2 };
+                    let (ptr, len) = self.lower_pair_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::WriteStr { dst, fd, ptr, len });
+                    return dst;
+                }
+                if callee == "str_len" {
+                    let (_, len) = self.lower_pair_expr(&args[0]);
+                    return len;
+                }
+                if callee == "str_eq" {
+                    let (a_ptr, a_len) = self.lower_pair_expr(&args[0]);
+                    let (b_ptr, b_len) = self.lower_pair_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::StrEq {
+                        dst,
+                        a_ptr,
+                        a_len,
+                        b_ptr,
+                        b_len,
+                    });
+                    return dst;
+                }
+                if callee == "str_byte_at" {
+                    let (ptr, len) = self.lower_pair_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::StrByteAt { dst, ptr, len, idx });
+                    return dst;
+                }
+                if callee == "argc" {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::Argc { dst });
+                    return dst;
+                }
+                if callee == "print_i64" {
+                    let val = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::PrintI64 { dst, val });
+                    return dst;
+                }
+                if callee == "exit" {
+                    let code = self.lower_expr(&args[0]);
+                    self.emit(Inst::Exit { code });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "sys_close" {
+                    let fd = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysClose { dst, fd });
+                    return dst;
+                }
+
+                if callee == "unwrap_or" {
+                    let (tag, val) = self.lower_pair_expr(&args[0]);
+                    let def_v = self.lower_expr(&args[1]);
+                    let res_slot = self.new_slot(1);
+                    let ok_bb = self.new_block();
+                    let def_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.set_term(Terminator::CondBr {
+                        cond: tag,
+                        then_bb: ok_bb,
+                        else_bb: def_bb,
+                    });
+                    self.cur_bb = ok_bb;
+                    self.emit(Inst::StoreSlot {
+                        slot: res_slot,
+                        src: val,
+                    });
+                    self.set_term(Terminator::Br(merge_bb));
+                    self.cur_bb = def_bb;
+                    self.emit(Inst::StoreSlot {
+                        slot: res_slot,
+                        src: def_v,
+                    });
+                    self.set_term(Terminator::Br(merge_bb));
+                    self.cur_bb = merge_bb;
+                    let out = self.new_vreg();
+                    self.emit(Inst::LoadSlot {
+                        dst: out,
+                        slot: res_slot,
+                    });
+                    return out;
+                }
+                if callee == "is_ok" || callee == "is_some" {
+                    let (tag, _) = self.lower_pair_expr(&args[0]);
+                    return tag;
+                }
+
+                if callee == "sbuf_new" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let cap = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SBufNew {
+                        dst,
+                        state_slot,
+                        cap,
+                    });
+                    return dst;
+                }
+                if callee == "sbuf_push_str" {
+                    let buf_ptr = self.lower_expr(&args[0]);
+                    let (str_ptr, str_len) = self.lower_pair_expr(&args[1]);
+                    self.emit(Inst::SBufPushStr {
+                        buf_ptr,
+                        str_ptr,
+                        str_len,
+                    });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "sbuf_push_byte" {
+                    let buf_ptr = self.lower_expr(&args[0]);
+                    let byte = self.lower_expr(&args[1]);
+                    self.emit(Inst::SBufPushByte { buf_ptr, byte });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+
+                if callee == "vec_new" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let cap = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecNew {
+                        dst,
+                        state_slot,
+                        cap,
+                    });
+                    return dst;
+                }
+                if callee == "vec_push" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let val = self.lower_expr(&args[1]);
+                    self.emit(Inst::VecPush { vec_ptr, val });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "vec_get" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecGet { dst, vec_ptr, idx });
+                    return dst;
+                }
+                if callee == "vec_set" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let val = self.lower_expr(&args[2]);
+                    self.emit(Inst::VecSet { vec_ptr, idx, val });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "vec_len" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecLen { dst, vec_ptr });
+                    return dst;
+                }
+
+                // Built-in region bump allocation: arena_new(region, Struct { ... })
+                if callee == "arena_new" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let (sname, fields) = match &args[1].kind {
+                        ExprKind::StructInit { name, fields, .. } => (name.clone(), fields),
+                        _ => unreachable!(),
+                    };
+                    let layout = self.structs.get(&sname).expect("sema validated").clone();
+                    let aligned_size = ((layout.size + 7) & !7) as i32;
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::RegionAlloc {
+                        dst: ptr,
+                        state_slot,
+                        size: aligned_size,
+                    });
+                    for (fname, fexpr) in fields {
+                        let off = layout.field(fname).expect("sema validated").1;
+                        let val = self.lower_expr(fexpr);
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: off as i32,
+                            src: val,
+                        });
+                    }
+                    return ptr;
+                }
+
+                let mut arg_regs = Vec::with_capacity(args.len());
+                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    if matches!(
+                        param_tys.get(i),
+                        Some(Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str)
+                    ) {
+                        let (t, v) = self.lower_pair_expr(a);
+                        arg_regs.push(t);
+                        arg_regs.push(v);
+                    } else {
+                        arg_regs.push(self.lower_expr(a));
+                    }
+                }
+                let ret_ty = *self.func_ret_tys.get(callee).unwrap_or(&IrType::Void);
+                if ret_ty == IrType::Void {
+                    self.emit(Inst::Call {
+                        dst: None,
+                        callee: callee.clone(),
+                        args: arg_regs,
+                    });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    dummy
+                } else {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::Call {
+                        dst: Some(dst),
+                        callee: callee.clone(),
+                        args: arg_regs,
+                    });
+                    dst
+                }
+            }
+            ExprKind::Try(inner) => {
+                let (tag, val) = self.lower_pair_expr(inner);
+                let ok_bb = self.new_block();
+                let err_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: tag,
+                    then_bb: ok_bb,
+                    else_bb: err_bb,
+                });
+                self.cur_bb = err_bb;
+                let active: Vec<SlotId> =
+                    self.regions.iter().rev().map(|r| r.state_slot).collect();
+                for state_slot in active {
+                    self.emit(Inst::RegionExit { state_slot });
+                }
+                self.set_term(Terminator::Ret2(tag, val));
+                self.cur_bb = ok_bb;
+                val
+            }
+            ExprKind::Cast { expr: inner, target } => {
+                let src_ty = self.infer_expr_type(inner);
+                let src = self.lower_expr(inner);
+                let dst = self.new_vreg();
+                let kind = match (&src_ty, target) {
+                    (s, Type::F64) if s.is_int() || *s == Type::Bool => CastKind::IntToF64,
+                    (Type::F64, t) if t.is_int() => CastKind::F64ToInt,
+                    (_, Type::U8) => CastKind::TruncU8,
+                    (_, Type::I32) => CastKind::SignI32,
+                    _ => CastKind::Identity,
+                };
+                self.emit(Inst::Cast { dst, kind, src });
+                if matches!(target, Type::U8) {
+                    dst
+                } else if matches!(src_ty, Type::F64) && matches!(target, Type::U8) {
+                    let masked = self.new_vreg();
+                    self.emit(Inst::Cast {
+                        dst: masked,
+                        kind: CastKind::TruncU8,
+                        src: dst,
+                    });
+                    masked
+                } else {
+                    dst
+                }
+            }
+        }
+    }
+
+}

@@ -1,0 +1,515 @@
+use crate::pe;
+use crate::Target;
+
+use super::encoder::{Encoder, Reg};
+use super::{FixupTarget, SysAbi};
+
+/// Emit `__zev_print_i64(rdi: i64) -> rax: bytes_written` using a 32-byte stack buffer.
+pub(super) fn emit_print_i64_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(32); // buf at [rbp-32 .. rbp)
+
+    // r8 = sign flag (0 = positive, 1 = negative); rax = unsigned magnitude
+    enc.emit(&[0x45, 0x31, 0xC0]); // xor r8d, r8d
+    enc.emit_mov_rr(Reg::Rax, Reg::Rdi);
+    enc.emit_test_rax_rax();
+    let non_neg_patch = enc.len() + 1;
+    enc.emit(&[0x79, 0x00]); // jns .pos
+    enc.emit(&[0x41, 0xB0, 0x01]); // mov r8b, 1
+    enc.emit_neg_rax();
+    let pos_label = enc.len();
+    enc.code[non_neg_patch] = (pos_label - (non_neg_patch + 1)) as u8;
+
+    // rsi = end of buffer (rbp), rcx = 10
+    enc.emit(&[0x48, 0x89, 0xEE]); // mov rsi, rbp
+    enc.emit(&[0xB9, 10, 0, 0, 0]); // mov ecx, 10
+
+    // .loop:
+    let loop_start = enc.len();
+    enc.emit(&[0x48, 0xFF, 0xCE]); // dec rsi
+    enc.emit(&[0x31, 0xD2]); // xor edx, edx
+    enc.emit(&[0x48, 0xF7, 0xF1]); // div rcx (unsigned: rax = q, rdx = rem)
+    enc.emit(&[0x80, 0xC2, b'0']); // add dl, '0'
+    enc.emit(&[0x88, 0x16]); // mov [rsi], dl
+    enc.emit_test_rax_rax();
+    let jnz_rel = (loop_start as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0x75, jnz_rel as u8]); // jnz .loop
+
+    // If negative, prepend '-'
+    enc.emit(&[0x45, 0x84, 0xC0]); // test r8b, r8b
+    let no_minus_patch = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // jz .write
+    enc.emit(&[0x48, 0xFF, 0xCE]); // dec rsi
+    enc.emit(&[0xC6, 0x06, b'-']); // mov byte [rsi], '-'
+    let write_label = enc.len();
+    enc.code[no_minus_patch] = (write_label - (no_minus_patch + 1)) as u8;
+
+    // Write formatted digits from rsi .. rbp
+    enc.emit(&[0x48, 0x89, 0xEA]); // mov rdx, rbp
+    enc.emit(&[0x48, 0x29, 0xF2]); // sub rdx, rsi
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit_sub_rsp_imm32(0x40);
+        enc.emit(&[0x48, 0x89, 0x74, 0x24, 0x30]); // [rsp+0x30] = buf ptr
+        enc.emit(&[0x48, 0x89, 0x54, 0x24, 0x38]); // [rsp+0x38] = len
+        enc.emit_mov_r_imm64(Reg::Rcx, -11); // STD_OUTPUT_HANDLE
+        enc.emit_mov_rax_iat_fixup(pe::IAT_GET_STD_HANDLE);
+        enc.emit(&[0xFF, 0x10]); // call [rax]
+        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+        enc.emit(&[0x48, 0x8B, 0x54, 0x24, 0x30]); // rdx = buf ptr
+        enc.emit(&[0x44, 0x8B, 0x44, 0x24, 0x38]); // r8d = len
+        enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // r9 = &written
+        enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]); // [rsp+0x20] = NULL
+        enc.emit_mov_rax_iat_fixup(pe::IAT_WRITE_FILE);
+        enc.emit(&[0xFF, 0x10]);
+        enc.emit(&[0x8B, 0x44, 0x24, 0x28]); // eax = written
+        enc.emit_add_reg_imm32(Reg::Rsp, 0x40);
+    } else {
+        enc.emit_mov_edi_imm32(1);
+        enc.emit_mov_eax_imm32(abi.sys_write);
+        enc.emit_syscall();
+    }
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `__zev_read_echo(rdi: fd) -> (rax: tag, rdx: total_or_errno)`.
+/// Reads in 4096-byte stack chunks and echoes each chunk to stdout.
+pub(super) fn emit_read_echo_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_push_reg(Reg::Rbx); // fd / HANDLE
+    enc.emit_push_reg(Reg::R12); // total bytes
+
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit_sub_rsp_imm32(0x1040); // [rsp+0x20]=NULL, [rsp+0x28]=count, [rsp+0x40..]=buf
+        enc.emit_mov_rr(Reg::Rbx, Reg::Rdi);
+        enc.emit_mov_r_imm64(Reg::R12, 0);
+
+        // .loop: ReadFile(rbx, rsp+0x40, 4096, rsp+0x28, NULL)
+        let loop_start = enc.len();
+        enc.emit_mov_rr(Reg::Rcx, Reg::Rbx);
+        enc.emit(&[0x48, 0x8D, 0x54, 0x24, 0x40]); // lea rdx, [rsp+0x40]
+        enc.emit(&[0x41, 0xB8]); // mov r8d, 4096
+        enc.code.extend_from_slice(&4096u32.to_le_bytes());
+        enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // lea r9, [rsp+0x28]
+        enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]); // [rsp+0x20] = NULL
+        enc.emit_mov_rax_iat_fixup(pe::IAT_READ_FILE);
+        enc.emit(&[0xFF, 0x10]); // call [rax] -> BOOL in eax
+        enc.emit_test_rax_rax();
+        let err_patch = enc.len() + 1;
+        enc.emit(&[0x74, 0x00]); // jz .err
+        enc.emit(&[0x8B, 0x44, 0x24, 0x28]); // mov eax, [rsp+0x28] (bytes_read)
+        enc.emit_test_rax_rax();
+        let eof_patch = enc.len() + 1;
+        enc.emit(&[0x74, 0x00]); // jz .eof
+        enc.emit_add_rr(Reg::R12, Reg::Rax);
+
+        // GetStdHandle(-11) -> WriteFile(stdout, rsp+0x40, bytes_read, rsp+0x30, NULL)
+        enc.emit(&[0x89, 0x44, 0x24, 0x38]); // save bytes_read
+        enc.emit_mov_r_imm64(Reg::Rcx, -11);
+        enc.emit_mov_rax_iat_fixup(pe::IAT_GET_STD_HANDLE);
+        enc.emit(&[0xFF, 0x10]);
+        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+        enc.emit(&[0x48, 0x8D, 0x54, 0x24, 0x40]); // lea rdx, [rsp+0x40]
+        enc.emit(&[0x44, 0x8B, 0x44, 0x24, 0x38]); // mov r8d, [rsp+0x38]
+        enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x30]); // lea r9, [rsp+0x30]
+        enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
+        enc.emit_mov_rax_iat_fixup(pe::IAT_WRITE_FILE);
+        enc.emit(&[0xFF, 0x10]);
+        let jmp_back = (loop_start as isize) - ((enc.len() + 2) as isize);
+        enc.emit(&[0xEB, jmp_back as u8]); // jmp .loop
+
+        // .eof: return (1, r12)
+        let eof_label = enc.len();
+        enc.code[eof_patch] = (eof_label - (eof_patch + 1)) as u8;
+        enc.emit_mov_eax_imm32(1);
+        enc.emit_mov_rr(Reg::Rdx, Reg::R12);
+        let done_patch = enc.len() + 1;
+        enc.emit(&[0xEB, 0x00]); // jmp .done
+
+        // .err: return (0, 1)
+        let err_label = enc.len();
+        enc.code[err_patch] = (err_label - (err_patch + 1)) as u8;
+        enc.emit(&[0x31, 0xC0]); // xor eax, eax
+        enc.emit_mov_edx_imm32(1);
+
+        // .done:
+        let done_label = enc.len();
+        enc.code[done_patch] = (done_label - (done_patch + 1)) as u8;
+        enc.emit_lea_rsp_rbp(-16);
+        enc.emit_pop_reg(Reg::R12);
+        enc.emit_pop_reg(Reg::Rbx);
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+        return;
+    }
+
+    enc.emit_sub_rsp_imm32(4096); // stack buffer at [rsp .. rsp+4096]
+
+    enc.emit_mov_rr(Reg::Rbx, Reg::Rdi);
+    enc.emit_mov_r_imm64(Reg::R12, 0);
+
+    // .loop:
+    let loop_start = enc.len();
+    enc.emit_mov_rr(Reg::Rdi, Reg::Rbx); // fd
+    enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp (buf)
+    enc.emit_mov_edx_imm32(4096); // count
+    enc.emit_mov_eax_imm32(abi.sys_read);
+    enc.emit_syscall();
+
+    // If rax == 0 => EOF (done Ok(total))
+    enc.emit_test_rax_rax();
+    let eof_patch = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .eof
+    // If rax < 0 => Err(-rax)
+    let err_patch = enc.len() + 1;
+    enc.emit(&[0x78, 0x00]); // js .err
+
+    // total += rax; SYS_write(1, rsp, rax)
+    enc.emit_add_rr(Reg::R12, Reg::Rax);
+    enc.emit(&[0x48, 0x89, 0xC2]); // mov rdx, rax
+    enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+    enc.emit_mov_edi_imm32(1); // stdout
+    enc.emit_mov_eax_imm32(abi.sys_write);
+    enc.emit_syscall();
+    let jmp_back = (loop_start as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_back as u8]); // jmp .loop
+
+    // .eof: return (1, r12)
+    let eof_label = enc.len();
+    enc.code[eof_patch] = (eof_label - (eof_patch + 1)) as u8;
+    enc.emit_mov_eax_imm32(1);
+    enc.emit_mov_rr(Reg::Rdx, Reg::R12);
+    let done_patch = enc.len() + 1;
+    enc.emit(&[0xEB, 0x00]); // jmp .done
+
+    // .err: return (0, -rax)
+    let err_label = enc.len();
+    enc.code[err_patch] = (err_label - (err_patch + 1)) as u8;
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax
+
+    // .done:
+    let done_label = enc.len();
+    enc.code[done_patch] = (done_label - (done_patch + 1)) as u8;
+    enc.emit_lea_rsp_rbp(-16);
+    enc.emit_pop_reg(Reg::R12);
+    enc.emit_pop_reg(Reg::Rbx);
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `__zev_open_*(rdi: path_ptr, rsi: path_len) -> (rax: tag, rdx: fd_or_errno)`.
+/// Copies up to 4095 bytes into a NUL-terminated stack buffer and opens via OS API.
+pub(super) fn emit_open_helper(enc: &mut Encoder, abi: SysAbi, flags: u32, mode: u32) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(4096);
+
+    // Trap if path_len >= 4096
+    enc.emit_cmp_reg_imm32(Reg::Rsi, 4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+
+    // Copy path_len bytes from rsi/rdi -> rsp using `rep movsb`
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi); // count = path_len
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdi); // src = path_ptr
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp (dst = buf)
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // mov byte ptr [rdi], 0 (NUL terminator)
+
+    if abi.target == Target::WindowsX86_64 {
+        let is_write = flags != 0;
+        let access: u32 = if is_write { 0x4000_0000 } else { 0x8000_0000 }; // GENERIC_WRITE / GENERIC_READ
+        let disp: u32 = if is_write { 2 } else { 3 }; // CREATE_ALWAYS / OPEN_EXISTING
+        enc.emit(&[0x48, 0x89, 0xE1]); // mov rcx, rsp (lpFileName)
+        enc.emit_sub_rsp_imm32(0x40); // 32-byte shadow + 3 stack args + alignment
+        enc.emit_mov_edx_imm32(access); // dwDesiredAccess
+        enc.emit(&[0x41, 0xB8, 1, 0, 0, 0]); // r8d = FILE_SHARE_READ (1)
+        enc.emit(&[0x45, 0x31, 0xC9]); // xor r9d, r9d (lpSecurityAttributes = NULL)
+        enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x20]); // [rsp+0x20] = dwCreationDisposition
+        enc.code.extend_from_slice(&disp.to_le_bytes());
+        enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x28, 0x80, 0, 0, 0]); // [rsp+0x28] = FILE_ATTRIBUTE_NORMAL
+        enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x30, 0, 0, 0, 0]); // [rsp+0x30] = NULL
+        enc.emit_mov_rax_iat_fixup(pe::IAT_CREATE_FILE_A);
+        enc.emit(&[0xFF, 0x10]); // call [rax] -> HANDLE in rax
+        enc.emit_add_reg_imm32(Reg::Rsp, 0x40);
+
+        // INVALID_HANDLE_VALUE (-1) => (0, 1); else => (1, handle)
+        enc.emit(&[0x48, 0x83, 0xF8, 0xFF]); // cmp rax, -1
+        enc.emit(&[0x75, 0x09]); // jne +9
+        enc.emit(&[0x31, 0xC0]); // xor eax, eax (2)
+        enc.emit_mov_edx_imm32(1); // mov edx, 1 (5)
+        enc.emit(&[0xEB, 0x08]); // jmp +8 (2)
+        enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // (3)
+        enc.emit_mov_eax_imm32(1); // (5)
+
+        enc.emit_mov_rsp_rbp();
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+        return;
+    }
+
+    // SYS_open(rsp, flags, mode)
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    if flags == 0 {
+        enc.emit_xor_esi_esi();
+    } else {
+        enc.emit_mov_esi_imm32(flags);
+    }
+    if mode == 0 {
+        enc.emit_xor_edx_edx();
+    } else {
+        enc.emit_mov_edx_imm32(mode);
+    }
+    enc.emit_mov_eax_imm32(abi.sys_open);
+    enc.emit_syscall();
+
+    // rax >= 0 => (1, rax); rax < 0 => (0, -rax)
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x79, 0x0A]); // jns +10
+    enc.emit_neg_rax(); // 3 bytes
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // 3 bytes
+    enc.emit(&[0x31, 0xC0]); // 2 bytes: xor eax, eax (tag = 0)
+    enc.emit(&[0xEB, 0x08]); // 2 bytes: jmp +8
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // 3 bytes
+    enc.emit_mov_eax_imm32(1); // 5 bytes: mov eax, 1 (tag = 1)
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `__zev_str_eq(rdi: a_ptr, rsi: a_len, rdx: b_ptr, rcx: b_len) -> rax: 0|1`.
+/// Uses an x86-64-v3 AVX2 32-byte chunk fast path with 8-byte and 1-byte scalar tails.
+pub(super) fn emit_str_eq_helper(enc: &mut Encoder) {
+    // if a_len != b_len { return 0; }
+    enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+    let jne_len = enc.len() + 2;
+    enc.emit(&[0x0F, 0x85, 0x00, 0x00, 0x00, 0x00]); // jne .false
+
+    // rsi = b_ptr, rcx = remaining length
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdx);
+
+    // .loop32: while rcx >= 32
+    let loop32 = enc.len();
+    enc.emit(&[0x48, 0x83, 0xF9, 0x20]); // cmp rcx, 32
+    let jb_loop8 = enc.len() + 1;
+    enc.emit(&[0x72, 0x00]); // jb .loop8
+    enc.emit_vmovdqu_ymm0_rdi(); // vmovdqu ymm0, [rdi]
+    enc.emit_vpcmpeqb_ymm0_rsi(); // vpcmpeqb ymm0, ymm0, [rsi]
+    enc.emit_vpmovmskb_eax_ymm0(); // vpmovmskb eax, ymm0
+    enc.emit(&[0x83, 0xF8, 0xFF]); // cmp eax, -1 (0xFFFFFFFF)
+    let jne_avx_false = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]); // jne .avx_false
+    enc.emit(&[0x48, 0x83, 0xC7, 0x20]); // add rdi, 32
+    enc.emit(&[0x48, 0x83, 0xC6, 0x20]); // add rsi, 32
+    enc.emit(&[0x48, 0x83, 0xE9, 0x20]); // sub rcx, 32
+    let jmp_loop32 = (loop32 as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_loop32 as u8]); // jmp .loop32
+
+    // .loop8: clear upper YMM before scalar ops (safe even if loop32 ran 0 times, fast ~1 cycle).
+    let loop8_entry = enc.len();
+    enc.code[jb_loop8] = (loop8_entry - (jb_loop8 + 1)) as u8;
+    enc.emit_vzeroupper();
+    let loop8 = enc.len();
+    enc.emit(&[0x48, 0x83, 0xF9, 0x08]); // cmp rcx, 8
+    let jb_loop1 = enc.len() + 1;
+    enc.emit(&[0x72, 0x00]); // jb .loop1
+    enc.emit(&[0x48, 0x8B, 0x07]); // mov rax, [rdi]
+    enc.emit(&[0x48, 0x3B, 0x06]); // cmp rax, [rsi]
+    let jne_scalar_false1 = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]); // jne .false
+    enc.emit(&[0x48, 0x83, 0xC7, 0x08]); // add rdi, 8
+    enc.emit(&[0x48, 0x83, 0xC6, 0x08]); // add rsi, 8
+    enc.emit(&[0x48, 0x83, 0xE9, 0x08]); // sub rcx, 8
+    let jmp_loop8 = (loop8 as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_loop8 as u8]); // jmp .loop8
+
+    // .loop1: byte tail
+    let loop1 = enc.len();
+    enc.code[jb_loop1] = (loop1 - (jb_loop1 + 1)) as u8;
+    enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+    let je_true = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .true
+    enc.emit(&[0x0F, 0xB6, 0x07]); // movzx eax, byte ptr [rdi]
+    enc.emit(&[0x3A, 0x06]); // cmp al, byte ptr [rsi]
+    let jne_scalar_false2 = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]); // jne .false
+    enc.emit(&[0x48, 0xFF, 0xC7]); // inc rdi
+    enc.emit(&[0x48, 0xFF, 0xC6]); // inc rsi
+    enc.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
+    let jmp_loop1 = (loop1 as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_loop1 as u8]); // jmp .loop1
+
+    // .true:
+    let true_lbl = enc.len();
+    enc.code[je_true] = (true_lbl - (je_true + 1)) as u8;
+    enc.emit(&[0xB8, 0x01, 0x00, 0x00, 0x00]); // mov eax, 1
+    enc.emit(&[0xC3]); // ret
+
+    // .avx_false:
+    let avx_false_lbl = enc.len();
+    enc.code[jne_avx_false] = (avx_false_lbl - (jne_avx_false + 1)) as u8;
+    enc.emit_vzeroupper();
+
+    // .false:
+    let false_lbl = enc.len();
+    let rel = (false_lbl as isize - (jne_len as isize + 4)) as i32;
+    enc.code[jne_len..jne_len + 4].copy_from_slice(&rel.to_le_bytes());
+    enc.code[jne_scalar_false1] = (false_lbl - (jne_scalar_false1 + 1)) as u8;
+    enc.code[jne_scalar_false2] = (false_lbl - (jne_scalar_false2 + 1)) as u8;
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax
+    enc.emit(&[0xC3]); // ret
+}
+
+/// Emit `__zev_win_init_args()` for Windows PE32+ executables.
+/// Calls `kernel32!GetCommandLineA`, splits unquoted spaces/tabs (supporting `"..."`),
+/// and writes `(argc, argv)` into the PE `.bss` page using the same layout as Linux/macOS.
+pub(super) fn emit_win_init_args_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_push_reg(Reg::Rbx); // src cursor
+    enc.emit_push_reg(Reg::R12); // bss base
+    enc.emit_push_reg(Reg::R13); // argv write ptr
+    enc.emit_push_reg(Reg::R14); // str write ptr
+    enc.emit_push_reg(Reg::R15); // argc
+    // ret(8) + rbp(8) + 5 regs(40) = 56 -> sub rsp, 0x28 gives 96 (16-byte aligned) + shadow space
+    enc.emit_sub_rsp_imm32(0x28);
+
+    // GetCommandLineA() -> rax
+    enc.emit_mov_rax_iat_fixup(pe::IAT_GET_COMMAND_LINE_A);
+    enc.emit(&[0xFF, 0x10]); // call [rax]
+    enc.emit_mov_rr(Reg::Rbx, Reg::Rax);
+
+    enc.emit_mov_reg_pe_bss_fixup(Reg::R12);
+    enc.emit(&[0x4D, 0x8D, 0x6C, 0x24, 0x10]); // lea r13, [r12 + 0x10] (argv)
+    enc.emit(&[0x4D, 0x8D, 0xB4, 0x24, 0x10, 0x04, 0x00, 0x00]); // lea r14, [r12 + 0x410] (str buf)
+    enc.emit_mov_r_imm64(Reg::R15, 0); // argc = 0
+
+    // .outer: skip leading spaces / tabs
+    let outer = enc.len();
+    enc.emit(&[0x0F, 0xB6, 0x03]); // movzx eax, byte ptr [rbx]
+    enc.emit(&[0x84, 0xC0]); // test al, al
+    let jz_done1 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .done
+    enc.emit(&[0x3C, b' ']); // cmp al, ' '
+    let je_skip1 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .skip_ws
+    enc.emit(&[0x3C, b'\t']); // cmp al, '\t'
+    let je_skip2 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .skip_ws
+    let jmp_tok = enc.len() + 1;
+    enc.emit(&[0xEB, 0x00]); // jmp .token
+
+    // .skip_ws:
+    let skip_ws = enc.len();
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx
+    let back_outer = (outer as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, back_outer as u8]);
+
+    // .token: stop if argc >= 127
+    let token = enc.len();
+    enc.emit(&[0x49, 0x83, 0xFF, 127]); // cmp r15, 127
+    let jge_done = enc.len() + 1;
+    enc.emit(&[0x7D, 0x00]); // jge .done
+
+    // Check optional opening quote -> ecx = quote_mode (0 or 1)
+    enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+    enc.emit(&[0x3C, b'"']); // cmp al, '"'
+    let jne_noquote = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]);
+    enc.emit(&[0xB9, 0x01, 0x00, 0x00, 0x00]); // mov ecx, 1
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx (skip opening '"')
+    let noquote = enc.len();
+
+    // Record argv[argc] = r14; argc++
+    enc.emit(&[0x4D, 0x89, 0x75, 0x00]); // mov [r13], r14
+    enc.emit(&[0x49, 0x83, 0xC5, 0x08]); // add r13, 8
+    enc.emit(&[0x49, 0xFF, 0xC7]); // inc r15
+
+    // .copy:
+    let copy_loop = enc.len();
+    enc.emit(&[0x0F, 0xB6, 0x03]); // movzx eax, byte ptr [rbx]
+    enc.emit(&[0x84, 0xC0]); // test al, al
+    let jz_end_tok1 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+    enc.emit(&[0x85, 0xC9]); // test ecx, ecx
+    let jz_unquoted = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+    // Quoted mode: stop on '"'
+    enc.emit(&[0x3C, b'"']);
+    let jne_store1 = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]);
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx (consume closing '"')
+    let jmp_end_tok = enc.len() + 1;
+    enc.emit(&[0xEB, 0x00]);
+
+    // .unquoted: stop on space/tab
+    let unquoted = enc.len();
+    enc.emit(&[0x3C, b' ']);
+    let je_end_tok2 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+    enc.emit(&[0x3C, b'\t']);
+    let je_end_tok3 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+
+    // .store_byte: write byte if r14 < r12 + 0xFF0
+    let store_byte = enc.len();
+    enc.emit(&[0x49, 0x8D, 0x94, 0x24, 0xF0, 0x0F, 0x00, 0x00]); // lea rdx, [r12 + 0xFF0]
+    enc.emit_cmp_rr(Reg::R14, Reg::Rdx);
+    let jae_skip_write = enc.len() + 1;
+    enc.emit(&[0x73, 0x00]);
+    enc.emit(&[0x41, 0x88, 0x06]); // mov byte ptr [r14], al
+    enc.emit(&[0x49, 0xFF, 0xC6]); // inc r14
+    let skip_write = enc.len();
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx
+    let back_copy = (copy_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, back_copy as u8]);
+
+    // .end_tok: NUL-terminate current token and loop back to .outer
+    let end_tok = enc.len();
+    enc.emit(&[0x41, 0xC6, 0x06, 0x00]); // mov byte ptr [r14], 0
+    enc.emit(&[0x49, 0xFF, 0xC6]); // inc r14
+    let back_outer2 = (outer as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, back_outer2 as u8]);
+
+    // .done: store argc at [r12] and argv (= r12+0x10) at [r12+8]
+    let done = enc.len();
+    enc.emit(&[0x4D, 0x89, 0x3C, 0x24]); // mov [r12], r15
+    enc.emit(&[0x49, 0x8D, 0x44, 0x24, 0x10]); // lea rax, [r12 + 0x10]
+    enc.emit(&[0x49, 0x89, 0x44, 0x24, 0x08]); // mov [r12 + 8], rax
+
+    enc.emit_lea_rsp_rbp(-40);
+    enc.emit_pop_reg(Reg::R15);
+    enc.emit_pop_reg(Reg::R14);
+    enc.emit_pop_reg(Reg::R13);
+    enc.emit_pop_reg(Reg::R12);
+    enc.emit_pop_reg(Reg::Rbx);
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    // Patch all rel8 jumps
+    let patch = |enc: &mut Encoder, pos: usize, target: usize| {
+        let rel = (target as isize) - ((pos + 1) as isize);
+        enc.code[pos] = i8::try_from(rel).expect("win_init_args jump out of rel8 range") as u8;
+    };
+    patch(enc, jz_done1, done);
+    patch(enc, je_skip1, skip_ws);
+    patch(enc, je_skip2, skip_ws);
+    patch(enc, jmp_tok, token);
+    patch(enc, jge_done, done);
+    patch(enc, jne_noquote, noquote);
+    patch(enc, jz_end_tok1, end_tok);
+    patch(enc, jz_unquoted, unquoted);
+    patch(enc, jne_store1, store_byte);
+    patch(enc, jmp_end_tok, end_tok);
+    patch(enc, je_end_tok2, end_tok);
+    patch(enc, je_end_tok3, end_tok);
+    patch(enc, jae_skip_write, skip_write);
+}
+

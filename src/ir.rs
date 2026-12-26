@@ -389,6 +389,540 @@ pub enum Terminator {
     Unreachable,
 }
 
+impl Inst {
+    /// Returns the destination VReg if this instruction is pure and safe to drop when unused.
+    pub fn pure_removable_def(&self) -> Option<VReg> {
+        match self {
+            Inst::ConstInt { dst, .. }
+            | Inst::ConstBool { dst, .. }
+            | Inst::LoadSlot { dst, .. }
+            | Inst::Neg { dst, .. }
+            | Inst::FNeg { dst, .. }
+            | Inst::Not { dst, .. }
+            | Inst::BitAnd { dst, .. }
+            | Inst::BitOr { dst, .. }
+            | Inst::BitXor { dst, .. }
+            | Inst::Shl { dst, .. }
+            | Inst::Shr { dst, .. }
+            | Inst::Cmp { dst, .. }
+            | Inst::FCmp { dst, .. }
+            | Inst::FAdd { dst, .. }
+            | Inst::FSub { dst, .. }
+            | Inst::FMul { dst, .. }
+            | Inst::FDiv { dst, .. } => Some(*dst),
+            Inst::Add {
+                dst,
+                check_overflow: false,
+                ..
+            }
+            | Inst::Sub {
+                dst,
+                check_overflow: false,
+                ..
+            }
+            | Inst::Mul {
+                dst,
+                check_overflow: false,
+                ..
+            } => Some(*dst),
+            _ => None,
+        }
+    }
+
+    /// Calls `f` for every VReg defined (written) by this instruction.
+    pub fn for_each_def(&self, mut f: impl FnMut(VReg)) {
+        match self {
+            Inst::ConstInt { dst, .. }
+            | Inst::ConstBool { dst, .. }
+            | Inst::ConstStrPtr { dst, .. }
+            | Inst::AddrOfSlot { dst, .. }
+            | Inst::LoadSlot { dst, .. }
+            | Inst::LoadMem { dst, .. }
+            | Inst::WriteStr { dst, .. }
+            | Inst::PrintI64 { dst, .. }
+            | Inst::SysClose { dst, .. }
+            | Inst::Argc { dst }
+            | Inst::StrEq { dst, .. }
+            | Inst::StrByteAt { dst, .. }
+            | Inst::SBufNew { dst, .. }
+            | Inst::RegionAlloc { dst, .. }
+            | Inst::VecNew { dst, .. }
+            | Inst::VecGet { dst, .. }
+            | Inst::VecLen { dst, .. }
+            | Inst::Neg { dst, .. }
+            | Inst::Not { dst, .. }
+            | Inst::Add { dst, .. }
+            | Inst::Sub { dst, .. }
+            | Inst::Mul { dst, .. }
+            | Inst::Div { dst, .. }
+            | Inst::Rem { dst, .. }
+            | Inst::BitAnd { dst, .. }
+            | Inst::BitOr { dst, .. }
+            | Inst::BitXor { dst, .. }
+            | Inst::Shl { dst, .. }
+            | Inst::Shr { dst, .. }
+            | Inst::Cmp { dst, .. }
+            | Inst::FAdd { dst, .. }
+            | Inst::FSub { dst, .. }
+            | Inst::FMul { dst, .. }
+            | Inst::FDiv { dst, .. }
+            | Inst::FNeg { dst, .. }
+            | Inst::FCmp { dst, .. }
+            | Inst::Cast { dst, .. } => f(*dst),
+            Inst::Call { dst: Some(dst), .. } => f(*dst),
+            Inst::SysOpenRead {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysOpenWrite {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysWriteFd {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReadEcho {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReadFd {
+                dst_tag, dst_val, ..
+            }
+            | Inst::Call2 {
+                dst_tag, dst_val, ..
+            } => {
+                f(*dst_tag);
+                f(*dst_val);
+            }
+            Inst::ArgAt {
+                dst_ptr, dst_len, ..
+            }
+            | Inst::StrSlice {
+                dst_ptr, dst_len, ..
+            }
+            | Inst::SBufAsStr {
+                dst_ptr, dst_len, ..
+            } => {
+                f(*dst_ptr);
+                f(*dst_len);
+            }
+            Inst::StoreSlot { .. }
+            | Inst::StoreMem { .. }
+            | Inst::Exit { .. }
+            | Inst::SBufPushStr { .. }
+            | Inst::SBufPushByte { .. }
+            | Inst::RegionEnter { .. }
+            | Inst::RegionExit { .. }
+            | Inst::VecPush { .. }
+            | Inst::VecSet { .. }
+            | Inst::Call { dst: None, .. } => {}
+        }
+    }
+
+    /// Calls `f` mutably for every VReg defined (written) by this instruction.
+    pub fn for_each_def_mut(&mut self, mut f: impl FnMut(&mut VReg)) {
+        match self {
+            Inst::ConstInt { dst, .. }
+            | Inst::ConstBool { dst, .. }
+            | Inst::ConstStrPtr { dst, .. }
+            | Inst::AddrOfSlot { dst, .. }
+            | Inst::LoadSlot { dst, .. }
+            | Inst::LoadMem { dst, .. }
+            | Inst::WriteStr { dst, .. }
+            | Inst::PrintI64 { dst, .. }
+            | Inst::SysClose { dst, .. }
+            | Inst::Argc { dst }
+            | Inst::StrEq { dst, .. }
+            | Inst::StrByteAt { dst, .. }
+            | Inst::SBufNew { dst, .. }
+            | Inst::RegionAlloc { dst, .. }
+            | Inst::VecNew { dst, .. }
+            | Inst::VecGet { dst, .. }
+            | Inst::VecLen { dst, .. }
+            | Inst::Neg { dst, .. }
+            | Inst::Not { dst, .. }
+            | Inst::Add { dst, .. }
+            | Inst::Sub { dst, .. }
+            | Inst::Mul { dst, .. }
+            | Inst::Div { dst, .. }
+            | Inst::Rem { dst, .. }
+            | Inst::BitAnd { dst, .. }
+            | Inst::BitOr { dst, .. }
+            | Inst::BitXor { dst, .. }
+            | Inst::Shl { dst, .. }
+            | Inst::Shr { dst, .. }
+            | Inst::Cmp { dst, .. }
+            | Inst::FAdd { dst, .. }
+            | Inst::FSub { dst, .. }
+            | Inst::FMul { dst, .. }
+            | Inst::FDiv { dst, .. }
+            | Inst::FNeg { dst, .. }
+            | Inst::FCmp { dst, .. }
+            | Inst::Cast { dst, .. } => f(dst),
+            Inst::Call { dst: Some(dst), .. } => f(dst),
+            Inst::SysOpenRead {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysOpenWrite {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysWriteFd {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReadEcho {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReadFd {
+                dst_tag, dst_val, ..
+            }
+            | Inst::Call2 {
+                dst_tag, dst_val, ..
+            } => {
+                f(dst_tag);
+                f(dst_val);
+            }
+            Inst::ArgAt {
+                dst_ptr, dst_len, ..
+            }
+            | Inst::StrSlice {
+                dst_ptr, dst_len, ..
+            }
+            | Inst::SBufAsStr {
+                dst_ptr, dst_len, ..
+            } => {
+                f(dst_ptr);
+                f(dst_len);
+            }
+            Inst::StoreSlot { .. }
+            | Inst::StoreMem { .. }
+            | Inst::Exit { .. }
+            | Inst::SBufPushStr { .. }
+            | Inst::SBufPushByte { .. }
+            | Inst::RegionEnter { .. }
+            | Inst::RegionExit { .. }
+            | Inst::VecPush { .. }
+            | Inst::VecSet { .. }
+            | Inst::Call { dst: None, .. } => {}
+        }
+    }
+
+    /// Calls `f` for every VReg operand read (used) by this instruction.
+    pub fn for_each_use(&self, mut f: impl FnMut(VReg)) {
+        match self {
+            Inst::StoreSlot { src, .. }
+            | Inst::Neg { src, .. }
+            | Inst::FNeg { src, .. }
+            | Inst::Not { src, .. }
+            | Inst::Cast { src, .. } => f(*src),
+            Inst::LoadMem { ptr, .. } => f(*ptr),
+            Inst::StoreMem { ptr, src, .. } => {
+                f(*ptr);
+                f(*src);
+            }
+            Inst::WriteStr { ptr, len, .. } => {
+                f(*ptr);
+                f(*len);
+            }
+            Inst::PrintI64 { val, .. } => f(*val),
+            Inst::Exit { code } => f(*code),
+            Inst::SysOpenRead {
+                path_ptr, path_len, ..
+            }
+            | Inst::SysOpenWrite {
+                path_ptr, path_len, ..
+            } => {
+                f(*path_ptr);
+                f(*path_len);
+            }
+            Inst::SysWriteFd { fd, ptr, len, .. } => {
+                f(*fd);
+                f(*ptr);
+                f(*len);
+            }
+            Inst::SysClose { fd, .. } => f(*fd),
+            Inst::SysReadEcho { fd, .. } => f(*fd),
+            Inst::SysReadFd { fd, buf_ptr, .. } => {
+                f(*fd);
+                f(*buf_ptr);
+            }
+            Inst::ArgAt { idx, .. } => f(*idx),
+            Inst::StrEq {
+                a_ptr,
+                a_len,
+                b_ptr,
+                b_len,
+                ..
+            } => {
+                f(*a_ptr);
+                f(*a_len);
+                f(*b_ptr);
+                f(*b_len);
+            }
+            Inst::StrByteAt { ptr, len, idx, .. } => {
+                f(*ptr);
+                f(*len);
+                f(*idx);
+            }
+            Inst::StrSlice {
+                ptr,
+                len,
+                start,
+                end,
+                ..
+            } => {
+                f(*ptr);
+                f(*len);
+                f(*start);
+                f(*end);
+            }
+            Inst::SBufNew { cap, .. } => f(*cap),
+            Inst::SBufPushStr {
+                buf_ptr,
+                str_ptr,
+                str_len,
+            } => {
+                f(*buf_ptr);
+                f(*str_ptr);
+                f(*str_len);
+            }
+            Inst::SBufPushByte { buf_ptr, byte } => {
+                f(*buf_ptr);
+                f(*byte);
+            }
+            Inst::SBufAsStr { buf_ptr, .. } => f(*buf_ptr),
+            Inst::Add { lhs, rhs, .. }
+            | Inst::Sub { lhs, rhs, .. }
+            | Inst::Mul { lhs, rhs, .. }
+            | Inst::Div { lhs, rhs, .. }
+            | Inst::Rem { lhs, rhs, .. }
+            | Inst::BitAnd { lhs, rhs, .. }
+            | Inst::BitOr { lhs, rhs, .. }
+            | Inst::BitXor { lhs, rhs, .. }
+            | Inst::Shl { lhs, rhs, .. }
+            | Inst::Shr { lhs, rhs, .. }
+            | Inst::Cmp { lhs, rhs, .. }
+            | Inst::FAdd { lhs, rhs, .. }
+            | Inst::FSub { lhs, rhs, .. }
+            | Inst::FMul { lhs, rhs, .. }
+            | Inst::FDiv { lhs, rhs, .. }
+            | Inst::FCmp { lhs, rhs, .. } => {
+                f(*lhs);
+                f(*rhs);
+            }
+            Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+                for a in args {
+                    f(*a);
+                }
+            }
+            Inst::VecNew { cap, .. } => f(*cap),
+            Inst::VecPush { vec_ptr, val } => {
+                f(*vec_ptr);
+                f(*val);
+            }
+            Inst::VecGet { vec_ptr, idx, .. } => {
+                f(*vec_ptr);
+                f(*idx);
+            }
+            Inst::VecSet { vec_ptr, idx, val } => {
+                f(*vec_ptr);
+                f(*idx);
+                f(*val);
+            }
+            Inst::VecLen { vec_ptr, .. } => f(*vec_ptr),
+            Inst::ConstInt { .. }
+            | Inst::ConstBool { .. }
+            | Inst::ConstStrPtr { .. }
+            | Inst::AddrOfSlot { .. }
+            | Inst::LoadSlot { .. }
+            | Inst::Argc { .. }
+            | Inst::RegionEnter { .. }
+            | Inst::RegionAlloc { .. }
+            | Inst::RegionExit { .. } => {}
+        }
+    }
+
+    /// Calls `f` mutably for every VReg operand read (used) by this instruction.
+    pub fn for_each_use_mut(&mut self, mut f: impl FnMut(&mut VReg)) {
+        match self {
+            Inst::StoreSlot { src, .. }
+            | Inst::Neg { src, .. }
+            | Inst::FNeg { src, .. }
+            | Inst::Not { src, .. }
+            | Inst::Cast { src, .. } => f(src),
+            Inst::LoadMem { ptr, .. } => f(ptr),
+            Inst::StoreMem { ptr, src, .. } => {
+                f(ptr);
+                f(src);
+            }
+            Inst::WriteStr { ptr, len, .. } => {
+                f(ptr);
+                f(len);
+            }
+            Inst::PrintI64 { val, .. } => f(val),
+            Inst::Exit { code } => f(code),
+            Inst::SysOpenRead {
+                path_ptr, path_len, ..
+            }
+            | Inst::SysOpenWrite {
+                path_ptr, path_len, ..
+            } => {
+                f(path_ptr);
+                f(path_len);
+            }
+            Inst::SysWriteFd { fd, ptr, len, .. } => {
+                f(fd);
+                f(ptr);
+                f(len);
+            }
+            Inst::SysClose { fd, .. } => f(fd),
+            Inst::SysReadEcho { fd, .. } => f(fd),
+            Inst::SysReadFd { fd, buf_ptr, .. } => {
+                f(fd);
+                f(buf_ptr);
+            }
+            Inst::ArgAt { idx, .. } => f(idx),
+            Inst::StrEq {
+                a_ptr,
+                a_len,
+                b_ptr,
+                b_len,
+                ..
+            } => {
+                f(a_ptr);
+                f(a_len);
+                f(b_ptr);
+                f(b_len);
+            }
+            Inst::StrByteAt { ptr, len, idx, .. } => {
+                f(ptr);
+                f(len);
+                f(idx);
+            }
+            Inst::StrSlice {
+                ptr,
+                len,
+                start,
+                end,
+                ..
+            } => {
+                f(ptr);
+                f(len);
+                f(start);
+                f(end);
+            }
+            Inst::SBufNew { cap, .. } => f(cap),
+            Inst::SBufPushStr {
+                buf_ptr,
+                str_ptr,
+                str_len,
+            } => {
+                f(buf_ptr);
+                f(str_ptr);
+                f(str_len);
+            }
+            Inst::SBufPushByte { buf_ptr, byte } => {
+                f(buf_ptr);
+                f(byte);
+            }
+            Inst::SBufAsStr { buf_ptr, .. } => f(buf_ptr),
+            Inst::Add { lhs, rhs, .. }
+            | Inst::Sub { lhs, rhs, .. }
+            | Inst::Mul { lhs, rhs, .. }
+            | Inst::Div { lhs, rhs, .. }
+            | Inst::Rem { lhs, rhs, .. }
+            | Inst::BitAnd { lhs, rhs, .. }
+            | Inst::BitOr { lhs, rhs, .. }
+            | Inst::BitXor { lhs, rhs, .. }
+            | Inst::Shl { lhs, rhs, .. }
+            | Inst::Shr { lhs, rhs, .. }
+            | Inst::Cmp { lhs, rhs, .. }
+            | Inst::FAdd { lhs, rhs, .. }
+            | Inst::FSub { lhs, rhs, .. }
+            | Inst::FMul { lhs, rhs, .. }
+            | Inst::FDiv { lhs, rhs, .. }
+            | Inst::FCmp { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+                for a in args {
+                    f(a);
+                }
+            }
+            Inst::VecNew { cap, .. } => f(cap),
+            Inst::VecPush { vec_ptr, val } => {
+                f(vec_ptr);
+                f(val);
+            }
+            Inst::VecGet { vec_ptr, idx, .. } => {
+                f(vec_ptr);
+                f(idx);
+            }
+            Inst::VecSet { vec_ptr, idx, val } => {
+                f(vec_ptr);
+                f(idx);
+                f(val);
+            }
+            Inst::VecLen { vec_ptr, .. } => f(vec_ptr),
+            Inst::ConstInt { .. }
+            | Inst::ConstBool { .. }
+            | Inst::ConstStrPtr { .. }
+            | Inst::AddrOfSlot { .. }
+            | Inst::LoadSlot { .. }
+            | Inst::Argc { .. }
+            | Inst::RegionEnter { .. }
+            | Inst::RegionAlloc { .. }
+            | Inst::RegionExit { .. } => {}
+        }
+    }
+
+    /// Calls `f` mutably for every SlotId referenced by this instruction.
+    pub fn for_each_slot_mut(&mut self, mut f: impl FnMut(&mut SlotId)) {
+        match self {
+            Inst::AddrOfSlot { slot, .. }
+            | Inst::LoadSlot { slot, .. }
+            | Inst::StoreSlot { slot, .. } => f(slot),
+            Inst::SBufNew { state_slot, .. }
+            | Inst::RegionEnter { state_slot }
+            | Inst::RegionAlloc { state_slot, .. }
+            | Inst::RegionExit { state_slot }
+            | Inst::VecNew { state_slot, .. } => f(state_slot),
+            _ => {}
+        }
+    }
+}
+
+impl Terminator {
+    /// Calls `f` for every VReg operand read by this terminator.
+    pub fn for_each_use(&self, mut f: impl FnMut(VReg)) {
+        match self {
+            Terminator::Ret(Some(v)) => f(*v),
+            Terminator::Ret2(t, v) => {
+                f(*t);
+                f(*v);
+            }
+            Terminator::CondBr { cond, .. } => f(*cond),
+            Terminator::Ret(None)
+            | Terminator::Br(_)
+            | Terminator::Trap(_)
+            | Terminator::Unreachable => {}
+        }
+    }
+
+    /// Calls `f` mutably for every VReg operand read by this terminator.
+    pub fn for_each_use_mut(&mut self, mut f: impl FnMut(&mut VReg)) {
+        match self {
+            Terminator::Ret(Some(v)) => f(v),
+            Terminator::Ret2(t, v) => {
+                f(t);
+                f(v);
+            }
+            Terminator::CondBr { cond, .. } => f(cond),
+            Terminator::Ret(None)
+            | Terminator::Br(_)
+            | Terminator::Trap(_)
+            | Terminator::Unreachable => {}
+        }
+    }
+}
+
 impl fmt::Display for IrModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.strings.is_empty() {

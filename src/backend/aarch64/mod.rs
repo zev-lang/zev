@@ -1,0 +1,251 @@
+//! Direct zero-dependency AArch64 (ARM64) machine code backend.
+//!
+//! Targets both **macOS Apple Silicon (`macos-aarch64`)** and **Linux ARM64 (`linux-aarch64`)**.
+//! All instructions are fixed 32-bit little-endian ARMv8-A encodings with no external assembler.
+
+mod emit;
+mod encoder;
+mod helpers;
+
+use std::collections::HashMap;
+
+use crate::backend::x86_64::AsmOutput;
+use crate::diag::Diagnostic;
+use crate::ir::*;
+use crate::Target;
+
+
+use emit::compile_func;
+use encoder::Encoder;
+use helpers::{
+    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_str_eq_helper,
+};
+
+/// Hardware AArch64 general-purpose registers (0..=31).
+pub(super) const REGION_BYTES: i64 = 1024 * 1024; // 1 MiB lexical bump arena
+pub(super) const SBUF_MAX_CAP: i64 = REGION_BYTES - 32;
+
+pub(super) const X0: u32 = 0;
+pub(super) const X1: u32 = 1;
+pub(super) const X2: u32 = 2;
+pub(super) const X3: u32 = 3;
+pub(super) const X4: u32 = 4;
+pub(super) const X5: u32 = 5;
+pub(super) const X6: u32 = 6;
+pub(super) const X7: u32 = 7;
+pub(super) const X8: u32 = 8; // Linux AArch64 syscall number register
+pub(super) const X9: u32 = 9; // scratch
+pub(super) const X10: u32 = 10; // scratch
+pub(super) const X11: u32 = 11; // scratch
+pub(super) const X12: u32 = 12; // scratch
+pub(super) const X13: u32 = 13; // scratch
+pub(super) const X16: u32 = 16; // macOS AArch64 syscall number register
+pub(super) const X19: u32 = 19; // callee-saved helper reg
+pub(super) const X27: u32 = 27; // reserved process argc (saved at _start)
+pub(super) const X28: u32 = 28; // reserved process argv (saved at _start)
+pub(super) const X29: u32 = 29; // FP
+pub(super) const SP: u32 = 31;
+pub(super) const XZR: u32 = 31;
+
+pub(super) const ARG_REGS: [u32; 8] = [X0, X1, X2, X3, X4, X5, X6, X7];
+
+/// ARM64 condition codes (`B.cond`, `CSET`).
+pub(super) const COND_EQ: u32 = 0x0;
+pub(super) const COND_NE: u32 = 0x1;
+pub(super) const COND_CS: u32 = 0x2; // unsigned >= (HS)
+pub(super) const COND_VS: u32 = 0x6; // overflow
+pub(super) const COND_HI: u32 = 0x8; // unsigned >
+pub(super) const COND_GE: u32 = 0xA;
+pub(super) const COND_LT: u32 = 0xB;
+pub(super) const COND_GT: u32 = 0xC;
+pub(super) const COND_LE: u32 = 0xD;
+
+#[derive(Clone, Copy)]
+pub(super) struct SysAbi {
+    pub(super) is_macos: bool,
+    pub(super) sys_reg: u32,
+    pub(super) svc_imm: u32,
+    pub(super) sys_read: u64,
+    pub(super) sys_write: u64,
+    pub(super) sys_open: u64,
+    pub(super) sys_close: u64,
+    pub(super) sys_exit: u64,
+    pub(super) sys_mmap: u64,
+    pub(super) sys_munmap: u64,
+    pub(super) mmap_flags: u64,
+    pub(super) o_wronly_creat_trunc: u64,
+}
+
+impl SysAbi {
+    pub(super) fn for_target(target: Target) -> Self {
+        match target {
+            Target::MacosAarch64 => Self {
+                is_macos: true,
+                sys_reg: X16,
+                svc_imm: 0x80,
+                sys_read: 3,
+                sys_write: 4,
+                sys_open: 5,
+                sys_close: 6,
+                sys_exit: 1,
+                sys_mmap: 197,
+                sys_munmap: 73,
+                mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
+                o_wronly_creat_trunc: 0x0601,
+            },
+            _ => Self {
+                // Linux AArch64
+                is_macos: false,
+                sys_reg: X8,
+                svc_imm: 0,
+                sys_read: 63,
+                sys_write: 64,
+                sys_open: 56, // SYS_openat(AT_FDCWD, path, flags, mode)
+                sys_close: 57,
+                sys_exit: 93,
+                sys_mmap: 222,
+                sys_munmap: 215,
+                mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
+                o_wronly_creat_trunc: 0x241,
+            },
+        }
+    }
+}
+
+pub(super) enum FixupTarget {
+    Func(String),
+    Block(usize, BlockId),
+    Trap,
+    StrAddr(StrId),
+}
+
+pub(super) enum FixupKind {
+    B,
+    Bl,
+    BCond(u32),
+    Adr(u32),
+}
+
+pub(super) struct Fixup {
+    pub(super) word_offset: usize,
+    pub(super) kind: FixupKind,
+    pub(super) target: FixupTarget,
+}
+
+
+pub fn compile_module_for_target(
+    module: &IrModule,
+    target: Target,
+) -> Result<AsmOutput, Vec<Diagnostic>> {
+    let abi = SysAbi::for_target(target);
+    let mut enc = Encoder::new();
+
+    // _start stub at offset 0: save argc/argv in x27/x28, call main, sys_exit(x0)
+    let entry_offset = enc.byte_len();
+    if target == Target::MacosAarch64 {
+        // LC_MAIN entry via dyld receives (argc, argv) in (x0, x1)
+        enc.emit_mov_rr(X27, X0);
+        enc.emit_mov_rr(X28, X1);
+    } else {
+        enc.emit_ldr_uimm(X27, SP, 0); // ldr x27, [sp] (argc)
+        enc.emit_add_imm12(X28, SP, 8); // add x28, sp, #8 (argv)
+    }
+    enc.emit_bl_fixup(FixupTarget::Func("main".to_string()));
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_exit as i64);
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_brk0();
+
+    let mut func_offsets: HashMap<String, usize> = HashMap::new();
+    let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
+
+    for (func_idx, func) in module.funcs.iter().enumerate() {
+        func_offsets.insert(func.name.clone(), enc.byte_len());
+        compile_func(&mut enc, func_idx, func, abi, &mut block_offsets);
+    }
+
+    // Shared hardware trap stub
+    let trap_offset = enc.byte_len();
+    enc.emit_brk0();
+
+    // Dead-strip runtime helpers
+    let mut needs_print_i64 = false;
+    let mut needs_str_eq = false;
+    let mut needs_read_echo = false;
+    let mut needs_open_read = false;
+    let mut needs_open_write = false;
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    Inst::PrintI64 { .. } => needs_print_i64 = true,
+                    Inst::StrEq { .. } => needs_str_eq = true,
+                    Inst::SysReadEcho { .. } => needs_read_echo = true,
+                    Inst::SysOpenRead { .. } => needs_open_read = true,
+                    Inst::SysOpenWrite { .. } => needs_open_write = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if needs_print_i64 {
+        func_offsets.insert("__zev_print_i64".to_string(), enc.byte_len());
+        emit_print_i64_helper(&mut enc, abi);
+    }
+    if needs_str_eq {
+        func_offsets.insert("__zev_str_eq".to_string(), enc.byte_len());
+        emit_str_eq_helper(&mut enc);
+    }
+    if needs_read_echo {
+        func_offsets.insert("__zev_read_echo".to_string(), enc.byte_len());
+        emit_read_echo_helper(&mut enc, abi);
+    }
+    if needs_open_read {
+        func_offsets.insert("__zev_open_read".to_string(), enc.byte_len());
+        emit_open_helper(&mut enc, abi, 0, 0);
+    }
+    if needs_open_write {
+        func_offsets.insert("__zev_open_write".to_string(), enc.byte_len());
+        emit_open_helper(&mut enc, abi, abi.o_wronly_creat_trunc, 0o644);
+    }
+
+    // Append .rodata string literals (4-byte aligned)
+    let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
+    for s in &module.strings {
+        str_offsets.push(enc.byte_len());
+        enc.code.extend_from_slice(s);
+        while enc.code.len() % 4 != 0 {
+            enc.code.push(0);
+        }
+    }
+
+    // Patch all PC-relative fixups
+    for fx in enc.fixups {
+        let target_byte = match fx.target {
+            FixupTarget::Func(name) => *func_offsets.get(&name).unwrap_or(&trap_offset),
+            FixupTarget::Block(fi, bi) => *block_offsets.get(&(fi, bi)).unwrap_or(&trap_offset),
+            FixupTarget::Trap => trap_offset,
+            FixupTarget::StrAddr(StrId(sid)) => str_offsets[sid as usize],
+        };
+        let pc_byte = fx.word_offset * 4;
+        let rel_bytes = (target_byte as i64) - (pc_byte as i64);
+        let rel_words = rel_bytes >> 2;
+        let insn = match fx.kind {
+            FixupKind::B => 0x1400_0000 | ((rel_words as u32) & 0x03FF_FFFF),
+            FixupKind::Bl => 0x9400_0000 | ((rel_words as u32) & 0x03FF_FFFF),
+            FixupKind::BCond(cond) => 0x5400_0000 | (((rel_words as u32) & 0x7_FFFF) << 5) | cond,
+            FixupKind::Adr(rd) => {
+                let imm21 = (rel_bytes as u32) & 0x1F_FFFF;
+                let immlo = imm21 & 0x3;
+                let immhi = (imm21 >> 2) & 0x7_FFFF;
+                0x1000_0000 | (immlo << 29) | (immhi << 5) | rd
+            }
+        };
+        enc.code[pc_byte..pc_byte + 4].copy_from_slice(&insn.to_le_bytes());
+    }
+
+    Ok(AsmOutput {
+        code: enc.code,
+        entry_offset,
+    })
+}

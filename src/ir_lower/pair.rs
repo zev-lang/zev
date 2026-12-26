@@ -1,0 +1,263 @@
+use crate::ast::*;
+use crate::ir::*;
+
+use super::FuncLowerer;
+
+impl<'a> FuncLowerer<'a> {
+    pub(super) fn infer_pair_type(&self, expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
+            ExprKind::Ident(name) if name == "None" => {
+                Type::Option(Box::new(Type::TypeParam("_".to_string())))
+            }
+            ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Call { callee, .. } if callee == "arg_at" || callee == "str_slice" || callee == "sbuf_as_str" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
+            ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
+            ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
+            ExprKind::Call { callee, .. }
+                if callee == "sys_open_read"
+                    || callee == "sys_open_write"
+                    || callee == "sys_write_fd"
+                    || callee == "sys_read_echo"
+                    || callee == "sys_read_fd" =>
+            {
+                Type::Result(Box::new(Type::I64), Box::new(Type::I64))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Some" => {
+                let inner = args
+                    .first()
+                    .map(|a| self.infer_expr_type(a))
+                    .unwrap_or(Type::I64);
+                Type::Option(Box::new(inner))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Ok" => {
+                let ok_t = args
+                    .first()
+                    .map(|a| self.infer_expr_type(a))
+                    .unwrap_or(Type::I64);
+                Type::Result(Box::new(ok_t), Box::new(Type::TypeParam("_".to_string())))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Err" => {
+                let err_t = args
+                    .first()
+                    .map(|a| self.infer_expr_type(a))
+                    .unwrap_or(Type::I64);
+                Type::Result(Box::new(Type::TypeParam("_".to_string())), Box::new(err_t))
+            }
+            ExprKind::Call { callee, .. } => {
+                if let Some(rt) = self.func_ast_ret_tys.get(callee) {
+                    rt.clone()
+                } else {
+                    Type::I64
+                }
+            }
+            _ => Type::I64,
+        }
+    }
+
+    /// Lower an Option[i64] or Result[i64, i64] expression to `(tag_vreg, payload_vreg)`.
+    /// tag = 1 for Some/Ok, tag = 0 for None/Err.
+    pub(super) fn lower_pair_expr(&mut self, expr: &Expr) -> (VReg, VReg) {
+        match &expr.kind {
+            ExprKind::Str(s) => {
+                let (str_id, len_val) = self.intern_str(s);
+                let ptr = self.new_vreg();
+                self.emit(Inst::ConstStrPtr { dst: ptr, str_id });
+                let len = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: len, val: len_val });
+                (ptr, len)
+            }
+            ExprKind::Ident(name) if name == "None" => {
+                let tag = self.new_vreg();
+                let val = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 0 });
+                self.emit(Inst::ConstInt { dst: val, val: 0 });
+                (tag, val)
+            }
+            ExprKind::Ident(name) => {
+                let (slot, _) = self.lookup_var(name);
+                let ptr = self.new_vreg();
+                let tag = self.new_vreg();
+                let val = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                self.emit(Inst::LoadMem {
+                    dst: tag,
+                    ptr,
+                    offset: 0,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: val,
+                    ptr,
+                    offset: 8,
+                });
+                (tag, val)
+            }
+            ExprKind::VariantInit {
+                enum_name,
+                variant,
+                payload,
+                ..
+            } => {
+                let tag_val = self
+                    .enums
+                    .get(enum_name)
+                    .and_then(|l| l.variant(variant))
+                    .map(|(t, _)| t)
+                    .expect("sema validated variant");
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt {
+                    dst: tag,
+                    val: tag_val,
+                });
+                let val = if let Some(pexpr) = payload {
+                    self.lower_expr(pexpr)
+                } else {
+                    let z = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: z, val: 0 });
+                    z
+                };
+                (tag, val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Some" || callee == "Ok" => {
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 1 });
+                let val = self.lower_expr(&args[0]);
+                (tag, val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Err" => {
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 0 });
+                let val = self.lower_expr(&args[0]);
+                (tag, val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "str_slice" => {
+                let (ptr, len) = self.lower_pair_expr(&args[0]);
+                let start = self.lower_expr(&args[1]);
+                let end = self.lower_expr(&args[2]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::StrSlice {
+                    dst_ptr,
+                    dst_len,
+                    ptr,
+                    len,
+                    start,
+                    end,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sbuf_as_str" => {
+                let buf_ptr = self.lower_expr(&args[0]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::SBufAsStr {
+                    dst_ptr,
+                    dst_len,
+                    buf_ptr,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "arg_at" => {
+                let idx = self.lower_expr(&args[0]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::ArgAt {
+                    dst_ptr,
+                    dst_len,
+                    idx,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_open_write" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysOpenWrite {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_write_fd" => {
+                let fd = self.lower_expr(&args[0]);
+                let (ptr, len) = self.lower_pair_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysWriteFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    ptr,
+                    len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_open_read" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysOpenRead {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_echo" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadEcho {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_fd" => {
+                let fd = self.lower_expr(&args[0]);
+                let buf_ptr = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    buf_ptr,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } => {
+                let mut arg_regs = Vec::with_capacity(args.len());
+                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    if matches!(
+                        param_tys.get(i),
+                        Some(Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str)
+                    ) {
+                        let (t, v) = self.lower_pair_expr(a);
+                        arg_regs.push(t);
+                        arg_regs.push(v);
+                    } else {
+                        arg_regs.push(self.lower_expr(a));
+                    }
+                }
+                let (dst_tag, dst_val) = (self.new_vreg(), self.new_vreg());
+                self.emit(Inst::Call2 {
+                    dst_tag,
+                    dst_val,
+                    callee: callee.clone(),
+                    args: arg_regs,
+                });
+                (dst_tag, dst_val)
+            }
+            other => panic!("unexpected pair expression: {:?}", other),
+        }
+    }
+
+}

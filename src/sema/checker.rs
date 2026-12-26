@@ -1,0 +1,598 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+use crate::diag::Diagnostic;
+
+use super::expr::types_match;
+use super::{EnumLayout, FuncSig, StructLayout, VarInfo};
+
+pub(super) struct Checker {
+    pub(super) structs: HashMap<String, StructLayout>,
+    pub(super) enums: HashMap<String, EnumLayout>,
+    pub(super) funcs: HashMap<String, FuncSig>,
+    pub(super) scopes: Vec<HashMap<String, VarInfo>>,
+    pub(super) regions: Vec<String>,
+    pub(super) current_ret: Type,
+    pub(super) loop_depth: usize,
+    pub(super) diags: Vec<Diagnostic>,
+}
+
+impl Checker {
+    pub(super) fn norm_ty(&self, ty: &Type) -> Type {
+        match ty {
+            Type::Struct(n) if self.enums.contains_key(n) => Type::Enum(n.clone()),
+            Type::Ref(inner) => Type::Ref(Box::new(self.norm_ty(inner))),
+            Type::Mut(inner) => Type::Mut(Box::new(self.norm_ty(inner))),
+            other => other.clone(),
+        }
+    }
+    pub(super) fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub(super) fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub(super) fn lookup_var(&self, name: &str) -> Option<&VarInfo> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(info) = scope.get(name) {
+                return Some(info);
+            }
+        }
+        None
+    }
+
+    pub(super) fn lookup_region(&self, name: &str) -> Option<usize> {
+        for (i, r) in self.regions.iter().enumerate().rev() {
+            if r == name {
+                return Some(i + 1);
+            }
+        }
+        None
+    }
+
+    pub(super) fn expr_region_origin(&self, expr: &Expr) -> Option<usize> {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
+            ExprKind::Borrow { name, .. } => self.lookup_var(name).and_then(|v| v.region_depth),
+            ExprKind::Call { callee, args, .. }
+                if callee == "arena_new" || callee == "vec_new" || callee == "sbuf_new" => {
+                if let Some(Expr {
+                    kind: ExprKind::Ident(rname),
+                    ..
+                }) = args.first()
+                {
+                    self.lookup_region(rname)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn check_func(&mut self, f: &FuncDecl) {
+        self.current_ret = self.norm_ty(&f.ret_ty);
+        self.loop_depth = 0;
+        self.regions.clear();
+        self.push_scope();
+        for p in &f.params {
+            let pty = self.norm_ty(&p.ty);
+            let mutable = matches!(pty, Type::Mut(_));
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.insert(
+                    p.name.clone(),
+                    VarInfo {
+                        ty: pty,
+                        mutable,
+                        region_depth: None,
+                        decl_region_depth: 0,
+                    },
+                );
+            }
+        }
+        for req in &f.requires {
+            if let Some(rt) = self.check_expr(req)
+                && rt != Type::Bool {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("'requires' contract must be 'bool', found '{}'", rt.name()),
+                        req.span,
+                    ));
+                }
+        }
+        if !f.ensures.is_empty() {
+            self.push_scope();
+            if f.ret_ty != Type::Unit
+                && let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(
+                        "result".to_string(),
+                        VarInfo {
+                            ty: f.ret_ty.clone(),
+                            mutable: false,
+                            region_depth: None,
+                            decl_region_depth: 0,
+                        },
+                    );
+                }
+            for ens in &f.ensures {
+                if let Some(et) = self.check_expr(ens)
+                    && et != Type::Bool {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("'ensures' contract must be 'bool', found '{}'", et.name()),
+                            ens.span,
+                        ));
+                    }
+            }
+            self.pop_scope();
+        }
+        let always_returns = self.check_block(&f.body);
+        self.pop_scope();
+
+        if f.ret_ty != Type::Unit && !always_returns {
+            self.diags.push(Diagnostic::new(
+                "Z1008",
+                format!(
+                    "function '{}' does not return a value of type '{}' on all paths",
+                    f.name,
+                    f.ret_ty.name()
+                ),
+                f.span,
+            ));
+        }
+    }
+
+    pub(super) fn check_block(&mut self, block: &Block) -> bool {
+        self.push_scope();
+        let mut always_returns = false;
+        for stmt in &block.stmts {
+            if self.check_stmt(stmt) {
+                always_returns = true;
+            }
+        }
+        self.pop_scope();
+        always_returns
+    }
+
+    pub(super) fn check_stmt(&mut self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Let {
+                name,
+                mutable,
+                ty,
+                init,
+                span,
+            } => {
+                let init_ty = self.check_expr(init);
+                let ty_norm = ty.as_ref().map(|t| self.norm_ty(t));
+                let final_ty = match (&ty_norm, init_ty) {
+                    (Some(annotated), Some(actual)) => {
+                        if !types_match(annotated, &actual) {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!(
+                                    "type mismatch: expected '{}', found '{}'",
+                                    annotated.name(),
+                                    actual.name()
+                                ),
+                                *span,
+                            ));
+                        }
+                        annotated.clone()
+                    }
+                    (Some(annotated), None) => annotated.clone(),
+                    (None, Some(actual)) => {
+                        if actual == Type::Unit {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("cannot bind unit value '()' to '{}'", name),
+                                *span,
+                            ));
+                        }
+                        actual
+                    }
+                    (None, None) => Type::I64,
+                };
+                if final_ty.is_borrow() {
+                    self.diags.push(Diagnostic::new(
+                        "Z2003",
+                        "cannot bind a borrowed reference to a local variable in v0.1",
+                        *span,
+                    ));
+                }
+                let origin = self.expr_region_origin(init);
+                let decl_depth = self.regions.len();
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(
+                        name.clone(),
+                        VarInfo {
+                            ty: final_ty,
+                            mutable: *mutable,
+                            region_depth: origin,
+                            decl_region_depth: decl_depth,
+                        },
+                    );
+                }
+                false
+            }
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => {
+                let val_ty = self.check_expr(value);
+                match target {
+                    AssignTarget::Var(name) => match self.lookup_var(name).cloned() {
+                        None => self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown variable '{}'", name),
+                            *span,
+                        )),
+                        Some(info) => {
+                            if let Some(val_region) = self.expr_region_origin(value)
+                                && val_region > info.decl_region_depth {
+                                    self.diags.push(
+                                        Diagnostic::new(
+                                            "Z2006",
+                                            format!(
+                                                "region-allocated value cannot escape into outer variable '{}'",
+                                                name
+                                            ),
+                                            *span,
+                                        )
+                                        .with_help("keep the variable inside the same `region` block or copy scalar fields out"),
+                                    );
+                                }
+                            if !info.mutable {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "Z2001",
+                                        format!("cannot assign to immutable variable '{}'", name),
+                                        *span,
+                                    )
+                                    .with_help(format!(
+                                        "declare '{}' with `var` instead of `let`",
+                                        name
+                                    )),
+                                );
+                            }
+                            if let Some(vt) = val_ty
+                                && !types_match(&info.ty, &vt) {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        format!(
+                                            "cannot assign '{}' to variable '{}' of type '{}'",
+                                            vt.name(),
+                                            name,
+                                            info.ty.name()
+                                        ),
+                                        *span,
+                                    ));
+                                }
+                        }
+                    },
+                    AssignTarget::Field { base, field } => match self.lookup_var(base).cloned() {
+                        None => self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown variable '{}'", base),
+                            *span,
+                        )),
+                        Some(info) => {
+                            let (struct_name, can_mutate) = match &info.ty {
+                                Type::Struct(s) => (Some(s.clone()), info.mutable),
+                                Type::Mut(inner) => match inner.as_ref() {
+                                    Type::Struct(s) => (Some(s.clone()), true),
+                                    _ => (None, false),
+                                },
+                                Type::Ref(inner) => match inner.as_ref() {
+                                    Type::Struct(s) => (Some(s.clone()), false),
+                                    _ => (None, false),
+                                },
+                                _ => (None, false),
+                            };
+                            let Some(sname) = struct_name else {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!("cannot access field '{}' on type '{}'", field, info.ty.name()),
+                                    *span,
+                                ));
+                                return false;
+                            };
+                            if !can_mutate {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "Z2005",
+                                        format!("cannot mutate field '{}.{}' through immutable binding", base, field),
+                                        *span,
+                                    )
+                                    .with_help(format!("use `var {}` or parameter type `mut {}`", base, sname)),
+                                );
+                            }
+                            if let Some(layout) = self.structs.get(&sname) {
+                                match layout.field(field) {
+                                    None => self.diags.push(Diagnostic::new(
+                                        "Z1003",
+                                        format!("struct '{}' has no field '{}'", sname, field),
+                                        *span,
+                                    )),
+                                    Some((fty, _)) => {
+                                        if let Some(vt) = val_ty
+                                            && vt != *fty {
+                                                self.diags.push(Diagnostic::new(
+                                                    "Z1005",
+                                                    format!(
+                                                        "field '{}.{}' expects '{}', found '{}'",
+                                                        sname,
+                                                        field,
+                                                        fty.name(),
+                                                        vt.name()
+                                                    ),
+                                                    *span,
+                                                ));
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+                false
+            }
+            Stmt::If {
+                cond,
+                then_bb,
+                else_bb,
+                ..
+            } => {
+                if let Some(ct) = self.check_expr(cond)
+                    && ct != Type::Bool {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("if condition must be 'bool', found '{}'", ct.name()),
+                            cond.span,
+                        ));
+                    }
+                let then_ret = self.check_block(then_bb);
+                let else_ret = match else_bb {
+                    Some(b) => self.check_block(b),
+                    None => false,
+                };
+                then_ret && else_ret
+            }
+            Stmt::While { cond, body, .. } => {
+                if let Some(ct) = self.check_expr(cond)
+                    && ct != Type::Bool {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("while condition must be 'bool', found '{}'", ct.name()),
+                            cond.span,
+                        ));
+                    }
+                self.loop_depth += 1;
+                self.check_block(body);
+                self.loop_depth -= 1;
+                false
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                if let Some(st) = self.check_expr(start)
+                    && st != Type::I64 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("for range start must be 'i64', found '{}'", st.name()),
+                            start.span,
+                        ));
+                    }
+                if let Some(et) = self.check_expr(end)
+                    && et != Type::I64 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!("for range end must be 'i64', found '{}'", et.name()),
+                            end.span,
+                        ));
+                    }
+                let decl_depth = self.regions.len();
+                self.push_scope();
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(
+                        var.clone(),
+                        VarInfo {
+                            ty: Type::I64,
+                            mutable: false,
+                            region_depth: None,
+                            decl_region_depth: decl_depth,
+                        },
+                    );
+                }
+                self.loop_depth += 1;
+                self.check_block(body);
+                self.loop_depth -= 1;
+                self.pop_scope();
+                false
+            }
+            Stmt::Match { expr, arms, .. } => {
+                let scrut_ty = self.check_expr(expr);
+                let mut has_wildcard = false;
+                let mut has_true = false;
+                let mut has_false = false;
+                let mut matched_variants: HashSet<String> = HashSet::new();
+                let mut all_return = !arms.is_empty();
+                for arm in arms {
+                    let mut arm_binding: Option<(String, Type)> = None;
+                    match (&arm.pattern, &scrut_ty) {
+                        (Pattern::Wildcard, _) => has_wildcard = true,
+                        (Pattern::Int(_), Some(Type::I64)) => {}
+                        (Pattern::Bool(true), Some(Type::Bool)) => has_true = true,
+                        (Pattern::Bool(false), Some(Type::Bool)) => has_false = true,
+                        (
+                            Pattern::Variant {
+                                enum_name,
+                                variant,
+                                binding,
+                            },
+                            Some(Type::Enum(sc_enum)),
+                        ) => {
+                            let base_sc = sc_enum.split("__").next().unwrap_or(sc_enum);
+                            if enum_name != sc_enum && enum_name != base_sc {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "pattern enum '{}' does not match scrutinee enum '{}'",
+                                        enum_name, sc_enum
+                                    ),
+                                    arm.span,
+                                ));
+                            } else if let Some(layout) = self.enums.get(sc_enum).cloned() {
+                                match layout.variant(variant) {
+                                    None => self.diags.push(Diagnostic::new(
+                                        "Z1003",
+                                        format!("enum '{}' has no variant '{}'", enum_name, variant),
+                                        arm.span,
+                                    )),
+                                    Some((_, payload_ty)) => {
+                                        matched_variants.insert(variant.clone());
+                                        match (binding, payload_ty) {
+                                            (Some(b), Some(pt)) => {
+                                                arm_binding = Some((b.clone(), pt.clone()));
+                                            }
+                                            (Some(_), None) => self.diags.push(Diagnostic::new(
+                                                "Z1005",
+                                                format!("variant '{}.{}' carries no payload", enum_name, variant),
+                                                arm.span,
+                                            )),
+                                            (None, Some(_)) => self.diags.push(Diagnostic::new(
+                                                "Z1005",
+                                                format!("variant '{}.{}' requires a payload binding", enum_name, variant),
+                                                arm.span,
+                                            )),
+                                            (None, None) => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        (pat, Some(ty)) => {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("pattern {:?} does not match type '{}'", pat, ty.name()),
+                                arm.span,
+                            ));
+                        }
+                        _ => {}
+                    }
+                    self.push_scope();
+                    if let Some((bname, bty)) = arm_binding {
+                        let decl_depth = self.regions.len();
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope.insert(
+                                bname,
+                                VarInfo {
+                                    ty: bty,
+                                    mutable: false,
+                                    region_depth: None,
+                                    decl_region_depth: decl_depth,
+                                },
+                            );
+                        }
+                    }
+                    let mut arm_ret = false;
+                    for stmt in &arm.body.stmts {
+                        if self.check_stmt(stmt) {
+                            arm_ret = true;
+                        }
+                    }
+                    self.pop_scope();
+                    if !arm_ret {
+                        all_return = false;
+                    }
+                }
+                let enum_exhaustive = match &scrut_ty {
+                    Some(Type::Enum(en)) => self
+                        .enums
+                        .get(en)
+                        .map(|l| matched_variants.len() == l.variants.len())
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                let exhaustive = has_wildcard
+                    || (scrut_ty == Some(Type::Bool) && has_true && has_false)
+                    || enum_exhaustive;
+                exhaustive && all_return
+            }
+            Stmt::Region { name, body, .. } => {
+                self.regions.push(name.clone());
+                let returns = self.check_block(body);
+                self.regions.pop();
+                returns
+            }
+            Stmt::Return { value, span } => {
+                if let Some(expr) = value
+                    && self.expr_region_origin(expr).is_some() {
+                        self.diags.push(
+                            Diagnostic::new(
+                                "Z2006",
+                                "cannot return a region-allocated handle from function",
+                                expr.span,
+                            )
+                            .with_help("return a scalar/Copy field value instead (the region is freed on exit)"),
+                        );
+                    }
+                match (value, self.current_ret.clone()) {
+                    (None, Type::Unit) => {}
+                    (None, expected) => self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("expected return value of type '{}'", expected.name()),
+                        *span,
+                    )),
+                    (Some(expr), expected) => {
+                        if let Some(actual) = self.check_expr(expr)
+                            && !types_match(&expected, &actual) {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "return type mismatch: expected '{}', found '{}'",
+                                        expected.name(),
+                                        actual.name()
+                                    ),
+                                    expr.span,
+                                ));
+                            }
+                    }
+                }
+                true
+            }
+            Stmt::Break { span } => {
+                if self.loop_depth == 0 {
+                    self.diags.push(Diagnostic::new(
+                        "Z1007",
+                        "'break' used outside of loop",
+                        *span,
+                    ));
+                }
+                false
+            }
+            Stmt::Continue { span } => {
+                if self.loop_depth == 0 {
+                    self.diags.push(Diagnostic::new(
+                        "Z1007",
+                        "'continue' used outside of loop",
+                        *span,
+                    ));
+                }
+                false
+            }
+            Stmt::Expr { expr, .. } => {
+                self.check_expr(expr);
+                false
+            }
+        }
+    }
+
+}

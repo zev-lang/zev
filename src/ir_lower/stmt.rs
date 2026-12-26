@@ -1,0 +1,625 @@
+use crate::ast::*;
+use crate::ir::*;
+
+use super::{ActiveRegion, FuncLowerer, LoopTargets};
+
+impl<'a> FuncLowerer<'a> {
+    pub(super) fn infer_expr_type(&self, expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::Int(_) => Type::I64,
+            ExprKind::FloatBits(_) => Type::F64,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
+            ExprKind::Ident(name) if name == "None" => {
+                Type::Option(Box::new(Type::TypeParam("_".to_string())))
+            }
+            ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Borrow { mutable, name } => {
+                let inner = match self.lookup_var(name).1 {
+                    Type::Ref(t) | Type::Mut(t) => *t,
+                    other => other,
+                };
+                if *mutable {
+                    Type::Mut(Box::new(inner))
+                } else {
+                    Type::Ref(Box::new(inner))
+                }
+            }
+            ExprKind::StructInit { name, .. } => Type::Struct(name.clone()),
+            ExprKind::Field { base, field } => {
+                let bt = self.infer_expr_type(base);
+                let sname = match bt {
+                    Type::Struct(s) => s,
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Struct(s) => s,
+                        _ => unreachable!(),
+                    },
+                    _ => unreachable!(),
+                };
+                self.structs
+                    .get(&sname)
+                    .and_then(|l| l.field(field))
+                    .map(|(t, _)| t.clone())
+                    .expect("sema validated")
+            }
+            ExprKind::Unary { op, expr } => match op {
+                UnaryOp::Neg => self.infer_expr_type(expr),
+                UnaryOp::Not => Type::Bool,
+            },
+            ExprKind::Binary { op, lhs, .. } => match op {
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Rem => self.infer_expr_type(lhs),
+                _ => Type::Bool,
+            },
+            ExprKind::Call { callee, .. } if callee == "arg_at" || callee == "str_slice" || callee == "sbuf_as_str" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
+            ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
+            ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
+            ExprKind::Call { callee, .. }
+                if callee == "sys_open_read"
+                    || callee == "sys_open_write"
+                    || callee == "sys_write_fd"
+                    || callee == "sys_read_echo"
+                    || callee == "sys_read_fd" =>
+            {
+                Type::Result(Box::new(Type::I64), Box::new(Type::I64))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Some" => {
+                let inner = args
+                    .first()
+                    .map(|a| self.infer_expr_type(a))
+                    .unwrap_or(Type::I64);
+                Type::Option(Box::new(inner))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Ok" => {
+                let ok_t = args
+                    .first()
+                    .map(|a| self.infer_expr_type(a))
+                    .unwrap_or(Type::I64);
+                Type::Result(Box::new(ok_t), Box::new(Type::TypeParam("_".to_string())))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Err" => {
+                let err_t = args
+                    .first()
+                    .map(|a| self.infer_expr_type(a))
+                    .unwrap_or(Type::I64);
+                Type::Result(Box::new(Type::TypeParam("_".to_string())), Box::new(err_t))
+            }
+            ExprKind::Try(inner) => match self.infer_expr_type(inner) {
+                Type::Option(t) => *t,
+                Type::Result(t, _) => *t,
+                _ => Type::I64,
+            },
+            ExprKind::Cast { target, .. } => target.clone(),
+            ExprKind::Call { callee, args, .. } if callee == "unwrap_or" => {
+                if let Some(a1) = args.get(1) {
+                    self.infer_expr_type(a1)
+                } else {
+                    Type::I64
+                }
+            }
+            ExprKind::Call { callee, .. } if callee == "is_ok" || callee == "is_some" => Type::Bool,
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } if callee == "vec_new" => {
+                let elem = type_args.first().cloned().unwrap_or(Type::I64);
+                Type::Vec(Box::new(elem))
+            }
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" => {
+                match self.infer_expr_type(&args[0]) {
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Vec(elem) => *elem,
+                        _ => Type::I64,
+                    },
+                    Type::Vec(elem) => *elem,
+                    _ => Type::I64,
+                }
+            }
+            ExprKind::Call { callee, .. } if callee == "vec_push" || callee == "vec_set" => {
+                Type::Unit
+            }
+            ExprKind::Call { callee, args, .. } if callee == "arena_new" => {
+                if let ExprKind::StructInit { name, .. } = &args[1].kind {
+                    Type::Struct(name.clone())
+                } else {
+                    unreachable!()
+                }
+            }
+            ExprKind::Call { callee, .. } => self
+                .func_ast_ret_tys
+                .get(callee)
+                .cloned()
+                .unwrap_or(Type::I64),
+        }
+    }
+
+    pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { name, init, ty, .. } => {
+                if let ExprKind::StructInit {
+                    name: sname,
+                    fields,
+                    ..
+                } = &init.kind
+                {
+                    let layout = self.structs.get(sname).expect("sema validated").clone();
+                    let words = layout.size.div_ceil(8);
+                    let slot = self.new_slot(words as u32);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    self.lower_struct_fields_into(ptr, 0, sname, fields);
+                    self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
+                } else if matches!(
+                    init.kind,
+                    ExprKind::Call { .. } | ExprKind::Ident(_) | ExprKind::VariantInit { .. } | ExprKind::Str(_)
+                ) && matches!(
+                    match ty.clone().unwrap_or_else(|| self.infer_pair_type(init)) {
+                        Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),
+                        other => other,
+                    },
+                    Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str
+                ) {
+                    let pty = match ty.clone().unwrap_or_else(|| self.infer_pair_type(init)) {
+                        Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),
+                        other => other,
+                    };
+                    let (tag, val) = self.lower_pair_expr(init);
+                    let slot = self.new_slot(2);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: 0,
+                        src: tag,
+                    });
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: 8,
+                        src: val,
+                    });
+                    self.define_var_ext(name.clone(), slot, pty, false);
+                } else if let ExprKind::Call { callee, args, .. } = &init.kind {
+                    if callee == "arena_new" {
+                        let sname = match &args[1].kind {
+                            ExprKind::StructInit { name, .. } => name.clone(),
+                            _ => unreachable!(),
+                        };
+                        let ptr = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var_ext(name.clone(), slot, Type::Struct(sname), true);
+                        self.emit(Inst::StoreSlot { slot, src: ptr });
+                    } else if callee == "sbuf_new" {
+                        let ptr = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var_ext(name.clone(), slot, Type::StrBuf, true);
+                        self.emit(Inst::StoreSlot { slot, src: ptr });
+                    } else if callee == "vec_new" {
+                        let ptr = self.lower_expr(init);
+                        let elem = self.infer_expr_type(init);
+                        let slot = self.new_slot(1);
+                        self.define_var_ext(name.clone(), slot, elem, true);
+                        self.emit(Inst::StoreSlot { slot, src: ptr });
+                    } else {
+                        let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
+                        let val = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var(name.clone(), slot, var_ty);
+                        self.emit(Inst::StoreSlot { slot, src: val });
+                    }
+                } else {
+                    let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
+                    let val = self.lower_expr(init);
+                    let slot = self.new_slot(1);
+                    self.define_var(name.clone(), slot, var_ty);
+                    self.emit(Inst::StoreSlot { slot, src: val });
+                }
+            }
+            Stmt::Assign { target, value, .. } => match target {
+                AssignTarget::Var(name) => {
+                    let val = self.lower_expr(value);
+                    let (slot, _) = self.lookup_var(name);
+                    self.emit(Inst::StoreSlot { slot, src: val });
+                }
+                AssignTarget::Field { base, field } => {
+                    let val = self.lower_expr(value);
+                    let (slot, bty, is_indirect) = self.lookup_var_ext(base);
+                    let (ptr, sname) = match bty {
+                        Type::Struct(s) => {
+                            let p = self.new_vreg();
+                            if is_indirect {
+                                self.emit(Inst::LoadSlot { dst: p, slot });
+                            } else {
+                                self.emit(Inst::AddrOfSlot { dst: p, slot });
+                            }
+                            (p, s)
+                        }
+                        Type::Mut(inner) | Type::Ref(inner) => match *inner {
+                            Type::Struct(s) => {
+                                let p = self.new_vreg();
+                                self.emit(Inst::LoadSlot { dst: p, slot });
+                                (p, s)
+                            }
+                            _ => unreachable!(),
+                        },
+                        _ => unreachable!(),
+                    };
+                    let off = self.struct_offset(&sname, field);
+                    self.emit(Inst::StoreMem {
+                        ptr,
+                        offset: off as i32,
+                        src: val,
+                    });
+                }
+            },
+            Stmt::If {
+                cond,
+                then_bb,
+                else_bb,
+                ..
+            } => {
+                let cond_v = self.lower_expr(cond);
+                let t_id = self.new_block();
+                let e_id = self.new_block();
+                let merge_id = self.new_block();
+
+                self.set_term(Terminator::CondBr {
+                    cond: cond_v,
+                    then_bb: t_id,
+                    else_bb: e_id,
+                });
+
+                self.cur_bb = t_id;
+                self.lower_block(then_bb);
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(merge_id));
+                }
+
+                self.cur_bb = e_id;
+                if let Some(eb) = else_bb {
+                    self.lower_block(eb);
+                }
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(merge_id));
+                }
+
+                self.cur_bb = merge_id;
+            }
+            Stmt::While { cond, body, .. } => {
+                let cond_bb = self.new_block();
+                let body_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.set_term(Terminator::Br(cond_bb));
+
+                self.cur_bb = cond_bb;
+                let cond_v = self.lower_expr(cond);
+                self.set_term(Terminator::CondBr {
+                    cond: cond_v,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.loops.push(LoopTargets {
+                    break_bb: exit_bb,
+                    continue_bb: cond_bb,
+                });
+                self.cur_bb = body_bb;
+                self.lower_block(body);
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(cond_bb));
+                }
+                self.loops.pop();
+
+                self.cur_bb = exit_bb;
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                let start_v = self.lower_expr(start);
+                let end_v = self.lower_expr(end);
+                let var_slot = self.new_slot(1);
+                let end_slot = self.new_slot(1);
+                self.emit(Inst::StoreSlot {
+                    slot: var_slot,
+                    src: start_v,
+                });
+                self.emit(Inst::StoreSlot {
+                    slot: end_slot,
+                    src: end_v,
+                });
+
+                let cond_bb = self.new_block();
+                let body_bb = self.new_block();
+                let step_bb = self.new_block();
+                let exit_bb = self.new_block();
+
+                self.set_term(Terminator::Br(cond_bb));
+
+                self.cur_bb = cond_bb;
+                let cur_v = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: cur_v,
+                    slot: var_slot,
+                });
+                let lim_v = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: lim_v,
+                    slot: end_slot,
+                });
+                let cond_v = self.new_vreg();
+                self.emit(Inst::Cmp {
+                    dst: cond_v,
+                    op: CmpOp::Lt,
+                    lhs: cur_v,
+                    rhs: lim_v,
+                });
+                self.set_term(Terminator::CondBr {
+                    cond: cond_v,
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.push_scope();
+                self.define_var(var.clone(), var_slot, Type::I64);
+                self.loops.push(LoopTargets {
+                    break_bb: exit_bb,
+                    continue_bb: step_bb,
+                });
+                self.cur_bb = body_bb;
+                self.lower_block(body);
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(step_bb));
+                }
+                self.loops.pop();
+                self.pop_scope();
+
+                self.cur_bb = step_bb;
+                let cur2 = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: cur2,
+                    slot: var_slot,
+                });
+                let one = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: one, val: 1 });
+                let next_v = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: next_v,
+                    lhs: cur2,
+                    rhs: one,
+                    check_overflow: self.check_overflow,
+                });
+                self.emit(Inst::StoreSlot {
+                    slot: var_slot,
+                    src: next_v,
+                });
+                self.set_term(Terminator::Br(cond_bb));
+
+                self.cur_bb = exit_bb;
+            }
+            Stmt::Match { expr, arms, .. } => {
+                let is_variant_match = arms
+                    .iter()
+                    .any(|a| matches!(a.pattern, Pattern::Variant { .. }));
+                let (scrut_tag, scrut_payload) = if is_variant_match {
+                    let (t, p) = self.lower_pair_expr(expr);
+                    (t, Some(p))
+                } else {
+                    (self.lower_expr(expr), None)
+                };
+                let merge_bb = self.new_block();
+                for arm in arms {
+                    match &arm.pattern {
+                        Pattern::Wildcard => {
+                            self.lower_block(&arm.body);
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            break;
+                        }
+                        Pattern::Variant {
+                            enum_name,
+                            variant,
+                            binding,
+                        } => {
+                            let resolved_enum = if self.enums.contains_key(enum_name) {
+                                enum_name.clone()
+                            } else {
+                                match self.infer_pair_type(expr) {
+                                    Type::Enum(en) => en,
+                                    _ => enum_name.clone(),
+                                }
+                            };
+                            let (tag_val, payload_ty) = self
+                                .enums
+                                .get(&resolved_enum)
+                                .and_then(|l| l.variant(variant))
+                                .expect("sema validated variant");
+                            let payload_ty = payload_ty.cloned().unwrap_or(Type::I64);
+                            let pat_v = self.new_vreg();
+                            self.emit(Inst::ConstInt {
+                                dst: pat_v,
+                                val: tag_val,
+                            });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::Cmp {
+                                dst: cmp_v,
+                                op: CmpOp::Eq,
+                                lhs: scrut_tag,
+                                rhs: pat_v,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.push_scope();
+                            if let (Some(bname), Some(pv)) = (binding, scrut_payload) {
+                                let bslot = self.new_slot(1);
+                                self.emit(Inst::StoreSlot {
+                                    slot: bslot,
+                                    src: pv,
+                                });
+                                self.define_var(bname.clone(), bslot, payload_ty);
+                            }
+                            self.lower_block(&arm.body);
+                            self.pop_scope();
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
+                        Pattern::Int(val) => {
+                            let pat_v = self.new_vreg();
+                            self.emit(Inst::ConstInt { dst: pat_v, val: *val });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::Cmp {
+                                dst: cmp_v,
+                                op: CmpOp::Eq,
+                                lhs: scrut_tag,
+                                rhs: pat_v,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.lower_block(&arm.body);
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
+                        Pattern::Bool(val) => {
+                            let pat_v = self.new_vreg();
+                            self.emit(Inst::ConstBool { dst: pat_v, val: *val });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::Cmp {
+                                dst: cmp_v,
+                                op: CmpOp::Eq,
+                                lhs: scrut_tag,
+                                rhs: pat_v,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.lower_block(&arm.body);
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
+                    }
+                }
+                if !self.is_terminated() {
+                    self.set_term(Terminator::Br(merge_bb));
+                }
+                self.cur_bb = merge_bb;
+            }
+            Stmt::Region { name, body, .. } => {
+                let state_slot = self.new_slot(2); // [base_ptr, cursor_ptr]
+                self.emit(Inst::RegionEnter { state_slot });
+                self.regions.push(ActiveRegion {
+                    name: name.clone(),
+                    state_slot,
+                });
+                self.lower_block(body);
+                self.regions.pop();
+                if !self.is_terminated() {
+                    self.emit(Inst::RegionExit { state_slot });
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if matches!(
+                    self.ret_ty,
+                    Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str
+                ) {
+                    let expr = value.as_ref().expect("sema checked return value");
+                    let (tag, val) = self.lower_pair_expr(expr);
+                    let active: Vec<SlotId> =
+                        self.regions.iter().rev().map(|r| r.state_slot).collect();
+                    for state_slot in active {
+                        self.emit(Inst::RegionExit { state_slot });
+                    }
+                    self.set_term(Terminator::Ret2(tag, val));
+                    return;
+                }
+                let mut v = value.as_ref().map(|e| self.lower_expr(e));
+                if !self.ensures.is_empty() {
+                    let res_slot = self.new_slot(1);
+                    if let Some(rv) = v {
+                        self.emit(Inst::StoreSlot {
+                            slot: res_slot,
+                            src: rv,
+                        });
+                    }
+                    self.push_scope();
+                    if self.ret_ty != Type::Unit {
+                        self.define_var("result".to_string(), res_slot, self.ret_ty.clone());
+                    }
+                    let ensures = self.ensures.clone();
+                    for ens in &ensures {
+                        let cond = self.lower_expr(ens);
+                        let ok_bb = self.new_block();
+                        let trap_bb = self.new_block();
+                        self.set_term(Terminator::CondBr {
+                            cond,
+                            then_bb: ok_bb,
+                            else_bb: trap_bb,
+                        });
+                        self.cur_bb = trap_bb;
+                        self.set_term(Terminator::Trap(TrapKind::Contract));
+                        self.cur_bb = ok_bb;
+                    }
+                    self.pop_scope();
+                    if v.is_some() {
+                        let reloaded = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: reloaded,
+                            slot: res_slot,
+                        });
+                        v = Some(reloaded);
+                    }
+                }
+                // Cleanly unmap all active lexical regions in reverse order before returning
+                let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
+                for state_slot in active {
+                    self.emit(Inst::RegionExit { state_slot });
+                }
+                self.set_term(Terminator::Ret(v));
+            }
+            Stmt::Break { .. } => {
+                let target = self.loops.last().expect("sema checks loop").break_bb;
+                self.set_term(Terminator::Br(target));
+            }
+            Stmt::Continue { .. } => {
+                let target = self.loops.last().expect("sema checks loop").continue_bb;
+                self.set_term(Terminator::Br(target));
+            }
+            Stmt::Expr { expr, .. } => {
+                self.lower_expr(expr);
+            }
+        }
+    }
+
+}

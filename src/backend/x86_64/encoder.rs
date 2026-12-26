@@ -1,0 +1,605 @@
+use crate::ir::{CmpOp, StrId};
+
+use super::{Fixup, FixupTarget};
+
+/// Hardware x86-64 GPR encoding (0..=15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Reg {
+    Rax = 0,
+    Rcx = 1,
+    Rdx = 2,
+    Rbx = 3,
+    Rsp = 4,
+    Rsi = 6,
+    Rdi = 7,
+    R8 = 8,
+    R9 = 9,
+    R12 = 12,
+    R13 = 13,
+    R14 = 14,
+    R15 = 15,
+}
+
+impl Reg {
+    pub(super) fn low(self) -> u8 {
+        (self as u8) & 7
+    }
+    pub(super) fn hi(self) -> bool {
+        (self as u8) >= 8
+    }
+}
+
+pub(super) struct Encoder {
+    pub(super) code: Vec<u8>,
+    pub(super) fixups: Vec<Fixup>,
+}
+
+impl Encoder {
+    pub(super) fn new() -> Self {
+        Self {
+            code: Vec::new(),
+            fixups: Vec::new(),
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.code.len()
+    }
+
+    pub(super) fn emit(&mut self, bytes: &[u8]) {
+        self.code.extend_from_slice(bytes);
+    }
+
+    pub(super) fn emit_i32(&mut self, v: i32) {
+        self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub(super) fn emit_i64(&mut self, v: i64) {
+        self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub(super) fn rex_w(&mut self, reg: Reg, rm: Reg) {
+        let mut rex = 0x48;
+        if reg.hi() {
+            rex |= 0x04; // REX.R
+        }
+        if rm.hi() {
+            rex |= 0x01; // REX.B
+        }
+        self.emit(&[rex]);
+    }
+
+    pub(super) fn emit_push_rbp(&mut self) {
+        self.emit(&[0x55]);
+    }
+
+    pub(super) fn emit_pop_rbp(&mut self) {
+        self.emit(&[0x5D]);
+    }
+
+    pub(super) fn emit_push_reg(&mut self, r: Reg) {
+        if r.hi() {
+            self.emit(&[0x41]);
+        }
+        self.emit(&[0x50 + r.low()]);
+    }
+
+    pub(super) fn emit_pop_reg(&mut self, r: Reg) {
+        if r.hi() {
+            self.emit(&[0x41]);
+        }
+        self.emit(&[0x58 + r.low()]);
+    }
+
+    pub(super) fn emit_mov_rbp_rsp(&mut self) {
+        self.emit(&[0x48, 0x89, 0xE5]);
+    }
+
+    pub(super) fn emit_mov_rsp_rbp(&mut self) {
+        self.emit(&[0x48, 0x89, 0xEC]);
+    }
+
+    pub(super) fn emit_lea_rsp_rbp(&mut self, disp: i32) {
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x8D, 0x65, d8 as u8]); // lea rsp, [rbp + disp8]
+        } else {
+            self.emit(&[0x48, 0x8D, 0xA5]); // lea rsp, [rbp + disp32]
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_lea_reg_base_disp(&mut self, dst: Reg, base: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 } | if base.hi() { 0x01 } else { 0 };
+        let needs_sib = base.low() == 4;
+        if disp == 0 && base.low() != 5 {
+            self.emit(&[rex, 0x8D, (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+        } else if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x8D, 0x40 | (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+            self.emit(&[d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x8D, 0x80 | (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_sub_rsp_imm32(&mut self, imm: i32) {
+        self.emit_sub_reg_imm32(Reg::Rsp, imm);
+    }
+
+    pub(super) fn emit_mov_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[0x89, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    pub(super) fn emit_mov_edi_imm32(&mut self, imm: u32) {
+        self.emit(&[0xBF]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    pub(super) fn emit_xor_edi_edi(&mut self) {
+        self.emit(&[0x31, 0xFF]);
+    }
+
+    pub(super) fn emit_xor_esi_esi(&mut self) {
+        self.emit(&[0x31, 0xF6]);
+    }
+
+    pub(super) fn emit_xor_edx_edx(&mut self) {
+        self.emit(&[0x31, 0xD2]);
+    }
+
+    pub(super) fn emit_mov_esi_imm32(&mut self, imm: u32) {
+        self.emit(&[0xBE]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    pub(super) fn emit_mov_edx_imm32(&mut self, imm: u32) {
+        self.emit(&[0xBA]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    pub(super) fn emit_mov_r10d_imm32(&mut self, imm: u32) {
+        self.emit(&[0x41, 0xBA]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    pub(super) fn emit_mov_r8_imm64(&mut self, imm: i64) {
+        self.emit(&[0x49, 0xB8]);
+        self.emit_i64(imm);
+    }
+
+    pub(super) fn emit_xor_r9d_r9d(&mut self) {
+        self.emit(&[0x45, 0x31, 0xC9]);
+    }
+
+    pub(super) fn emit_mov_eax_imm32(&mut self, imm: u32) {
+        self.emit(&[0xB8]);
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    pub(super) fn emit_mov_r_imm64(&mut self, dst: Reg, imm: i64) {
+        if imm == 0 {
+            if dst.hi() {
+                self.emit(&[0x45]);
+            }
+            let r = dst.low();
+            self.emit(&[0x31, 0xC0 | (r << 3) | r]); // xor r32, r32
+        } else if imm >= 0 && imm <= u32::MAX as i64 {
+            if dst.hi() {
+                self.emit(&[0x41]);
+            }
+            self.emit(&[0xB8 + dst.low()]); // mov r32, imm32 (zero-extends to 64-bit)
+            self.code.extend_from_slice(&(imm as u32).to_le_bytes());
+        } else {
+            let rex = if dst.hi() { 0x49 } else { 0x48 };
+            self.emit(&[rex, 0xB8 + dst.low()]);
+            self.emit_i64(imm);
+        }
+    }
+
+    pub(super) fn emit_mov_rax_str_fixup(&mut self, str_id: StrId) {
+        self.emit(&[0x48, 0xB8]);
+        let patch_offset = self.len();
+        self.emit_i64(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: true,
+            target: FixupTarget::StrAddr(str_id),
+        });
+    }
+
+    pub(super) fn emit_mov_rax_iat_fixup(&mut self, import_idx: usize) {
+        self.emit(&[0x48, 0xB8]);
+        let patch_offset = self.len();
+        self.emit_i64(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: true,
+            target: FixupTarget::PeIat(import_idx),
+        });
+    }
+
+    pub(super) fn emit_mov_reg_pe_bss_fixup(&mut self, dst: Reg) {
+        let rex = if dst.hi() { 0x49 } else { 0x48 };
+        self.emit(&[rex, 0xB8 + dst.low()]);
+        let patch_offset = self.len();
+        self.emit_i64(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: true,
+            target: FixupTarget::PeBss,
+        });
+    }
+
+    pub(super) fn emit_lea_rax_rbp(&mut self, disp: i32) {
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x8D, 0x45, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x8D, 0x85]);
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_lea_rcx_rax(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8D, 0x88]);
+        self.emit_i32(disp);
+    }
+
+    pub(super) fn emit_load_rax_mem(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x8B, 0x80]);
+        self.emit_i32(disp);
+    }
+
+    pub(super) fn emit_load_rax_mem_to(&mut self, dst: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 };
+        self.emit(&[rex, 0x8B, 0x80 | (dst.low() << 3)]);
+        self.emit_i32(disp);
+    }
+
+    pub(super) fn emit_jae_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x83]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_store_mem_rcx(&mut self, disp: i32) {
+        self.emit(&[0x48, 0x89, 0x88]);
+        self.emit_i32(disp);
+    }
+
+    pub(super) fn emit_store_rbp_rax(&mut self, disp: i32) {
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x89, 0x45, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x89, 0x85]);
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_store_rbp_rcx(&mut self, disp: i32) {
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x89, 0x4D, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x89, 0x8D]);
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_store_rbp_rdx(&mut self, disp: i32) {
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x89, 0x55, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x89, 0x95]);
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_load_reg_rbp(&mut self, dst: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 };
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x8B, 0x45 | (dst.low() << 3), d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x8B, 0x85 | (dst.low() << 3)]);
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_store_rbp_arg(&mut self, disp: i32, reg: Reg) {
+        let rex = 0x48 | if reg.hi() { 0x04 } else { 0 };
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x89, 0x45 | (reg.low() << 3), d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x89, 0x85 | (reg.low() << 3)]);
+            self.emit_i32(disp);
+        }
+    }
+
+    pub(super) fn emit_add_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[0x01, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    pub(super) fn emit_sub_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[0x29, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    pub(super) fn emit_cmp_rr(&mut self, lhs: Reg, rhs: Reg) {
+        self.rex_w(rhs, lhs);
+        self.emit(&[0x39, 0xC0 | (rhs.low() << 3) | lhs.low()]);
+    }
+
+    pub(super) fn emit_add_reg_imm32(&mut self, dst: Reg, imm: i32) {
+        let rex = 0x48 | if dst.hi() { 0x01 } else { 0 };
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, 0xC0 | dst.low(), i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, 0xC0 | dst.low()]);
+            self.emit_i32(imm);
+        }
+    }
+
+    pub(super) fn emit_sub_reg_imm32(&mut self, dst: Reg, imm: i32) {
+        let rex = 0x48 | if dst.hi() { 0x01 } else { 0 };
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, 0xE8 | dst.low(), i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, 0xE8 | dst.low()]);
+            self.emit_i32(imm);
+        }
+    }
+
+    pub(super) fn emit_cmp_reg_imm32(&mut self, lhs: Reg, imm: i32) {
+        let rex = 0x48 | if lhs.hi() { 0x01 } else { 0 };
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, 0xF8 | lhs.low(), i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, 0xF8 | lhs.low()]);
+            self.emit_i32(imm);
+        }
+    }
+
+    pub(super) fn emit_add_rdx_imm32(&mut self, imm: i32) {
+        self.emit_add_reg_imm32(Reg::Rdx, imm);
+    }
+
+    pub(super) fn emit_imul_rax_rcx(&mut self) {
+        self.emit(&[0x48, 0x0F, 0xAF, 0xC1]);
+    }
+
+    pub(super) fn emit_cqo(&mut self) {
+        self.emit(&[0x48, 0x99]);
+    }
+
+    pub(super) fn emit_idiv_rcx(&mut self) {
+        self.emit(&[0x48, 0xF7, 0xF9]);
+    }
+
+    pub(super) fn emit_neg_rax(&mut self) {
+        self.emit(&[0x48, 0xF7, 0xD8]);
+    }
+
+    pub(super) fn emit_xor_rax_1(&mut self) {
+        self.emit(&[0x48, 0x83, 0xF0, 0x01]);
+    }
+
+    pub(super) fn emit_setcc_al(&mut self, op: CmpOp) {
+        let opcode = match op {
+            CmpOp::Eq => 0x94,
+            CmpOp::NotEq => 0x95,
+            CmpOp::Lt => 0x9C,
+            CmpOp::LtEq => 0x9E,
+            CmpOp::Gt => 0x9F,
+            CmpOp::GtEq => 0x9D,
+        };
+        self.emit(&[0x0F, opcode, 0xC0]);
+    }
+
+    pub(super) fn emit_movzx_eax_al(&mut self) {
+        self.emit(&[0x0F, 0xB6, 0xC0]);
+    }
+
+    pub(super) fn emit_test_rax_rax(&mut self) {
+        self.emit(&[0x48, 0x85, 0xC0]);
+    }
+
+    pub(super) fn emit_call_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0xE8]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_jmp_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0xE9]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_jcc_fixup(&mut self, op: CmpOp, target: FixupTarget) {
+        let opcode = match op {
+            CmpOp::Eq => 0x84,
+            CmpOp::NotEq => 0x85,
+            CmpOp::Lt => 0x8C,
+            CmpOp::LtEq => 0x8E,
+            CmpOp::Gt => 0x8F,
+            CmpOp::GtEq => 0x8D,
+        };
+        self.emit(&[0x0F, opcode]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_je_fixup(&mut self, target: FixupTarget) {
+        self.emit_jcc_fixup(CmpOp::Eq, target);
+    }
+
+    pub(super) fn emit_jle_fixup(&mut self, target: FixupTarget) {
+        self.emit_jcc_fixup(CmpOp::LtEq, target);
+    }
+
+    pub(super) fn emit_ja_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x87]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_jc_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x82]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_jo_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x80]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    pub(super) fn emit_syscall(&mut self) {
+        self.emit(&[0x0F, 0x05]);
+    }
+
+    // x86-64-v3 BMI2 variable shifts (1 uop, non-flag-clobbering)
+    pub(super) fn emit_shlx_rax_rcx(&mut self) {
+        self.emit(&[0xC4, 0xE2, 0xF1, 0xF7, 0xC0]); // shlx rax, rax, rcx
+    }
+    pub(super) fn emit_sarx_rax_rcx(&mut self) {
+        self.emit(&[0xC4, 0xE2, 0xF2, 0xF7, 0xC0]); // sarx rax, rax, rcx
+    }
+    pub(super) fn emit_shl_rax_imm8(&mut self, imm: u8) {
+        self.emit(&[0x48, 0xC1, 0xE0, imm]); // shl rax, imm8
+    }
+    pub(super) fn emit_sar_rax_imm8(&mut self, imm: u8) {
+        self.emit(&[0x48, 0xC1, 0xF8, imm]); // sar rax, imm8
+    }
+
+    // x86-64-v3 AVX2 256-bit string compare helpers
+    pub(super) fn emit_vmovdqu_ymm0_rdi(&mut self) {
+        self.emit(&[0xC5, 0xFE, 0x6F, 0x07]); // vmovdqu ymm0, [rdi]
+    }
+    pub(super) fn emit_vpcmpeqb_ymm0_rsi(&mut self) {
+        self.emit(&[0xC5, 0xFD, 0x74, 0x06]); // vpcmpeqb ymm0, ymm0, [rsi]
+    }
+    pub(super) fn emit_vpmovmskb_eax_ymm0(&mut self) {
+        self.emit(&[0xC5, 0xFD, 0xD7, 0xC0]); // vpmovmskb eax, ymm0
+    }
+    pub(super) fn emit_vzeroupper(&mut self) {
+        self.emit(&[0xC5, 0xF8, 0x77]); // vzeroupper
+    }
+
+    pub(super) fn emit_ud2(&mut self) {
+        self.emit(&[0x0F, 0x0B]);
+    }
+
+    pub(super) fn emit_ret(&mut self) {
+        self.emit(&[0xC3]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoder_matches_x86_64_bytes() {
+        let mut enc = Encoder::new();
+        enc.emit_push_rbp();
+        enc.emit_mov_rbp_rsp();
+        enc.emit_mov_r_imm64(Reg::Rax, 0);
+        enc.emit_syscall();
+        enc.emit_ret();
+        assert_eq!(
+            enc.code,
+            vec![0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0x0F, 0x05, 0xC3]
+        );
+    }
+
+    #[test]
+    fn encoder_matches_bmi2_and_avx2_bytes() {
+        let mut enc = Encoder::new();
+        enc.emit_shlx_rax_rcx();
+        enc.emit_sarx_rax_rcx();
+        enc.emit_shl_rax_imm8(3);
+        enc.emit_sar_rax_imm8(2);
+        enc.emit_vmovdqu_ymm0_rdi();
+        enc.emit_vpcmpeqb_ymm0_rsi();
+        enc.emit_vpmovmskb_eax_ymm0();
+        enc.emit_vzeroupper();
+        assert_eq!(
+            enc.code,
+            vec![
+                0xC4, 0xE2, 0xF1, 0xF7, 0xC0, // shlx rax, rax, rcx
+                0xC4, 0xE2, 0xF2, 0xF7, 0xC0, // sarx rax, rax, rcx
+                0x48, 0xC1, 0xE0, 0x03,       // shl rax, 3
+                0x48, 0xC1, 0xF8, 0x02,       // sar rax, 2
+                0xC5, 0xFE, 0x6F, 0x07,       // vmovdqu ymm0, [rdi]
+                0xC5, 0xFD, 0x74, 0x06,       // vpcmpeqb ymm0, ymm0, [rsi]
+                0xC5, 0xFD, 0xD7, 0xC0,       // vpmovmskb eax, ymm0
+                0xC5, 0xF8, 0x77,             // vzeroupper
+            ]
+        );
+    }
+
+    #[test]
+    fn encoder_matches_compact_lea_and_disp8() {
+        let mut enc = Encoder::new();
+        enc.emit_lea_reg_base_disp(Reg::Rdi, Reg::Rbx, -1); // lea rdi, [rbx - 1]
+        enc.emit_lea_reg_base_disp(Reg::Rdi, Reg::R12, -2); // lea rdi, [r12 - 2] (SIB)
+        enc.emit_load_reg_rbp(Reg::Rax, -8); // mov rax, [rbp - 8]
+        enc.emit_store_rbp_rax(-16); // mov [rbp - 16], rax
+        assert_eq!(
+            enc.code,
+            vec![
+                0x48, 0x8D, 0x7B, 0xFF,       // lea rdi, [rbx - 1]
+                0x49, 0x8D, 0x7C, 0x24, 0xFE, // lea rdi, [r12 - 2]
+                0x48, 0x8B, 0x45, 0xF8,       // mov rax, [rbp - 8]
+                0x48, 0x89, 0x45, 0xF0,       // mov [rbp - 16], rax
+            ]
+        );
+    }
+}

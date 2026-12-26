@@ -1,0 +1,306 @@
+use crate::ast::*;
+use crate::diag::Span;
+use crate::lexer::TokenKind;
+
+use super::Parser;
+
+impl Parser {
+    pub(super) fn parse_import(&mut self) -> Result<ImportDecl, ()> {
+        let kw = self.expect(&TokenKind::Import, "'import'")?;
+        let (first, mut end) = self.expect_ident("module path")?;
+        let mut path = vec![first];
+        while matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (seg, seg_span) = self.expect_ident("module segment")?;
+            end = seg_span;
+            path.push(seg);
+        }
+        Ok(ImportDecl {
+            path,
+            span: kw.span.merge(end),
+        })
+    }
+
+    pub(super) fn parse_type(&mut self) -> Result<Type, ()> {
+        let tok = self.peek().clone();
+        match &tok.kind {
+            TokenKind::Ref => {
+                self.advance();
+                let inner = self.parse_type()?;
+                Ok(Type::Ref(Box::new(inner)))
+            }
+            TokenKind::Mut => {
+                self.advance();
+                let inner = self.parse_type()?;
+                Ok(Type::Mut(Box::new(inner)))
+            }
+            TokenKind::LParen => {
+                self.advance();
+                self.expect(&TokenKind::RParen, "')'")?;
+                Ok(Type::Unit)
+            }
+            TokenKind::Ident(name) => {
+                let name = name.clone();
+                self.advance();
+                match name.as_str() {
+                    "i64" => Ok(Type::I64),
+                    "i32" => Ok(Type::I32),
+                    "u64" => Ok(Type::U64),
+                    "u8" => Ok(Type::U8),
+                    "f64" => Ok(Type::F64),
+                    "bool" => Ok(Type::Bool),
+                    "str" => Ok(Type::Str),
+                    "StrBuf" => Ok(Type::StrBuf),
+                    "Vec" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let elem = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        Ok(Type::Vec(Box::new(elem)))
+                    }
+                    "Option" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let inner = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        if !inner.is_word_scalar() {
+                            self.error(
+                                "Z0103",
+                                format!("Option[T] currently supports 1-word types, found '{}'", inner.name()),
+                                tok.span,
+                            );
+                            return Err(());
+                        }
+                        Ok(Type::Option(Box::new(inner)))
+                    }
+                    "Result" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let ok_t = self.parse_type()?;
+                        self.expect(&TokenKind::Comma, "','")?;
+                        let err_t = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        if !ok_t.is_word_scalar() || !err_t.is_word_scalar() {
+                            self.error(
+                                "Z0103",
+                                format!(
+                                    "Result[T, E] currently supports 1-word types, found 'Result[{}, {}]'",
+                                    ok_t.name(),
+                                    err_t.name()
+                                ),
+                                tok.span,
+                            );
+                            return Err(());
+                        }
+                        Ok(Type::Result(Box::new(ok_t), Box::new(err_t)))
+                    }
+                    other => {
+                        if matches!(self.peek_kind(), TokenKind::LBracket) {
+                            self.advance();
+                            let mut type_args = Vec::new();
+                            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                                type_args.push(self.parse_type()?);
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                            self.expect(&TokenKind::RBracket, "']'")?;
+                            let mangled_args: Vec<String> =
+                                type_args.iter().map(|t| t.name().replace(' ', "_")).collect();
+                            Ok(Type::Struct(format!("{}__{}", other, mangled_args.join("_"))))
+                        } else {
+                            Ok(Type::Struct(other.to_string()))
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.error(
+                    "Z0103",
+                    format!("expected type, found {:?}", tok.kind),
+                    tok.span,
+                );
+                Err(())
+            }
+        }
+    }
+
+    pub(super) fn parse_enum(&mut self) -> Result<EnumDecl, ()> {
+        let kw = self.expect(&TokenKind::Enum, "'enum'")?;
+        let (name, _) = self.expect_ident("enum name")?;
+        let mut type_params = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LBracket) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                let (tp, _) = self.expect_ident("type parameter")?;
+                type_params.push(tp);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket, "']'")?;
+        }
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut variants = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let (vname, vspan) = self.expect_ident("variant name")?;
+            let payload = if matches!(self.peek_kind(), TokenKind::LParen) {
+                self.advance();
+                let ty = self.parse_type()?;
+                self.expect(&TokenKind::RParen, "')'")?;
+                Some(ty)
+            } else {
+                None
+            };
+            variants.push(VariantDecl {
+                name: vname,
+                payload,
+                span: vspan,
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::Semicolon) {
+                self.advance();
+            }
+        }
+        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(EnumDecl {
+            name,
+            type_params,
+            variants,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    pub(super) fn parse_struct(&mut self) -> Result<StructDecl, ()> {
+        let kw = self.expect(&TokenKind::Struct, "'struct'")?;
+        let (name, _) = self.expect_ident("struct name")?;
+        let mut type_params = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LBracket) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                let (tp, _) = self.expect_ident("type parameter")?;
+                type_params.push(tp);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket, "']'")?;
+        }
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut fields = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let (fname, fspan) = self.expect_ident("field name")?;
+            self.expect(&TokenKind::Colon, "':'")?;
+            let fty = self.parse_type()?;
+            fields.push(FieldDecl {
+                name: fname,
+                ty: fty,
+                span: fspan,
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::Semicolon) {
+                self.advance();
+            }
+        }
+        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(StructDecl {
+            name,
+            type_params,
+            fields,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    pub(super) fn parse_func(&mut self) -> Result<FuncDecl, ()> {
+        let mut is_test = false;
+        let mut attr_start: Option<Span> = None;
+        while matches!(self.peek_kind(), TokenKind::At) {
+            let at = self.advance();
+            if attr_start.is_none() {
+                attr_start = Some(at.span);
+            }
+            let (attr_name, attr_span) = self.expect_ident("attribute name")?;
+            if attr_name == "test" {
+                is_test = true;
+            } else {
+                self.error(
+                    "Z0106",
+                    format!("unknown attribute '@{}'", attr_name),
+                    attr_span,
+                );
+                return Err(());
+            }
+        }
+        let fn_tok = self.expect(&TokenKind::Fn, "'fn'")?;
+        let start_span = attr_start.unwrap_or(fn_tok.span);
+        let (name, _) = self.expect_ident("function name")?;
+        let mut type_params = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LBracket) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                let (tp, _) = self.expect_ident("type parameter")?;
+                type_params.push(tp);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket, "']'")?;
+        }
+        self.expect(&TokenKind::LParen, "'('")?;
+        let mut params = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+            let (pname, pspan) = self.expect_ident("parameter name")?;
+            self.expect(&TokenKind::Colon, "':'")?;
+            let pty = self.parse_type()?;
+            params.push(Param {
+                name: pname,
+                ty: pty,
+                span: pspan,
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "')'")?;
+        let ret_ty = if matches!(self.peek_kind(), TokenKind::Arrow) {
+            self.advance();
+            self.parse_type()?
+        } else {
+            Type::Unit
+        };
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            match self.peek_kind() {
+                TokenKind::Requires => {
+                    self.advance();
+                    requires.push(self.parse_expr(0)?);
+                }
+                TokenKind::Ensures => {
+                    self.advance();
+                    ensures.push(self.parse_expr(0)?);
+                }
+                _ => break,
+            }
+        }
+        let body = self.parse_block()?;
+        let span = start_span.merge(body.span);
+        Ok(FuncDecl {
+            name,
+            type_params,
+            params,
+            ret_ty,
+            requires,
+            ensures,
+            is_test,
+            body,
+            span,
+        })
+    }
+
+}

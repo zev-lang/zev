@@ -1,0 +1,169 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::ast::Program;
+use crate::diag::{escape_json, Diagnostic};
+use crate::{lexer, parser};
+
+use super::write_message;
+
+pub(super) fn check_buffer_with_imports(
+    docs: &HashMap<String, String>,
+    uri: &str,
+    source: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    let tokens = lexer::lex(source)?;
+    let mut prog = parser::parse(tokens)?;
+
+    // Merge declarations from transitively imported modules (skipping root, which uses unsaved `source`).
+    if !prog.imports.is_empty() {
+        let mut visited = HashSet::new();
+        visited.insert(uri.to_string());
+        let mut stack: Vec<String> = Vec::new();
+        for imp in &prog.imports {
+            if let Some(dep_path) = resolve_import_path(uri, &imp.path) {
+                stack.push(path_to_uri(&dep_path));
+            }
+        }
+        let mut dep_structs = Vec::new();
+        let mut dep_enums = Vec::new();
+        let mut dep_funcs = Vec::new();
+        while let Some(dep_uri) = stack.pop() {
+            if !visited.insert(dep_uri.clone()) {
+                continue;
+            }
+            let dep_src = if let Some(open) = docs.get(&dep_uri) {
+                open.clone()
+            } else if let Some(path) = uri_to_path(&dep_uri) {
+                let Ok(text) = fs::read_to_string(path) else {
+                    continue;
+                };
+                text
+            } else {
+                continue;
+            };
+            let Some(dep_prog) = parse_program_best_effort(&dep_src) else {
+                continue;
+            };
+            for imp in &dep_prog.imports {
+                if let Some(next_path) = resolve_import_path(&dep_uri, &imp.path) {
+                    stack.push(path_to_uri(&next_path));
+                }
+            }
+            dep_structs.extend(dep_prog.structs);
+            dep_enums.extend(dep_prog.enums);
+            dep_funcs.extend(dep_prog.functions);
+        }
+        dep_structs.extend(prog.structs);
+        dep_enums.extend(prog.enums);
+        dep_funcs.extend(prog.functions);
+        prog.structs = dep_structs;
+        prog.enums = dep_enums;
+        prog.functions = dep_funcs;
+        prog.imports.clear();
+    }
+
+    crate::mono::monomorphize(&mut prog)?;
+    let _ = crate::sema::check(&prog)?;
+    Ok(())
+}
+
+pub(super) fn publish_diagnostics(
+    writer: &mut impl Write,
+    docs: &HashMap<String, String>,
+    uri: &str,
+    source: &str,
+) -> io::Result<()> {
+    let diags = match check_buffer_with_imports(docs, uri, source) {
+        Ok(_) => Vec::new(),
+        Err(d) => d,
+    };
+    let is_lib_path = uri.contains("/std/") || uri.ends_with("lex_core.zev");
+    let items: Vec<String> = diags
+        .iter()
+        .filter(|d| !(is_lib_path && d.code == "Z1002"))
+        .map(|d| diagnostic_to_lsp(d, source))
+        .collect();
+    let notif = format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{}\",\"diagnostics\":[{}]}}}}",
+        escape_json(uri),
+        items.join(",")
+    );
+    write_message(writer, &notif)
+}
+
+fn diagnostic_to_lsp(d: &Diagnostic, source: &str) -> String {
+    let (line, col) = d.line_col(source);
+    let l0 = line.saturating_sub(1);
+    let c0 = col.saturating_sub(1);
+    let span_len = d.span.end.saturating_sub(d.span.start).max(1) as usize;
+    let message = match &d.help {
+        Some(h) => format!("{}\nhelp: {}", d.message, h),
+        None => d.message.clone(),
+    };
+    format!(
+        "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"code\":\"{}\",\"source\":\"zev\",\"message\":\"{}\"}}",
+        l0,
+        c0,
+        l0,
+        c0 + span_len,
+        escape_json(d.code),
+        escape_json(&message)
+    )
+}
+
+pub(super) fn parse_program_best_effort(source: &str) -> Option<Program> {
+    let tokens = lexer::lex(source).ok()?;
+    parser::parse(tokens).ok()
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    uri.strip_prefix("file://").map(PathBuf::from)
+}
+
+pub(super) fn path_to_uri(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    format!("file://{}", abs.to_string_lossy())
+}
+
+fn resolve_import_path(base_uri: &str, segs: &[String]) -> Option<PathBuf> {
+    let base_path = uri_to_path(base_uri)?;
+    let base_dir = base_path.parent().unwrap_or_else(|| Path::new("."));
+    crate::loader::resolve_import_path(base_dir, segs)
+}
+
+/// Collect `(uri, source, Program)` for `root_uri` and all transitively imported modules.
+pub(super) fn collect_module_scope(docs: &HashMap<String, String>, root_uri: &str) -> Vec<(String, String, Program)> {
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![root_uri.to_string()];
+
+    while let Some(uri) = stack.pop() {
+        if !visited.insert(uri.clone()) {
+            continue;
+        }
+        let src = if let Some(open) = docs.get(&uri) {
+            open.clone()
+        } else if let Some(path) = uri_to_path(&uri) {
+            let Ok(text) = fs::read_to_string(path) else {
+                continue;
+            };
+            text
+        } else {
+            continue;
+        };
+        let Some(prog) = parse_program_best_effort(&src) else {
+            continue;
+        };
+        for imp in &prog.imports {
+            if let Some(dep_path) = resolve_import_path(&uri, &imp.path) {
+                stack.push(path_to_uri(&dep_path));
+            }
+        }
+        out.push((uri, src, prog));
+    }
+    out
+}
+

@@ -1,0 +1,632 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![allow(unused_imports)]
+
+mod common;
+
+use std::env;
+use std::fs;
+use std::process::Command;
+use std::sync::atomic::Ordering;
+
+use common::{COUNTER, exec_with_retry, run_zev, run_zev_output};
+use zev::diag::{ErrorFormat, render_diagnostics};
+use zev::elf::write_executable;
+use zev::{CompileOptions, compile_source};
+
+#[test]
+fn e2e_return_constant() {
+    assert_eq!(run_zev("fn main() -> i64 { return 42 }"), 42);
+}
+
+#[test]
+fn e2e_arithmetic_and_precedence() {
+    let src = r#"
+    fn main() -> i64 {
+        let a = 10 + 5 * 4
+        let b = (a - 6) / 2
+        let c = b % 10
+        return a + b + c
+    }
+    "#;
+    // a = 30, b = 12, c = 2 => 44
+    assert_eq!(run_zev(src), 44);
+}
+
+#[test]
+fn e2e_if_else_and_short_circuit() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 0
+        if x != 0 && (10 / x > 1) {
+            return 1
+        } else if x == 0 || (10 / x > 1) {
+            return 77
+        }
+        return 2
+    }
+    "#;
+    assert_eq!(run_zev(src), 77);
+}
+
+#[test]
+fn e2e_while_sum_and_break_continue() {
+    let src = r#"
+    fn main() -> i64 {
+        var i = 0
+        var sum = 0
+        while i < 20 {
+            i = i + 1
+            if i == 5 {
+                continue
+            }
+            if i > 10 {
+                break
+            }
+            sum = sum + i
+        }
+        return sum
+    }
+    "#;
+    // 1..=10 minus 5 = 55 - 5 = 50
+    assert_eq!(run_zev(src), 50);
+}
+
+#[test]
+fn e2e_recursion_fibonacci() {
+    let src = r#"
+    fn fib(n: i64) -> i64 {
+        if n <= 1 {
+            return n
+        }
+        return fib(n - 1) + fib(n - 2)
+    }
+
+    fn main() -> i64 {
+        return fib(10)
+    }
+    "#;
+    assert_eq!(run_zev(src), 55);
+}
+
+#[test]
+fn e2e_six_arguments_sysv_abi() {
+    let src = r#"
+    fn sum6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+        return a + b + c + d + e + f
+    }
+
+    fn main() -> i64 {
+        return sum6(1, 2, 3, 4, 5, 6)
+    }
+    "#;
+    assert_eq!(run_zev(src), 21);
+}
+
+#[test]
+fn e2e_more_than_six_arguments_stack_passed() {
+    let src = r#"
+    fn sum8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64 {
+        return a + b + c + d + e + f + g + h
+    }
+
+    fn sum9(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+        return a + b + c + d + e + f + g + h + i
+    }
+
+    fn main() -> i64 {
+        return sum8(1, 2, 3, 4, 5, 6, 7, 8) + sum9(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    }
+    "#;
+    // 36 + 45 = 81
+    assert_eq!(run_zev(src), 81);
+}
+
+#[test]
+fn negative_immutable_assign_rejected_with_json() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 10
+        x = 20
+        return x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z2001");
+    let json = render_diagnostics(&err, "test.zev", src, ErrorFormat::Json);
+    assert!(json.contains("\"code\":\"Z2001\""));
+}
+
+#[test]
+fn negative_type_mismatch_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        let x: i64 = true
+        return x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}
+
+#[test]
+fn negative_missing_return_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        let x = 5
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z1008");
+}
+
+#[test]
+fn negative_overflow_traps_in_safe_mode() {
+    let src = r#"
+    fn main() -> i64 {
+        let big = 9223372036854775807
+        let one = 1
+        return big + one
+    }
+    "#;
+    // Wait: constant folder only folds when checked_add is Some, so overflow stays in IR and traps via ud2!
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_ovf_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected overflow trap (SIGILL)");
+}
+
+#[test]
+fn e2e_direct_syscall_write_str_stdout() {
+    let src = r#"
+    fn main() -> i64 {
+        let n = write_str("hello from zev!\n")
+        return n
+    }
+    "#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(stdout, "hello from zev!\n");
+    assert_eq!(code, 16);
+}
+
+#[test]
+fn e2e_struct_and_scoped_ref_mut_borrows() {
+    let src = r#"
+    struct Point {
+        x: i64
+        y: i64
+    }
+
+    fn scale(p: mut Point, factor: i64) {
+        p.x = p.x * factor
+        p.y = p.y * factor
+    }
+
+    fn sum_coords(p: ref Point) -> i64 {
+        return p.x + p.y
+    }
+
+    fn main() -> i64 {
+        var pt = Point { x: 3, y: 4 }
+        scale(mut pt, 5)
+        return sum_coords(ref pt)
+    }
+    "#;
+    // (3*5) + (4*5) = 15 + 20 = 35
+    assert_eq!(run_zev(src), 35);
+}
+
+#[test]
+fn negative_return_borrow_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    fn bad(p: ref Point) -> ref Point {
+        return p
+    }
+    fn main() -> i64 { return 0 }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z2002");
+}
+
+#[test]
+fn negative_struct_storing_borrow_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    struct Holder { p: ref Point }
+    fn main() -> i64 { return 0 }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z2003");
+}
+
+#[test]
+fn negative_conflicting_borrow_aliasing_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    fn clash(a: mut Point, b: ref Point) -> i64 {
+        return a.x + b.x
+    }
+    fn main() -> i64 {
+        var pt = Point { x: 1 }
+        return clash(mut pt, ref pt)
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z2004");
+}
+
+#[test]
+fn negative_mut_borrow_of_immutable_let_rejected() {
+    let src = r#"
+    struct Point { x: i64 }
+    fn bump(p: mut Point) {
+        p.x = p.x + 1
+    }
+    fn main() -> i64 {
+        let pt = Point { x: 1 }
+        bump(mut pt)
+        return pt.x
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z2005");
+}
+
+#[test]
+fn e2e_region_arena_mmap_alloc_and_borrow() {
+    let src = r#"
+    struct Pair {
+        a: i64
+        b: i64
+    }
+
+    fn bump(p: mut Pair, delta: i64) {
+        p.a = p.a + delta
+        p.b = p.b + delta
+    }
+
+    fn main() -> i64 {
+        var total = 0
+        region arena {
+            var p1 = arena_new(arena, Pair { a: 10, b: 20 })
+            let p2 = arena_new(arena, Pair { a: 5, b: 7 })
+            bump(mut p1, 3)
+            total = p1.a + p1.b + p2.a + p2.b
+        }
+        return total
+    }
+    "#;
+    // (13 + 23) + (5 + 7) = 48
+    assert_eq!(run_zev(src), 48);
+}
+
+#[test]
+fn e2e_region_early_return_unmaps_cleanly() {
+    let src = r#"
+    struct Box { val: i64 }
+
+    fn main() -> i64 {
+        region r {
+            let b = arena_new(r, Box { val: 64 })
+            return b.val
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 64);
+}
+
+#[test]
+fn negative_region_escape_return_rejected() {
+    let src = r#"
+    struct Box { val: i64 }
+
+    fn main() -> Box {
+        region r {
+            let b = arena_new(r, Box { val: 1 })
+            return b
+        }
+        return Box { val: 0 }
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
+}
+
+#[test]
+fn negative_region_escape_outer_assign_rejected() {
+    let src = r#"
+    struct Box { val: i64 }
+
+    fn main() -> i64 {
+        var outer = Box { val: 0 }
+        region r {
+            let inner = arena_new(r, Box { val: 99 })
+            outer = inner
+        }
+        return outer.val
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
+}
+
+#[test]
+fn e2e_vec_push_get_set_len_in_region() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var v = vec_new(arena, 8)
+            vec_push(mut v, 10)
+            vec_push(mut v, 20)
+            vec_push(mut v, 12)
+            vec_set(mut v, 1, 25)
+            return vec_get(ref v, 0) + vec_get(ref v, 1) + vec_get(ref v, 2) + vec_len(ref v)
+        }
+        return 0
+    }
+    "#;
+    // 10 + 25 + 12 + 3 = 50
+    assert_eq!(run_zev(src), 50);
+}
+
+#[test]
+fn e2e_vec_prime_sieve_100() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            let limit = 100
+            var is_prime = vec_new(arena, 101)
+            var i = 0
+            while i <= limit {
+                vec_push(mut is_prime, 1)
+                i = i + 1
+            }
+            vec_set(mut is_prime, 0, 0)
+            vec_set(mut is_prime, 1, 0)
+            var p = 2
+            while p * p <= limit {
+                if vec_get(ref is_prime, p) == 1 {
+                    var m = p * p
+                    while m <= limit {
+                        vec_set(mut is_prime, m, 0)
+                        m = m + p
+                    }
+                }
+                p = p + 1
+            }
+            var count = 0
+            var k = 0
+            while k <= limit {
+                count = count + vec_get(ref is_prime, k)
+                k = k + 1
+            }
+            return count
+        }
+        return 0
+    }
+    "#;
+    // There are 25 primes <= 100!
+    assert_eq!(run_zev(src), 25);
+}
+
+#[test]
+fn negative_vec_oob_traps() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var v = vec_new(arena, 4)
+            vec_push(mut v, 7)
+            return vec_get(ref v, 1)
+        }
+        return 0
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_oob_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(
+        !out.status.success(),
+        "expected out-of-bounds trap (SIGILL)"
+    );
+}
+
+#[test]
+fn negative_vec_escape_region_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var v = vec_new(arena, 4)
+            return v
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
+}
+
+#[test]
+fn e2e_for_range_with_continue_and_break() {
+    let src = r#"
+    fn main() -> i64 {
+        var sum = 0
+        for i in 1..20 {
+            if i == 5 {
+                continue
+            }
+            if i > 10 {
+                break
+            }
+            sum = sum + i
+        }
+        return sum
+    }
+    "#;
+    // 1..=10 minus 5 = 50
+    assert_eq!(run_zev(src), 50);
+}
+
+#[test]
+fn e2e_match_int_and_bool_exhaustive() {
+    let src = r#"
+    fn classify(x: i64) -> i64 {
+        match x {
+            -1 => return 10,
+            0 => return 20,
+            42 => return 30,
+            _ => return 40,
+        }
+    }
+
+    fn flag(b: bool) -> i64 {
+        match b {
+            true => return 7,
+            false => return 3,
+        }
+    }
+
+    fn main() -> i64 {
+        return classify(-1) + classify(42) + classify(99) + flag(true) + flag(false)
+    }
+    "#;
+    // 10 + 30 + 40 + 7 + 3 = 90
+    assert_eq!(run_zev(src), 90);
+}
+
+#[test]
+fn negative_for_loop_var_immutable() {
+    let src = r#"
+    fn main() -> i64 {
+        for i in 0..5 {
+            i = 10
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z2001");
+}
+
+#[test]
+fn e2e_contracts_requires_and_ensures_pass() {
+    let src = r#"
+    fn divide_pos(a: i64, b: i64) -> i64
+        requires b > 0
+        ensures result >= 0
+    {
+        return a / b
+    }
+
+    fn main() -> i64 {
+        return divide_pos(84, 2)
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn negative_requires_contract_traps() {
+    let src = r#"
+    fn divide_pos(a: i64, b: i64) -> i64
+        requires b > 0
+    {
+        return a / b
+    }
+
+    fn main() -> i64 {
+        return divide_pos(10, 0)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_req_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(
+        !out.status.success(),
+        "expected requires contract trap (SIGILL)"
+    );
+}
+
+#[test]
+fn negative_ensures_contract_traps() {
+    let src = r#"
+    fn bad_abs(x: i64) -> i64
+        ensures result >= 0
+    {
+        return x
+    }
+
+    fn main() -> i64 {
+        return bad_abs(-5)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_ens_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(
+        !out.status.success(),
+        "expected ensures contract trap (SIGILL)"
+    );
+}
+
+#[test]
+fn negative_non_bool_contract_rejected() {
+    let src = r#"
+    fn bad(x: i64) -> i64
+        requires x
+    {
+        return x
+    }
+    fn main() -> i64 { return bad(1) }
+    "#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(err[0].code, "Z1005");
+}

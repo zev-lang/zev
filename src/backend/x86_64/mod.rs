@@ -1,0 +1,253 @@
+mod emit;
+mod encoder;
+mod helpers;
+mod regalloc;
+
+use std::collections::HashMap;
+
+use crate::diag::Diagnostic;
+use crate::ir::*;
+use crate::pe;
+use crate::Target;
+
+use emit::compile_func;
+use encoder::{Encoder, Reg};
+use helpers::{
+    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_str_eq_helper,
+    emit_win_init_args_helper,
+};
+
+const VADDR_BASE: u64 = 0x0040_0000;
+pub(super) const BSS_VADDR: u64 = 0x0060_0000;
+const CODE_OFFSET: u64 = 0x1000;
+const REGION_BYTES: i32 = 1024 * 1024; // 1 MiB lexical bump arena
+const SBUF_MAX_CAP: i32 = REGION_BYTES - 32;
+
+const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
+const CALLEE_SAVED: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+
+pub(super) enum FixupTarget {
+    Func(String),
+    Block(usize, BlockId),
+    Trap,
+    StrAddr(StrId),
+    PeIat(usize),
+    PeBss,
+}
+
+pub(super) struct Fixup {
+    pub(super) patch_offset: usize,
+    pub(super) is_abs64: bool,
+    pub(super) target: FixupTarget,
+}
+
+pub struct AsmOutput {
+    pub code: Vec<u8>,
+    pub entry_offset: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SysAbi {
+    pub(super) target: Target,
+    pub(super) sys_read: u32,
+    pub(super) sys_write: u32,
+    pub(super) sys_open: u32,
+    pub(super) sys_close: u32,
+    pub(super) sys_mmap: u32,
+    pub(super) sys_munmap: u32,
+    pub(super) sys_exit: u32,
+    pub(super) mmap_flags: u32,
+    pub(super) o_wronly_creat_trunc: u32,
+}
+
+impl SysAbi {
+    fn for_target(target: Target) -> Self {
+        match target {
+            Target::MacosX86_64 => Self {
+                target,
+                sys_read: 0x200_0003,
+                sys_write: 0x200_0004,
+                sys_open: 0x200_0005,
+                sys_close: 0x200_0006,
+                sys_mmap: 0x200_00C5,
+                sys_munmap: 0x200_0049,
+                sys_exit: 0x200_0001,
+                mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
+                o_wronly_creat_trunc: 0x0601,
+            },
+            Target::LinuxX86_64
+            | Target::LinuxAarch64
+            | Target::WindowsX86_64
+            | Target::MacosAarch64 => Self {
+                target,
+                sys_read: 0,
+                sys_write: 1,
+                sys_open: 2,
+                sys_close: 3,
+                sys_mmap: 9,
+                sys_munmap: 11,
+                sys_exit: 60,
+                mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
+                o_wronly_creat_trunc: 0x241,
+            },
+        }
+    }
+}
+
+pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
+    compile_module_for_target(module, Target::LinuxX86_64)
+}
+
+pub fn compile_module_for_target(
+    module: &IrModule,
+    target: Target,
+) -> Result<AsmOutput, Vec<Diagnostic>> {
+    let abi = SysAbi::for_target(target);
+    let mut enc = Encoder::new();
+    let mut diags = Vec::new();
+
+    // Detect if Windows binary uses argc/argv so we only emit GetCommandLineA parser when needed.
+    let needs_win_args = target == Target::WindowsX86_64
+        && module.funcs.iter().any(|f| {
+            f.blocks.iter().any(|bb| {
+                bb.insts
+                    .iter()
+                    .any(|i| matches!(i, Inst::Argc { .. } | Inst::ArgAt { .. }))
+            })
+        });
+
+    // _start stub at offset 0
+    let entry_offset = enc.len();
+    if target == Target::WindowsX86_64 {
+        // Win64 entry: rsp is 16-byte aligned + 8 (return addr) on entry -> sub rsp, 0x28
+        enc.emit_sub_rsp_imm32(0x28);
+        if needs_win_args {
+            enc.emit_call_fixup(FixupTarget::Func("__zev_win_init_args".to_string()));
+        }
+        enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
+        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+        enc.emit_mov_rax_iat_fixup(pe::IAT_EXIT_PROCESS);
+        enc.emit(&[0xFF, 0x10]); // call qword ptr [rax]
+        enc.emit_ud2();
+    } else if target == Target::MacosX86_64 {
+        // LC_MAIN entry via dyld receives (argc, argv) in (rdi, rsi) and runs as MH_PIE
+        enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
+        enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+        enc.emit_mov_eax_imm32(abi.sys_exit);
+        enc.emit_syscall();
+    } else {
+        // POSIX SysV _start: save argc/argv to BSS, call main, sys_exit
+        enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp] (argc)
+        enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
+        enc.emit(&[0x48, 0x89, 0x01]); // mov [rcx], rax
+        enc.emit(&[0x48, 0x8D, 0x44, 0x24, 0x08]); // lea rax, [rsp + 8] (argv)
+        enc.emit(&[0x48, 0x89, 0x41, 0x08]); // mov [rcx + 8], rax
+        enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
+        enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+        enc.emit_mov_eax_imm32(abi.sys_exit);
+        enc.emit_syscall();
+    }
+
+    let mut func_offsets: HashMap<String, usize> = HashMap::new();
+    let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
+
+    for (func_idx, func) in module.funcs.iter().enumerate() {
+        func_offsets.insert(func.name.clone(), enc.len());
+        compile_func(&mut enc, func_idx, func, abi, &mut block_offsets, &mut diags);
+    }
+
+    // Shared hardware trap stub for checked overflow / div-by-zero / arena OOM
+    let trap_offset = enc.len();
+    enc.emit_ud2();
+
+    // Dead-strip runtime helpers: emit only the helpers actually referenced by IR.
+    let mut needs_print_i64 = false;
+    let mut needs_read_echo = false;
+    let mut needs_open_read = false;
+    let mut needs_open_write = false;
+    let mut needs_str_eq = false;
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    Inst::PrintI64 { .. } => needs_print_i64 = true,
+                    Inst::SysReadEcho { .. } => needs_read_echo = true,
+                    Inst::SysOpenRead { .. } => needs_open_read = true,
+                    Inst::SysOpenWrite { .. } => needs_open_write = true,
+                    Inst::StrEq { .. } => needs_str_eq = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if needs_print_i64 {
+        func_offsets.insert("__zev_print_i64".to_string(), enc.len());
+        emit_print_i64_helper(&mut enc, abi);
+    }
+    if needs_read_echo {
+        func_offsets.insert("__zev_read_echo".to_string(), enc.len());
+        emit_read_echo_helper(&mut enc, abi);
+    }
+    if needs_open_read {
+        func_offsets.insert("__zev_open_read".to_string(), enc.len());
+        emit_open_helper(&mut enc, abi, 0, 0); // O_RDONLY, 0
+    }
+    if needs_open_write {
+        func_offsets.insert("__zev_open_write".to_string(), enc.len());
+        emit_open_helper(&mut enc, abi, abi.o_wronly_creat_trunc, 0o644);
+    }
+    if needs_str_eq {
+        func_offsets.insert("__zev_str_eq".to_string(), enc.len());
+        emit_str_eq_helper(&mut enc);
+    }
+    if needs_win_args {
+        func_offsets.insert("__zev_win_init_args".to_string(), enc.len());
+        emit_win_init_args_helper(&mut enc);
+    }
+
+    // Append .rodata string literals right after .text inside the same PT_LOAD segment
+    let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
+    for s in &module.strings {
+        str_offsets.push(enc.len());
+        enc.emit(s);
+    }
+
+    // Patch all fixups (rel32 branches/calls and abs64 rodata/IAT addresses)
+    let total_text_len = enc.code.len();
+    for fx in enc.fixups {
+        if fx.is_abs64 {
+            let vaddr = match fx.target {
+                FixupTarget::StrAddr(StrId(sid)) => {
+                    VADDR_BASE + CODE_OFFSET + str_offsets[sid as usize] as u64
+                }
+                FixupTarget::PeIat(import_idx) => pe::pe_iat_vaddr(total_text_len, import_idx),
+                FixupTarget::PeBss => pe::pe_bss_vaddr(total_text_len),
+                _ => unreachable!(),
+            };
+            enc.code[fx.patch_offset..fx.patch_offset + 8].copy_from_slice(&vaddr.to_le_bytes());
+        } else {
+            let target_addr = match fx.target {
+                FixupTarget::Func(name) => *func_offsets.get(&name).unwrap_or(&trap_offset),
+                FixupTarget::Block(fi, bi) => *block_offsets.get(&(fi, bi)).unwrap_or(&trap_offset),
+                FixupTarget::Trap => trap_offset,
+                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
+                    unreachable!()
+                }
+            };
+            let next_ip = fx.patch_offset + 4;
+            let rel = (target_addr as i64) - (next_ip as i64);
+            let rel32 = i32::try_from(rel).expect("branch target out of rel32 range");
+            enc.code[fx.patch_offset..fx.patch_offset + 4].copy_from_slice(&rel32.to_le_bytes());
+        }
+    }
+
+    if diags.is_empty() {
+        Ok(AsmOutput {
+            code: enc.code,
+            entry_offset,
+        })
+    } else {
+        Err(diags)
+    }
+}
