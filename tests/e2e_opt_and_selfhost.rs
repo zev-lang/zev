@@ -1289,3 +1289,110 @@ fn main() -> i64 {
 
     assert_eq!(final_out.status.code(), Some(0));
 }
+
+#[test]
+fn selfhost_stage2_compiles_std_bits_and_str() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_bs_stage1_{}_{}", pid, id));
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+
+    let cases: [(&str, &str); 2] = [
+        (
+            "std/bits.zev",
+            r#"
+fn main() -> i64 {
+    var flags = 0
+    flags = bit_set(flags, 3)
+    flags = bit_set(flags, 5)
+    if !bit_get(flags, 3) || !bit_get(flags, 5) || bit_get(flags, 2) { return 1 }
+    if popcount(flags) != 2 { return 2 }
+    flags = bit_clear(flags, 3)
+    if bit_get(flags, 3) || popcount(flags) != 1 { return 3 }
+    if !is_power_of_two(64) || is_power_of_two(60) || is_power_of_two(0) { return 4 }
+    return 0
+}
+"#,
+        ),
+        (
+            "std/str.zev",
+            r#"
+fn main() -> i64 {
+    if !str_is_empty("") || str_is_empty("zev") { return 1 }
+    if !str_starts_with("zev-lang", "zev") || str_starts_with("zev", "rust") { return 2 }
+    if !str_ends_with("main.zev", ".zev") || str_ends_with("main.rs", ".zev") { return 3 }
+    let s = "alpha\nbeta\ngamma"
+    if str_line_count(s) != 3 { return 4 }
+    if str_line_count("") != 0 { return 5 }
+    region r {
+        var starts = vec_new[i64](r, 8)
+        var ends = vec_new[i64](r, 8)
+        let cnt = str_split_lines(s, mut starts, mut ends)
+        if cnt != 3 { return 6 }
+        let l0 = str_slice(s, vec_get(ref starts, 0), vec_get(ref ends, 0))
+        let l1 = str_slice(s, vec_get(ref starts, 1), vec_get(ref ends, 1))
+        let l2 = str_slice(s, vec_get(ref starts, 2), vec_get(ref ends, 2))
+        if !str_eq(l0, "alpha") || !str_eq(l1, "beta") || !str_eq(l2, "gamma") { return 7 }
+    }
+    return 0
+}
+"#,
+        ),
+    ];
+
+    for (idx, (rel_path, driver)) in cases.iter().enumerate() {
+        let full = fs::read_to_string(manifest_dir.join(rel_path)).unwrap();
+        let src = full.split("@test").next().unwrap();
+        let combined_src = env::temp_dir().join(format!("zev_bs_src_{}_{}_{}.zev", pid, id, idx));
+        let stage2_bin = env::temp_dir().join(format!("zev_bs_bin_{}_{}_{}", pid, id, idx));
+        fs::write(&combined_src, format!("{}\n{}", src, driver)).unwrap();
+
+        let s1_out = (0..50)
+            .find_map(|_| {
+                match Command::new(&stage1_path)
+                    .arg(&combined_src)
+                    .arg(&stage2_bin)
+                    .output()
+                {
+                    Ok(out) => Some(out),
+                    Err(e) if e.raw_os_error() == Some(26) => {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        None
+                    }
+                    Err(e) => panic!("failed to run stage1 compiler: {}", e),
+                }
+            })
+            .expect("stage1 compiler remained busy (ETXTBSY)");
+        assert_eq!(
+            s1_out.status.code(),
+            Some(0),
+            "stage1 failed for {}",
+            rel_path
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&stage2_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&stage2_bin, perms).unwrap();
+        }
+
+        let final_out = exec_with_retry(&stage2_bin);
+        let _ = fs::remove_file(&combined_src);
+        let _ = fs::remove_file(&stage2_bin);
+        assert_eq!(
+            final_out.status.code(),
+            Some(0),
+            "stage2 binary failed for {}",
+            rel_path
+        );
+    }
+
+    let _ = fs::remove_file(&stage1_path);
+}

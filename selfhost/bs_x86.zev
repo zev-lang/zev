@@ -1203,3 +1203,45 @@ fn bs_emit_arg_at(code: mut Vec[i64], dst_slot: i64) {
     bs_u8(code, 0xD0) // mov rax, rdx
     bs_emit_store_slot(code, dst_slot + 1)
 }
+
+// Emit an inline string literal directly into `.text` via `call +len; <bytes>; pop rax; mov rdx, len`.
+// Leaves `(ptr = rax, len = rdx)` with zero external rodata patches needed.
+fn bs_emit_inline_str_rax_rdx(code: mut Vec[i64], src: str, start: i64, end: i64) {
+    bs_u8(code, 0xE8)
+    let len_patch = vec_len(code)
+    bs_u32_le(code, 0)
+    var written = 0
+    var i = start + 1
+    let limit = end - 1
+    while i < limit {
+        let b = str_byte_at(src, i) as i64
+        if b == 92 && i + 1 < limit {
+            let nxt = str_byte_at(src, i + 1) as i64
+            if nxt == 110 {
+                bs_u8(code, 10)
+            } else if nxt == 116 {
+                bs_u8(code, 9)
+            } else if nxt == 114 {
+                bs_u8(code, 13)
+            } else if nxt == 92 {
+                bs_u8(code, 92)
+            } else if nxt == 34 {
+                bs_u8(code, 34)
+            } else {
+                bs_u8(code, nxt)
+            }
+            written = written + 1
+            i = i + 2
+        } else {
+            bs_u8(code, b)
+            written = written + 1
+            i = i + 1
+        }
+    }
+    bs_patch_u32_le(code, len_patch, written)
+    bs_u8(code, 0x58) // pop rax (ptr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xC7)
+    bs_u8(code, 0xC2)
+    bs_u32_le(code, written) // mov rdx, written (len)
+}

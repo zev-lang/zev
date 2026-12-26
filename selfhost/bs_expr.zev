@@ -445,6 +445,13 @@ call_targets: mut Vec[i64],
                     bs_emit_push_rax(code)
                     nargs = nargs + 2
                     vec_set(st, 0, ap + 1)
+                } else if vec_get(kinds, ap) == 3 && (ap + 1 >= n || vec_get(kinds, ap + 1) == 67 || vec_get(kinds, ap + 1) == 61) {
+                    // Pass inline string literal fat pointer as two register args `(ptr, len)`.
+                    bs_emit_inline_str_rax_rdx(code, src, vec_get(starts, ap), vec_get(ends, ap))
+                    bs_emit_push_rax(code)
+                    bs_u8(code, 0x52) // push rdx
+                    nargs = nargs + 2
+                    vec_set(st, 0, ap + 1)
                 } else {
                     bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
                     bs_emit_push_rax(code)
