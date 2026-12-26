@@ -1528,3 +1528,108 @@ fn main() -> i64 {
 
     let _ = fs::remove_file(&stage1_path);
 }
+
+#[test]
+fn selfhost_bootstrap_compiles_itself_to_stage2() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile stage1 bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_full_s1_{}_{}", pid, id));
+    let combined_src = env::temp_dir().join(format!("zev_full_src_{}_{}.zev", pid, id));
+    let stage2_path = env::temp_dir().join(format!("zev_full_s2_{}_{}", pid, id));
+    let hi_src = env::temp_dir().join(format!("zev_full_hi_{}_{}.zev", pid, id));
+    let stage3_path = env::temp_dir().join(format!("zev_full_s3_{}_{}", pid, id));
+
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+
+    // Concatenate all bootstrap modules (stripping `import` lines and `@test` blocks).
+    let modules = [
+        "std/char.zev",
+        "selfhost/lex_core.zev",
+        "selfhost/bs_elf.zev",
+        "selfhost/bs_x86.zev",
+        "selfhost/bs_sym.zev",
+        "selfhost/bs_expr.zev",
+        "selfhost/bootstrap.zev",
+    ];
+    let mut combined = String::new();
+    for rel in modules {
+        let raw = fs::read_to_string(manifest_dir.join(rel)).unwrap();
+        let mut skipping_test = false;
+        for line in raw.lines() {
+            if line.starts_with("@test") {
+                skipping_test = true;
+                continue;
+            }
+            if skipping_test {
+                if line == "}" {
+                    skipping_test = false;
+                }
+                continue;
+            }
+            if line.starts_with("import ") {
+                continue;
+            }
+            combined.push_str(line);
+            combined.push('\n');
+        }
+    }
+    fs::write(&combined_src, &combined).unwrap();
+
+    // Stage-1 compiles all of bootstrap.zev into Stage-2 ELF64 executable.
+    let s1_out = (0..50)
+        .find_map(|_| {
+            match Command::new(&stage1_path)
+                .arg(&combined_src)
+                .arg(&stage2_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage1 compiler: {}", e),
+            }
+        })
+        .expect("stage1 compiler remained busy (ETXTBSY)");
+    assert_eq!(s1_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2_path, perms).unwrap();
+    }
+
+    // Stage-2 compiles a Zev program into Stage-3, which must run and exit 42.
+    fs::write(&hi_src, "fn main() -> i64 {\n    return 42\n}\n").unwrap();
+    let s2_out = Command::new(&stage2_path)
+        .arg(&hi_src)
+        .arg(&stage3_path)
+        .output()
+        .expect("failed to run stage2 compiler");
+    assert_eq!(s2_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage3_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage3_path, perms).unwrap();
+    }
+
+    let s3_out = exec_with_retry(&stage3_path);
+    let _ = fs::remove_file(&stage1_path);
+    let _ = fs::remove_file(&combined_src);
+    let _ = fs::remove_file(&stage2_path);
+    let _ = fs::remove_file(&hi_src);
+    let _ = fs::remove_file(&stage3_path);
+
+    assert_eq!(s3_out.status.code(), Some(42));
+}

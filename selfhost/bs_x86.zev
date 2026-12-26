@@ -10,7 +10,7 @@ fn bs_emit_prologue(code: mut Vec[i64]) {
     bs_u8(code, 0x48)
     bs_u8(code, 0x81)
     bs_u8(code, 0xEC)
-    bs_u32_le(code, 512) // sub rsp, 512 (64 local i64 slots)
+    bs_u32_le(code, 2048) // sub rsp, 2048 (256 local i64 slots)
 }
 
 fn bs_emit_epilogue(code: mut Vec[i64]) {

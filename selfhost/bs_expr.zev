@@ -416,7 +416,7 @@ call_targets: mut Vec[i64],
                 let sym_count = vec_get(st, 1)
                 let bslot = bs_sym_find(src, starts, ends, sym_toks, sym_count, bname)
                 if bslot >= 0 {
-                    let bval = vec_get(sym_toks, 64 + bslot)
+                    let bval = vec_get(sym_toks, 256 + bslot)
                     if bval >= 100 || bval == -4 {
                         bs_emit_load_slot(code, bslot)
                     } else {
@@ -433,7 +433,7 @@ call_targets: mut Vec[i64],
                 var str_slot = -1
                 if vec_get(kinds, ap) == 1 && (ap + 1 >= n || vec_get(kinds, ap + 1) == 67 || vec_get(kinds, ap + 1) == 61) {
                     str_slot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), atxt)
-                    if str_slot >= 0 && vec_get(sym_toks, 64 + str_slot) == -3 {
+                    if str_slot >= 0 && vec_get(sym_toks, 256 + str_slot) == -3 {
                         is_str_arg = true
                     }
                 }
@@ -507,7 +507,7 @@ call_targets: mut Vec[i64],
         let sym_count = vec_get(st, 1)
         let base_slot = bs_sym_find(src, starts, ends, sym_toks, sym_count, vname)
         if base_slot >= 0 {
-            let s_val = vec_get(sym_toks, 64 + base_slot)
+            let s_val = vec_get(sym_toks, 256 + base_slot)
             if s_val >= 100 {
                 let f_idx = bs_field_find(src, starts, ends, sym_toks, s_val - 100, fname)
                 if f_idx >= 0 {
