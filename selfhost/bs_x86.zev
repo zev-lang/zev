@@ -594,3 +594,284 @@ fn bs_emit_str_eq(code: mut Vec[i64], a_slot: i64, b_slot: i64) {
     bs_emit_mov_rax_imm64(code, 0)
     bs_patch_rel32(code, jmp_end, vec_len(code))
 }
+
+// --- StrBuf (24-byte header { data_ptr, len, cap }) + Linux file syscalls ---
+
+// Expects `cap` in `rax`; returns StrBuf header pointer in `rax`.
+fn bs_emit_sbuf_new(code: mut Vec[i64], cur_slot: i64) {
+    let cdisp = 0 - (cur_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, cdisp) // mov rcx, [rbp + cdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8D)
+    bs_u8(code, 0x51)
+    bs_u8(code, 0x18) // lea rdx, [rcx + 24] (data_ptr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x11) // mov [rcx], rdx
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xC7)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08)
+    bs_u32_le(code, 0) // mov qword [rcx + 8], 0 (len = 0)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x10) // mov [rcx + 16], rax (cap)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x83)
+    bs_u8(code, 0xC0)
+    bs_u8(code, 0x07) // add rax, 7
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x83)
+    bs_u8(code, 0xE0)
+    bs_u8(code, 0xF8) // and rax, -8 (8-byte align)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x01)
+    bs_u8(code, 0xC2) // add rdx, rax
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x95)
+    bs_u32_le(code, cdisp) // mov [rbp + cdisp32], rdx
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC8) // mov rax, rcx
+}
+
+// Expects `byte` in `rax`.
+fn bs_emit_sbuf_push_byte(code: mut Vec[i64], buf_slot: i64) {
+    let bdisp = 0 - (buf_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, bdisp) // mov rcx, [rbp + bdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x11) // mov rdx, [rcx] (data_ptr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov r8, [rcx + 8] (len)
+    bs_u8(code, 0x42)
+    bs_u8(code, 0x88)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x02) // mov [rdx + r8], al
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC0) // inc r8
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov [rcx + 8], r8
+}
+
+fn bs_emit_sbuf_push_str(code: mut Vec[i64], buf_slot: i64, str_slot: i64) {
+    let bdisp = 0 - (buf_slot + 1) * 8
+    let sp = 0 - (str_slot + 1) * 8
+    let sl = 0 - (str_slot + 2) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, bdisp) // mov rcx, [rbp + bdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x39) // mov rdi, [rcx] (data_ptr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov r8, [rcx + 8] (len)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x01)
+    bs_u8(code, 0xC7) // add rdi, r8 (dst = data_ptr + len)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xB5)
+    bs_u32_le(code, sp) // mov rsi, [rbp + sp] (src_ptr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, sl) // mov r9, [rbp + sl] (src_len)
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xD2) // xor r10d, r10d (i = 0)
+    let lh = vec_len(code)
+    bs_u8(code, 0x4D)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xCA) // cmp r10, r9
+    let jge_done = bs_emit_jcc_rel32_placeholder(code, 0x8D) // jge done
+    bs_u8(code, 0x42)
+    bs_u8(code, 0x8A)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x16) // mov al, [rsi + r10]
+    bs_u8(code, 0x42)
+    bs_u8(code, 0x88)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x17) // mov [rdi + r10], al
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC2) // inc r10
+    let jback = bs_emit_jmp_rel32_placeholder(code)
+    bs_patch_rel32(code, jback, lh)
+    bs_patch_rel32(code, jge_done, vec_len(code))
+    bs_u8(code, 0x4D)
+    bs_u8(code, 0x01)
+    bs_u8(code, 0xC8) // add r8, r9
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov [rcx + 8], r8
+}
+
+fn bs_emit_sbuf_as_str(code: mut Vec[i64], buf_slot: i64, dst_slot: i64) {
+    let bdisp = 0 - (buf_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, bdisp) // mov rcx, [rbp + bdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x01) // mov rax, [rcx] (data_ptr)
+    bs_emit_store_slot(code, dst_slot)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov rax, [rcx + 8] (len)
+    bs_emit_store_slot(code, dst_slot + 1)
+}
+
+// Copies `path` str fat pointer to a 256-byte NUL-terminated stack buffer and calls Linux SYS_open.
+fn bs_emit_sys_open(code: mut Vec[i64], path_slot: i64, flags: i64, mode: i64) {
+    let sp = 0 - (path_slot + 1) * 8
+    let sl = 0 - (path_slot + 2) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x81)
+    bs_u8(code, 0xEC)
+    bs_u32_le(code, 256) // sub rsp, 256
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xB5)
+    bs_u32_le(code, sp) // mov rsi, [rbp + sp]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, sl) // mov rcx, [rbp + sl]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xE7) // mov rdi, rsp
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xD2) // xor edx, edx
+    let lh = vec_len(code)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xCA) // cmp rdx, rcx
+    let jdone = bs_emit_jcc_rel32_placeholder(code, 0x8D) // jge done
+    bs_u8(code, 0x8A)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x16) // mov al, [rsi + rdx]
+    bs_u8(code, 0x88)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x17) // mov [rdi + rdx], al
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC2) // inc rdx
+    let jback = bs_emit_jmp_rel32_placeholder(code)
+    bs_patch_rel32(code, jback, lh)
+    bs_patch_rel32(code, jdone, vec_len(code))
+    bs_u8(code, 0xC6)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x17)
+    bs_u8(code, 0x00) // mov byte [rdi + rdx], 0
+    bs_u8(code, 0xBE)
+    bs_u32_le(code, flags) // mov esi, flags
+    bs_u8(code, 0xBA)
+    bs_u32_le(code, mode) // mov edx, mode
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 2) // mov eax, 2 (SYS_open)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x81)
+    bs_u8(code, 0xC4)
+    bs_u32_le(code, 256) // add rsp, 256
+}
+
+fn bs_emit_sys_read_fd(code: mut Vec[i64], fd_slot: i64, buf_slot: i64) {
+    let fdisp = 0 - (fd_slot + 1) * 8
+    let bdisp = 0 - (buf_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xBD)
+    bs_u32_le(code, fdisp) // mov rdi, [rbp + fdisp32] (fd)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, bdisp) // mov rcx, [rbp + bdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x31) // mov rsi, [rcx] (data_ptr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov r8, [rcx + 8] (len)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x01)
+    bs_u8(code, 0xC6) // add rsi, r8 (data_ptr + len)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x51)
+    bs_u8(code, 0x10) // mov rdx, [rcx + 16] (cap)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x29)
+    bs_u8(code, 0xC2) // sub rdx, r8 (cap - len)
+    bs_u8(code, 0x51) // push rcx (save hdr across syscall)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor eax, eax (SYS_read = 0)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+    bs_u8(code, 0x59) // pop rcx
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xC0) // test rax, rax
+    let jle_skip = bs_emit_jcc_rel32_placeholder(code, 0x8E) // jle skip
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x01)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // add [rcx + 8], rax
+    bs_patch_rel32(code, jle_skip, vec_len(code))
+}
+
+fn bs_emit_sys_write_fd(code: mut Vec[i64], fd_slot: i64, str_slot: i64) {
+    let fdisp = 0 - (fd_slot + 1) * 8
+    let sp = 0 - (str_slot + 1) * 8
+    let sl = 0 - (str_slot + 2) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xBD)
+    bs_u32_le(code, fdisp) // mov rdi, [rbp + fdisp32]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xB5)
+    bs_u32_le(code, sp) // mov rsi, [rbp + sp]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x95)
+    bs_u32_le(code, sl) // mov rdx, [rbp + sl]
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1) // mov eax, 1 (SYS_write)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+}
+
+fn bs_emit_sys_close(code: mut Vec[i64], fd_slot: i64) {
+    let fdisp = 0 - (fd_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xBD)
+    bs_u32_le(code, fdisp) // mov rdi, [rbp + fdisp32]
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 3) // mov eax, 3 (SYS_close)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+}

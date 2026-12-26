@@ -753,3 +753,82 @@ fn selfhost_bootstrap_str_fat_pointers() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "world\n");
     assert_eq!(run_out.status.code(), Some(11));
 }
+
+#[test]
+fn selfhost_bootstrap_sbuf_and_file_io() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let compiler_path = env::temp_dir().join(format!("zev_selfhost_io_{}_{}", pid, id));
+    let input_path = env::temp_dir().join(format!("zev_selfhost_io_in_{}_{}.zev", pid, id));
+    let output_path = env::temp_dir().join(format!("zev_selfhost_io_out_{}_{}", pid, id));
+    let data_path = env::temp_dir().join(format!("zev_selfhost_io_data_{}_{}.txt", pid, id));
+
+    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    let data_path_str = data_path.to_str().unwrap();
+    fs::write(
+        &input_path,
+        format!(
+            "fn main() -> i64 {{\n\
+                 region r {{\n\
+                     var b = sbuf_new(r, 128)\n\
+                     let msg = \"zev!\"\n\
+                     sbuf_push_str(mut b, msg)\n\
+                     sbuf_push_byte(mut b, 10)\n\
+                     let out_s = sbuf_as_str(ref b)\n\
+                     let path = \"{data_path_str}\"\n\
+                     let wfd = sys_open_write(path)\n\
+                     let wn = sys_write_fd(wfd, out_s)\n\
+                     let _ = sys_close(wfd)\n\
+                     var b2 = sbuf_new(r, 128)\n\
+                     let rfd = sys_open_read(path)\n\
+                     let rn = sys_read_fd(rfd, mut b2)\n\
+                     let _ = sys_close(rfd)\n\
+                     let read_s = sbuf_as_str(ref b2)\n\
+                     write_str(read_s)\n\
+                     return wn + rn\n\
+                 }}\n\
+                 return 0\n\
+             }}\n"
+        ),
+    )
+    .unwrap();
+
+    let compile_out = (0..50)
+        .find_map(|_| match Command::new(&compiler_path)
+            .arg(&input_path)
+            .arg(&output_path)
+            .output()
+        {
+            Ok(out) => Some(out),
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                None
+            }
+            Err(e) => panic!("failed to run selfhost compiler: {}", e),
+        })
+        .expect("selfhost compiler remained busy (ETXTBSY)");
+    assert_eq!(compile_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&output_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&output_path, perms).unwrap();
+    }
+
+    let run_out = exec_with_retry(&output_path);
+    let _ = fs::remove_file(&compiler_path);
+    let _ = fs::remove_file(&input_path);
+    let _ = fs::remove_file(&output_path);
+    let _ = fs::remove_file(&data_path);
+
+    // "zev!\n" is 5 bytes => wn = 5, rn = 5, return = 10
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "zev!\n");
+    assert_eq!(run_out.status.code(), Some(10));
+}
