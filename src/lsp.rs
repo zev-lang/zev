@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{FuncDecl, Program};
 use crate::diag::Diagnostic;
 use crate::lexer::TokenKind;
-use crate::{check_source, fmt, lexer, parser};
+use crate::{fmt, lexer, parser};
 
 const KEYWORDS: &[&str] = &[
     "fn", "struct", "enum", "let", "var", "ref", "mut", "if", "else", "while", "for", "in",
@@ -107,7 +107,7 @@ pub fn run_stdio() -> io::Result<()> {
                         td.get("text").and_then(Json::as_str),
                     ) {
                         docs.insert(uri.to_string(), text.to_string());
-                        publish_diagnostics(&mut writer, uri, text)?;
+                        publish_diagnostics(&mut writer, &docs, uri, text)?;
                     }
                 }
             }
@@ -125,7 +125,7 @@ pub fn run_stdio() -> io::Result<()> {
                         .and_then(Json::as_str);
                     if let (Some(uri), Some(text)) = (uri, text) {
                         docs.insert(uri.to_string(), text.to_string());
-                        publish_diagnostics(&mut writer, uri, text)?;
+                        publish_diagnostics(&mut writer, &docs, uri, text)?;
                     }
                 }
             }
@@ -222,8 +222,74 @@ fn write_response(writer: &mut impl Write, id: &Json, result_json: &str) -> io::
     write_message(writer, &resp)
 }
 
-fn publish_diagnostics(writer: &mut impl Write, uri: &str, source: &str) -> io::Result<()> {
-    let diags = match check_source(source) {
+fn check_buffer_with_imports(
+    docs: &HashMap<String, String>,
+    uri: &str,
+    source: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    let tokens = lexer::lex(source)?;
+    let mut prog = parser::parse(tokens)?;
+
+    // Merge declarations from transitively imported modules (skipping root, which uses unsaved `source`).
+    if !prog.imports.is_empty() {
+        let mut visited = HashSet::new();
+        visited.insert(uri.to_string());
+        let mut stack: Vec<String> = Vec::new();
+        for imp in &prog.imports {
+            if let Some(dep_path) = resolve_import_path(uri, &imp.path) {
+                stack.push(path_to_uri(&dep_path));
+            }
+        }
+        let mut dep_structs = Vec::new();
+        let mut dep_enums = Vec::new();
+        let mut dep_funcs = Vec::new();
+        while let Some(dep_uri) = stack.pop() {
+            if !visited.insert(dep_uri.clone()) {
+                continue;
+            }
+            let dep_src = if let Some(open) = docs.get(&dep_uri) {
+                open.clone()
+            } else if let Some(path) = uri_to_path(&dep_uri) {
+                let Ok(text) = fs::read_to_string(path) else {
+                    continue;
+                };
+                text
+            } else {
+                continue;
+            };
+            let Some(dep_prog) = parse_program_best_effort(&dep_src) else {
+                continue;
+            };
+            for imp in &dep_prog.imports {
+                if let Some(next_path) = resolve_import_path(&dep_uri, &imp.path) {
+                    stack.push(path_to_uri(&next_path));
+                }
+            }
+            dep_structs.extend(dep_prog.structs);
+            dep_enums.extend(dep_prog.enums);
+            dep_funcs.extend(dep_prog.functions);
+        }
+        dep_structs.extend(prog.structs);
+        dep_enums.extend(prog.enums);
+        dep_funcs.extend(prog.functions);
+        prog.structs = dep_structs;
+        prog.enums = dep_enums;
+        prog.functions = dep_funcs;
+        prog.imports.clear();
+    }
+
+    crate::mono::monomorphize(&mut prog)?;
+    let _ = crate::sema::check(&prog)?;
+    Ok(())
+}
+
+fn publish_diagnostics(
+    writer: &mut impl Write,
+    docs: &HashMap<String, String>,
+    uri: &str,
+    source: &str,
+) -> io::Result<()> {
+    let diags = match check_buffer_with_imports(docs, uri, source) {
         Ok(_) => Vec::new(),
         Err(d) => d,
     };
