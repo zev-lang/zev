@@ -68,7 +68,11 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             regions: Vec::new(),
-            ensures: if check_overflow { f.ensures.clone() } else { Vec::new() },
+            ensures: if check_overflow {
+                f.ensures.clone()
+            } else {
+                Vec::new()
+            },
             ret_ty: match &f.ret_ty {
                 Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
                 other => other.clone(),
@@ -89,7 +93,10 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
                 other => other.clone(),
             };
-            if matches!(pty, Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str) {
+            if matches!(
+                pty,
+                Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+            ) {
                 let tag_slot = lb.new_slot(1);
                 let val_slot = lb.new_slot(1);
                 lb.func.params.push((IrType::I64, tag_slot));
@@ -98,11 +105,28 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 let t = lb.new_vreg();
                 let v = lb.new_vreg();
                 let ptr = lb.new_vreg();
-                lb.emit(Inst::LoadSlot { dst: t, slot: tag_slot });
-                lb.emit(Inst::LoadSlot { dst: v, slot: val_slot });
-                lb.emit(Inst::AddrOfSlot { dst: ptr, slot: pair_slot });
-                lb.emit(Inst::StoreMem { ptr, offset: 0, src: t });
-                lb.emit(Inst::StoreMem { ptr, offset: 8, src: v });
+                lb.emit(Inst::LoadSlot {
+                    dst: t,
+                    slot: tag_slot,
+                });
+                lb.emit(Inst::LoadSlot {
+                    dst: v,
+                    slot: val_slot,
+                });
+                lb.emit(Inst::AddrOfSlot {
+                    dst: ptr,
+                    slot: pair_slot,
+                });
+                lb.emit(Inst::StoreMem {
+                    ptr,
+                    offset: 0,
+                    src: t,
+                });
+                lb.emit(Inst::StoreMem {
+                    ptr,
+                    offset: 8,
+                    src: v,
+                });
                 lb.define_var(p.name.clone(), pair_slot, pty);
             } else {
                 let slot = lb.new_slot(1);
@@ -143,7 +167,12 @@ pub(super) fn lower_type(ty: &Type) -> IrType {
         Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str => IrType::Pair,
-        Type::Struct(_) | Type::Vec(_) | Type::StrBuf | Type::Ref(_) | Type::Mut(_) | Type::Fn(_, _) => IrType::Ptr,
+        Type::Struct(_)
+        | Type::Vec(_)
+        | Type::StrBuf
+        | Type::Ref(_)
+        | Type::Mut(_)
+        | Type::Fn(_, _) => IrType::Ptr,
         Type::Unit => IrType::Void,
         Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
     }
@@ -250,7 +279,13 @@ impl<'a> FuncLowerer<'a> {
         self.define_var_ext(name, slot, ty, false);
     }
 
-    pub(super) fn define_var_ext(&mut self, name: String, slot: SlotId, ty: Type, is_indirect: bool) {
+    pub(super) fn define_var_ext(
+        &mut self,
+        name: String,
+        slot: SlotId,
+        ty: Type,
+        is_indirect: bool,
+    ) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(
                 name,
@@ -304,5 +339,4 @@ impl<'a> FuncLowerer<'a> {
         }
         self.pop_scope();
     }
-
 }

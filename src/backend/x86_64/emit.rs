@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::Target;
 use crate::diag::Diagnostic;
 use crate::ir::*;
 use crate::pe;
-use crate::Target;
 
 use super::encoder::{Encoder, Reg};
 use super::regalloc::{allocate_slot_regs, linear_scan_vregs};
-use super::{FixupTarget, SysAbi, ARG_REGS, BSS_VADDR, REGION_BYTES, SBUF_MAX_CAP};
+use super::{ARG_REGS, BSS_VADDR, FixupTarget, REGION_BYTES, SBUF_MAX_CAP, SysAbi};
 
 #[derive(Clone, Copy)]
 enum ValLoc {
@@ -414,7 +414,10 @@ pub(super) fn compile_func(
         // Per-block value cache: lets constants and promoted-slot reads stay in regs/imms!
         let mut val_cache: HashMap<VReg, ValLoc> = HashMap::new();
         let resolve = |cache: &HashMap<VReg, ValLoc>, v: VReg| -> ValLoc {
-            cache.get(&v).copied().unwrap_or_else(|| ValLoc::Stack(vreg_disp(v)))
+            cache
+                .get(&v)
+                .copied()
+                .unwrap_or_else(|| ValLoc::Stack(vreg_disp(v)))
         };
 
         let load_into = |enc: &mut Encoder, reg: Reg, loc: ValLoc| match loc {
@@ -429,10 +432,9 @@ pub(super) fn compile_func(
 
         // Check if last instruction is `Cmp` fused directly into `CondBr`
         let fused_cmp: Option<(CmpOp, VReg, VReg)> = match (&bb.term, bb.insts.last()) {
-            (
-                Terminator::CondBr { cond, .. },
-                Some(Inst::Cmp { dst, op, lhs, rhs }),
-            ) if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 => {
+            (Terminator::CondBr { cond, .. }, Some(Inst::Cmp { dst, op, lhs, rhs }))
+                if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
+            {
                 Some((*op, *lhs, *rhs))
             }
             _ => None,
@@ -456,20 +458,19 @@ pub(super) fn compile_func(
                 }
                 matches!(&bb.insts[inst_idx + 1], Inst::Call { args, .. } if args.len() == 1 && args[0] == d)
             };
-            let store_rax_if_needed = |enc: &mut Encoder,
-                                       cache: &mut HashMap<VReg, ValLoc>,
-                                       dst: VReg| {
-                if let Some(&reg) = vreg_regs.get(&dst) {
-                    if reg != Reg::Rax {
-                        enc.emit_mov_rr(reg, Reg::Rax);
+            let store_rax_if_needed =
+                |enc: &mut Encoder, cache: &mut HashMap<VReg, ValLoc>, dst: VReg| {
+                    if let Some(&reg) = vreg_regs.get(&dst) {
+                        if reg != Reg::Rax {
+                            enc.emit_mov_rr(reg, Reg::Rax);
+                        }
+                        cache.insert(dst, ValLoc::Reg(reg));
+                    } else if used_only_next(dst) {
+                        cache.insert(dst, ValLoc::Reg(Reg::Rax));
+                    } else if vreg_disps.contains_key(&dst) {
+                        enc.emit_store_rbp_rax(vreg_disp(dst));
                     }
-                    cache.insert(dst, ValLoc::Reg(reg));
-                } else if used_only_next(dst) {
-                    cache.insert(dst, ValLoc::Reg(Reg::Rax));
-                } else if vreg_disps.contains_key(&dst) {
-                    enc.emit_store_rbp_rax(vreg_disp(dst));
-                }
-            };
+                };
 
             match inst {
                 Inst::ConstInt { dst, val } => {
@@ -881,8 +882,10 @@ pub(super) fn compile_func(
                         enc.emit(&[0x48, 0x89, 0x95]); // mov [rbp+base+8], rdx
                         enc.emit_i32(base_disp + 8);
                         let init_hdr = enc.len();
-                        enc.code[jbe_fast] = ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
-                        enc.code[jmp_init] = ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
+                        enc.code[jbe_fast] =
+                            ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
+                        enc.code[jmp_init] =
+                            ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
                     }
                     // Init header: data_ptr = rax+24, len = 0, cap = rcx
                     enc.emit(&[0x48, 0x8D, 0x50, 24]); // lea rdx, [rax + 24]
@@ -1023,8 +1026,10 @@ pub(super) fn compile_func(
                         let fast_ok = enc.len();
                         enc.emit_store_rbp_rcx(base_disp + 8);
                         let done = enc.len();
-                        enc.code[jbe_fast] = ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
-                        enc.code[jmp_done] = ((done as isize) - ((jmp_done + 1) as isize)) as i8 as u8;
+                        enc.code[jbe_fast] =
+                            ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
+                        enc.code[jmp_done] =
+                            ((done as isize) - ((jmp_done + 1) as isize)) as i8 as u8;
                         enc.emit_store_rbp_rax(vreg_disp(*dst));
                     }
                 }
@@ -1068,6 +1073,7 @@ pub(super) fn compile_func(
                         // Guard negative or absurdly huge capacity
                         enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
                         enc.emit_jcc_fixup(CmpOp::Lt, FixupTarget::Trap);
+                        enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 24, 0, 0, 0]); // lea rsi, [rcx*8 + 24]
                         enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 32, 0, 0, 0]); // lea rsi, [rcx*8 + 32]
                         enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8); // cursor
                         enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
@@ -1088,9 +1094,13 @@ pub(super) fn compile_func(
                         enc.emit(&[0x48, 0x89, 0x95]); // mov [rbp+base+8], rdx
                         enc.emit_i32(base_disp + 8);
                         let init_hdr = enc.len();
-                        enc.code[jbe_fast] = ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
-                        enc.code[jmp_init] = ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
+                        enc.code[jbe_fast] =
+                            ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
+                        enc.code[jmp_init] =
+                            ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
                     }
+                    // Init header: data_ptr = rax+24, len = 0, cap = rcx
+                    enc.emit(&[0x48, 0x8D, 0x50, 24]); // lea rdx, [rax + 24]
                     // Init header: data_ptr = rax+32, len = 0, cap = rcx, region_state_ptr = &state_slot
                     enc.emit(&[0x48, 0x8D, 0x50, 32]); // lea rdx, [rax + 32]
                     enc.emit(&[0x48, 0x89, 0x10]); // mov [rax], rdx
@@ -1110,6 +1120,7 @@ pub(super) fn compile_func(
                     enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
                     enc.emit_load_rax_mem_to(Reg::Rdx, 16); // cap
                     enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
+                    enc.emit_jae_fixup(FixupTarget::Trap); // len >= cap => trap
                     if abi.target == Target::WindowsX86_64 {
                         enc.emit_jae_fixup(FixupTarget::Trap);
                     } else {
@@ -1121,7 +1132,8 @@ pub(super) fn compile_func(
                         enc.emit(&[0x58]); // pop rax (vec_ptr)
                         enc.emit_load_rax_mem_to(Reg::Rcx, 8); // reload len
                         let fast_ok = enc.len();
-                        enc.code[jb_fast] = ((fast_ok as isize) - ((jb_fast + 1) as isize)) as i8 as u8;
+                        enc.code[jb_fast] =
+                            ((fast_ok as isize) - ((jb_fast + 1) as isize)) as i8 as u8;
                     }
                     enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
                     load_into(enc, Reg::Rsi, resolve(&val_cache, *val));
@@ -1200,25 +1212,27 @@ pub(super) fn compile_func(
                     // Fast path: non-overflow `reg + imm` -> single-uop `lea target, [reg + imm]`
                     if !*check_overflow {
                         if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl)
-                            && let Some(i32v) = fits_i32(imm) {
-                                enc.emit_lea_reg_base_disp(target_reg, r, i32v);
-                                if target_reg == Reg::Rdi {
-                                    val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
-                                } else {
-                                    store_rax_if_needed(enc, &mut val_cache, *dst);
-                                }
-                                continue;
+                            && let Some(i32v) = fits_i32(imm)
+                        {
+                            enc.emit_lea_reg_base_disp(target_reg, r, i32v);
+                            if target_reg == Reg::Rdi {
+                                val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                            } else {
+                                store_rax_if_needed(enc, &mut val_cache, *dst);
                             }
+                            continue;
+                        }
                         if let (ValLoc::Imm(imm), ValLoc::Reg(r)) = (ll, rl)
-                            && let Some(i32v) = fits_i32(imm) {
-                                enc.emit_lea_reg_base_disp(target_reg, r, i32v);
-                                if target_reg == Reg::Rdi {
-                                    val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
-                                } else {
-                                    store_rax_if_needed(enc, &mut val_cache, *dst);
-                                }
-                                continue;
+                            && let Some(i32v) = fits_i32(imm)
+                        {
+                            enc.emit_lea_reg_base_disp(target_reg, r, i32v);
+                            if target_reg == Reg::Rdi {
+                                val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                            } else {
+                                store_rax_if_needed(enc, &mut val_cache, *dst);
                             }
+                            continue;
+                        }
                     }
                     // If `rhs` is already in `target_reg`, commute operands so we don't clobber it!
                     let (first, second) = if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
@@ -1262,15 +1276,16 @@ pub(super) fn compile_func(
                     // Fast path: non-overflow `reg - imm` -> single-uop `lea target, [reg - imm]`
                     if !*check_overflow
                         && let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl)
-                            && let Some(neg) = imm.checked_neg().and_then(fits_i32) {
-                                enc.emit_lea_reg_base_disp(target_reg, r, neg);
-                                if target_reg == Reg::Rdi {
-                                    val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
-                                } else {
-                                    store_rax_if_needed(enc, &mut val_cache, *dst);
-                                }
-                                continue;
-                            }
+                        && let Some(neg) = imm.checked_neg().and_then(fits_i32)
+                    {
+                        enc.emit_lea_reg_base_disp(target_reg, r, neg);
+                        if target_reg == Reg::Rdi {
+                            val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                        } else {
+                            store_rax_if_needed(enc, &mut val_cache, *dst);
+                        }
+                        continue;
+                    }
                     if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
                         enc.emit_mov_rr(Reg::Rcx, target_reg);
                         load_into(enc, target_reg, ll);
