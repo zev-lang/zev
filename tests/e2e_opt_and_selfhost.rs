@@ -615,3 +615,72 @@ fn selfhost_bootstrap_structs_and_field_mutation() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "19\n");
     assert_eq!(run_out.status.code(), Some(42));
 }
+
+#[test]
+fn selfhost_bootstrap_region_and_vec() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let compiler_path = env::temp_dir().join(format!("zev_selfhost_vec_{}_{}", pid, id));
+    let input_path = env::temp_dir().join(format!("zev_selfhost_vec_in_{}_{}.zev", pid, id));
+    let output_path = env::temp_dir().join(format!("zev_selfhost_vec_out_{}_{}", pid, id));
+
+    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    fs::write(
+        &input_path,
+        "fn main() -> i64 {\n\
+             var total = 0\n\
+             region r {\n\
+                 var v = vec_new[i64](r, 16)\n\
+                 vec_push(mut v, 10)\n\
+                 vec_push(mut v, 20)\n\
+                 vec_push(mut v, 30)\n\
+                 vec_set(mut v, 1, 25)\n\
+                 let n = vec_len(ref v)\n\
+                 print_i64(n)\n\
+                 for i in 0..n {\n\
+                     total = total + vec_get(ref v, i)\n\
+                 }\n\
+             }\n\
+             return total\n\
+         }\n",
+    )
+    .unwrap();
+
+    let compile_out = (0..50)
+        .find_map(|_| match Command::new(&compiler_path)
+            .arg(&input_path)
+            .arg(&output_path)
+            .output()
+        {
+            Ok(out) => Some(out),
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                None
+            }
+            Err(e) => panic!("failed to run selfhost compiler: {}", e),
+        })
+        .expect("selfhost compiler remained busy (ETXTBSY)");
+    assert_eq!(compile_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&output_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&output_path, perms).unwrap();
+    }
+
+    let run_out = exec_with_retry(&output_path);
+    let _ = fs::remove_file(&compiler_path);
+    let _ = fs::remove_file(&input_path);
+    let _ = fs::remove_file(&output_path);
+
+    // vec = [10, 25, 30], len = 3, sum = 65
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "3\n");
+    assert_eq!(run_out.status.code(), Some(65));
+}
