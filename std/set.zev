@@ -1,0 +1,222 @@
+// Open-addressing linear-probing HashSet (`i64` and `str`) backed by a lexical region.
+// Power-of-two capacity required (`cap & (cap - 1) == 0`).
+// Slot states: 0 = empty, 1 = occupied, 2 = tombstone (deleted).
+
+fn set_hash_i64(key: i64, cap: i64) -> i64 {
+    var h = key ^ (key >> 16)
+    h = h * 1140071481
+    if h < 0 {
+        h = -h
+    }
+    return h & (cap - 1)
+}
+
+fn set_init(keys: mut Vec[i64], states: mut Vec[i64], cap: i64)
+    requires cap > 0
+{
+    for i in 0..cap {
+        vec_push(keys, 0)
+        vec_push(states, 0)
+    }
+}
+
+fn set_add(keys: mut Vec[i64], states: mut Vec[i64], key: i64) -> bool {
+    let cap = vec_len(ref states)
+    var idx = set_hash_i64(key, cap)
+    var first_tomb = -1
+    for step in 0..cap {
+        let st = vec_get(ref states, idx)
+        if st == 0 {
+            var slot = idx
+            if first_tomb >= 0 {
+                slot = first_tomb
+            }
+            vec_set(keys, slot, key)
+            vec_set(states, slot, 1)
+            return true
+        }
+        if st == 1 && vec_get(ref keys, idx) == key {
+            return true
+        }
+        if st == 2 && first_tomb < 0 {
+            first_tomb = idx
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    if first_tomb >= 0 {
+        vec_set(keys, first_tomb, key)
+        vec_set(states, first_tomb, 1)
+        return true
+    }
+    return false
+}
+
+fn set_has(keys: ref Vec[i64], states: ref Vec[i64], key: i64) -> bool {
+    let cap = vec_len(states)
+    var idx = set_hash_i64(key, cap)
+    for step in 0..cap {
+        let st = vec_get(states, idx)
+        if st == 0 {
+            return false
+        }
+        if st == 1 && vec_get(keys, idx) == key {
+            return true
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+fn set_remove(keys: mut Vec[i64], states: mut Vec[i64], key: i64) -> bool {
+    let cap = vec_len(ref states)
+    var idx = set_hash_i64(key, cap)
+    for step in 0..cap {
+        let st = vec_get(ref states, idx)
+        if st == 0 {
+            return false
+        }
+        if st == 1 && vec_get(ref keys, idx) == key {
+            vec_set(states, idx, 2)
+            return true
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+fn set_len(states: ref Vec[i64]) -> i64 {
+    var count = 0
+    let n = vec_len(states)
+    for i in 0..n {
+        if vec_get(states, i) == 1 {
+            count = count + 1
+        }
+    }
+    return count
+}
+
+fn set_hash_str(key: str, cap: i64) -> i64 {
+    var h = 2166136261
+    let n = str_len(key)
+    for i in 0..n {
+        let b = str_byte_at(key, i) as i64
+        h = (h ^ b) * 16777619
+        h = h & 2147483647
+    }
+    return h & (cap - 1)
+}
+
+fn str_set_init(keys: mut Vec[str], states: mut Vec[i64], cap: i64)
+    requires cap > 0
+{
+    for i in 0..cap {
+        vec_push(keys, "")
+        vec_push(states, 0)
+    }
+}
+
+fn str_set_add(keys: mut Vec[str], states: mut Vec[i64], key: str) -> bool {
+    let cap = vec_len(ref states)
+    var idx = set_hash_str(key, cap)
+    var first_tomb = -1
+    for step in 0..cap {
+        let st = vec_get(ref states, idx)
+        if st == 0 {
+            var slot = idx
+            if first_tomb >= 0 {
+                slot = first_tomb
+            }
+            vec_set(keys, slot, key)
+            vec_set(states, slot, 1)
+            return true
+        }
+        if st == 1 && str_eq(vec_get(ref keys, idx), key) {
+            return true
+        }
+        if st == 2 && first_tomb < 0 {
+            first_tomb = idx
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    if first_tomb >= 0 {
+        vec_set(keys, first_tomb, key)
+        vec_set(states, first_tomb, 1)
+        return true
+    }
+    return false
+}
+
+fn str_set_has(keys: ref Vec[str], states: ref Vec[i64], key: str) -> bool {
+    let cap = vec_len(states)
+    var idx = set_hash_str(key, cap)
+    for step in 0..cap {
+        let st = vec_get(states, idx)
+        if st == 0 {
+            return false
+        }
+        if st == 1 && str_eq(vec_get(keys, idx), key) {
+            return true
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+fn str_set_remove(keys: mut Vec[str], states: mut Vec[i64], key: str) -> bool {
+    let cap = vec_len(ref states)
+    var idx = set_hash_str(key, cap)
+    for step in 0..cap {
+        let st = vec_get(ref states, idx)
+        if st == 0 {
+            return false
+        }
+        if st == 1 && str_eq(vec_get(keys, idx), key) {
+            vec_set(states, idx, 2)
+            return true
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+@test
+fn test_std_set_i64() -> i64 {
+    region arena {
+        var keys = vec_new[i64](arena, 16)
+        var states = vec_new[i64](arena, 16)
+        set_init(mut keys, mut states, 16)
+
+        if !set_add(mut keys, mut states, 10) { return 1 }
+        if !set_add(mut keys, mut states, 26) { return 2 }
+        if !set_add(mut keys, mut states, 10) { return 3 }
+        if set_len(ref states) != 2 { return 4 }
+        if !set_has(ref keys, ref states, 10) || !set_has(ref keys, ref states, 26) { return 5 }
+        if set_has(ref keys, ref states, 99) { return 6 }
+        if !set_remove(mut keys, mut states, 10) { return 7 }
+        if set_has(ref keys, ref states, 10) || !set_has(ref keys, ref states, 26) { return 8 }
+        if set_len(ref states) != 1 { return 9 }
+        if set_remove(mut keys, mut states, 10) { return 10 }
+        return 0
+    }
+    return 11
+}
+
+@test
+fn test_std_set_str() -> i64 {
+    region arena {
+        var keys = vec_new[str](arena, 16)
+        var states = vec_new[i64](arena, 16)
+        str_set_init(mut keys, mut states, 16)
+
+        if !str_set_add(mut keys, mut states, "alpha") { return 1 }
+        if !str_set_add(mut keys, mut states, "beta") { return 2 }
+        if !str_set_add(mut keys, mut states, "alpha") { return 3 }
+        if set_len(ref states) != 2 { return 4 }
+        if !str_set_has(ref keys, ref states, "alpha") || !str_set_has(ref keys, ref states, "beta") { return 5 }
+        if str_set_has(ref keys, ref states, "gamma") { return 6 }
+        if !str_set_remove(mut keys, mut states, "alpha") { return 7 }
+        if str_set_has(ref keys, ref states, "alpha") || !str_set_has(ref keys, ref states, "beta") { return 8 }
+        return 0
+    }
+    return 9
+}

@@ -12,6 +12,15 @@ fn read_file(path: str, buf: mut StrBuf) -> Result[i64, i64] {
     return res
 }
 
+fn file_exists(path: str) -> bool {
+    let res = sys_open_read(path)
+    if !is_ok(res) {
+        return false
+    }
+    sys_close(unwrap_or(res, -1))
+    return true
+}
+
 fn cat_file(path: str) -> Result[i64, i64] {
     let fd = sys_open_read(path)?
     let res = sys_read_echo(fd)
@@ -44,6 +53,12 @@ fn test_std_fs_write_file() -> i64 {
     let missing = sys_open_read("/tmp/zev_std_fs_definitely_missing_999")
     if is_ok(missing) {
         return 6
+    }
+    if !file_exists("/tmp/zev_std_fs_test.txt") {
+        return 7
+    }
+    if file_exists("/tmp/zev_std_fs_definitely_missing_999") {
+        return 8
     }
     return 0
 }

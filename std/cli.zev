@@ -1,0 +1,81 @@
+// Minimal CLI flag and option helpers over `argc()` and `arg_at(i)`.
+
+fn cli_is_flag(arg: str) -> bool {
+    return str_len(arg) >= 2 && (str_byte_at(arg, 0) as i64) == 45
+}
+
+fn cli_eq_opt_value(arg: str, flag: str, fallback: str) -> str {
+    let flen = str_len(flag)
+    let alen = str_len(arg)
+    if alen <= flen + 1 {
+        return fallback
+    }
+    if (str_byte_at(arg, flen) as i64) != 61 {
+        return fallback
+    }
+    let prefix = str_slice(arg, 0, flen)
+    if !str_eq(prefix, flag) {
+        return fallback
+    }
+    return str_slice(arg, flen + 1, alen)
+}
+
+fn cli_has_flag(flag: str) -> bool {
+    let n = argc()
+    var i = 1
+    while i < n {
+        if str_eq(arg_at(i), flag) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn cli_get_opt(flag: str, fallback: str) -> str {
+    let n = argc()
+    var i = 1
+    while i < n {
+        let a = arg_at(i)
+        if str_eq(a, flag) && i + 1 < n {
+            return arg_at(i + 1)
+        }
+        let eq_v = cli_eq_opt_value(a, flag, "")
+        if str_len(eq_v) > 0 {
+            return eq_v
+        }
+        i = i + 1
+    }
+    return fallback
+}
+
+fn cli_positional_count() -> i64 {
+    let n = argc()
+    var count = 0
+    var i = 1
+    while i < n {
+        if !cli_is_flag(arg_at(i)) {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+@test
+fn test_std_cli_helpers() -> i64 {
+    if !cli_is_flag("--release") || !cli_is_flag("-o") || cli_is_flag("main.zev") {
+        return 1
+    }
+    let v1 = cli_eq_opt_value("--target=linux-x86_64", "--target", "")
+    if !str_eq(v1, "linux-x86_64") {
+        return 2
+    }
+    if !str_eq(cli_eq_opt_value("--target", "--target", "default"), "default") {
+        return 3
+    }
+    if !str_eq(cli_eq_opt_value("--other=123", "--target", "none"), "none") {
+        return 4
+    }
+    return 0
+}
