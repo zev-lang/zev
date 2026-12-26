@@ -130,6 +130,21 @@ pub enum Inst {
         path_ptr: VReg,
         path_len: VReg,
     },
+    /// Opens/creates/truncates a path fat-pointer write-only (O_WRONLY|O_CREAT|O_TRUNC, 0644) -> (tag, fd_or_errno).
+    SysOpenWrite {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+        path_len: VReg,
+    },
+    /// Writes a str fat pointer to `fd` via SYS_write -> (tag, bytes_or_errno).
+    SysWriteFd {
+        dst_tag: VReg,
+        dst_val: VReg,
+        fd: VReg,
+        ptr: VReg,
+        len: VReg,
+    },
     /// Closes a file descriptor via SYS_close.
     SysClose {
         dst: VReg,

@@ -1,0 +1,89 @@
+// Open-addressing linear-probing i64 -> i64 hash map backed by a lexical region.
+// Power-of-two capacity required (`cap & (cap - 1) == 0`).
+
+fn map_hash(key: i64, cap: i64) -> i64 {
+    var h = key ^ (key >> 16)
+    h = h * 1140071481
+    if h < 0 {
+        h = -h
+    }
+    return h & (cap - 1)
+}
+
+fn map_init(keys: mut Vec[i64], vals: mut Vec[i64], states: mut Vec[i64], cap: i64)
+    requires cap > 0
+{
+    for i in 0..cap {
+        vec_push(keys, 0)
+        vec_push(vals, 0)
+        vec_push(states, 0)
+    }
+}
+
+fn map_put(keys: mut Vec[i64], vals: mut Vec[i64], states: mut Vec[i64], key: i64, val: i64) -> bool {
+    let cap = vec_len(ref states)
+    var idx = map_hash(key, cap)
+    for step in 0..cap {
+        let st = vec_get(ref states, idx)
+        if st == 0 {
+            vec_set(keys, idx, key)
+            vec_set(vals, idx, val)
+            vec_set(states, idx, 1)
+            return true
+        }
+        if vec_get(ref keys, idx) == key {
+            vec_set(vals, idx, val)
+            return true
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+fn map_get(keys: ref Vec[i64], vals: ref Vec[i64], states: ref Vec[i64], key: i64) -> Option[i64] {
+    let cap = vec_len(states)
+    var idx = map_hash(key, cap)
+    for step in 0..cap {
+        let st = vec_get(states, idx)
+        if st == 0 {
+            return None
+        }
+        if vec_get(keys, idx) == key {
+            return Some(vec_get(vals, idx))
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return None
+}
+
+@test
+fn test_std_map() -> i64 {
+    region arena {
+        let cap = 16
+        var keys = vec_new[i64](arena, 16)
+        var vals = vec_new[i64](arena, 16)
+        var states = vec_new[i64](arena, 16)
+        map_init(mut keys, mut vals, mut states, cap)
+
+        if !map_put(mut keys, mut vals, mut states, 10, 100) {
+            return 1
+        }
+        if !map_put(mut keys, mut vals, mut states, 26, 260) {
+            return 2
+        }
+        if !map_put(mut keys, mut vals, mut states, 10, 999) {
+            return 3
+        }
+        if unwrap_or(map_get(ref keys, ref vals, ref states, 10), -1) != 999 {
+            return 4
+        }
+        if unwrap_or(map_get(ref keys, ref vals, ref states, 26), -1) != 260 {
+            return 5
+        }
+        if is_some(map_get(ref keys, ref vals, ref states, 42)) {
+            return 6
+        }
+        return 0
+    }
+    return 7
+}

@@ -100,6 +100,7 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     let mut needs_print_i64 = false;
     let mut needs_read_echo = false;
     let mut needs_open_read = false;
+    let mut needs_open_write = false;
     let mut needs_str_eq = false;
     for func in &module.funcs {
         for bb in &func.blocks {
@@ -108,6 +109,7 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
                     Inst::PrintI64 { .. } => needs_print_i64 = true,
                     Inst::SysReadEcho { .. } => needs_read_echo = true,
                     Inst::SysOpenRead { .. } => needs_open_read = true,
+                    Inst::SysOpenWrite { .. } => needs_open_write = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
                     _ => {}
                 }
@@ -125,7 +127,11 @@ pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
     }
     if needs_open_read {
         func_offsets.insert("__zev_open_read".to_string(), enc.len());
-        emit_open_read_helper(&mut enc);
+        emit_open_helper(&mut enc, 0, 0); // O_RDONLY, 0
+    }
+    if needs_open_write {
+        func_offsets.insert("__zev_open_write".to_string(), enc.len());
+        emit_open_helper(&mut enc, 0x241, 0o644); // O_WRONLY | O_CREAT | O_TRUNC, 0644
     }
     if needs_str_eq {
         func_offsets.insert("__zev_str_eq".to_string(), enc.len());
@@ -473,9 +479,17 @@ fn compile_func(
                 Inst::Exit { code } => record_use(*code, bb.id),
                 Inst::SysOpenRead {
                     path_ptr, path_len, ..
+                }
+                | Inst::SysOpenWrite {
+                    path_ptr, path_len, ..
                 } => {
                     record_use(*path_ptr, bb.id);
                     record_use(*path_len, bb.id);
+                }
+                Inst::SysWriteFd { fd, ptr, len, .. } => {
+                    record_use(*fd, bb.id);
+                    record_use(*ptr, bb.id);
+                    record_use(*len, bb.id);
                 }
                 Inst::SysClose { fd, .. } => record_use(*fd, bb.id),
                 Inst::SysReadEcho { fd, .. } => record_use(*fd, bb.id),
@@ -634,6 +648,12 @@ fn compile_func(
                 | Inst::SysOpenRead {
                     dst_tag, dst_val, ..
                 }
+                | Inst::SysOpenWrite {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysWriteFd {
+                    dst_tag, dst_val, ..
+                }
                 | Inst::SysReadEcho {
                     dst_tag, dst_val, ..
                 } => {
@@ -683,6 +703,7 @@ fn compile_func(
                     | Inst::PrintI64 { .. }
                     | Inst::SysReadEcho { .. }
                     | Inst::SysOpenRead { .. }
+                    | Inst::SysOpenWrite { .. }
                     | Inst::StrEq { .. }
             )
         })
@@ -948,6 +969,41 @@ fn compile_func(
                     load_into(enc, Reg::Rdi, resolve(&val_cache, *path_ptr));
                     load_into(enc, Reg::Rsi, resolve(&val_cache, *path_len));
                     enc.emit_call_fixup(FixupTarget::Func("__zev_open_read".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::SysOpenWrite {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *path_ptr));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *path_len));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_open_write".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::SysWriteFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    ptr,
+                    len,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *fd));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *ptr));
+                    load_into(enc, Reg::Rdx, resolve(&val_cache, *len));
+                    enc.emit_mov_eax_imm32(1); // SYS_write
+                    enc.emit_syscall();
+                    enc.emit_test_rax_rax();
+                    enc.emit(&[0x79, 0x0A]); // jns +10
+                    enc.emit_neg_rax();
+                    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0)
+                    enc.emit(&[0xEB, 0x08]); // jmp +8
+                    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    enc.emit_mov_eax_imm32(1); // mov eax, 1 (tag = 1)
                     enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
                     enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
                 }
@@ -2155,9 +2211,9 @@ fn emit_read_echo_helper(enc: &mut Encoder) {
     enc.emit_ret();
 }
 
-/// Emit `__zev_open_read(rdi: path_ptr, rsi: path_len) -> (rax: tag, rdx: fd_or_errno)`.
-/// Copies up to 4095 bytes into a NUL-terminated stack buffer and invokes Linux SYS_open(O_RDONLY).
-fn emit_open_read_helper(enc: &mut Encoder) {
+/// Emit `__zev_open_*(rdi: path_ptr, rsi: path_len) -> (rax: tag, rdx: fd_or_errno)`.
+/// Copies up to 4095 bytes into a NUL-terminated stack buffer and invokes Linux SYS_open.
+fn emit_open_helper(enc: &mut Encoder, flags: u32, mode: u32) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit_sub_rsp_imm32(4096);
@@ -2174,10 +2230,18 @@ fn emit_open_read_helper(enc: &mut Encoder) {
     enc.emit(&[0xF3, 0xA4]); // rep movsb
     enc.emit(&[0xC6, 0x07, 0x00]); // mov byte ptr [rdi], 0 (NUL terminator)
 
-    // SYS_open(rsp, O_RDONLY=0, mode=0)
+    // SYS_open(rsp, flags, mode)
     enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
-    enc.emit_xor_esi_esi();
-    enc.emit_xor_edx_edx();
+    if flags == 0 {
+        enc.emit_xor_esi_esi();
+    } else {
+        enc.emit_mov_esi_imm32(flags);
+    }
+    if mode == 0 {
+        enc.emit_xor_edx_edx();
+    } else {
+        enc.emit_mov_edx_imm32(mode);
+    }
     enc.emit_mov_eax_imm32(2); // SYS_open
     enc.emit_syscall();
 

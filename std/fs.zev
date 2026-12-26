@@ -1,0 +1,29 @@
+fn write_file(path: str, content: str) -> Result[i64, i64] {
+    let fd = sys_open_write(path)?
+    let res = sys_write_fd(fd, content)
+    sys_close(fd)
+    return res
+}
+
+fn cat_file(path: str) -> Result[i64, i64] {
+    let fd = sys_open_read(path)?
+    let res = sys_read_echo(fd)
+    sys_close(fd)
+    return res
+}
+
+@test
+fn test_std_fs_write_file() -> i64 {
+    let res = write_file("/tmp/zev_std_fs_test.txt", "hello from std/fs!\n")
+    if !is_ok(res) {
+        return 1
+    }
+    if unwrap_or(res, 0) != 19 {
+        return 2
+    }
+    let missing = sys_open_read("/tmp/zev_std_fs_definitely_missing_999")
+    if is_ok(missing) {
+        return 3
+    }
+    return 0
+}

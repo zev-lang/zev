@@ -352,7 +352,12 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
             ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
             ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
-            ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
+            ExprKind::Call { callee, .. }
+                if callee == "sys_open_read"
+                    || callee == "sys_open_write"
+                    || callee == "sys_write_fd"
+                    || callee == "sys_read_echo" =>
+            {
                 Type::ResultI64
             }
             ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
@@ -1426,7 +1431,12 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
             ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
             ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
-            ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
+            ExprKind::Call { callee, .. }
+                if callee == "sys_open_read"
+                    || callee == "sys_open_write"
+                    || callee == "sys_write_fd"
+                    || callee == "sys_read_echo" =>
+            {
                 Type::ResultI64
             }
             ExprKind::Call { callee, .. } if callee == "Some" => Type::OptionI64,
@@ -1553,6 +1563,32 @@ impl<'a> FuncLowerer<'a> {
                     idx,
                 });
                 (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_open_write" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysOpenWrite {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_write_fd" => {
+                let fd = self.lower_expr(&args[0]);
+                let (ptr, len) = self.lower_pair_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysWriteFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    ptr,
+                    len,
+                });
+                (dst_tag, dst_val)
             }
             ExprKind::Call { callee, args, .. } if callee == "sys_open_read" => {
                 let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);

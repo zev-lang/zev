@@ -199,6 +199,20 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "sys_open_write".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: Type::ResultI64,
+        },
+    );
+    checker.funcs.insert(
+        "sys_write_fd".to_string(),
+        FuncSig {
+            params: vec![Type::I64, Type::Str],
+            ret_ty: Type::ResultI64,
+        },
+    );
+    checker.funcs.insert(
         "sys_close".to_string(),
         FuncSig {
             params: vec![Type::I64],
