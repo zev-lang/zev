@@ -328,6 +328,29 @@ function activate(context) {
       new ZevCodeLensProvider()
     )
   );
+
+  // Semantic tokens provider
+  const legend = new vscode.SemanticTokensLegend(
+    ["keyword", "type", "function", "number", "string", "comment"],
+    []
+  );
+  context.subscriptions.push(
+    vscode.languages.registerDocumentSemanticTokensProvider(
+      "zev",
+      {
+        async provideDocumentSemanticTokens(doc) {
+          const res = await requestLsp("textDocument/semanticTokens/full", {
+            textDocument: { uri: doc.uri.toString() },
+          });
+          if (!res || !Array.isArray(res.data)) {
+            return new vscode.SemanticTokens(new Uint32Array(0));
+          }
+          return new vscode.SemanticTokens(new Uint32Array(res.data));
+        },
+      },
+      legend
+    )
+  );
 }
 
 function deactivate() {

@@ -8,11 +8,14 @@
 //! - Go-to-definition (`textDocument/definition`)
 //! - Formatting (`textDocument/formatting`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 
 use crate::ast::{FuncDecl, Program};
 use crate::diag::Diagnostic;
+use crate::lexer::TokenKind;
 use crate::{check_source, fmt, lexer, parser};
 
 const KEYWORDS: &[&str] = &[
@@ -74,7 +77,11 @@ pub fn run_stdio() -> io::Result<()> {
                         "\"hoverProvider\":true,",
                         "\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},",
                         "\"definitionProvider\":true,",
-                        "\"documentFormattingProvider\":true",
+                        "\"documentFormattingProvider\":true,",
+                        "\"semanticTokensProvider\":{",
+                        "\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"function\",\"number\",\"string\",\"comment\"],\"tokenModifiers\":[]},",
+                        "\"full\":true",
+                        "}",
                         "},",
                         "\"serverInfo\":{\"name\":\"zev-lsp\",\"version\":\"0.1.0\"}",
                         "}"
@@ -157,6 +164,12 @@ pub fn run_stdio() -> io::Result<()> {
             "textDocument/formatting" => {
                 if let Some(id) = id {
                     let res = handle_formatting(&docs, params);
+                    write_response(&mut writer, id, &res)?;
+                }
+            }
+            "textDocument/semanticTokens/full" => {
+                if let Some(id) = id {
+                    let res = handle_semantic_tokens(&docs, params);
                     write_response(&mut writer, id, &res)?;
                 }
             }
@@ -253,6 +266,87 @@ fn parse_program_best_effort(source: &str) -> Option<Program> {
     parser::parse(tokens).ok()
 }
 
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    uri.strip_prefix("file://").map(PathBuf::from)
+}
+
+fn path_to_uri(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    format!("file://{}", abs.to_string_lossy())
+}
+
+fn resolve_import_path(base_uri: &str, segs: &[String]) -> Option<PathBuf> {
+    let base_path = uri_to_path(base_uri)?;
+    let base_dir = base_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut dep = base_dir.to_path_buf();
+    for seg in segs {
+        dep.push(seg);
+    }
+    dep.set_extension("zev");
+    if dep.exists() {
+        return Some(dep);
+    }
+    if segs.first().map(|s| s.as_str()) == Some("std") {
+        let mut cwd_dep = PathBuf::new();
+        for seg in segs {
+            cwd_dep.push(seg);
+        }
+        cwd_dep.set_extension("zev");
+        if cwd_dep.exists() {
+            return Some(cwd_dep);
+        }
+        // Fallback: repo root relative to target/{debug,release}/zev
+        if let Ok(exe) = std::env::current_exe() {
+            let mut root = exe;
+            for _ in 0..3 {
+                root.pop();
+            }
+            let mut exe_dep = root;
+            for seg in segs {
+                exe_dep.push(seg);
+            }
+            exe_dep.set_extension("zev");
+            if exe_dep.exists() {
+                return Some(exe_dep);
+            }
+        }
+    }
+    None
+}
+
+/// Collect `(uri, source, Program)` for `root_uri` and all transitively imported modules.
+fn collect_module_scope(docs: &HashMap<String, String>, root_uri: &str) -> Vec<(String, String, Program)> {
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![root_uri.to_string()];
+
+    while let Some(uri) = stack.pop() {
+        if !visited.insert(uri.clone()) {
+            continue;
+        }
+        let src = if let Some(open) = docs.get(&uri) {
+            open.clone()
+        } else if let Some(path) = uri_to_path(&uri) {
+            let Ok(text) = fs::read_to_string(path) else {
+                continue;
+            };
+            text
+        } else {
+            continue;
+        };
+        let Some(prog) = parse_program_best_effort(&src) else {
+            continue;
+        };
+        for imp in &prog.imports {
+            if let Some(dep_path) = resolve_import_path(&uri, &imp.path) {
+                stack.push(path_to_uri(&dep_path));
+            }
+        }
+        out.push((uri, src, prog));
+    }
+    out
+}
+
 fn extract_uri_pos(params: Option<&Json>) -> Option<(&str, usize, usize)> {
     let p = params?;
     let uri = p.get("textDocument")?.get("uri")?.as_str()?;
@@ -292,36 +386,37 @@ fn handle_hover(docs: &HashMap<String, String>, params: Option<&Json>) -> Option
     if let Some((_, sig)) = BUILTINS.iter().find(|(n, _)| *n == word) {
         return Some(hover_code_block(sig));
     }
-    let prog = parse_program_best_effort(src)?;
-    if let Some(f) = prog.functions.iter().find(|f| f.name == word) {
-        return Some(hover_code_block(&format_func_sig(f)));
-    }
-    if let Some(s) = prog.structs.iter().find(|s| s.name == word) {
-        let fields: Vec<String> = s
-            .fields
-            .iter()
-            .map(|f| format!("{}: {}", f.name, f.ty.name()))
-            .collect();
-        return Some(hover_code_block(&format!(
-            "struct {} {{ {} }}",
-            s.name,
-            fields.join(", ")
-        )));
-    }
-    if let Some(e) = prog.enums.iter().find(|e| e.name == word) {
-        let vars: Vec<String> = e
-            .variants
-            .iter()
-            .map(|v| match &v.payload {
-                Some(ty) => format!("{}({})", v.name, ty.name()),
-                None => v.name.clone(),
-            })
-            .collect();
-        return Some(hover_code_block(&format!(
-            "enum {} {{ {} }}",
-            e.name,
-            vars.join(", ")
-        )));
+    for (_mod_uri, _mod_src, prog) in collect_module_scope(docs, uri) {
+        if let Some(f) = prog.functions.iter().find(|f| f.name == word) {
+            return Some(hover_code_block(&format_func_sig(f)));
+        }
+        if let Some(s) = prog.structs.iter().find(|s| s.name == word) {
+            let fields: Vec<String> = s
+                .fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name, f.ty.name()))
+                .collect();
+            return Some(hover_code_block(&format!(
+                "struct {} {{ {} }}",
+                s.name,
+                fields.join(", ")
+            )));
+        }
+        if let Some(e) = prog.enums.iter().find(|e| e.name == word) {
+            let vars: Vec<String> = e
+                .variants
+                .iter()
+                .map(|v| match &v.payload {
+                    Some(ty) => format!("{}({})", v.name, ty.name()),
+                    None => v.name.clone(),
+                })
+                .collect();
+            return Some(hover_code_block(&format!(
+                "enum {} {{ {} }}",
+                e.name,
+                vars.join(", ")
+            )));
+        }
     }
     None
 }
@@ -370,22 +465,27 @@ fn handle_completion(docs: &HashMap<String, String>, params: Option<&Json>) -> S
         ));
     }
     if let Some((uri, _, _)) = extract_uri_pos(params) {
-        if let Some(src) = docs.get(uri) {
-            if let Some(prog) = parse_program_best_effort(src) {
-                for f in &prog.functions {
+        let mut seen = HashSet::new();
+        for (_mod_uri, _mod_src, prog) in collect_module_scope(docs, uri) {
+            for f in &prog.functions {
+                if seen.insert(f.name.clone()) {
                     items.push(format!(
                         "{{\"label\":\"{}\",\"kind\":3,\"detail\":\"{}\"}}",
                         escape_json(&f.name),
                         escape_json(&format_func_sig(f))
                     ));
                 }
-                for s in &prog.structs {
+            }
+            for s in &prog.structs {
+                if seen.insert(s.name.clone()) {
                     items.push(format!(
                         "{{\"label\":\"{}\",\"kind\":22}}",
                         escape_json(&s.name)
                     ));
                 }
-                for e in &prog.enums {
+            }
+            for e in &prog.enums {
+                if seen.insert(e.name.clone()) {
                     items.push(format!(
                         "{{\"label\":\"{}\",\"kind\":13}}",
                         escape_json(&e.name)
@@ -401,26 +501,125 @@ fn handle_definition(docs: &HashMap<String, String>, params: Option<&Json>) -> O
     let (uri, line, ch) = extract_uri_pos(params)?;
     let src = docs.get(uri)?;
     let word = word_at(src, line, ch)?;
-    let prog = parse_program_best_effort(src)?;
-    let span = prog
-        .functions
-        .iter()
-        .find(|f| f.name == word)
-        .map(|f| f.span)
-        .or_else(|| prog.structs.iter().find(|s| s.name == word).map(|s| s.span))
-        .or_else(|| prog.enums.iter().find(|e| e.name == word).map(|e| e.span))?;
-    let d = Diagnostic::new("", "", span);
-    let (l, c) = d.line_col(src);
-    let l0 = l.saturating_sub(1);
-    let c0 = c.saturating_sub(1);
-    Some(format!(
-        "{{\"uri\":\"{}\",\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}}}}",
-        escape_json(uri),
-        l0,
-        c0,
-        l0,
-        c0 + word.len()
-    ))
+    for (mod_uri, mod_src, prog) in collect_module_scope(docs, uri) {
+        let span = prog
+            .functions
+            .iter()
+            .find(|f| f.name == word)
+            .map(|f| f.span)
+            .or_else(|| prog.structs.iter().find(|s| s.name == word).map(|s| s.span))
+            .or_else(|| prog.enums.iter().find(|e| e.name == word).map(|e| e.span));
+        if let Some(span) = span {
+            let d = Diagnostic::new("", "", span);
+            let (l, c) = d.line_col(&mod_src);
+            let l0 = l.saturating_sub(1);
+            let c0 = c.saturating_sub(1);
+            return Some(format!(
+                "{{\"uri\":\"{}\",\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}}}}",
+                escape_json(&mod_uri),
+                l0,
+                c0,
+                l0,
+                c0 + word.len()
+            ));
+        }
+    }
+    None
+}
+
+/// Emit LSP delta-encoded semantic tokens matching legend:
+///   0 = keyword, 1 = type, 2 = function, 3 = number, 4 = string, 5 = comment
+fn handle_semantic_tokens(docs: &HashMap<String, String>, params: Option<&Json>) -> String {
+    let Some(uri) = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|t| t.get("uri"))
+        .and_then(Json::as_str)
+    else {
+        return "{\"data\":[]}".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "{\"data\":[]}".to_string();
+    };
+    let Ok(tokens) = lexer::lex(src) else {
+        return "{\"data\":[]}".to_string();
+    };
+
+    let mut data: Vec<usize> = Vec::new();
+    let mut prev_line = 0usize;
+    let mut prev_col = 0usize;
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        let token_type = match &tok.kind {
+            TokenKind::Fn
+            | TokenKind::Struct
+            | TokenKind::Enum
+            | TokenKind::Let
+            | TokenKind::Var
+            | TokenKind::Ref
+            | TokenKind::Mut
+            | TokenKind::If
+            | TokenKind::Else
+            | TokenKind::While
+            | TokenKind::For
+            | TokenKind::In
+            | TokenKind::Match
+            | TokenKind::Break
+            | TokenKind::Continue
+            | TokenKind::Return
+            | TokenKind::Region
+            | TokenKind::Requires
+            | TokenKind::Ensures
+            | TokenKind::Import
+            | TokenKind::As
+            | TokenKind::True
+            | TokenKind::False => Some(0),
+            TokenKind::Int(_) | TokenKind::FloatBits(_) => Some(3),
+            TokenKind::Str(_) => Some(4),
+            TokenKind::Ident(name) => {
+                if TYPES.contains(&name.as_str())
+                    || name.starts_with(|c: char| c.is_ascii_uppercase())
+                {
+                    Some(1)
+                } else if tokens
+                    .get(idx + 1)
+                    .is_some_and(|n| matches!(n.kind, TokenKind::LParen))
+                {
+                    Some(2)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        let Some(tt) = token_type else {
+            continue;
+        };
+        let d = Diagnostic::new("", "", tok.span);
+        let (l, c) = d.line_col(src);
+        let l0 = l.saturating_sub(1);
+        let c0 = c.saturating_sub(1);
+        let len = tok.span.end.saturating_sub(tok.span.start) as usize;
+        if len == 0 {
+            continue;
+        }
+        let delta_line = l0.saturating_sub(prev_line);
+        let delta_start = if delta_line == 0 {
+            c0.saturating_sub(prev_col)
+        } else {
+            c0
+        };
+        data.push(delta_line);
+        data.push(delta_start);
+        data.push(len);
+        data.push(tt);
+        data.push(0); // modifiers
+        prev_line = l0;
+        prev_col = c0;
+    }
+
+    let joined: Vec<String> = data.iter().map(|n| n.to_string()).collect();
+    format!("{{\"data\":[{}]}}", joined.join(","))
 }
 
 fn handle_formatting(docs: &HashMap<String, String>, params: Option<&Json>) -> String {
