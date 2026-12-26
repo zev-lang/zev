@@ -648,7 +648,14 @@ impl<'a> FuncLowerer<'a> {
                 self.set_term(Terminator::Br(target));
             }
             Stmt::Expr { expr, .. } => {
-                self.lower_expr(expr);
+                if matches!(
+                    self.infer_expr_type(expr),
+                    Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str
+                ) {
+                    let _ = self.lower_pair_expr(expr);
+                } else {
+                    self.lower_expr(expr);
+                }
             }
         }
     }

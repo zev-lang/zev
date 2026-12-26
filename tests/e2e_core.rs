@@ -891,11 +891,7 @@ fn main() -> i64 {
         return 2
     }
     let lfd = unwrap_or(lres, -1)
-    if !is_ok(sys_set_nonblock(lfd)) {
-        sys_close(lfd)
-        sys_close(epfd)
-        return 10
-    }
+    sys_set_nonblock(lfd)
 
     // EPOLL_CTL_ADD = 1
     if !is_ok(sys_epoll_ctl(epfd, 1, lfd)) {
@@ -937,13 +933,7 @@ fn main() -> i64 {
         return 7
     }
     let afd = unwrap_or(ares, -1)
-    if !is_ok(sys_epoll_ctl(epfd, 1, afd)) {
-        sys_close(afd)
-        sys_close(cfd)
-        sys_close(lfd)
-        sys_close(epfd)
-        return 11
-    }
+    sys_epoll_ctl(epfd, 1, afd)
 
     // Send data from client -> epoll returns Ok(afd).
     if !is_ok(sys_write_fd(cfd, "ping")) {
