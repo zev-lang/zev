@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::ir::*;
 
 use super::encoder::Encoder;
+use super::regalloc::allocate_slot_regs;
 use super::*;
 
 pub(super) fn compile_func(
@@ -12,12 +13,21 @@ pub(super) fn compile_func(
     abi: SysAbi,
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
 ) {
-    // Allocate every slot and vreg sequentially below x29 (FP).
+    // Promote hot non-address-taken 1-word slots into callee-saved regs (X20..=X26).
+    let (slot_regs, used_callee_regs) = allocate_slot_regs(func);
+
+    // Reserve frame space for saved callee-saved regs right below x29 (FP),
+    // followed by non-promoted stack slots and spilled vregs.
     let mut slot_disps: Vec<i32> = Vec::with_capacity(func.slot_words.len());
-    let mut total_words: usize = 0;
-    for &words in &func.slot_words {
-        total_words += words as usize;
-        slot_disps.push(-(total_words as i32 * 8));
+    let mut total_words: usize = used_callee_regs.len();
+    for (i, &words) in func.slot_words.iter().enumerate() {
+        let sid = SlotId(i as u32);
+        if slot_regs.contains_key(&sid) {
+            slot_disps.push(0);
+        } else {
+            total_words += words as usize;
+            slot_disps.push(-(total_words as i32 * 8));
+        }
     }
     let mut vreg_disps: Vec<i32> = Vec::with_capacity(func.next_vreg as usize);
     for _ in 0..func.next_vreg {
@@ -37,19 +47,34 @@ pub(super) fn compile_func(
     if frame_size > 0 {
         enc.emit_sub_sp(frame_size as i64);
     }
+    // Save used callee-saved registers at [x29 - 8*(k+1)].
+    for (k, &reg) in used_callee_regs.iter().enumerate() {
+        enc.emit_store_fp(reg, -((k as i32 + 1) * 8));
+    }
 
     // Store incoming parameters (x0..x7 + stack args at [x29 + 16 + (i-8)*8])
     for (i, &(_, slot)) in func.params.iter().enumerate() {
         if i < ARG_REGS.len() {
-            enc.emit_store_fp(ARG_REGS[i], slot_disp(slot));
+            if let Some(&reg) = slot_regs.get(&slot) {
+                enc.emit_mov_rr(reg, ARG_REGS[i]);
+            } else {
+                enc.emit_store_fp(ARG_REGS[i], slot_disp(slot));
+            }
         } else {
             let caller_disp = 16 + ((i - ARG_REGS.len()) as i32 * 8);
-            enc.emit_load_fp(X9, caller_disp);
-            enc.emit_store_fp(X9, slot_disp(slot));
+            if let Some(&reg) = slot_regs.get(&slot) {
+                enc.emit_load_fp(reg, caller_disp);
+            } else {
+                enc.emit_load_fp(X9, caller_disp);
+                enc.emit_store_fp(X9, slot_disp(slot));
+            }
         }
     }
 
     let emit_epilogue_ret = |enc: &mut Encoder| {
+        for (k, &reg) in used_callee_regs.iter().enumerate() {
+            enc.emit_load_fp(reg, -((k as i32 + 1) * 8));
+        }
         enc.emit_u32(0x9100_03BF); // mov sp, x29
         enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
         enc.emit_u32(0xD65F_03C0); // ret
@@ -78,12 +103,20 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X9, vreg_disp(*dst));
                 }
                 Inst::LoadSlot { dst, slot } => {
-                    enc.emit_load_fp(X9, slot_disp(*slot));
-                    enc.emit_store_fp(X9, vreg_disp(*dst));
+                    if let Some(&reg) = slot_regs.get(slot) {
+                        enc.emit_store_fp(reg, vreg_disp(*dst));
+                    } else {
+                        enc.emit_load_fp(X9, slot_disp(*slot));
+                        enc.emit_store_fp(X9, vreg_disp(*dst));
+                    }
                 }
                 Inst::StoreSlot { slot, src } => {
-                    enc.emit_load_fp(X9, vreg_disp(*src));
-                    enc.emit_store_fp(X9, slot_disp(*slot));
+                    if let Some(&reg) = slot_regs.get(slot) {
+                        enc.emit_load_fp(reg, vreg_disp(*src));
+                    } else {
+                        enc.emit_load_fp(X9, vreg_disp(*src));
+                        enc.emit_store_fp(X9, slot_disp(*slot));
+                    }
                 }
                 Inst::LoadMem { dst, ptr, offset } => {
                     enc.emit_load_fp(X9, vreg_disp(*ptr));

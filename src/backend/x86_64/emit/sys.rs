@@ -3,7 +3,7 @@ use crate::ir::*;
 use crate::pe;
 
 use super::super::encoder::Reg;
-use super::super::{BSS_VADDR, FixupTarget, REGION_BYTES, SBUF_MAX_CAP};
+use super::super::{BSS_VADDR, FixupTarget};
 use super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {
@@ -200,7 +200,7 @@ impl<'a> EmitCtx<'a> {
                 self.load_into(Reg::Rdi, loc);
                 self.enc.emit_xor_esi_esi();
                 self.enc.emit_xor_edx_edx();
-                self.enc.emit_mov_eax_imm32(43); // SYS_accept
+                self.enc.emit_mov_eax_imm32(self.abi.sys_accept);
                 self.enc.emit_syscall();
                 self.enc.emit_test_rax_rax();
                 self.enc.emit(&[0x79, 0x0A]); // jns +10
@@ -343,52 +343,35 @@ impl<'a> EmitCtx<'a> {
                 let base_disp = self.slot_disp(*state_slot);
                 let cap_loc = self.resolve(*cap);
                 self.load_into(Reg::Rcx, cap_loc);
-                if self.abi.target == Target::WindowsX86_64 {
-                    self.enc.emit_cmp_reg_imm32(Reg::Rcx, SBUF_MAX_CAP);
-                    self.enc.emit_ja_fixup(FixupTarget::Trap);
-                    self.enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
-                    self.enc.emit_add_reg_imm32(Reg::Rsi, 31);
-                    self.enc.emit(&[0x48, 0x83, 0xE6, 0xF8]);
-                    self.enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
-                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
-                    self.enc.emit_add_rr(Reg::Rdx, Reg::Rsi);
-                    self.enc.emit_load_reg_rbp(Reg::Rsi, base_disp);
-                    self.enc.emit_add_reg_imm32(Reg::Rsi, REGION_BYTES);
-                    self.enc.emit_cmp_rr(Reg::Rdx, Reg::Rsi);
-                    self.enc.emit_ja_fixup(FixupTarget::Trap);
-                    self.enc.emit(&[0x48, 0x89, 0x95]);
-                    self.enc.emit_i32(base_disp + 8);
-                } else {
-                    self.enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
-                    self.enc.emit_jcc_fixup(CmpOp::Lt, FixupTarget::Trap);
-                    self.enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
-                    self.enc.emit_add_reg_imm32(Reg::Rsi, 31);
-                    self.enc.emit(&[0x48, 0x83, 0xE6, 0xF8]);
-                    self.enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
-                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
-                    self.enc.emit_add_rr(Reg::Rdx, Reg::Rsi);
-                    self.enc.emit_load_reg_rbp(Reg::R8, base_disp);
-                    self.enc.emit(&[0x4D, 0x03, 0x40, 0x08]);
-                    self.enc.emit_cmp_rr(Reg::Rdx, Reg::R8);
-                    self.enc.emit(&[0x76, 0x00]); // jbe fast_ok
-                    let jbe_fast = self.enc.len() - 1;
-                    self.enc.emit(&[0x51]); // push rcx
-                    self.enc.emit(&[0x48, 0x8D, 0xBD]); // lea rdi, [rbp + base_disp]
-                    self.enc.emit_i32(base_disp);
-                    self.enc
-                        .emit_call_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
-                    self.enc.emit(&[0x59]); // pop rcx
-                    self.enc.emit(&[0xEB, 0x00]); // jmp init_hdr
-                    let jmp_init = self.enc.len() - 1;
-                    let fast_ok = self.enc.len();
-                    self.enc.emit(&[0x48, 0x89, 0x95]);
-                    self.enc.emit_i32(base_disp + 8);
-                    let init_hdr = self.enc.len();
-                    self.enc.code[jbe_fast] =
-                        ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
-                    self.enc.code[jmp_init] =
-                        ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
-                }
+                self.enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                self.enc.emit_jcc_fixup(CmpOp::Lt, FixupTarget::Trap);
+                self.enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
+                self.enc.emit_add_reg_imm32(Reg::Rsi, 31);
+                self.enc.emit(&[0x48, 0x83, 0xE6, 0xF8]);
+                self.enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
+                self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                self.enc.emit_add_rr(Reg::Rdx, Reg::Rsi);
+                self.enc.emit_load_reg_rbp(Reg::R8, base_disp);
+                self.enc.emit(&[0x4D, 0x03, 0x40, 0x08]);
+                self.enc.emit_cmp_rr(Reg::Rdx, Reg::R8);
+                self.enc.emit(&[0x76, 0x00]); // jbe fast_ok
+                let jbe_fast = self.enc.len() - 1;
+                self.enc.emit(&[0x51]); // push rcx
+                self.enc.emit(&[0x48, 0x8D, 0xBD]); // lea rdi, [rbp + base_disp]
+                self.enc.emit_i32(base_disp);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+                self.enc.emit(&[0x59]); // pop rcx
+                self.enc.emit(&[0xEB, 0x00]); // jmp init_hdr
+                let jmp_init = self.enc.len() - 1;
+                let fast_ok = self.enc.len();
+                self.enc.emit(&[0x48, 0x89, 0x95]);
+                self.enc.emit_i32(base_disp + 8);
+                let init_hdr = self.enc.len();
+                self.enc.code[jbe_fast] =
+                    ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
+                self.enc.code[jmp_init] =
+                    ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
                 self.enc.emit(&[0x48, 0x8D, 0x50, 24]); // lea rdx, [rax + 24]
                 self.enc.emit(&[0x48, 0x89, 0x10]); // mov [rax], rdx
                 self.enc.emit(&[0x48, 0xC7, 0x40, 8, 0, 0, 0, 0]);

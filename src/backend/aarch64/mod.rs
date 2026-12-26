@@ -6,6 +6,7 @@
 mod emit;
 mod encoder;
 mod helpers;
+mod regalloc;
 
 use std::collections::HashMap;
 

@@ -374,10 +374,6 @@ impl Encoder {
         }
     }
 
-    pub(super) fn emit_add_rdx_imm32(&mut self, imm: i32) {
-        self.emit_add_reg_imm32(Reg::Rdx, imm);
-    }
-
     pub(super) fn emit_imul_rax_rcx(&mut self) {
         self.emit(&[0x48, 0x0F, 0xAF, 0xC1]);
     }

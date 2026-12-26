@@ -513,9 +513,9 @@ pub(super) fn emit_win_init_args_helper(enc: &mut Encoder) {
     patch(enc, jae_skip_write, skip_write);
 }
 
-/// Emit `__zev_tcp_listen(rdi: port) -> (rax: tag, rdx: fd_or_errno)` (Linux x86-64).
+/// Emit `__zev_tcp_listen(rdi: port) -> (rax: tag, rdx: fd_or_errno)`.
 /// Creates AF_INET/SOCK_STREAM socket, sets SO_REUSEADDR, binds 0.0.0.0:port, listens(128).
-pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder) {
+pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32 (sockaddr_in[16] + one[4] + saved port)
@@ -526,30 +526,31 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder) {
     enc.emit_mov_edi_imm32(2);
     enc.emit_mov_esi_imm32(1);
     enc.emit_xor_edx_edx();
-    enc.emit_mov_eax_imm32(41); // SYS_socket
+    enc.emit_mov_eax_imm32(abi.sys_socket);
     enc.emit_syscall();
     enc.emit_test_rax_rax();
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_no_close
     let js_err1 = enc.len() - 4;
-    enc.emit(&[0x48, 0x89, 0xC3]); // mov rbx? NO — preserve r12/callee-saved! use r11/rbp!
-    // Wait: store fd at [rbp - 16] instead of clobbering rbx.
-    enc.code.truncate(enc.len() - 3);
     enc.emit(&[0x48, 0x89, 0x45, 0xF0]); // mov [rbp - 16], rax (fd)
 
-    // setsockopt(fd, SOL_SOCKET=1, SO_REUSEADDR=2, &one, 4)
+    // setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4)
     enc.emit(&[0xC7, 0x45, 0xFC, 1, 0, 0, 0]); // mov dword [rbp - 4], 1
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16] (fd)
-    enc.emit_mov_esi_imm32(1); // SOL_SOCKET
-    enc.emit_mov_edx_imm32(2); // SO_REUSEADDR
+    enc.emit_mov_esi_imm32(abi.sol_socket);
+    enc.emit_mov_edx_imm32(abi.so_reuseaddr);
     enc.emit(&[0x4C, 0x8D, 0x55, 0xFC]); // lea r10, [rbp - 4]
     enc.emit_mov_r8_imm64(4); // socklen_t = 4
-    enc.emit_mov_eax_imm32(54); // SYS_setsockopt
+    enc.emit_mov_eax_imm32(abi.sys_setsockopt);
     enc.emit_syscall();
 
     // Build sockaddr_in at [rbp - 32]: family=2, port=htons(port), addr=0.0.0.0
     enc.emit(&[0x48, 0xC7, 0x45, 0xE0, 0, 0, 0, 0]); // mov qword [rbp - 32], 0
     enc.emit(&[0x48, 0xC7, 0x45, 0xE8, 0, 0, 0, 0]); // mov qword [rbp - 24], 0
-    enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]); // mov word [rbp - 32], 2 (AF_INET)
+    if abi.bsd_sockaddr {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 16, 2]); // sin_len = 16, sin_family = AF_INET (2)
+    } else {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]); // mov word [rbp - 32], 2 (AF_INET)
+    }
     enc.emit(&[0x0F, 0xB7, 0x45, 0xF8]); // movzx eax, word [rbp - 8]
     enc.emit(&[0x66, 0x89, 0x45, 0xE2]); // mov word [rbp - 30], ax (sin_port)
 
@@ -557,7 +558,7 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder) {
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16]
     enc.emit(&[0x48, 0x8D, 0x75, 0xE0]); // lea rsi, [rbp - 32]
     enc.emit_mov_edx_imm32(16);
-    enc.emit_mov_eax_imm32(49); // SYS_bind
+    enc.emit_mov_eax_imm32(abi.sys_bind);
     enc.emit_syscall();
     enc.emit_test_rax_rax();
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
@@ -566,7 +567,7 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder) {
     // listen(fd, 128)
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16]
     enc.emit_mov_esi_imm32(128);
-    enc.emit_mov_eax_imm32(50); // SYS_listen
+    enc.emit_mov_eax_imm32(abi.sys_listen);
     enc.emit_syscall();
     enc.emit_test_rax_rax();
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
@@ -584,7 +585,7 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder) {
     enc.emit_neg_rax();
     enc.emit(&[0x48, 0x89, 0x45, 0xF8]); // mov [rbp - 8], rax (errno)
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16] (fd)
-    enc.emit_mov_eax_imm32(3); // SYS_close
+    enc.emit_mov_eax_imm32(abi.sys_close);
     enc.emit_syscall();
     enc.emit(&[0x48, 0x8B, 0x55, 0xF8]); // mov rdx, [rbp - 8]
     enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0, Err)
@@ -609,9 +610,9 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder) {
     patch(enc, js_err3, err_close);
 }
 
-/// Emit `__zev_tcp_connect(rdi: port) -> (rax: tag, rdx: fd_or_errno)` (Linux x86-64).
+/// Emit `__zev_tcp_connect(rdi: port) -> (rax: tag, rdx: fd_or_errno)`.
 /// Connects to loopback 127.0.0.1:port.
-pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder) {
+pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
@@ -622,7 +623,7 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder) {
     enc.emit_mov_edi_imm32(2);
     enc.emit_mov_esi_imm32(1);
     enc.emit_xor_edx_edx();
-    enc.emit_mov_eax_imm32(41); // SYS_socket
+    enc.emit_mov_eax_imm32(abi.sys_socket);
     enc.emit_syscall();
     enc.emit_test_rax_rax();
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_no_close
@@ -632,7 +633,11 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder) {
     // sockaddr_in at [rbp - 32]: family=2, port=htons(port), addr=127.0.0.1 (0x0100007F)
     enc.emit(&[0x48, 0xC7, 0x45, 0xE0, 0, 0, 0, 0]);
     enc.emit(&[0x48, 0xC7, 0x45, 0xE8, 0, 0, 0, 0]);
-    enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]); // AF_INET
+    if abi.bsd_sockaddr {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 16, 2]); // sin_len = 16, sin_family = AF_INET (2)
+    } else {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]); // AF_INET
+    }
     enc.emit(&[0x0F, 0xB7, 0x45, 0xF8]);
     enc.emit(&[0x66, 0x89, 0x45, 0xE2]); // sin_port
     enc.emit(&[0xC7, 0x45, 0xE4, 127, 0, 0, 1]); // sin_addr = 127.0.0.1
@@ -641,7 +646,7 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder) {
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
     enc.emit(&[0x48, 0x8D, 0x75, 0xE0]);
     enc.emit_mov_edx_imm32(16);
-    enc.emit_mov_eax_imm32(42); // SYS_connect
+    enc.emit_mov_eax_imm32(abi.sys_connect);
     enc.emit_syscall();
     enc.emit_test_rax_rax();
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
@@ -658,7 +663,7 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder) {
     enc.emit_neg_rax();
     enc.emit(&[0x48, 0x89, 0x45, 0xF8]);
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
-    enc.emit_mov_eax_imm32(3); // SYS_close
+    enc.emit_mov_eax_imm32(abi.sys_close);
     enc.emit_syscall();
     enc.emit(&[0x48, 0x8B, 0x55, 0xF8]);
     enc.emit(&[0x31, 0xC0]);
@@ -702,15 +707,28 @@ pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_mov_eax_imm32(super::REGION_BYTES as u32);
     enc.emit(&[0x48, 0x89, 0x45, 0xE8]); // [rbp - 24] = chunk_size
 
-    // mmap(0, chunk_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
-    enc.emit_mov_rr(Reg::Rsi, Reg::Rax);
-    enc.emit_xor_edi_edi();
-    enc.emit_mov_edx_imm32(3);
-    enc.emit_mov_r10d_imm32(abi.mmap_flags);
-    enc.emit_mov_r8_imm64(-1);
-    enc.emit_xor_r9d_r9d();
-    enc.emit_mov_eax_imm32(abi.sys_mmap);
-    enc.emit_syscall();
+    // Allocate new chunk (VirtualAlloc on Windows, mmap on POSIX)
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit_sub_rsp_imm32(0x28);
+        enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // dwSize = chunk_size
+        enc.emit(&[0x31, 0xC9]); // lpAddress = NULL
+        enc.emit(&[0x41, 0xB8]); // MEM_COMMIT | MEM_RESERVE
+        enc.code.extend_from_slice(&0x3000u32.to_le_bytes());
+        enc.emit(&[0x41, 0xB9]); // PAGE_READWRITE
+        enc.code.extend_from_slice(&0x04u32.to_le_bytes());
+        enc.emit_mov_rax_iat_fixup(pe::IAT_VIRTUAL_ALLOC);
+        enc.emit(&[0xFF, 0x10]); // call [rax]
+        enc.emit_add_reg_imm32(Reg::Rsp, 0x28);
+    } else {
+        enc.emit_mov_rr(Reg::Rsi, Reg::Rax);
+        enc.emit_xor_edi_edi();
+        enc.emit_mov_edx_imm32(3);
+        enc.emit_mov_r10d_imm32(abi.mmap_flags);
+        enc.emit_mov_r8_imm64(-1);
+        enc.emit_xor_r9d_r9d();
+        enc.emit_mov_eax_imm32(abi.sys_mmap);
+        enc.emit_syscall();
+    }
     enc.emit_test_rax_rax();
     enc.emit_jle_fixup(FixupTarget::Trap);
 
@@ -734,8 +752,35 @@ pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_ret();
 }
 
-/// Emit `__zev_region_free(rdi: head_chunk)` — unmaps every linked chunk via SYS_munmap.
+/// Emit `__zev_region_free(rdi: head_chunk)` — releases every linked chunk (`VirtualFree` / `SYS_munmap`).
 pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit_push_rbp();
+        enc.emit_mov_rbp_rsp();
+        enc.emit_sub_rsp_imm32(0x30); // [rbp-8] = prev + 0x20 shadow + alignment
+        enc.emit_mov_rr(Reg::Rax, Reg::Rdi); // cur = head_chunk
+        let loop_top = enc.len();
+        enc.emit_test_rax_rax();
+        enc.emit(&[0x74, 0x00]); // jz done
+        let jz_done = enc.len() - 1;
+        enc.emit(&[0x48, 0x8B, 0x08]); // mov rcx, [rax + 0] (prev)
+        enc.emit(&[0x48, 0x89, 0x4D, 0xF8]); // mov [rbp - 8], rcx
+        enc.emit_mov_rr(Reg::Rcx, Reg::Rax); // lpAddress = cur
+        enc.emit_xor_edx_edx(); // dwSize = 0
+        enc.emit(&[0x41, 0xB8]); // MEM_RELEASE
+        enc.code.extend_from_slice(&0x8000u32.to_le_bytes());
+        enc.emit_mov_rax_iat_fixup(pe::IAT_VIRTUAL_FREE);
+        enc.emit(&[0xFF, 0x10]); // call [rax]
+        enc.emit(&[0x48, 0x8B, 0x45, 0xF8]); // mov rax, [rbp - 8] (prev)
+        let rel = (loop_top as isize) - ((enc.len() + 2) as isize);
+        enc.emit(&[0xEB, rel as i8 as u8]); // jmp loop_top
+        let done = enc.len();
+        enc.code[jz_done] = ((done as isize) - ((jz_done + 1) as isize)) as i8 as u8;
+        enc.emit_mov_rsp_rbp();
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+        return;
+    }
     let loop_top = enc.len();
     enc.emit(&[0x48, 0x85, 0xFF]); // test rdi, rdi
     enc.emit(&[0x74, 0x00]); // jz done

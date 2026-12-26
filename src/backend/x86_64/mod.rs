@@ -22,7 +22,6 @@ const VADDR_BASE: u64 = 0x0040_0000;
 pub(super) const BSS_VADDR: u64 = 0x0060_0000;
 const CODE_OFFSET: u64 = 0x1000;
 const REGION_BYTES: i32 = 1024 * 1024; // 1 MiB lexical bump arena
-const SBUF_MAX_CAP: i32 = REGION_BYTES - 32;
 
 const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
 const CALLEE_SAVED: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
@@ -57,6 +56,15 @@ pub(super) struct SysAbi {
     pub(super) sys_mmap: u32,
     pub(super) sys_munmap: u32,
     pub(super) sys_exit: u32,
+    pub(super) sys_socket: u32,
+    pub(super) sys_connect: u32,
+    pub(super) sys_accept: u32,
+    pub(super) sys_bind: u32,
+    pub(super) sys_listen: u32,
+    pub(super) sys_setsockopt: u32,
+    pub(super) sol_socket: u32,
+    pub(super) so_reuseaddr: u32,
+    pub(super) bsd_sockaddr: bool,
     pub(super) mmap_flags: u32,
     pub(super) o_wronly_creat_trunc: u32,
 }
@@ -73,6 +81,15 @@ impl SysAbi {
                 sys_mmap: 0x200_00C5,
                 sys_munmap: 0x200_0049,
                 sys_exit: 0x200_0001,
+                sys_socket: 0x200_0061,
+                sys_connect: 0x200_0062,
+                sys_accept: 0x200_001E,
+                sys_bind: 0x200_0068,
+                sys_listen: 0x200_006A,
+                sys_setsockopt: 0x200_0069,
+                sol_socket: 0xFFFF,
+                so_reuseaddr: 0x0004,
+                bsd_sockaddr: true,
                 mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
                 o_wronly_creat_trunc: 0x0601,
             },
@@ -88,6 +105,15 @@ impl SysAbi {
                 sys_mmap: 9,
                 sys_munmap: 11,
                 sys_exit: 60,
+                sys_socket: 41,
+                sys_connect: 42,
+                sys_accept: 43,
+                sys_bind: 49,
+                sys_listen: 50,
+                sys_setsockopt: 54,
+                sol_socket: 1,
+                so_reuseaddr: 2,
+                bsd_sockaddr: false,
                 mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
                 o_wronly_creat_trunc: 0x241,
             },
@@ -210,13 +236,13 @@ pub fn compile_module_for_target(
     }
     if needs_tcp_listen {
         func_offsets.insert("__zev_tcp_listen".to_string(), enc.len());
-        emit_tcp_listen_helper(&mut enc);
+        emit_tcp_listen_helper(&mut enc, abi);
     }
     if needs_tcp_connect {
         func_offsets.insert("__zev_tcp_connect".to_string(), enc.len());
-        emit_tcp_connect_helper(&mut enc);
+        emit_tcp_connect_helper(&mut enc, abi);
     }
-    if needs_region && abi.target != Target::WindowsX86_64 {
+    if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());
         emit_region_grow_helper(&mut enc, abi);
         func_offsets.insert("__zev_region_free".to_string(), enc.len());

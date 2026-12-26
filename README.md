@@ -94,7 +94,7 @@ Reproduce with `./benchmarks/run.sh`:
 
 ## Tests
 ```bash
-cargo test   # 120/120 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
+cargo test   # 121/121 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
 ./target/release/zev test selfhost/lexer.zev
 ./target/release/zev test selfhost/parser.zev
 ./target/release/zev test selfhost/sema.zev
