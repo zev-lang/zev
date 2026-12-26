@@ -191,25 +191,26 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             ret_ty: Type::Unit,
         },
     );
+    let res_i64_i64 = Type::Result(Box::new(Type::I64), Box::new(Type::I64));
     checker.funcs.insert(
         "sys_open_read".to_string(),
         FuncSig {
             params: vec![Type::Str],
-            ret_ty: Type::ResultI64,
+            ret_ty: res_i64_i64.clone(),
         },
     );
     checker.funcs.insert(
         "sys_open_write".to_string(),
         FuncSig {
             params: vec![Type::Str],
-            ret_ty: Type::ResultI64,
+            ret_ty: res_i64_i64.clone(),
         },
     );
     checker.funcs.insert(
         "sys_write_fd".to_string(),
         FuncSig {
             params: vec![Type::I64, Type::Str],
-            ret_ty: Type::ResultI64,
+            ret_ty: res_i64_i64.clone(),
         },
     );
     checker.funcs.insert(
@@ -223,7 +224,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         "sys_read_echo".to_string(),
         FuncSig {
             params: vec![Type::I64],
-            ret_ty: Type::ResultI64,
+            ret_ty: res_i64_i64,
         },
     );
 
@@ -306,7 +307,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             };
             let fsize = match &norm_ty {
                 Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 | Type::Bool => 8,
-                Type::Str | Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => 16,
+                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_) => 16,
                 Type::Vec(_) | Type::StrBuf => 24,
                 Type::Unit => 0,
                 Type::Struct(sub) => {
@@ -585,7 +586,7 @@ impl Checker {
                 let ty_norm = ty.as_ref().map(|t| self.norm_ty(t));
                 let final_ty = match (&ty_norm, init_ty) {
                     (Some(annotated), Some(actual)) => {
-                        if *annotated != actual {
+                        if !types_match(annotated, &actual) {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
@@ -676,7 +677,7 @@ impl Checker {
                                 );
                             }
                             if let Some(vt) = val_ty {
-                                if vt != info.ty {
+                                if !types_match(&info.ty, &vt) {
                                     self.diags.push(Diagnostic::new(
                                         "Z1005",
                                         format!(
@@ -862,7 +863,8 @@ impl Checker {
                             },
                             Some(Type::Enum(sc_enum)),
                         ) => {
-                            if enum_name != sc_enum {
+                            let base_sc = sc_enum.split("__").next().unwrap_or(sc_enum);
+                            if enum_name != sc_enum && enum_name != base_sc {
                                 self.diags.push(Diagnostic::new(
                                     "Z1005",
                                     format!(
@@ -871,7 +873,7 @@ impl Checker {
                                     ),
                                     arm.span,
                                 ));
-                            } else if let Some(layout) = self.enums.get(enum_name).cloned() {
+                            } else if let Some(layout) = self.enums.get(sc_enum).cloned() {
                                 match layout.variant(variant) {
                                     None => self.diags.push(Diagnostic::new(
                                         "Z1003",
@@ -976,7 +978,7 @@ impl Checker {
                     )),
                     (Some(expr), expected) => {
                         if let Some(actual) = self.check_expr(expr) {
-                            if actual != expected {
+                            if !types_match(&expected, &actual) {
                                 self.diags.push(Diagnostic::new(
                                     "Z1005",
                                     format!(
@@ -1025,7 +1027,9 @@ impl Checker {
             ExprKind::FloatBits(_) => Some(Type::F64),
             ExprKind::Bool(_) => Some(Type::Bool),
             ExprKind::Str(_) => Some(Type::Str),
-            ExprKind::Ident(name) if name == "None" => Some(Type::OptionI64),
+            ExprKind::Ident(name) if name == "None" => {
+                Some(Type::Option(Box::new(Type::TypeParam("_".to_string()))))
+            }
             ExprKind::Ident(name) => match self.lookup_var(name) {
                 Some(info) => Some(info.ty.clone()),
                 None => {
@@ -1254,6 +1258,7 @@ impl Checker {
                 enum_name,
                 variant,
                 payload,
+                ..
             } => {
                 let layout = match self.enums.get(enum_name).cloned() {
                     Some(l) => l,
@@ -1317,24 +1322,64 @@ impl Checker {
             } => {
                 // Option/Result constructors & helpers
                 if callee == "Some" {
-                    if args.len() != 1 {
+                    let inner = if args.len() != 1 {
                         self.diags.push(Diagnostic::new("Z1006", "'Some' expects 1 argument", expr.span));
+                        Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
-                        if t != Type::I64 {
-                            self.diags.push(Diagnostic::new("Z1005", format!("'Some' expects 'i64', found '{}'", t.name()), args[0].span));
+                        if !t.is_word_scalar() {
+                            self.diags.push(Diagnostic::new(
+                                "Z0103",
+                                format!("'Some' currently supports 1-word types, found '{}'", t.name()),
+                                args[0].span,
+                            ));
                         }
-                    }
-                    return Some(Type::OptionI64);
+                        t
+                    } else {
+                        Type::I64
+                    };
+                    return Some(Type::Option(Box::new(inner)));
                 }
-                if callee == "Ok" || callee == "Err" {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", format!("'{}' expects 1 argument", callee), expr.span));
+                if callee == "Ok" {
+                    let ok_t = if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'Ok' expects 1 argument", expr.span));
+                        Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
-                        if t != Type::I64 {
-                            self.diags.push(Diagnostic::new("Z1005", format!("'{}' expects 'i64', found '{}'", callee, t.name()), args[0].span));
+                        if !t.is_word_scalar() {
+                            self.diags.push(Diagnostic::new(
+                                "Z0103",
+                                format!("'Ok' currently supports 1-word types, found '{}'", t.name()),
+                                args[0].span,
+                            ));
                         }
-                    }
-                    return Some(Type::ResultI64);
+                        t
+                    } else {
+                        Type::I64
+                    };
+                    return Some(Type::Result(
+                        Box::new(ok_t),
+                        Box::new(Type::TypeParam("_".to_string())),
+                    ));
+                }
+                if callee == "Err" {
+                    let err_t = if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'Err' expects 1 argument", expr.span));
+                        Type::I64
+                    } else if let Some(t) = self.check_expr(&args[0]) {
+                        if !t.is_word_scalar() {
+                            self.diags.push(Diagnostic::new(
+                                "Z0103",
+                                format!("'Err' currently supports 1-word types, found '{}'", t.name()),
+                                args[0].span,
+                            ));
+                        }
+                        t
+                    } else {
+                        Type::I64
+                    };
+                    return Some(Type::Result(
+                        Box::new(Type::TypeParam("_".to_string())),
+                        Box::new(err_t),
+                    ));
                 }
                 if callee == "unwrap_or" {
                     if args.len() != 2 {
@@ -1342,24 +1387,48 @@ impl Checker {
                         return Some(Type::I64);
                     }
                     let ot = self.check_expr(&args[0]);
-                    if !matches!(ot, Some(Type::OptionI64) | Some(Type::ResultI64)) {
-                        self.diags.push(Diagnostic::new("Z1005", "'unwrap_or' requires Option[i64] or Result[i64, i64]", args[0].span));
-                    }
+                    let inner_ty = match &ot {
+                        Some(Type::Option(t)) => (**t).clone(),
+                        Some(Type::Result(t, _)) => (**t).clone(),
+                        _ => {
+                            self.diags.push(Diagnostic::new("Z1005", "'unwrap_or' requires Option[T] or Result[T, E]", args[0].span));
+                            Type::I64
+                        }
+                    };
                     let dt = self.check_expr(&args[1]);
-                    if dt != Some(Type::I64) {
-                        self.diags.push(Diagnostic::new("Z1005", "'unwrap_or' default must be 'i64'", args[1].span));
+                    if let Some(d) = dt {
+                        if !types_match(&inner_ty, &d) {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("'unwrap_or' default must be '{}', found '{}'", inner_ty.name(), d.name()),
+                                args[1].span,
+                            ));
+                        }
+                        if inner_ty == Type::TypeParam("_".to_string()) {
+                            return Some(d);
+                        }
                     }
-                    return Some(Type::I64);
+                    return Some(inner_ty);
                 }
-                if callee == "is_some" || callee == "is_ok" {
+                if callee == "is_some" {
                     if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", format!("'{}' expects 1 argument", callee), expr.span));
+                        self.diags.push(Diagnostic::new("Z1006", "'is_some' expects 1 argument", expr.span));
                         return Some(Type::Bool);
                     }
-                    let expected = if callee == "is_some" { Type::OptionI64 } else { Type::ResultI64 };
                     let ot = self.check_expr(&args[0]);
-                    if ot != Some(expected.clone()) {
-                        self.diags.push(Diagnostic::new("Z1005", format!("'{}' expects '{}'", callee, expected.name()), args[0].span));
+                    if !matches!(ot, Some(Type::Option(_))) {
+                        self.diags.push(Diagnostic::new("Z1005", "'is_some' expects 'Option[T]'", args[0].span));
+                    }
+                    return Some(Type::Bool);
+                }
+                if callee == "is_ok" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'is_ok' expects 1 argument", expr.span));
+                        return Some(Type::Bool);
+                    }
+                    let ot = self.check_expr(&args[0]);
+                    if !matches!(ot, Some(Type::Result(_, _))) {
+                        self.diags.push(Diagnostic::new("Z1005", "'is_ok' expects 'Result[T, E]'", args[0].span));
                     }
                     return Some(Type::Bool);
                 }
@@ -1661,7 +1730,7 @@ impl Checker {
                 for (i, arg) in args.iter().enumerate() {
                     if let Some(at) = self.check_expr(arg) {
                         if let Some(expected) = sig.params.get(i) {
-                            if at != *expected {
+                            if !types_match(expected, &at) {
                                 self.diags.push(Diagnostic::new(
                                     "Z1005",
                                     format!(
@@ -1681,30 +1750,57 @@ impl Checker {
             }
             ExprKind::Try(inner) => {
                 let it = self.check_expr(inner)?;
-                if !matches!(it, Type::OptionI64 | Type::ResultI64) {
-                    self.diags.push(Diagnostic::new(
-                        "Z1005",
-                        format!("'?' requires Option[i64] or Result[i64, i64], found '{}'", it.name()),
-                        expr.span,
-                    ));
-                    return None;
-                }
-                if self.current_ret != it {
-                    self.diags.push(
-                        Diagnostic::new(
+                match &it {
+                    Type::Option(ok_t) => {
+                        let ok_compat = matches!(&self.current_ret, Type::Option(_));
+                        if !ok_compat {
+                            self.diags.push(
+                                Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "'?' cannot propagate '{}' inside function returning '{}'",
+                                        it.name(),
+                                        self.current_ret.name()
+                                    ),
+                                    expr.span,
+                                )
+                                .with_help(format!("change return type to `{}` or use `unwrap_or`", it.name())),
+                            );
+                            return None;
+                        }
+                        Some((**ok_t).clone())
+                    }
+                    Type::Result(ok_t, err_t) => {
+                        let ok_compat = match &self.current_ret {
+                            Type::Result(_, ret_e) => types_match(ret_e, err_t),
+                            _ => false,
+                        };
+                        if !ok_compat {
+                            self.diags.push(
+                                Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "'?' cannot propagate '{}' inside function returning '{}'",
+                                        it.name(),
+                                        self.current_ret.name()
+                                    ),
+                                    expr.span,
+                                )
+                                .with_help(format!("change return type to `{}` or use `unwrap_or`", it.name())),
+                            );
+                            return None;
+                        }
+                        Some((**ok_t).clone())
+                    }
+                    _ => {
+                        self.diags.push(Diagnostic::new(
                             "Z1005",
-                            format!(
-                                "'?' cannot propagate '{}' inside function returning '{}'",
-                                it.name(),
-                                self.current_ret.name()
-                            ),
+                            format!("'?' requires Option[T] or Result[T, E], found '{}'", it.name()),
                             expr.span,
-                        )
-                        .with_help(format!("change return type to `{}` or use `unwrap_or`", it.name())),
-                    );
-                    return None;
+                        ));
+                        None
+                    }
                 }
-                Some(Type::I64)
             }
             ExprKind::Cast { expr: inner, target } => {
                 let src_ty = self.check_expr(inner)?;
@@ -1725,5 +1821,20 @@ impl Checker {
                 Some(target_ty)
             }
         }
+    }
+}
+
+fn types_match(expected: &Type, actual: &Type) -> bool {
+    if expected == actual {
+        return true;
+    }
+    let hole = Type::TypeParam("_".to_string());
+    if *expected == hole || *actual == hole {
+        return true;
+    }
+    match (expected, actual) {
+        (Type::Option(a), Type::Option(b)) => types_match(a, b),
+        (Type::Result(a1, a2), Type::Result(b1, b2)) => types_match(a1, b1) && types_match(a2, b2),
+        _ => false,
     }
 }

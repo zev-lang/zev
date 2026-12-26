@@ -15,8 +15,8 @@ pub enum Type {
     TypeParam(String),
     Vec(Box<Type>),
     StrBuf,
-    OptionI64,
-    ResultI64,
+    Option(Box<Type>),
+    Result(Box<Type>, Box<Type>),
     Ref(Box<Type>),
     Mut(Box<Type>),
 }
@@ -37,8 +37,8 @@ impl Type {
             Type::TypeParam(n) => n.clone(),
             Type::Vec(elem) => format!("Vec[{}]", elem.name()),
             Type::StrBuf => "StrBuf".to_string(),
-            Type::OptionI64 => "Option[i64]".to_string(),
-            Type::ResultI64 => "Result[i64, i64]".to_string(),
+            Type::Option(t) => format!("Option[{}]", t.name()),
+            Type::Result(ok, err) => format!("Result[{}, {}]", ok.name(), err.name()),
             Type::Ref(inner) => format!("ref {}", inner.name()),
             Type::Mut(inner) => format!("mut {}", inner.name()),
         }
@@ -46,6 +46,21 @@ impl Type {
 
     pub fn is_int(&self) -> bool {
         matches!(self, Type::I64 | Type::I32 | Type::U64 | Type::U8)
+    }
+
+    pub fn is_word_scalar(&self) -> bool {
+        matches!(
+            self,
+            Type::I64
+                | Type::I32
+                | Type::U64
+                | Type::U8
+                | Type::F64
+                | Type::Bool
+                | Type::StrBuf
+                | Type::Vec(_)
+                | Type::TypeParam(_)
+        )
     }
 
     pub fn is_borrow(&self) -> bool {
@@ -70,6 +85,7 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -247,6 +263,7 @@ pub enum ExprKind {
     },
     VariantInit {
         enum_name: String,
+        type_args: Vec<Type>,
         variant: String,
         payload: Option<Box<Expr>>,
     },

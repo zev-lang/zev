@@ -187,11 +187,15 @@ impl Parser {
                         self.expect(&TokenKind::LBracket, "'['")?;
                         let inner = self.parse_type()?;
                         self.expect(&TokenKind::RBracket, "']'")?;
-                        if inner != Type::I64 {
-                            self.error("Z0103", "Option[T] currently supports Option[i64]", tok.span);
+                        if !inner.is_word_scalar() {
+                            self.error(
+                                "Z0103",
+                                format!("Option[T] currently supports 1-word types, found '{}'", inner.name()),
+                                tok.span,
+                            );
                             return Err(());
                         }
-                        Ok(Type::OptionI64)
+                        Ok(Type::Option(Box::new(inner)))
                     }
                     "Result" => {
                         self.expect(&TokenKind::LBracket, "'['")?;
@@ -199,11 +203,19 @@ impl Parser {
                         self.expect(&TokenKind::Comma, "','")?;
                         let err_t = self.parse_type()?;
                         self.expect(&TokenKind::RBracket, "']'")?;
-                        if ok_t != Type::I64 || err_t != Type::I64 {
-                            self.error("Z0103", "Result[T, E] currently supports Result[i64, i64]", tok.span);
+                        if !ok_t.is_word_scalar() || !err_t.is_word_scalar() {
+                            self.error(
+                                "Z0103",
+                                format!(
+                                    "Result[T, E] currently supports 1-word types, found 'Result[{}, {}]'",
+                                    ok_t.name(),
+                                    err_t.name()
+                                ),
+                                tok.span,
+                            );
                             return Err(());
                         }
-                        Ok(Type::ResultI64)
+                        Ok(Type::Result(Box::new(ok_t), Box::new(err_t)))
                     }
                     other => {
                         if matches!(self.peek_kind(), TokenKind::LBracket) {
@@ -241,6 +253,20 @@ impl Parser {
     fn parse_enum(&mut self) -> Result<EnumDecl, ()> {
         let kw = self.expect(&TokenKind::Enum, "'enum'")?;
         let (name, _) = self.expect_ident("enum name")?;
+        let mut type_params = Vec::new();
+        if matches!(self.peek_kind(), TokenKind::LBracket) {
+            self.advance();
+            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                let (tp, _) = self.expect_ident("type parameter")?;
+                type_params.push(tp);
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBracket, "']'")?;
+        }
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut variants = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
@@ -265,6 +291,7 @@ impl Parser {
         let close = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(EnumDecl {
             name,
+            type_params,
             variants,
             span: kw.span.merge(close.span),
         })
@@ -871,6 +898,27 @@ impl Parser {
                             },
                             span: tok.span.merge(close.span),
                         })
+                    } else if matches!(self.peek_kind(), TokenKind::Dot) {
+                        // Generic enum variant init: `Maybe[i64].Just(42)` or `Maybe[i64].Nothing`
+                        self.advance(); // '.'
+                        let (variant, mut end) = self.expect_ident("variant name")?;
+                        let payload = if matches!(self.peek_kind(), TokenKind::LParen) {
+                            self.advance();
+                            let val = self.parse_expr(0)?;
+                            end = self.expect(&TokenKind::RParen, "')'")?.span;
+                            Some(Box::new(val))
+                        } else {
+                            None
+                        };
+                        Ok(Expr {
+                            kind: ExprKind::VariantInit {
+                                enum_name: name,
+                                type_args,
+                                variant,
+                                payload,
+                            },
+                            span: tok.span.merge(end),
+                        })
                     } else {
                         self.expect(&TokenKind::LParen, "'('")?;
                         let mut args = Vec::new();
@@ -933,6 +981,7 @@ impl Parser {
                     Ok(Expr {
                         kind: ExprKind::VariantInit {
                             enum_name: name,
+                            type_args: Vec::new(),
                             variant,
                             payload,
                         },

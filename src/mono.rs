@@ -3,79 +3,89 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 
-/// Monomorphize all generic structs (`struct S[T]`) and generic functions (`fn f[T](...)`)
-/// into concrete mangled definitions (`S__i64`, `f__i64`) before semantic analysis and codegen.
+struct MonoCtx {
+    func_templates: HashMap<String, FuncDecl>,
+    struct_templates: HashMap<String, StructDecl>,
+    enum_templates: HashMap<String, EnumDecl>,
+    inst_funcs: HashSet<String>,
+    inst_structs: HashSet<String>,
+    inst_enums: HashSet<String>,
+    concrete_structs: Vec<StructDecl>,
+    concrete_enums: Vec<EnumDecl>,
+    queue: Vec<FuncDecl>,
+    diags: Vec<Diagnostic>,
+}
+
+/// Monomorphize generic structs (`struct S[T]`), generic enums (`enum E[T]`),
+/// and generic functions (`fn f[T]`) into concrete mangled definitions before sema/codegen.
 pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
-    let mut struct_templates: HashMap<String, StructDecl> = HashMap::new();
-    let mut concrete_structs: Vec<StructDecl> = Vec::new();
-    let mut instantiated_structs: HashSet<String> = HashSet::new();
-    let mut diags: Vec<Diagnostic> = Vec::new();
+    let mut ctx = MonoCtx {
+        func_templates: HashMap::new(),
+        struct_templates: HashMap::new(),
+        enum_templates: HashMap::new(),
+        inst_funcs: HashSet::new(),
+        inst_structs: HashSet::new(),
+        inst_enums: HashSet::new(),
+        concrete_structs: Vec::new(),
+        concrete_enums: Vec::new(),
+        queue: Vec::new(),
+        diags: Vec::new(),
+    };
 
     for s in program.structs.drain(..) {
         if s.type_params.is_empty() {
-            concrete_structs.push(s);
+            ctx.concrete_structs.push(s);
         } else {
-            struct_templates.insert(s.name.clone(), s);
+            ctx.struct_templates.insert(s.name.clone(), s);
+        }
+    }
+    for e in program.enums.drain(..) {
+        if e.type_params.is_empty() {
+            ctx.concrete_enums.push(e);
+        } else {
+            ctx.enum_templates.insert(e.name.clone(), e);
         }
     }
 
-    let mut templates: HashMap<String, FuncDecl> = HashMap::new();
-    let mut concrete: Vec<FuncDecl> = Vec::new();
-    let mut instantiated: HashSet<String> = HashSet::new();
-
+    let mut concrete_funcs: Vec<FuncDecl> = Vec::new();
     for f in program.functions.drain(..) {
         if f.type_params.is_empty() {
-            concrete.push(f);
+            concrete_funcs.push(f);
         } else {
-            templates.insert(f.name.clone(), f);
+            ctx.func_templates.insert(f.name.clone(), f);
         }
     }
 
-    if templates.is_empty() && struct_templates.is_empty() {
-        program.structs = concrete_structs;
-        program.functions = concrete;
+    if ctx.func_templates.is_empty()
+        && ctx.struct_templates.is_empty()
+        && ctx.enum_templates.is_empty()
+    {
+        program.structs = ctx.concrete_structs;
+        program.enums = ctx.concrete_enums;
+        program.functions = concrete_funcs;
         return Ok(());
     }
 
-    let mut queue: Vec<FuncDecl> = Vec::new();
-    for f in &mut concrete {
-        rewrite_func_calls(
-            f,
-            &templates,
-            &struct_templates,
-            &mut instantiated,
-            &mut instantiated_structs,
-            &mut concrete_structs,
-            &mut queue,
-            &mut diags,
-        );
+    for f in &mut concrete_funcs {
+        rewrite_func(&mut ctx, f);
     }
-
     let mut i = 0;
-    while i < queue.len() {
-        let mut f = queue[i].clone();
-        rewrite_func_calls(
-            &mut f,
-            &templates,
-            &struct_templates,
-            &mut instantiated,
-            &mut instantiated_structs,
-            &mut concrete_structs,
-            &mut queue,
-            &mut diags,
-        );
-        queue[i] = f;
+    while i < ctx.queue.len() {
+        let mut f = ctx.queue[i].clone();
+        rewrite_func(&mut ctx, &mut f);
+        ctx.queue[i] = f;
         i += 1;
     }
 
-    concrete.extend(queue);
-    program.structs = concrete_structs;
-    program.functions = concrete;
+    concrete_funcs.extend(ctx.queue);
+    program.structs = ctx.concrete_structs;
+    program.enums = ctx.concrete_enums;
+    program.functions = concrete_funcs;
 
-    if diags.is_empty() {
+    if ctx.diags.is_empty() {
         Ok(())
     } else {
-        Err(diags)
+        Err(ctx.diags)
     }
 }
 
@@ -96,8 +106,8 @@ fn mangle_ty(ty: &Type) -> String {
         Type::Unit => "unit".to_string(),
         Type::Vec(elem) => format!("Vec_{}", mangle_ty(elem)),
         Type::StrBuf => "StrBuf".to_string(),
-        Type::OptionI64 => "Option_i64".to_string(),
-        Type::ResultI64 => "Result_i64_i64".to_string(),
+        Type::Option(t) => format!("Option_{}", mangle_ty(t)),
+        Type::Result(ok, err) => format!("Result_{}_{}", mangle_ty(ok), mangle_ty(err)),
         Type::Struct(n) | Type::Enum(n) | Type::TypeParam(n) => n.clone(),
         Type::Ref(t) => format!("ref_{}", mangle_ty(t)),
         Type::Mut(t) => format!("mut_{}", mangle_ty(t)),
@@ -106,24 +116,142 @@ fn mangle_ty(ty: &Type) -> String {
 
 fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
     match ty {
-        Type::TypeParam(n) => map.get(n).cloned().unwrap_or_else(|| ty.clone()),
-        Type::Struct(n) => map.get(n).cloned().unwrap_or_else(|| ty.clone()),
+        Type::TypeParam(n) | Type::Struct(n) => map.get(n).cloned().unwrap_or_else(|| ty.clone()),
         Type::Ref(inner) => Type::Ref(Box::new(subst_type(inner, map))),
         Type::Mut(inner) => Type::Mut(Box::new(subst_type(inner, map))),
         Type::Vec(inner) => Type::Vec(Box::new(subst_type(inner, map))),
+        Type::Option(inner) => Type::Option(Box::new(subst_type(inner, map))),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(subst_type(ok, map)),
+            Box::new(subst_type(err, map)),
+        ),
         other => other.clone(),
     }
 }
 
-fn instantiate(
+fn ensure_type_instantiated(ctx: &mut MonoCtx, ty: &Type, span: Span) {
+    match ty {
+        Type::Struct(n) => {
+            if let Some((base, rest)) = n.split_once("__") {
+                if let Some(etpl) = ctx.enum_templates.get(base).cloned() {
+                    if !ctx.inst_enums.contains(n) {
+                        let args: Vec<Type> = rest.split('_').map(parse_mangled_scalar).collect();
+                        instantiate_enum(ctx, &etpl, &args, n.clone(), span);
+                    }
+                } else if let Some(stpl) = ctx.struct_templates.get(base).cloned() {
+                    if !ctx.inst_structs.contains(n) {
+                        let args: Vec<Type> = rest.split('_').map(parse_mangled_scalar).collect();
+                        instantiate_struct(ctx, &stpl, &args, n.clone(), span);
+                    }
+                }
+            }
+        }
+        Type::Ref(inner) | Type::Mut(inner) | Type::Vec(inner) => {
+            ensure_type_instantiated(ctx, inner, span);
+        }
+        _ => {}
+    }
+}
+
+fn parse_mangled_scalar(s: &str) -> Type {
+    match s {
+        "i64" => Type::I64,
+        "i32" => Type::I32,
+        "u64" => Type::U64,
+        "u8" => Type::U8,
+        "f64" => Type::F64,
+        "bool" => Type::Bool,
+        "str" => Type::Str,
+        "unit" => Type::Unit,
+        other => Type::Struct(other.to_string()),
+    }
+}
+
+fn instantiate_struct(
+    ctx: &mut MonoCtx,
+    stpl: &StructDecl,
+    type_args: &[Type],
+    mangled: String,
+    span: Span,
+) {
+    if type_args.len() != stpl.type_params.len() {
+        ctx.diags.push(Diagnostic::new(
+            "Z1006",
+            format!(
+                "generic struct '{}' expects {} type argument(s), found {}",
+                stpl.name,
+                stpl.type_params.len(),
+                type_args.len()
+            ),
+            span,
+        ));
+    }
+    if !ctx.inst_structs.insert(mangled.clone()) {
+        return;
+    }
+    let map: HashMap<String, Type> = stpl
+        .type_params
+        .iter()
+        .zip(type_args.iter())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut s = stpl.clone();
+    s.name = mangled;
+    s.type_params.clear();
+    for f in &mut s.fields {
+        f.ty = subst_type(&f.ty, &map);
+    }
+    ctx.concrete_structs.push(s);
+}
+
+fn instantiate_enum(
+    ctx: &mut MonoCtx,
+    etpl: &EnumDecl,
+    type_args: &[Type],
+    mangled: String,
+    span: Span,
+) {
+    if type_args.len() != etpl.type_params.len() {
+        ctx.diags.push(Diagnostic::new(
+            "Z1006",
+            format!(
+                "generic enum '{}' expects {} type argument(s), found {}",
+                etpl.name,
+                etpl.type_params.len(),
+                type_args.len()
+            ),
+            span,
+        ));
+    }
+    if !ctx.inst_enums.insert(mangled.clone()) {
+        return;
+    }
+    let map: HashMap<String, Type> = etpl
+        .type_params
+        .iter()
+        .zip(type_args.iter())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut e = etpl.clone();
+    e.name = mangled;
+    e.type_params.clear();
+    for v in &mut e.variants {
+        if let Some(p) = &mut v.payload {
+            *p = subst_type(p, &map);
+        }
+    }
+    ctx.concrete_enums.push(e);
+}
+
+fn instantiate_func(
+    ctx: &mut MonoCtx,
     tpl: &FuncDecl,
     type_args: &[Type],
     mangled: String,
     span: Span,
-    diags: &mut Vec<Diagnostic>,
-) -> FuncDecl {
+) {
     if type_args.len() != tpl.type_params.len() {
-        diags.push(Diagnostic::new(
+        ctx.diags.push(Diagnostic::new(
             "Z1006",
             format!(
                 "generic function '{}' expects {} type argument(s), found {}",
@@ -140,7 +268,6 @@ fn instantiate(
         .zip(type_args.iter())
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-
     let mut f = tpl.clone();
     f.name = mangled;
     f.type_params.clear();
@@ -155,7 +282,7 @@ fn instantiate(
     for e in &mut f.ensures {
         subst_expr(e, &map);
     }
-    f
+    ctx.queue.push(f);
 }
 
 fn subst_block(block: &mut Block, map: &HashMap<String, Type>) {
@@ -239,7 +366,12 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
                 subst_expr(fe, map);
             }
         }
-        ExprKind::VariantInit { payload, .. } => {
+        ExprKind::VariantInit {
+            type_args, payload, ..
+        } => {
+            for ta in type_args {
+                *ta = subst_type(ta, map);
+            }
             if let Some(p) = payload {
                 subst_expr(p, map);
             }
@@ -248,122 +380,72 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
     }
 }
 
-fn rewrite_func_calls(
-    func: &mut FuncDecl,
-    templates: &HashMap<String, FuncDecl>,
-    struct_templates: &HashMap<String, StructDecl>,
-    instantiated: &mut HashSet<String>,
-    instantiated_structs: &mut HashSet<String>,
-    concrete_structs: &mut Vec<StructDecl>,
-    queue: &mut Vec<FuncDecl>,
-    diags: &mut Vec<Diagnostic>,
-) {
-    rewrite_block(
-        &mut func.body,
-        templates,
-        struct_templates,
-        instantiated,
-        instantiated_structs,
-        concrete_structs,
-        queue,
-        diags,
-    );
+fn rewrite_func(ctx: &mut MonoCtx, func: &mut FuncDecl) {
+    for p in &func.params {
+        ensure_type_instantiated(ctx, &p.ty, p.span);
+    }
+    ensure_type_instantiated(ctx, &func.ret_ty, func.span);
+    rewrite_block(ctx, &mut func.body);
     for r in &mut func.requires {
-        rewrite_expr(
-            r,
-            templates,
-            struct_templates,
-            instantiated,
-            instantiated_structs,
-            concrete_structs,
-            queue,
-            diags,
-        );
+        rewrite_expr(ctx, r);
     }
     for e in &mut func.ensures {
-        rewrite_expr(
-            e,
-            templates,
-            struct_templates,
-            instantiated,
-            instantiated_structs,
-            concrete_structs,
-            queue,
-            diags,
-        );
+        rewrite_expr(ctx, e);
     }
 }
 
-fn rewrite_block(
-    block: &mut Block,
-    templates: &HashMap<String, FuncDecl>,
-    struct_templates: &HashMap<String, StructDecl>,
-    instantiated: &mut HashSet<String>,
-    instantiated_structs: &mut HashSet<String>,
-    concrete_structs: &mut Vec<StructDecl>,
-    queue: &mut Vec<FuncDecl>,
-    diags: &mut Vec<Diagnostic>,
-) {
+fn rewrite_block(ctx: &mut MonoCtx, block: &mut Block) {
     for stmt in &mut block.stmts {
         match stmt {
-            Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } => {
-                rewrite_expr(init, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+            Stmt::Let { ty, init, span, .. } => {
+                if let Some(t) = ty {
+                    ensure_type_instantiated(ctx, t, *span);
+                }
+                rewrite_expr(ctx, init);
             }
+            Stmt::Assign { value, .. } => rewrite_expr(ctx, value),
             Stmt::If {
                 cond,
                 then_bb,
                 else_bb,
                 ..
             } => {
-                rewrite_expr(cond, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-                rewrite_block(then_bb, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, cond);
+                rewrite_block(ctx, then_bb);
                 if let Some(eb) = else_bb {
-                    rewrite_block(eb, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                    rewrite_block(ctx, eb);
                 }
             }
             Stmt::While { cond, body, .. } => {
-                rewrite_expr(cond, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-                rewrite_block(body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, cond);
+                rewrite_block(ctx, body);
             }
             Stmt::ForRange {
                 start, end, body, ..
             } => {
-                rewrite_expr(start, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-                rewrite_expr(end, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-                rewrite_block(body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, start);
+                rewrite_expr(ctx, end);
+                rewrite_block(ctx, body);
             }
             Stmt::Match { expr, arms, .. } => {
-                rewrite_expr(expr, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, expr);
                 for arm in arms {
-                    rewrite_block(&mut arm.body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                    rewrite_block(ctx, &mut arm.body);
                 }
             }
-            Stmt::Region { body, .. } => {
-                rewrite_block(body, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-            }
+            Stmt::Region { body, .. } => rewrite_block(ctx, body),
             Stmt::Return { value, .. } => {
                 if let Some(e) = value {
-                    rewrite_expr(e, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                    rewrite_expr(ctx, e);
                 }
             }
-            Stmt::Expr { expr, .. } => {
-                rewrite_expr(expr, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-            }
+            Stmt::Expr { expr, .. } => rewrite_expr(ctx, expr),
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 }
 
-fn rewrite_expr(
-    expr: &mut Expr,
-    templates: &HashMap<String, FuncDecl>,
-    struct_templates: &HashMap<String, StructDecl>,
-    instantiated: &mut HashSet<String>,
-    instantiated_structs: &mut HashSet<String>,
-    concrete_structs: &mut Vec<StructDecl>,
-    queue: &mut Vec<FuncDecl>,
-    diags: &mut Vec<Diagnostic>,
-) {
+fn rewrite_expr(ctx: &mut MonoCtx, expr: &mut Expr) {
     let span = expr.span;
     match &mut expr.kind {
         ExprKind::Call {
@@ -372,19 +454,18 @@ fn rewrite_expr(
             args,
         } => {
             for a in args.iter_mut() {
-                rewrite_expr(a, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, a);
             }
             if !type_args.is_empty() && callee != "vec_new" {
-                if let Some(tpl) = templates.get(callee.as_str()) {
+                if let Some(tpl) = ctx.func_templates.get(callee.as_str()).cloned() {
                     let mangled = mangle(callee, type_args);
-                    if instantiated.insert(mangled.clone()) {
-                        let inst = instantiate(tpl, type_args, mangled.clone(), span, diags);
-                        queue.push(inst);
+                    if ctx.inst_funcs.insert(mangled.clone()) {
+                        instantiate_func(ctx, &tpl, type_args, mangled.clone(), span);
                     }
                     *callee = mangled;
                     type_args.clear();
                 } else {
-                    diags.push(Diagnostic::new(
+                    ctx.diags.push(Diagnostic::new(
                         "Z1004",
                         format!("unknown generic function '{}'", callee),
                         span,
@@ -392,61 +473,30 @@ fn rewrite_expr(
                 }
             }
         }
-        ExprKind::Cast { expr: inner, .. } => {
-            rewrite_expr(inner, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-        }
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Try(inner) => {
-            rewrite_expr(inner, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-        }
+        ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner) => rewrite_expr(ctx, inner),
         ExprKind::Binary { lhs, rhs, .. } => {
-            rewrite_expr(lhs, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-            rewrite_expr(rhs, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+            rewrite_expr(ctx, lhs);
+            rewrite_expr(ctx, rhs);
         }
-        ExprKind::Field { base, .. } => {
-            rewrite_expr(base, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
-        }
+        ExprKind::Field { base, .. } => rewrite_expr(ctx, base),
         ExprKind::StructInit {
             name,
             type_args,
             fields,
         } => {
             for (_, fe) in fields.iter_mut() {
-                rewrite_expr(fe, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, fe);
             }
             if !type_args.is_empty() {
-                if let Some(stpl) = struct_templates.get(name.as_str()) {
-                    if type_args.len() != stpl.type_params.len() {
-                        diags.push(Diagnostic::new(
-                            "Z1006",
-                            format!(
-                                "generic struct '{}' expects {} type argument(s), found {}",
-                                stpl.name,
-                                stpl.type_params.len(),
-                                type_args.len()
-                            ),
-                            span,
-                        ));
-                    }
+                if let Some(stpl) = ctx.struct_templates.get(name.as_str()).cloned() {
                     let mangled = mangle(name, type_args);
-                    if instantiated_structs.insert(mangled.clone()) {
-                        let map: HashMap<String, Type> = stpl
-                            .type_params
-                            .iter()
-                            .zip(type_args.iter())
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect();
-                        let mut s = stpl.clone();
-                        s.name = mangled.clone();
-                        s.type_params.clear();
-                        for f in &mut s.fields {
-                            f.ty = subst_type(&f.ty, &map);
-                        }
-                        concrete_structs.push(s);
-                    }
+                    instantiate_struct(ctx, &stpl, type_args, mangled.clone(), span);
                     *name = mangled;
                     type_args.clear();
                 } else {
-                    diags.push(Diagnostic::new(
+                    ctx.diags.push(Diagnostic::new(
                         "Z1003",
                         format!("unknown generic struct '{}'", name),
                         span,
@@ -454,9 +504,28 @@ fn rewrite_expr(
                 }
             }
         }
-        ExprKind::VariantInit { payload, .. } => {
+        ExprKind::VariantInit {
+            enum_name,
+            type_args,
+            payload,
+            ..
+        } => {
             if let Some(p) = payload {
-                rewrite_expr(p, templates, struct_templates, instantiated, instantiated_structs, concrete_structs, queue, diags);
+                rewrite_expr(ctx, p);
+            }
+            if !type_args.is_empty() {
+                if let Some(etpl) = ctx.enum_templates.get(enum_name.as_str()).cloned() {
+                    let mangled = mangle(enum_name, type_args);
+                    instantiate_enum(ctx, &etpl, type_args, mangled.clone(), span);
+                    *enum_name = mangled;
+                    type_args.clear();
+                } else {
+                    ctx.diags.push(Diagnostic::new(
+                        "Z1003",
+                        format!("unknown generic enum '{}'", enum_name),
+                        span,
+                    ));
+                }
             }
         }
         _ => {}

@@ -1487,6 +1487,155 @@ fn e2e_leaf_inlining_and_strength_reduction_ir() {
     assert_eq!(out.status.code(), Some(40));
 }
 
+#[test]
+fn e2e_generic_enum_maybe_i64_and_f64() {
+    let src = r#"
+    enum Maybe[T] {
+        Nothing,
+        Just(T),
+    }
+
+    fn unwrap_i64(m: Maybe[i64], fallback: i64) -> i64 {
+        match m {
+            Maybe.Just(v) => return v,
+            Maybe.Nothing => return fallback,
+        }
+        return fallback
+    }
+
+    fn unwrap_f64(m: Maybe[f64], fallback: f64) -> f64 {
+        match m {
+            Maybe.Just(v) => return v,
+            Maybe.Nothing => return fallback,
+        }
+        return fallback
+    }
+
+    fn main() -> i64 {
+        let a: Maybe[i64] = Maybe[i64].Just(42)
+        let b: Maybe[i64] = Maybe[i64].Nothing
+        let c: Maybe[f64] = Maybe[f64].Just(2.5)
+        let r1 = unwrap_i64(a, 0)
+        let r2 = unwrap_i64(b, 7)
+        let r3 = (unwrap_f64(c, 0.0) * 2.0) as i64
+        return r1 + r2 + r3
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+    };
+    let bin = compile_source(src, opts).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_gen_enum_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(54));
+}
+
+#[test]
+fn negative_generic_enum_arity_mismatch_rejected() {
+    let src = r#"
+    enum Maybe[T] {
+        Nothing,
+        Just(T),
+    }
+
+    fn main() -> i64 {
+        let a: Maybe[i64] = Maybe[i64, bool].Just(1)
+        return 0
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+    };
+    let err = match compile_source(src, opts) {
+        Ok(_) => panic!("expected Z1006 arity mismatch"),
+        Err(e) => e,
+    };
+    let has_z1006 = err.iter().any(|d| d.code == "Z1006");
+    assert!(has_z1006, "expected Z1006 diagnostic, got: {:?}", err);
+}
+
+#[test]
+fn e2e_generic_option_and_result_scalars() {
+    let src = r#"
+    fn safe_half(x: f64) -> Option[f64] {
+        if x < 0.0 {
+            return None
+        }
+        return Some(x / 2.0)
+    }
+
+    fn safe_div(a: f64, b: f64) -> Result[f64, i64] {
+        if b == 0.0 {
+            return Err(9)
+        }
+        return Ok(a / b)
+    }
+
+    fn chain_div(a: f64, b: f64) -> Result[i64, i64] {
+        let q: f64 = safe_div(a, b)?
+        return Ok((q * 2.0) as i64)
+    }
+
+    fn flag_opt(b: bool) -> Option[bool] {
+        if b {
+            return Some(true)
+        }
+        return None
+    }
+
+    fn main() -> i64 {
+        let h1 = unwrap_or(safe_half(10.0), 0.0)
+        let h2 = unwrap_or(safe_half(-4.0), 3.0)
+        let d1 = unwrap_or(chain_div(12.0, 4.0), 0)
+        let d2 = unwrap_or(chain_div(12.0, 0.0), 5)
+        let f1 = unwrap_or(flag_opt(true), false)
+        let f2 = is_some(safe_half(-1.0))
+        let f3 = is_ok(safe_div(1.0, 1.0))
+        var bonus = 0
+        if f1 && !f2 && f3 {
+            bonus = 1
+        }
+        return (h1 + h2) as i64 + d1 + d2 + bonus
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+    };
+    let bin = compile_source(src, opts).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_gen_optres_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    // (5.0 + 3.0) + 6 + 5 + 1 = 20
+    assert_eq!(out.status.code(), Some(20));
+}
+
+#[test]
+fn negative_option_multiword_str_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        let x: Option[str] = None
+        return 0
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+    };
+    let err = match compile_source(src, opts) {
+        Ok(_) => panic!("expected Z0103 for Option[str]"),
+        Err(e) => e,
+    };
+    assert!(err.iter().any(|d| d.code == "Z0103"), "expected Z0103, got: {:?}", err);
+}
+
 
 
 
