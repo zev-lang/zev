@@ -728,3 +728,34 @@ fn negative_vec_pop_empty_traps() {
     let _ = fs::remove_file(&path);
     assert!(!out.status.success(), "expected trap on empty vec_pop");
 }
+
+#[test]
+fn e2e_vec_auto_grow() {
+    let src = r#"
+    fn main() -> i64 {
+        region r {
+            var v = vec_new[i64](r, 2)
+            for i in 0..1000 {
+                vec_push(mut v, i)
+            }
+            if vec_len(ref v) != 1000 {
+                return 1
+            }
+            if vec_cap(ref v) < 1000 {
+                return 2
+            }
+            var sum = 0
+            for i in 0..1000 {
+                sum = sum + vec_get(ref v, i)
+            }
+            // sum(0..1000) = 499500; 499500 % 256 = 60
+            if sum != 499500 {
+                return 3
+            }
+            return 42
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}

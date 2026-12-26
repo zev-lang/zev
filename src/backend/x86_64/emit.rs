@@ -267,6 +267,7 @@ pub(super) fn compile_func(
                     | Inst::RegionAlloc { .. }
                     | Inst::SBufNew { .. }
                     | Inst::VecNew { .. }
+                    | Inst::VecPush { .. }
             )
         })
     });
@@ -1067,7 +1068,7 @@ pub(super) fn compile_func(
                         // Guard negative or absurdly huge capacity
                         enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
                         enc.emit_jcc_fixup(CmpOp::Lt, FixupTarget::Trap);
-                        enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 24, 0, 0, 0]); // lea rsi, [rcx*8 + 24]
+                        enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 32, 0, 0, 0]); // lea rsi, [rcx*8 + 32]
                         enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8); // cursor
                         enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
                         enc.emit_add_rr(Reg::Rdx, Reg::Rsi); // next_cursor
@@ -1090,11 +1091,18 @@ pub(super) fn compile_func(
                         enc.code[jbe_fast] = ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
                         enc.code[jmp_init] = ((init_hdr as isize) - ((jmp_init + 1) as isize)) as i8 as u8;
                     }
-                    // Init header: data_ptr = rax+24, len = 0, cap = rcx
-                    enc.emit(&[0x48, 0x8D, 0x50, 24]); // lea rdx, [rax + 24]
+                    // Init header: data_ptr = rax+32, len = 0, cap = rcx, region_state_ptr = &state_slot
+                    enc.emit(&[0x48, 0x8D, 0x50, 32]); // lea rdx, [rax + 32]
                     enc.emit(&[0x48, 0x89, 0x10]); // mov [rax], rdx
                     enc.emit(&[0x48, 0xC7, 0x40, 8, 0, 0, 0, 0]); // mov qword [rax + 8], 0
                     enc.emit(&[0x48, 0x89, 0x48, 16]); // mov [rax + 16], rcx
+                    if abi.target == Target::WindowsX86_64 {
+                        enc.emit(&[0x48, 0xC7, 0x40, 24, 0, 0, 0, 0]);
+                    } else {
+                        enc.emit(&[0x48, 0x8D, 0x95]); // lea rdx, [rbp + base_disp]
+                        enc.emit_i32(base_disp);
+                        enc.emit(&[0x48, 0x89, 0x50, 24]); // mov [rax + 24], rdx
+                    }
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::VecPush { vec_ptr, val } => {
@@ -1102,7 +1110,19 @@ pub(super) fn compile_func(
                     enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
                     enc.emit_load_rax_mem_to(Reg::Rdx, 16); // cap
                     enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
-                    enc.emit_jae_fixup(FixupTarget::Trap); // len >= cap => trap
+                    if abi.target == Target::WindowsX86_64 {
+                        enc.emit_jae_fixup(FixupTarget::Trap);
+                    } else {
+                        enc.emit(&[0x72, 0x00]); // jb fast_ok
+                        let jb_fast = enc.len() - 1;
+                        enc.emit(&[0x50]); // push rax (vec_ptr)
+                        enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+                        enc.emit_call_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                        enc.emit(&[0x58]); // pop rax (vec_ptr)
+                        enc.emit_load_rax_mem_to(Reg::Rcx, 8); // reload len
+                        let fast_ok = enc.len();
+                        enc.code[jb_fast] = ((fast_ok as isize) - ((jb_fast + 1) as isize)) as i8 as u8;
+                    }
                     enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
                     load_into(enc, Reg::Rsi, resolve(&val_cache, *val));
                     enc.emit(&[0x48, 0x89, 0x34, 0xCA]); // mov [rdx + rcx*8], rsi

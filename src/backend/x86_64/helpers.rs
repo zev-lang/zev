@@ -754,3 +754,45 @@ pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_ret();
 }
 
+/// Emit `__zev_vec_grow(rdi: vec_ptr)` — doubles Vec capacity (min 8) inside its owning region,
+/// copies existing elements, and updates `data_ptr` and `cap` in place.
+pub(super) fn emit_vec_grow_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // [rbp - 8] = vec_ptr
+
+    // new_cap = if old_cap == 0 { 8 } else { old_cap * 2 }
+    enc.emit(&[0x48, 0x8B, 0x4F, 0x10]); // mov rcx, [rdi + 16] (old_cap)
+    enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+    enc.emit(&[0x75, 0x07]); // jne +7
+    enc.emit(&[0xB9, 8, 0, 0, 0]); // mov ecx, 8
+    enc.emit(&[0xEB, 0x04]); // jmp +4
+    enc.emit(&[0x48, 0xD1, 0xE1]); // shl rcx, 1
+    enc.emit(&[0x48, 0x89, 0x4D, 0xF0]); // [rbp - 16] = new_cap
+
+    // need_bytes = new_cap * 8; call __zev_region_grow(vec.region_state_ptr, need_bytes)
+    enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 0, 0, 0, 0]); // lea rsi, [rcx * 8]
+    enc.emit(&[0x48, 0x8B, 0x7F, 0x18]); // mov rdi, [rdi + 24] (region_state_ptr)
+    enc.emit_call_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+    enc.emit(&[0x48, 0x89, 0x45, 0xE8]); // [rbp - 24] = new_data_ptr
+
+    // Copy old_len qwords from old_data_ptr -> new_data_ptr
+    enc.emit(&[0x4C, 0x8B, 0x45, 0xF8]); // mov r8, [rbp - 8] (vec_ptr)
+    enc.emit(&[0x49, 0x8B, 0x30]); // mov rsi, [r8 + 0] (old_data_ptr)
+    enc.emit(&[0x49, 0x8B, 0x48, 0x08]); // mov rcx, [r8 + 8] (old_len)
+    enc.emit_mov_rr(Reg::Rdi, Reg::Rax); // rdi = new_data_ptr
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0x48, 0xA5]); // rep movsq
+
+    // Update header: data_ptr, cap
+    enc.emit(&[0x48, 0x8B, 0x45, 0xE8]); // mov rax, [rbp - 24]
+    enc.emit(&[0x49, 0x89, 0x00]); // mov [r8 + 0], rax
+    enc.emit(&[0x48, 0x8B, 0x4D, 0xF0]); // mov rcx, [rbp - 16]
+    enc.emit(&[0x49, 0x89, 0x48, 0x10]); // mov [r8 + 16], rcx
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
