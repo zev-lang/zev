@@ -1,0 +1,79 @@
+{
+  "Main function": {
+    "prefix": "main",
+    "body": [
+      "fn main() -> i64 {",
+      "    $0",
+      "    return 0",
+      "}"
+    ],
+    "description": "Zev main entry point"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:args}) -> ${3:i64} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Define a Zev function"
+  },
+  "Test function": {
+    "prefix": "test",
+    "body": [
+      "@test",
+      "fn test_${1:name}() -> i64 {",
+      "    $0",
+      "    return 0",
+      "}"
+    ],
+    "description": "Define a Zev @test function"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:i64},",
+      "}"
+    ],
+    "description": "Define a Zev struct"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "    ${2:VariantA},",
+      "    ${3:VariantB}(${4:i64}),",
+      "}"
+    ],
+    "description": "Define a Zev tagged enum"
+  },
+  "Region arena": {
+    "prefix": "region",
+    "body": [
+      "region ${1:r} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Lexical bump-arena region block"
+  },
+  "For range loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i} in ${2:0}..${3:n} {",
+      "    $0",
+      "}"
+    ],
+    "description": "For range loop"
+  },
+  "Match expression": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "    ${2:0} => ${3:0},",
+      "    _ => ${4:1},",
+      "}"
+    ],
+    "description": "Match statement"
+  }
+}

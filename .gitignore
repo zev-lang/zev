@@ -7,6 +7,7 @@
 *.o
 *.out
 *.exe
+*.vsix
 
 # IDE / OS files
 .DS_Store
