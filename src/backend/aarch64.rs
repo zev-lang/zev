@@ -11,6 +11,9 @@ use crate::ir::*;
 use crate::Target;
 
 /// Hardware AArch64 general-purpose registers (0..=31).
+const REGION_BYTES: i64 = 1024 * 1024; // 1 MiB lexical bump arena
+const SBUF_MAX_CAP: i64 = REGION_BYTES - 32;
+
 const X0: u32 = 0;
 const X1: u32 = 1;
 const X2: u32 = 2;
@@ -535,7 +538,7 @@ fn compile_func(
                 Inst::RegionEnter { state_slot } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_mov_imm64(X0, 0);
-                    enc.emit_mov_imm64(X1, 65536);
+                    enc.emit_mov_imm64(X1, REGION_BYTES);
                     enc.emit_mov_imm64(X2, 3); // PROT_READ | PROT_WRITE
                     enc.emit_mov_imm64(X3, abi.mmap_flags as i64);
                     enc.emit_mov_imm64(X4, -1);
@@ -557,7 +560,7 @@ fn compile_func(
                     enc.emit_mov_imm64(X10, *size as i64);
                     enc.emit_add(X10, X9, X10); // next cursor
                     enc.emit_load_fp(X11, base_disp); // base
-                    enc.emit_mov_imm64(X12, 65536);
+                    enc.emit_mov_imm64(X12, REGION_BYTES);
                     enc.emit_add(X11, X11, X12); // end
                     enc.emit_cmp_rr(X10, X11);
                     enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
@@ -567,7 +570,7 @@ fn compile_func(
                 Inst::RegionExit { state_slot } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X0, base_disp);
-                    enc.emit_mov_imm64(X1, 65536);
+                    enc.emit_mov_imm64(X1, REGION_BYTES);
                     enc.emit_mov_imm64(abi.sys_reg, abi.sys_munmap as i64);
                     enc.emit_svc(abi.svc_imm);
                 }
@@ -632,7 +635,7 @@ fn compile_func(
                     enc.emit_load_fp(X9, base_disp + 8); // cursor
                     enc.emit_add(X12, X9, X11); // next cursor
                     enc.emit_load_fp(X11, base_disp); // base
-                    enc.emit_mov_imm64(X13, 65536);
+                    enc.emit_mov_imm64(X13, REGION_BYTES);
                     enc.emit_add(X11, X11, X13);
                     enc.emit_cmp_rr(X12, X11);
                     enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
@@ -810,7 +813,7 @@ fn compile_func(
                 } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X10, vreg_disp(*cap));
-                    enc.emit_mov_imm64(X11, 65504);
+                    enc.emit_mov_imm64(X11, SBUF_MAX_CAP);
                     enc.emit_cmp_rr(X10, X11);
                     enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
                     // aligned = (cap + 31) & !7
@@ -820,7 +823,7 @@ fn compile_func(
                     enc.emit_load_fp(X9, base_disp + 8); // cursor
                     enc.emit_add(X12, X9, X11); // next cursor
                     enc.emit_load_fp(X11, base_disp); // base
-                    enc.emit_mov_imm64(X13, 65536);
+                    enc.emit_mov_imm64(X13, REGION_BYTES);
                     enc.emit_add(X11, X11, X13);
                     enc.emit_cmp_rr(X12, X11);
                     enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);

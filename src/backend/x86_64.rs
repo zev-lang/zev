@@ -37,6 +37,9 @@ impl Reg {
     }
 }
 
+const REGION_BYTES: i32 = 1024 * 1024; // 1 MiB lexical bump arena
+const SBUF_MAX_CAP: i32 = REGION_BYTES - 32;
+
 const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
 const CALLEE_SAVED: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 
@@ -1421,8 +1424,8 @@ fn compile_func(
                 } => {
                     let base_disp = slot_disp(*state_slot);
                     load_into(enc, Reg::Rcx, resolve(&val_cache, *cap));
-                    // Guard negative or > 65504 bytes in 64 KiB arena
-                    enc.emit_cmp_reg_imm32(Reg::Rcx, 65504);
+                    // Guard negative or > SBUF_MAX_CAP bytes in region arena
+                    enc.emit_cmp_reg_imm32(Reg::Rcx, SBUF_MAX_CAP);
                     enc.emit_ja_fixup(FixupTarget::Trap);
                     // Align total allocation size up to 8 bytes: (cap + 24 + 7) & !7
                     enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
@@ -1432,7 +1435,7 @@ fn compile_func(
                     enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
                     enc.emit_add_rr(Reg::Rdx, Reg::Rsi); // next_cursor
                     enc.emit_load_reg_rbp(Reg::Rsi, base_disp); // base
-                    enc.emit_add_reg_imm32(Reg::Rsi, 65536); // end
+                    enc.emit_add_reg_imm32(Reg::Rsi, REGION_BYTES); // end
                     enc.emit_cmp_rr(Reg::Rdx, Reg::Rsi);
                     enc.emit_ja_fixup(FixupTarget::Trap);
                     enc.emit(&[0x48, 0x89, 0x95]); // mov [rbp+base+8], rdx
@@ -1512,7 +1515,7 @@ fn compile_func(
                     if abi.target == Target::WindowsX86_64 {
                         enc.emit_sub_rsp_imm32(0x28);
                         enc.emit(&[0x31, 0xC9]); // xor ecx, ecx (lpAddress = NULL)
-                        enc.emit_mov_edx_imm32(65536); // dwSize = 65536
+                        enc.emit_mov_edx_imm32(REGION_BYTES as u32); // dwSize = 1 MiB
                         enc.emit(&[0x41, 0xB8]); // mov r8d, 0x3000 (MEM_COMMIT | MEM_RESERVE)
                         enc.code.extend_from_slice(&0x3000u32.to_le_bytes());
                         enc.emit(&[0x41, 0xB9]); // mov r9d, 0x04 (PAGE_READWRITE)
@@ -1527,7 +1530,7 @@ fn compile_func(
                     } else {
                         enc.emit_mov_eax_imm32(abi.sys_mmap);
                         enc.emit_xor_edi_edi();
-                        enc.emit_mov_esi_imm32(65536);
+                        enc.emit_mov_esi_imm32(REGION_BYTES as u32);
                         enc.emit_mov_edx_imm32(3); // PROT_READ | PROT_WRITE
                         enc.emit_mov_r10d_imm32(abi.mmap_flags);
                         enc.emit_mov_r8_imm64(-1);
@@ -1548,7 +1551,7 @@ fn compile_func(
                     enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
                     enc.emit_lea_rcx_rax(*size);
                     enc.emit_load_reg_rbp(Reg::Rdx, base_disp);
-                    enc.emit_add_rdx_imm32(65536);
+                    enc.emit_add_rdx_imm32(REGION_BYTES);
                     enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
                     enc.emit_ja_fixup(FixupTarget::Trap);
                     enc.emit_store_rbp_rcx(base_disp + 8);
@@ -1567,7 +1570,7 @@ fn compile_func(
                         enc.emit_add_reg_imm32(Reg::Rsp, 0x28);
                     } else {
                         enc.emit_load_reg_rbp(Reg::Rdi, base_disp);
-                        enc.emit_mov_esi_imm32(65536);
+                        enc.emit_mov_esi_imm32(REGION_BYTES as u32);
                         enc.emit_mov_eax_imm32(abi.sys_munmap);
                         enc.emit_syscall();
                     }
@@ -1587,7 +1590,7 @@ fn compile_func(
                     enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
                     enc.emit_add_rr(Reg::Rdx, Reg::Rsi); // next_cursor
                     enc.emit_load_reg_rbp(Reg::Rsi, base_disp); // base
-                    enc.emit_add_reg_imm32(Reg::Rsi, 65536); // end
+                    enc.emit_add_reg_imm32(Reg::Rsi, REGION_BYTES); // end
                     enc.emit_cmp_rr(Reg::Rdx, Reg::Rsi);
                     enc.emit_ja_fixup(FixupTarget::Trap);
                     enc.emit(&[0x48, 0x89, 0x95]); // mov [rbp+base+8], rdx

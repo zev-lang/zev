@@ -1964,3 +1964,67 @@ fn selfhost_bootstrap_compiles_file_cli() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "5! = 120\n");
     assert_eq!(run_out.status.code(), Some(120));
 }
+
+#[test]
+fn selfhost_bootstrap_for_elseif_and_six_params() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let compiler_path =
+        env::temp_dir().join(format!("zev_selfhost_ext_{}_{}", std::process::id(), id));
+    let input_path =
+        env::temp_dir().join(format!("zev_selfhost_ext_in_{}_{}.zev", std::process::id(), id));
+    let output_path =
+        env::temp_dir().join(format!("zev_selfhost_ext_out_{}_{}", std::process::id(), id));
+
+    let bootstrap_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(
+        &bootstrap_path,
+        CompileOptions {
+            check_overflow: false,
+            optimize: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+
+    fs::write(
+        &input_path,
+        "fn sum6(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 { return a + b + c + d + e + f }\n\
+         fn classify(x: i64) -> i64 { if x < 0 { return 1 } else if x == 0 { return 2 } else if x < 10 { return 3 } else { return 4 } }\n\
+         fn main() -> i64 {\n\
+             var s = 0\n\
+             for i in 0..10 { if i == 5 { continue } if i == 8 { break } s = s + i }\n\
+             let k = classify(0) * 10 + classify(5) + classify(99) + classify(-1)\n\
+             let total = sum6(1, 2, 3, 4, 5, 6)\n\
+             print_i64(s)\n\
+             print_i64(k)\n\
+             return total\n\
+         }\n",
+    )
+    .unwrap();
+
+    let compile_out = Command::new(&compiler_path)
+        .arg(&input_path)
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert_eq!(compile_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&output_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&output_path, perms).unwrap();
+    }
+
+    let run_out = exec_with_retry(&output_path);
+    let _ = fs::remove_file(&compiler_path);
+    let _ = fs::remove_file(&input_path);
+    let _ = fs::remove_file(&output_path);
+
+    // s = 0+1+2+3+4+6+7 = 23; k = 2*10 + 3 + 4 + 1 = 28; total = 1+2+3+4+5+6 = 21
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "23\n28\n");
+    assert_eq!(run_out.status.code(), Some(21));
+}
