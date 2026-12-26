@@ -569,12 +569,15 @@ fn selfhost_bootstrap_structs_and_field_mutation() {
         &input_path,
         "struct Point { x: i64, y: i64 }\n\
          struct Box3 { a: i64, b: i64, c: i64 }\n\
+         fn shift(p: mut Point, dx: i64) { p.x = p.x + dx }\n\
+         fn sum_pt(p: ref Point) -> i64 { return p.x + p.y }\n\
          fn main() -> i64 {\n\
              var p = Point { x: 10, y: 20 }\n\
              let q = Box3 { a: 1, b: 2, c: 3 }\n\
              p.x = p.x + q.c + 2\n\
+             shift(mut p, 4)\n\
              print_i64(p.x)\n\
-             return p.x + p.y + q.a + q.b\n\
+             return sum_pt(ref p) + q.a + q.b\n\
          }\n",
     )
     .unwrap();
@@ -608,7 +611,7 @@ fn selfhost_bootstrap_structs_and_field_mutation() {
     let _ = fs::remove_file(&input_path);
     let _ = fs::remove_file(&output_path);
 
-    // p.x = 10 + 3 + 2 = 15; return = 15 + 20 + 1 + 2 = 38
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "15\n");
-    assert_eq!(run_out.status.code(), Some(38));
+    // p.x = 10 + 3 + 2 = 15, shift(+4) => 19; sum_pt = 19 + 20 = 39; return = 39 + 1 + 2 = 42
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "19\n");
+    assert_eq!(run_out.status.code(), Some(42));
 }

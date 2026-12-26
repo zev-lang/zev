@@ -197,7 +197,25 @@ call_targets: mut Vec[i64],
         vec_set(st, 0, pos + 2) // skip `name (`
         var nargs = 0
         while vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) != 61 {
-            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            let ap = vec_get(st, 0)
+            let atxt = bs_tok_text(src, starts, ends, ap)
+            if (str_eq(atxt, "ref") || str_eq(atxt, "mut")) && ap + 1 < n && vec_get(kinds, ap + 1) == 1 {
+                let bname = bs_tok_text(src, starts, ends, ap + 1)
+                let sym_count = vec_get(st, 1)
+                let bslot = bs_sym_find(src, starts, ends, sym_toks, sym_count, bname)
+                if bslot >= 0 {
+                    if vec_get(sym_toks, 32 + bslot) >= 100 {
+                        bs_emit_load_slot(code, bslot)
+                    } else {
+                        bs_emit_lea_slot(code, bslot)
+                    }
+                } else {
+                    bs_emit_mov_rax_imm64(code, 0)
+                }
+                vec_set(st, 0, ap + 2)
+            } else {
+                bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            }
             bs_emit_push_rax(code)
             nargs = nargs + 1
             if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 67 {
@@ -222,12 +240,21 @@ call_targets: mut Vec[i64],
         let sym_count = vec_get(st, 1)
         let base_slot = bs_sym_find(src, starts, ends, sym_toks, sym_count, vname)
         if base_slot >= 0 {
-            let s_idx = vec_get(sym_toks, 32 + base_slot)
-            let f_idx = bs_field_find(src, starts, ends, sym_toks, s_idx, fname)
-            if f_idx >= 0 {
-                bs_emit_load_slot(code, base_slot + f_idx)
+            let s_val = vec_get(sym_toks, 32 + base_slot)
+            if s_val >= 100 {
+                let f_idx = bs_field_find(src, starts, ends, sym_toks, s_val - 100, fname)
+                if f_idx >= 0 {
+                    bs_emit_load_indirect(code, base_slot, f_idx)
+                } else {
+                    bs_emit_mov_rax_imm64(code, 0)
+                }
             } else {
-                bs_emit_mov_rax_imm64(code, 0)
+                let f_idx = bs_field_find(src, starts, ends, sym_toks, s_val, fname)
+                if f_idx >= 0 {
+                    bs_emit_load_slot(code, base_slot + f_idx)
+                } else {
+                    bs_emit_mov_rax_imm64(code, 0)
+                }
             }
         } else {
             bs_emit_mov_rax_imm64(code, 0)
@@ -453,7 +480,6 @@ call_targets: mut Vec[i64],
     return bs_emit_jcc_rel32_placeholder(code, 0x84) // je false_target
 }
 
-
 fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
     region r {
         var kinds = vec_new[i64](r, 512)
@@ -583,6 +609,16 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 if vec_get(ref kinds, p_pos) == 1 {
                     vec_set(mut sym_toks, sym_count, p_pos)
                     vec_set(mut sym_toks, 32 + sym_count, -1)
+                    if p_pos + 3 < n && vec_get(ref kinds, p_pos + 1) == 66 {
+                        let mtxt = bs_tok_text(src, ref starts, ref ends, p_pos + 2)
+                        if str_eq(mtxt, "ref") || str_eq(mtxt, "mut") {
+                            let tname = bs_tok_text(src, ref starts, ref ends, p_pos + 3)
+                            let s_idx = bs_struct_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 2), tname)
+                            if s_idx >= 0 {
+                                vec_set(mut sym_toks, 32 + sym_count, 100 + s_idx)
+                            }
+                        }
+                    }
                     bs_emit_store_param(mut code, sym_count)
                     sym_count = sym_count + 1
                     vec_set(mut st, 0, p_pos + 1)
@@ -676,10 +712,17 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     let cur_syms = vec_get(ref st, 1)
                     let base_slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, vname)
                     if base_slot >= 0 {
-                        let s_idx = vec_get(ref sym_toks, 32 + base_slot)
-                        let f_idx = bs_field_find(src, ref starts, ref ends, ref sym_toks, s_idx, fname)
-                        if f_idx >= 0 {
-                            bs_emit_store_slot(mut code, base_slot + f_idx)
+                        let s_val = vec_get(ref sym_toks, 32 + base_slot)
+                        if s_val >= 100 {
+                            let f_idx = bs_field_find(src, ref starts, ref ends, ref sym_toks, s_val - 100, fname)
+                            if f_idx >= 0 {
+                                bs_emit_store_indirect(mut code, base_slot, f_idx)
+                            }
+                        } else {
+                            let f_idx = bs_field_find(src, ref starts, ref ends, ref sym_toks, s_val, fname)
+                            if f_idx >= 0 {
+                                bs_emit_store_slot(mut code, base_slot + f_idx)
+                            }
                         }
                     }
                 } else if k == 1 && pos + 1 < n && vec_get(ref kinds, pos + 1) == 72 {
@@ -705,6 +748,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                     vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `)`
                     bs_emit_print_rax(mut code)
+                } else if k == 1 && pos + 1 < n && vec_get(ref kinds, pos + 1) == 60 {
+                    // Standalone call statement: `name(args...)`
+                    bs_emit_atom(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                 } else if str_eq(txt, "return") {
                     vec_set(mut st, 0, pos + 1)
                     bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)

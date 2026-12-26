@@ -49,6 +49,36 @@ fn bs_emit_store_slot(code: mut Vec[i64], slot: i64) {
     bs_u32_le(code, disp) // mov [rbp + disp32], rax
 }
 
+fn bs_emit_lea_slot(code: mut Vec[i64], slot: i64) {
+    let disp = 0 - (slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8D)
+    bs_u8(code, 0x85)
+    bs_u32_le(code, disp) // lea rax, [rbp + disp32]
+}
+
+fn bs_emit_load_indirect(code: mut Vec[i64], ptr_slot: i64, field_idx: i64) {
+    bs_emit_load_slot(code, ptr_slot)
+    let fdisp = 0 - field_idx * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x80)
+    bs_u32_le(code, fdisp) // mov rax, [rax + fdisp32]
+}
+
+fn bs_emit_store_indirect(code: mut Vec[i64], ptr_slot: i64, field_idx: i64) {
+    let pdisp = 0 - (ptr_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, pdisp) // mov rcx, [rbp + pdisp32]
+    let fdisp = 0 - field_idx * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x81)
+    bs_u32_le(code, fdisp) // mov [rcx + fdisp32], rax
+}
+
 fn bs_emit_store_param(code: mut Vec[i64], param_idx: i64) {
     let disp = 0 - (param_idx + 1) * 8
     if param_idx == 4 {
@@ -304,4 +334,3 @@ fn bs_emit_print_rax(code: mut Vec[i64]) {
     bs_u8(code, 0xC4)
     bs_u8(code, 0x20) // add rsp, 32
 }
-
