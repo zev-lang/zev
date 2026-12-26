@@ -305,7 +305,23 @@ impl<'a> EmitCtx<'a> {
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
             Inst::SysEpollCreate { dst_tag, dst_val } => {
-                if self.abi.target != Target::LinuxX86_64 {
+                if self.abi.target == Target::MacosX86_64 {
+                    self.enc.emit_mov_eax_imm32(0x200_016A); // SYS_kqueue (362)
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x73, 0x00]); // jnc .ok
+                    let jnc_ok = self.enc.len() - 1;
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // errno in rax on macOS
+                    self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done = self.enc.len() - 1;
+                    let ok_lbl = self.enc.len();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // val = kq fd
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jnc_ok] = ((ok_lbl as isize) - ((jnc_ok + 1) as isize)) as u8;
+                    self.enc.code[jmp_done] =
+                        ((done_lbl as isize) - ((jmp_done + 1) as isize)) as u8;
+                } else if self.abi.target != Target::LinuxX86_64 {
                     self.enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
                     self.enc.emit(&[0xBA, 38, 0, 0, 0]);
                 } else {
@@ -330,7 +346,50 @@ impl<'a> EmitCtx<'a> {
                 op,
                 fd,
             } => {
-                if self.abi.target != Target::LinuxX86_64 {
+                if self.abi.target == Target::MacosX86_64 {
+                    let ep_loc = self.resolve(*epfd);
+                    let op_loc = self.resolve(*op);
+                    let fd_loc = self.resolve(*fd);
+                    self.load_into(Reg::Rdi, ep_loc);
+                    self.load_into(Reg::Rcx, op_loc);
+                    self.load_into(Reg::Rdx, fd_loc);
+                    // Build 32-byte macOS struct kevent on stack:
+                    // [0..8] ident=fd, [8..10] filter=EVFILT_READ(-1), [10..12] flags=(EV_ADD|EV_ENABLE=5 | EV_DELETE=2)
+                    self.enc.emit_sub_rsp_imm32(32);
+                    self.enc.emit(&[0x48, 0x89, 0x14, 0x24]); // mov [rsp], rdx (ident = fd)
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x08, 0, 0, 0, 0]);
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x10, 0, 0, 0, 0]);
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x18, 0, 0, 0, 0]);
+                    self.enc.emit(&[0x66, 0xC7, 0x44, 0x24, 0x08, 0xFF, 0xFF]); // EVFILT_READ = -1
+                    // flags = if op == 2 { EV_DELETE(2) } else { EV_ADD|EV_ENABLE(5) }
+                    self.enc.emit(&[0x48, 0x83, 0xF9, 0x02]); // cmp rcx, 2
+                    self.enc.emit(&[0xB8, 0x05, 0x00, 0x00, 0x00]); // mov eax, 5
+                    self.enc.emit(&[0x75, 0x05]); // jne +5
+                    self.enc.emit(&[0xB8, 0x02, 0x00, 0x00, 0x00]); // mov eax, 2
+                    self.enc.emit(&[0x66, 0x89, 0x44, 0x24, 0x0A]); // mov [rsp+10], ax (flags)
+                    // kevent(kq=rdi, changelist=rsp, nchanges=1, eventlist=0, nevents=0, timeout=0)
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit_mov_edx_imm32(1); // nchanges = 1
+                    self.enc.emit(&[0x45, 0x31, 0xD2]); // xor r10d, r10d (eventlist = NULL)
+                    self.enc.emit(&[0x45, 0x31, 0xC0]); // xor r8d, r8d (nevents = 0)
+                    self.enc.emit_xor_r9d_r9d(); // timeout = NULL
+                    self.enc.emit_mov_eax_imm32(0x200_016B); // SYS_kevent (363)
+                    self.enc.emit_syscall();
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 32);
+                    self.enc.emit(&[0x73, 0x00]); // jnc .ok
+                    let jnc_ok = self.enc.len() - 1;
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done = self.enc.len() - 1;
+                    let ok_lbl = self.enc.len();
+                    self.enc.emit(&[0x31, 0xD2]); // val = 0
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jnc_ok] = ((ok_lbl as isize) - ((jnc_ok + 1) as isize)) as u8;
+                    self.enc.code[jmp_done] =
+                        ((done_lbl as isize) - ((jmp_done + 1) as isize)) as u8;
+                } else if self.abi.target != Target::LinuxX86_64 {
                     self.enc.emit(&[0x31, 0xC0]);
                     self.enc.emit(&[0xBA, 38, 0, 0, 0]);
                 } else {
@@ -365,7 +424,56 @@ impl<'a> EmitCtx<'a> {
                 epfd,
                 timeout_ms,
             } => {
-                if self.abi.target != Target::LinuxX86_64 {
+                if self.abi.target == Target::MacosX86_64 {
+                    let ep_loc = self.resolve(*epfd);
+                    let t_loc = self.resolve(*timeout_ms);
+                    self.load_into(Reg::Rax, t_loc);
+                    self.load_into(Reg::Rdi, ep_loc);
+                    // Convert timeout_ms -> struct timespec { tv_sec, tv_nsec } at [rsp+32]
+                    self.enc.emit_sub_rsp_imm32(48); // [rsp..32]=kevent, [rsp+32..48]=timespec
+                    self.enc.emit_mov_r_imm64(Reg::Rcx, 1000);
+                    self.enc.emit_cqo();
+                    self.enc.emit_idiv_rcx(); // rax = tv_sec, rdx = rem_ms
+                    self.enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x20]); // [rsp+32] = tv_sec
+                    self.enc.emit_mov_r_imm64(Reg::Rcx, 1_000_000);
+                    self.enc.emit_mov_rr(Reg::Rax, Reg::Rdx);
+                    self.enc.emit_imul_rax_rcx(); // rax = tv_nsec
+                    self.enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x28]); // [rsp+40] = tv_nsec
+                    // kevent(kq=rdi, changelist=NULL, nchanges=0, eventlist=rsp, nevents=1, timeout=rsp+32)
+                    self.enc.emit_xor_esi_esi();
+                    self.enc.emit_xor_edx_edx();
+                    self.enc.emit(&[0x49, 0x89, 0xE2]); // mov r10, rsp (eventlist)
+                    self.enc.emit(&[0x41, 0xB8, 1, 0, 0, 0]); // mov r8d, 1 (nevents)
+                    self.enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x20]); // lea r9, [rsp+32] (timeout)
+                    self.enc.emit_mov_eax_imm32(0x200_016B); // SYS_kevent (363)
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x73, 0x00]); // jnc .non_err
+                    let jnc_ok = self.enc.len() - 1;
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done1 = self.enc.len() - 1;
+                    let nn_lbl = self.enc.len();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x75, 0x00]); // jnz .ready
+                    let jnz_ready = self.enc.len() - 1;
+                    self.enc.emit_mov_r_imm64(Reg::Rdx, -1); // timeout -> -1
+                    self.enc.emit_mov_eax_imm32(1);
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done2 = self.enc.len() - 1;
+                    let ready_lbl = self.enc.len();
+                    self.enc.emit(&[0x48, 0x8B, 0x14, 0x24]); // mov rdx, [rsp] (kevent.ident)
+                    self.enc.emit_mov_eax_imm32(1);
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jnc_ok] = ((nn_lbl as isize) - ((jnc_ok + 1) as isize)) as u8;
+                    self.enc.code[jmp_done1] =
+                        ((done_lbl as isize) - ((jmp_done1 + 1) as isize)) as u8;
+                    self.enc.code[jnz_ready] =
+                        ((ready_lbl as isize) - ((jnz_ready + 1) as isize)) as u8;
+                    self.enc.code[jmp_done2] =
+                        ((done_lbl as isize) - ((jmp_done2 + 1) as isize)) as u8;
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 48);
+                } else if self.abi.target != Target::LinuxX86_64 {
                     self.enc.emit(&[0x31, 0xC0]);
                     self.enc.emit(&[0xBA, 38, 0, 0, 0]);
                 } else {

@@ -86,6 +86,9 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_epoll_create"
                     || callee == "sys_epoll_ctl"
                     || callee == "sys_epoll_wait_one"
+                    || callee == "sys_ev_create"
+                    || callee == "sys_ev_ctl"
+                    || callee == "sys_ev_wait_one"
                     || callee == "sys_unlink"
                     || callee == "sys_mkdir" =>
             {

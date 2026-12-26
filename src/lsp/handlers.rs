@@ -50,6 +50,9 @@ const BUILTINS: &[(&str, &str)] = &[
     ("sys_epoll_create", "fn sys_epoll_create() -> Result[i64, i64]"),
     ("sys_epoll_ctl", "fn sys_epoll_ctl(epfd: i64, op: i64, fd: i64) -> Result[i64, i64]"),
     ("sys_epoll_wait_one", "fn sys_epoll_wait_one(epfd: i64, timeout_ms: i64) -> Result[i64, i64]"),
+    ("sys_ev_create", "fn sys_ev_create() -> Result[i64, i64]"),
+    ("sys_ev_ctl", "fn sys_ev_ctl(evfd: i64, op: i64, fd: i64) -> Result[i64, i64]"),
+    ("sys_ev_wait_one", "fn sys_ev_wait_one(evfd: i64, timeout_ms: i64) -> Result[i64, i64]"),
     ("sys_unlink", "fn sys_unlink(path: str) -> Result[i64, i64]"),
     ("sys_mkdir", "fn sys_mkdir(path: str) -> Result[i64, i64]"),
 ];

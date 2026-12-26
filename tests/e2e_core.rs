@@ -962,3 +962,48 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn sys_ev_unified_loopback() {
+    let src = r#"
+fn main() -> i64 {
+    let port = 19849
+    let eres = sys_ev_create()
+    if !is_ok(eres) { return 1 }
+    let evfd = unwrap_or(eres, -1)
+    let lres = sys_tcp_listen(port)
+    if !is_ok(lres) {
+        sys_close(evfd)
+        return 2
+    }
+    let lfd = unwrap_or(lres, -1)
+    sys_set_nonblock(lfd)
+    sys_ev_ctl(evfd, 1, lfd)
+    let w_idle = sys_ev_wait_one(evfd, 0)
+    if !is_ok(w_idle) || unwrap_or(w_idle, -99) != -1 {
+        sys_close(lfd)
+        sys_close(evfd)
+        return 3
+    }
+    let cres = sys_tcp_connect(port)
+    if !is_ok(cres) {
+        sys_close(lfd)
+        sys_close(evfd)
+        return 4
+    }
+    let cfd = unwrap_or(cres, -1)
+    let w_ready = sys_ev_wait_one(evfd, 100)
+    if !is_ok(w_ready) || unwrap_or(w_ready, -1) != lfd {
+        sys_close(cfd)
+        sys_close(lfd)
+        sys_close(evfd)
+        return 5
+    }
+    sys_close(cfd)
+    sys_close(lfd)
+    sys_close(evfd)
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
