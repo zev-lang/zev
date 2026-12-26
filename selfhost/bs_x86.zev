@@ -1271,3 +1271,49 @@ fn bs_emit_inline_str_rax_rdx(code: mut Vec[i64], src: str, start: i64, end: i64
     bs_u8(code, 0xC2)
     bs_u32_le(code, written) // mov rdx, written (len)
 }
+
+// Compare `(ptr = rax, len = rdx)` against string literal bytes `[start+1..end-1]`; returns 0/1 in `rax`.
+fn bs_emit_str_eq_rax_rdx_vs_lit(code: mut Vec[i64], src: str, start: i64, end: i64) {
+    let llen = end - start - 2
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC1) // mov rcx, rax (ptr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x81)
+    bs_u8(code, 0xFA)
+    bs_u32_le(code, llen) // cmp rdx, llen
+    let jne_false = bs_emit_jcc_rel32_placeholder(code, 0x85)
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor r8d, r8d (mismatch = 0)
+    var i = 0
+    while i < llen {
+        let b = str_byte_at(src, start + 1 + i) as i64
+        bs_u8(code, 0x80)
+        bs_u8(code, 0xB9)
+        bs_u32_le(code, i)
+        bs_u8(code, b) // cmp byte [rcx + i], b
+        bs_u8(code, 0x41)
+        bs_u8(code, 0x0F)
+        bs_u8(code, 0x95)
+        bs_u8(code, 0xC1) // setne r9b
+        bs_u8(code, 0x45)
+        bs_u8(code, 0x08)
+        bs_u8(code, 0xC8) // or r8b, r9b
+        i = i + 1
+    }
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x84)
+    bs_u8(code, 0xC0) // test r8b, r8b
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x94)
+    bs_u8(code, 0xC0) // sete al
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0xB6)
+    bs_u8(code, 0xC0) // movzx eax, al
+    let jmp_done = bs_emit_jmp_rel32_placeholder(code)
+    bs_patch_rel32(code, jne_false, vec_len(code))
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor eax, eax
+    bs_patch_rel32(code, jmp_done, vec_len(code))
+}

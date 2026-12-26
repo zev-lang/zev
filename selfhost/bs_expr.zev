@@ -182,42 +182,62 @@ call_targets: mut Vec[i64],
             bs_emit_mov_rax_imm64(code, 0)
         }
     } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && str_eq(bs_tok_text(src, starts, ends, pos), "str_eq") {
-        // `str_eq(a, b)`
-        let aname = bs_tok_text(src, starts, ends, pos + 2)
-        let aslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), aname)
-        var p = pos + 3
-        if p < n && vec_get(kinds, p) == 67 {
-            p = p + 1
-        }
-        let b_pos = p
-        let b_kind = vec_get(kinds, b_pos)
-        let bname = bs_tok_text(src, starts, ends, b_pos)
-        if b_kind == 1 && b_pos + 1 < n && vec_get(kinds, b_pos + 1) == 60 {
-            // `str_eq(a, call(...))` where call returns `(ptr=rax, len=rdx)`.
-            vec_set(st, 0, b_pos)
+        // `str_eq(a, b)` including `str_eq(call(...), "lit")` and `str_eq(a, call(...))`.
+        let a_kind = vec_get(kinds, pos + 2)
+        if a_kind == 1 && pos + 3 < n && vec_get(kinds, pos + 3) == 60 {
+            vec_set(st, 0, pos + 2)
             bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 67 {
+                vec_set(st, 0, vec_get(st, 0) + 1) // skip `,`
+            }
+            let lit_pos = vec_get(st, 0)
+            let lit_kind = vec_get(kinds, lit_pos)
+            vec_set(st, 0, lit_pos + 1)
             if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
                 vec_set(st, 0, vec_get(st, 0) + 1) // skip outer `)`
             }
-            if aslot >= 0 {
-                bs_emit_str_eq_slot_vs_rax_rdx(code, aslot)
+            if lit_kind == 3 {
+                bs_emit_str_eq_rax_rdx_vs_lit(code, src, vec_get(starts, lit_pos), vec_get(ends, lit_pos))
             } else {
                 bs_emit_mov_rax_imm64(code, 0)
             }
         } else {
-            p = p + 1
-            if p < n && vec_get(kinds, p) == 61 {
+            let aname = bs_tok_text(src, starts, ends, pos + 2)
+            let aslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), aname)
+            var p = pos + 3
+            if p < n && vec_get(kinds, p) == 67 {
                 p = p + 1
             }
-            vec_set(st, 0, p)
-            if aslot >= 0 && b_kind == 3 {
-                bs_emit_str_eq_lit(code, aslot, src, vec_get(starts, b_pos), vec_get(ends, b_pos))
-            } else {
-                let bslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), bname)
-                if aslot >= 0 && bslot >= 0 {
-                    bs_emit_str_eq(code, aslot, bslot)
+            let b_pos = p
+            let b_kind = vec_get(kinds, b_pos)
+            let bname = bs_tok_text(src, starts, ends, b_pos)
+            if b_kind == 1 && b_pos + 1 < n && vec_get(kinds, b_pos + 1) == 60 {
+                // `str_eq(a, call(...))` where call returns `(ptr=rax, len=rdx)`.
+                vec_set(st, 0, b_pos)
+                bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+                if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
+                    vec_set(st, 0, vec_get(st, 0) + 1) // skip outer `)`
+                }
+                if aslot >= 0 {
+                    bs_emit_str_eq_slot_vs_rax_rdx(code, aslot)
                 } else {
                     bs_emit_mov_rax_imm64(code, 0)
+                }
+            } else {
+                p = p + 1
+                if p < n && vec_get(kinds, p) == 61 {
+                    p = p + 1
+                }
+                vec_set(st, 0, p)
+                if aslot >= 0 && b_kind == 3 {
+                    bs_emit_str_eq_lit(code, aslot, src, vec_get(starts, b_pos), vec_get(ends, b_pos))
+                } else {
+                    let bslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), bname)
+                    if aslot >= 0 && bslot >= 0 {
+                        bs_emit_str_eq(code, aslot, bslot)
+                    } else {
+                        bs_emit_mov_rax_imm64(code, 0)
+                    }
                 }
             }
         }
