@@ -47,6 +47,9 @@ const BUILTINS: &[(&str, &str)] = &[
     ("sys_tcp_connect", "fn sys_tcp_connect(port: i64) -> Result[i64, i64]"),
     ("sys_set_nonblock", "fn sys_set_nonblock(fd: i64) -> Result[i64, i64]"),
     ("sys_poll_read", "fn sys_poll_read(fd: i64, timeout_ms: i64) -> Result[i64, i64]"),
+    ("sys_epoll_create", "fn sys_epoll_create() -> Result[i64, i64]"),
+    ("sys_epoll_ctl", "fn sys_epoll_ctl(epfd: i64, op: i64, fd: i64) -> Result[i64, i64]"),
+    ("sys_epoll_wait_one", "fn sys_epoll_wait_one(epfd: i64, timeout_ms: i64) -> Result[i64, i64]"),
 ];
 
 

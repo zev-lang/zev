@@ -660,6 +660,15 @@ pub(super) fn compile_func(
                 }
                 | Inst::SysPollRead {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysEpollCreate {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysEpollCtl {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysEpollWaitOne {
+                    dst_tag, dst_val, ..
                 } => {
                     // Placeholder returning Err(ENOSYS=38) on AArch64 until fcntl/ppoll wiring lands.
                     enc.emit_mov_imm64(X0, 0);
@@ -859,7 +868,8 @@ pub(super) fn compile_func(
                     enc.code[b_grow * 4..b_grow * 4 + 4].copy_from_slice(&grow_insn.to_le_bytes());
                     let rel_write = (write_lbl as i32) - (b_write as i32);
                     let write_insn = 0x1400_0000u32 | ((rel_write as u32) & 0x03FF_FFFF);
-                    enc.code[b_write * 4..b_write * 4 + 4].copy_from_slice(&write_insn.to_le_bytes());
+                    enc.code[b_write * 4..b_write * 4 + 4]
+                        .copy_from_slice(&write_insn.to_le_bytes());
                     enc.emit_ldr_uimm(X12, X9, 0); // data_ptr
                     enc.emit_u32(0x3820_6800 | (X11 << 16) | (X12 << 5) | X10); // strb w10, [x12, x11]
                     enc.emit_add_imm12(X11, X11, 1);
@@ -961,4 +971,3 @@ fn cmp_to_cond(op: CmpOp) -> u32 {
         CmpOp::GtEq => COND_GE,
     }
 }
-

@@ -304,6 +304,114 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysEpollCreate { dst_tag, dst_val } => {
+                if self.abi.target != Target::LinuxX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]);
+                } else {
+                    self.enc.emit_xor_edi_edi(); // flags = 0
+                    self.enc.emit_mov_eax_imm32(291); // SYS_epoll_create1
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x0A]); // jns .ok
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x08]);
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit_mov_eax_imm32(1);
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysEpollCtl {
+                dst_tag,
+                dst_val,
+                epfd,
+                op,
+                fd,
+            } => {
+                if self.abi.target != Target::LinuxX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]);
+                } else {
+                    let ep_loc = self.resolve(*epfd);
+                    let op_loc = self.resolve(*op);
+                    let fd_loc = self.resolve(*fd);
+                    self.load_into(Reg::Rdi, ep_loc);
+                    self.load_into(Reg::Rsi, op_loc);
+                    self.load_into(Reg::Rdx, fd_loc);
+                    // Packed Linux x86-64 struct epoll_event { u32 events; u64 data; } (12 bytes)
+                    self.enc.emit_sub_rsp_imm32(16);
+                    self.enc.emit(&[0xC7, 0x04, 0x24, 1, 0, 0, 0]); // events = EPOLLIN (1)
+                    self.enc.emit(&[0x48, 0x89, 0x54, 0x24, 0x04]); // data.u64 = fd
+                    self.enc.emit(&[0x49, 0x89, 0xE2]); // mov r10, rsp
+                    self.enc.emit_mov_eax_imm32(233); // SYS_epoll_ctl
+                    self.enc.emit_syscall();
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x0A]); // jns .ok
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x07]); // jmp .done (+7: 2+5)
+                    self.enc.emit(&[0x31, 0xD2]); // xor edx, edx (val = 0)
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysEpollWaitOne {
+                dst_tag,
+                dst_val,
+                epfd,
+                timeout_ms,
+            } => {
+                if self.abi.target != Target::LinuxX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]);
+                } else {
+                    let ep_loc = self.resolve(*epfd);
+                    let t_loc = self.resolve(*timeout_ms);
+                    self.load_into(Reg::Rax, t_loc);
+                    self.enc.emit(&[0x49, 0x89, 0xC2]); // mov r10, rax (timeout_ms)
+                    self.load_into(Reg::Rdi, ep_loc);
+                    self.enc.emit_sub_rsp_imm32(16);
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp (&ev)
+                    self.enc.emit_mov_edx_imm32(1); // maxevents = 1
+                    self.enc.emit_mov_eax_imm32(232); // SYS_epoll_wait
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x00]); // jns .non_neg
+                    let jns_non_neg = self.enc.len() - 1;
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done1 = self.enc.len() - 1;
+                    // .non_neg: if rax == 0 => Ok(-1) else Ok([rsp+4])
+                    let nn_lbl = self.enc.len();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x75, 0x00]); // jnz .ready
+                    let jnz_ready = self.enc.len() - 1;
+                    self.enc.emit_mov_r_imm64(Reg::Rdx, -1); // timeout -> -1
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done2 = self.enc.len() - 1;
+                    let ready_lbl = self.enc.len();
+                    self.enc.emit(&[0x48, 0x8B, 0x54, 0x24, 0x04]); // mov rdx, [rsp+4] (ev.data.u64)
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jns_non_neg] =
+                        ((nn_lbl as isize) - ((jns_non_neg + 1) as isize)) as u8;
+                    self.enc.code[jmp_done1] =
+                        ((done_lbl as isize) - ((jmp_done1 + 1) as isize)) as u8;
+                    self.enc.code[jnz_ready] =
+                        ((ready_lbl as isize) - ((jnz_ready + 1) as isize)) as u8;
+                    self.enc.code[jmp_done2] =
+                        ((done_lbl as isize) - ((jmp_done2 + 1) as isize)) as u8;
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysReadFd {
                 dst_tag,
                 dst_val,

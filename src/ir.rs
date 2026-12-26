@@ -186,6 +186,23 @@ pub enum Inst {
         fd: VReg,
         timeout_ms: VReg,
     },
+    SysEpollCreate {
+        dst_tag: VReg,
+        dst_val: VReg,
+    },
+    SysEpollCtl {
+        dst_tag: VReg,
+        dst_val: VReg,
+        epfd: VReg,
+        op: VReg,
+        fd: VReg,
+    },
+    SysEpollWaitOne {
+        dst_tag: VReg,
+        dst_val: VReg,
+        epfd: VReg,
+        timeout_ms: VReg,
+    },
     /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
     SysTcpConnect {
         dst_tag: VReg,
@@ -550,6 +567,15 @@ impl Inst {
             | Inst::SysPollRead {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysEpollCreate {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysEpollCtl {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysEpollWaitOne {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -656,6 +682,15 @@ impl Inst {
             | Inst::SysPollRead {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysEpollCreate {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysEpollCtl {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysEpollWaitOne {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -732,6 +767,18 @@ impl Inst {
             Inst::SysSetNonblock { fd, .. } => f(*fd),
             Inst::SysPollRead { fd, timeout_ms, .. } => {
                 f(*fd);
+                f(*timeout_ms);
+            }
+            Inst::SysEpollCreate { .. } => {}
+            Inst::SysEpollCtl { epfd, op, fd, .. } => {
+                f(*epfd);
+                f(*op);
+                f(*fd);
+            }
+            Inst::SysEpollWaitOne {
+                epfd, timeout_ms, ..
+            } => {
+                f(*epfd);
                 f(*timeout_ms);
             }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
@@ -886,6 +933,18 @@ impl Inst {
             Inst::SysSetNonblock { fd, .. } => f(fd),
             Inst::SysPollRead { fd, timeout_ms, .. } => {
                 f(fd);
+                f(timeout_ms);
+            }
+            Inst::SysEpollCreate { .. } => {}
+            Inst::SysEpollCtl { epfd, op, fd, .. } => {
+                f(epfd);
+                f(op);
+                f(fd);
+            }
+            Inst::SysEpollWaitOne {
+                epfd, timeout_ms, ..
+            } => {
+                f(epfd);
                 f(timeout_ms);
             }
             Inst::SysReadFd { fd, buf_ptr, .. } => {

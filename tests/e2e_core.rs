@@ -875,3 +875,100 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn epoll_event_loop_loopback() {
+    let src = r#"
+fn main() -> i64 {
+    let port = 19848
+    let eres = sys_epoll_create()
+    if !is_ok(eres) { return 1 }
+    let epfd = unwrap_or(eres, -1)
+
+    let lres = sys_tcp_listen(port)
+    if !is_ok(lres) {
+        sys_close(epfd)
+        return 2
+    }
+    let lfd = unwrap_or(lres, -1)
+    if !is_ok(sys_set_nonblock(lfd)) {
+        sys_close(lfd)
+        sys_close(epfd)
+        return 10
+    }
+
+    // EPOLL_CTL_ADD = 1
+    if !is_ok(sys_epoll_ctl(epfd, 1, lfd)) {
+        sys_close(lfd)
+        sys_close(epfd)
+        return 3
+    }
+
+    // Idle epoll wait must time out returning Ok(-1).
+    let w_idle = sys_epoll_wait_one(epfd, 0)
+    if !is_ok(w_idle) || unwrap_or(w_idle, -99) != -1 {
+        sys_close(lfd)
+        sys_close(epfd)
+        return 4
+    }
+
+    // Connect a client -> listener becomes ready -> epoll returns Ok(lfd).
+    let cres = sys_tcp_connect(port)
+    if !is_ok(cres) {
+        sys_close(lfd)
+        sys_close(epfd)
+        return 5
+    }
+    let cfd = unwrap_or(cres, -1)
+
+    let w_ready = sys_epoll_wait_one(epfd, 100)
+    if !is_ok(w_ready) || unwrap_or(w_ready, -1) != lfd {
+        sys_close(cfd)
+        sys_close(lfd)
+        sys_close(epfd)
+        return 6
+    }
+
+    let ares = sys_tcp_accept(lfd)
+    if !is_ok(ares) {
+        sys_close(cfd)
+        sys_close(lfd)
+        sys_close(epfd)
+        return 7
+    }
+    let afd = unwrap_or(ares, -1)
+    if !is_ok(sys_epoll_ctl(epfd, 1, afd)) {
+        sys_close(afd)
+        sys_close(cfd)
+        sys_close(lfd)
+        sys_close(epfd)
+        return 11
+    }
+
+    // Send data from client -> epoll returns Ok(afd).
+    if !is_ok(sys_write_fd(cfd, "ping")) {
+        sys_close(afd)
+        sys_close(cfd)
+        sys_close(lfd)
+        sys_close(epfd)
+        return 8
+    }
+
+    let w_data = sys_epoll_wait_one(epfd, 100)
+    if !is_ok(w_data) || unwrap_or(w_data, -1) != afd {
+        sys_close(afd)
+        sys_close(cfd)
+        sys_close(lfd)
+        sys_close(epfd)
+        return 9
+    }
+
+    sys_close(afd)
+    sys_close(cfd)
+    sys_close(lfd)
+    sys_close(epfd)
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}

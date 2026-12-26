@@ -26,7 +26,10 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_tcp_accept"
                     || callee == "sys_tcp_connect"
                     || callee == "sys_set_nonblock"
-                    || callee == "sys_poll_read" =>
+                    || callee == "sys_poll_read"
+                    || callee == "sys_epoll_create"
+                    || callee == "sys_epoll_ctl"
+                    || callee == "sys_epoll_wait_one" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -328,6 +331,40 @@ impl<'a> FuncLowerer<'a> {
                     dst_tag,
                     dst_val,
                     fd,
+                    timeout_ms,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, .. } if callee == "sys_epoll_create" => {
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollCreate { dst_tag, dst_val });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_epoll_ctl" => {
+                let epfd = self.lower_expr(&args[0]);
+                let op = self.lower_expr(&args[1]);
+                let fd = self.lower_expr(&args[2]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollCtl {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    op,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_epoll_wait_one" => {
+                let epfd = self.lower_expr(&args[0]);
+                let timeout_ms = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollWaitOne {
+                    dst_tag,
+                    dst_val,
+                    epfd,
                     timeout_ms,
                 });
                 (dst_tag, dst_val)

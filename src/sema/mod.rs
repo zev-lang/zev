@@ -262,6 +262,27 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "sys_epoll_create".to_string(),
+        FuncSig {
+            params: vec![],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_epoll_ctl".to_string(),
+        FuncSig {
+            params: vec![Type::I64, Type::I64, Type::I64],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_epoll_wait_one".to_string(),
+        FuncSig {
+            params: vec![Type::I64, Type::I64],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
         "sys_read_echo".to_string(),
         FuncSig {
             params: vec![Type::I64],
