@@ -19,7 +19,8 @@ use emit::compile_func;
 use encoder::Encoder;
 use helpers::{
     emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_region_free_helper,
-    emit_region_grow_helper, emit_str_eq_helper, emit_vec_grow_helper,
+    emit_region_grow_helper, emit_str_eq_helper, emit_tcp_connect_helper, emit_tcp_listen_helper,
+    emit_vec_grow_helper,
 };
 
 /// Hardware AArch64 general-purpose registers (0..=31).
@@ -73,6 +74,14 @@ pub(super) struct SysAbi {
     pub(super) sys_exit: u64,
     pub(super) sys_mmap: u64,
     pub(super) sys_munmap: u64,
+    pub(super) sys_socket: u64,
+    pub(super) sys_bind: u64,
+    pub(super) sys_listen: u64,
+    pub(super) sys_accept: u64,
+    pub(super) sys_connect: u64,
+    pub(super) sys_setsockopt: u64,
+    pub(super) sol_socket: u64,
+    pub(super) so_reuseaddr: u64,
     pub(super) mmap_flags: u64,
     pub(super) o_wronly_creat_trunc: u64,
 }
@@ -91,6 +100,14 @@ impl SysAbi {
                 sys_exit: 1,
                 sys_mmap: 197,
                 sys_munmap: 73,
+                sys_socket: 97,
+                sys_bind: 104,
+                sys_listen: 106,
+                sys_accept: 30,
+                sys_connect: 98,
+                sys_setsockopt: 105,
+                sol_socket: 0xFFFF,
+                so_reuseaddr: 0x0004,
                 mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
                 o_wronly_creat_trunc: 0x0601,
             },
@@ -106,6 +123,14 @@ impl SysAbi {
                 sys_exit: 93,
                 sys_mmap: 222,
                 sys_munmap: 215,
+                sys_socket: 198,
+                sys_bind: 200,
+                sys_listen: 201,
+                sys_accept: 202,
+                sys_connect: 203,
+                sys_setsockopt: 208,
+                sol_socket: 1,
+                so_reuseaddr: 2,
                 mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
                 o_wronly_creat_trunc: 0x241,
             },
@@ -175,6 +200,8 @@ pub fn compile_module_for_target(
     let mut needs_open_read = false;
     let mut needs_open_write = false;
     let mut needs_region = false;
+    let mut needs_tcp_listen = false;
+    let mut needs_tcp_connect = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -185,6 +212,8 @@ pub fn compile_module_for_target(
                     Inst::SysOpenRead { .. } => needs_open_read = true,
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
                     Inst::RegionEnter { .. } => needs_region = true,
+                    Inst::SysTcpListen { .. } => needs_tcp_listen = true,
+                    Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
                     _ => {}
                 }
             }
@@ -218,6 +247,14 @@ pub fn compile_module_for_target(
         emit_region_free_helper(&mut enc, abi);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.byte_len());
         emit_vec_grow_helper(&mut enc);
+    }
+    if needs_tcp_listen {
+        func_offsets.insert("__zev_tcp_listen".to_string(), enc.byte_len());
+        emit_tcp_listen_helper(&mut enc, abi);
+    }
+    if needs_tcp_connect {
+        func_offsets.insert("__zev_tcp_connect".to_string(), enc.byte_len());
+        emit_tcp_connect_helper(&mut enc, abi);
     }
 
     // Append .rodata string literals (4-byte aligned)

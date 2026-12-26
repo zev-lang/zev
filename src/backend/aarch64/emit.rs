@@ -574,17 +574,51 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
                 Inst::SysTcpListen {
-                    dst_tag, dst_val, ..
-                }
-                | Inst::SysTcpAccept {
-                    dst_tag, dst_val, ..
-                }
-                | Inst::SysTcpConnect {
-                    dst_tag, dst_val, ..
+                    dst_tag,
+                    dst_val,
+                    port,
                 } => {
-                    // ENOSYS (38 on Linux / 78 on macOS) until AArch64 socket helpers land.
-                    enc.emit_mov_imm64(X0, 0);
-                    enc.emit_mov_imm64(X1, if abi.is_macos { 78 } else { 38 });
+                    enc.emit_load_fp(X0, vreg_disp(*port));
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_tcp_listen".to_string()));
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
+                Inst::SysTcpConnect {
+                    dst_tag,
+                    dst_val,
+                    port,
+                } => {
+                    enc.emit_load_fp(X0, vreg_disp(*port));
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_tcp_connect".to_string()));
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
+                Inst::SysTcpAccept {
+                    dst_tag,
+                    dst_val,
+                    listen_fd,
+                } => {
+                    enc.emit_load_fp(X0, vreg_disp(*listen_fd));
+                    enc.emit_mov_imm64(X1, 0);
+                    enc.emit_mov_imm64(X2, 0);
+                    enc.emit_mov_imm64(abi.sys_reg, abi.sys_accept as i64);
+                    enc.emit_svc(abi.svc_imm);
+                    if abi.is_macos {
+                        enc.emit_bcond_imm(COND_CS, 4); // carry set => errno in x0
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 1);
+                        enc.emit_b_imm(3);
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        enc.emit_cmp_reg_imm0(X0);
+                        enc.emit_bcond_imm(COND_GE, 4);
+                        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+                        enc.emit_mov_imm64(X0, 0);
+                        enc.emit_b_imm(3);
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 1);
+                    }
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }

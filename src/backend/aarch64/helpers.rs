@@ -350,3 +350,202 @@ pub(super) fn emit_vec_grow_helper(enc: &mut Encoder) {
     enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
     enc.emit_u32(0xD65F_03C0); // ret
 }
+
+/// Emit `__zev_tcp_listen(x0: port) -> (x0: tag, x1: fd_or_errno)` (Linux & macOS AArch64).
+/// Creates AF_INET/SOCK_STREAM socket, sets SO_REUSEADDR, binds 0.0.0.0:port, listens(128).
+pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(32);
+
+    // Save htons(port) at [fp - 8]
+    enc.emit_u32(0x5A00_0409 | (X0 << 5)); // rev16 w9, w0
+    enc.emit_store_fp(X9, -8);
+
+    // socket(AF_INET=2, SOCK_STREAM=1, 0)
+    enc.emit_mov_imm64(X0, 2);
+    enc.emit_mov_imm64(X1, 1);
+    enc.emit_mov_imm64(X2, 0);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_socket as i64);
+    enc.emit_svc(abi.svc_imm);
+    let err_no_close_jumps = emit_sys_err_branch(enc, abi);
+    enc.emit_store_fp(X0, -16); // fd
+
+    // setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4)
+    enc.emit_mov_imm64(X9, 1);
+    enc.emit_store_fp(X9, -24);
+    enc.emit_load_fp(X0, -16);
+    enc.emit_mov_imm64(X1, abi.sol_socket as i64);
+    enc.emit_mov_imm64(X2, abi.so_reuseaddr as i64);
+    enc.emit_addr_fp(X3, -24);
+    enc.emit_mov_imm64(X4, 4);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_setsockopt as i64);
+    enc.emit_svc(abi.svc_imm);
+
+    // sockaddr_in at [sp + 0]: macOS has (sin_len=16, family=2), Linux has (family=2u16)
+    enc.emit_str_uimm(XZR, SP, 0);
+    enc.emit_str_uimm(XZR, SP, 1);
+    enc.emit_load_fp(X9, -8); // htons(port) in bits 0..15
+    enc.emit_u32(0xD370_3D29); // lsl x9, x9, #16
+    let fam_word = if abi.is_macos { 0x0210i64 } else { 0x0002i64 };
+    enc.emit_mov_imm64(X10, fam_word);
+    enc.emit_orr(X9, X9, X10);
+    enc.emit_str_uimm(X9, SP, 0);
+
+    // bind(fd, sp, 16)
+    enc.emit_load_fp(X0, -16);
+    enc.emit_add_imm12(X1, SP, 0);
+    enc.emit_mov_imm64(X2, 16);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_bind as i64);
+    enc.emit_svc(abi.svc_imm);
+    let err_close_1 = emit_sys_err_branch(enc, abi);
+
+    // listen(fd, 128)
+    enc.emit_load_fp(X0, -16);
+    enc.emit_mov_imm64(X1, 128);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_listen as i64);
+    enc.emit_svc(abi.svc_imm);
+    let err_close_2 = emit_sys_err_branch(enc, abi);
+
+    // Ok(fd)
+    enc.emit_load_fp(X1, -16);
+    enc.emit_mov_imm64(X0, 1);
+    let ok_done = enc.word_len();
+    enc.emit_b_imm(0);
+
+    // err_close: save errno, close fd, return Err(errno)
+    let err_close = enc.word_len();
+    if !abi.is_macos {
+        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X0); // neg x0, x0
+    }
+    enc.emit_store_fp(X0, -8);
+    enc.emit_load_fp(X0, -16);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_close as i64);
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_load_fp(X1, -8);
+    enc.emit_mov_imm64(X0, 0);
+    let err_close_done = enc.word_len();
+    enc.emit_b_imm(0);
+
+    // err_no_close: return Err(errno)
+    let err_no_close = enc.word_len();
+    if abi.is_macos {
+        enc.emit_mov_rr(X1, X0);
+    } else {
+        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+    }
+    enc.emit_mov_imm64(X0, 0);
+
+    let epilogue = enc.word_len();
+    patch_bcond(enc, err_no_close_jumps.0, err_no_close_jumps.1, err_no_close);
+    patch_bcond(enc, err_close_1.0, err_close_1.1, err_close);
+    patch_bcond(enc, err_close_2.0, err_close_2.1, err_close);
+    patch_b(enc, ok_done, epilogue);
+    patch_b(enc, err_close_done, epilogue);
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}
+
+/// Emit `__zev_tcp_connect(x0: port) -> (x0: tag, x1: fd_or_errno)` (Linux & macOS AArch64).
+/// Connects to loopback 127.0.0.1:port.
+pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(32);
+
+    enc.emit_u32(0x5A00_0409 | (X0 << 5)); // rev16 w9, w0
+    enc.emit_store_fp(X9, -8);
+
+    // socket(AF_INET=2, SOCK_STREAM=1, 0)
+    enc.emit_mov_imm64(X0, 2);
+    enc.emit_mov_imm64(X1, 1);
+    enc.emit_mov_imm64(X2, 0);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_socket as i64);
+    enc.emit_svc(abi.svc_imm);
+    let err_no_close_jumps = emit_sys_err_branch(enc, abi);
+    enc.emit_store_fp(X0, -16); // fd
+
+    // sockaddr_in at [sp + 0]: family + htons(port) + 127.0.0.1 (0x0100_007F)
+    enc.emit_str_uimm(XZR, SP, 0);
+    enc.emit_str_uimm(XZR, SP, 1);
+    enc.emit_load_fp(X9, -8);
+    enc.emit_u32(0xD370_3D29); // lsl x9, x9, #16
+    let fam_word = if abi.is_macos { 0x0210i64 } else { 0x0002i64 };
+    enc.emit_mov_imm64(X10, fam_word);
+    enc.emit_orr(X9, X9, X10);
+    enc.emit_mov_imm64(X10, 0x0100_007Fi64 << 32);
+    enc.emit_orr(X9, X9, X10);
+    enc.emit_str_uimm(X9, SP, 0);
+
+    // connect(fd, sp, 16)
+    enc.emit_load_fp(X0, -16);
+    enc.emit_add_imm12(X1, SP, 0);
+    enc.emit_mov_imm64(X2, 16);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_connect as i64);
+    enc.emit_svc(abi.svc_imm);
+    let err_close_1 = emit_sys_err_branch(enc, abi);
+
+    enc.emit_load_fp(X1, -16);
+    enc.emit_mov_imm64(X0, 1);
+    let ok_done = enc.word_len();
+    enc.emit_b_imm(0);
+
+    let err_close = enc.word_len();
+    if !abi.is_macos {
+        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X0);
+    }
+    enc.emit_store_fp(X0, -8);
+    enc.emit_load_fp(X0, -16);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_close as i64);
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_load_fp(X1, -8);
+    enc.emit_mov_imm64(X0, 0);
+    let err_close_done = enc.word_len();
+    enc.emit_b_imm(0);
+
+    let err_no_close = enc.word_len();
+    if abi.is_macos {
+        enc.emit_mov_rr(X1, X0);
+    } else {
+        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+    }
+    enc.emit_mov_imm64(X0, 0);
+
+    let epilogue = enc.word_len();
+    patch_bcond(enc, err_no_close_jumps.0, err_no_close_jumps.1, err_no_close);
+    patch_bcond(enc, err_close_1.0, err_close_1.1, err_close);
+    patch_b(enc, ok_done, epilogue);
+    patch_b(enc, err_close_done, epilogue);
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}
+
+fn emit_sys_err_branch(enc: &mut Encoder, abi: SysAbi) -> (usize, u32) {
+    let cond = if abi.is_macos {
+        COND_CS
+    } else {
+        enc.emit_cmp_reg_imm0(X0);
+        COND_LT
+    };
+    let pos = enc.word_len();
+    enc.emit_bcond_imm(cond, 0);
+    (pos, cond)
+}
+
+fn patch_bcond(enc: &mut Encoder, pos: usize, cond: u32, target: usize) {
+    let rel = (target as i32) - (pos as i32);
+    let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | cond;
+    let b = pos * 4;
+    enc.code[b..b + 4].copy_from_slice(&insn.to_le_bytes());
+}
+
+fn patch_b(enc: &mut Encoder, pos: usize, target: usize) {
+    let rel = (target as i32) - (pos as i32);
+    let insn = 0x1400_0000u32 | ((rel as u32) & 0x03FF_FFFF);
+    let b = pos * 4;
+    enc.code[b..b + 4].copy_from_slice(&insn.to_le_bytes());
+}
