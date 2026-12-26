@@ -67,6 +67,7 @@ jobs:
         if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: |
           ./target/release/zev build examples/hello.zev --target macos-aarch64 -o hello_arm64 --release
-          codesign -s - --force hello_arm64 2>/dev/null || true
+          codesign -s - --force hello_arm64
+          codesign -vv hello_arm64
           ./hello_arm64
           rm -f hello_arm64

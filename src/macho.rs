@@ -7,6 +7,11 @@ pub const MACHO_TEXT_BASE: u64 = 0x0040_0000;
 pub const MACHO_BSS_VADDR: u64 = 0x0060_0000;
 pub const MACHO_CODE_OFFSET: u64 = 0x1000;
 
+/// Apple Silicon (arm64) macOS requires 16 KiB page alignment and a 4 GiB __PAGEZERO.
+pub const MACHO_ARM64_TEXT_BASE: u64 = 0x1_0000_0000;
+pub const MACHO_ARM64_CODE_OFFSET: u64 = 0x4000;
+const MACHO_ARM64_PAGE_ALIGN: u64 = 0x4000;
+
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 const CPU_SUBTYPE_X86_64_ALL: u32 = 3;
@@ -27,27 +32,62 @@ const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 
 /// Emit a standalone macOS x86-64 Mach-O 64-bit executable with zero external dependencies.
 pub fn emit_macho64(code: &[u8], entry_offset: usize) -> Vec<u8> {
-    emit_macho64_arch(code, entry_offset, CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, 4, 42, 16)
+    emit_macho64_arch(
+        code,
+        entry_offset,
+        CPU_TYPE_X86_64,
+        CPU_SUBTYPE_X86_64_ALL,
+        MACHO_TEXT_BASE,
+        MACHO_CODE_OFFSET,
+        0x1000,
+        MACHO_BSS_VADDR,
+        4,
+        42,
+        16,
+    )
 }
 
 /// Emit a standalone macOS Apple Silicon (ARM64) Mach-O 64-bit executable.
+/// Uses a 4 GiB `__PAGEZERO`, `__TEXT` at `0x1_0000_0000`, and 16 KiB page alignment.
 pub fn emit_macho64_arm64(code: &[u8], entry_offset: usize) -> Vec<u8> {
+    let text_vm_size = align_up_u64(
+        MACHO_ARM64_CODE_OFFSET + code.len() as u64,
+        MACHO_ARM64_PAGE_ALIGN,
+    );
+    let bss_vaddr = MACHO_ARM64_TEXT_BASE + text_vm_size;
     // ARM_THREAD_STATE64 = 6, count = 68 u32s, pc is register index 32
-    emit_macho64_arch(code, entry_offset, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 6, 68, 32)
+    emit_macho64_arch(
+        code,
+        entry_offset,
+        CPU_TYPE_ARM64,
+        CPU_SUBTYPE_ARM64_ALL,
+        MACHO_ARM64_TEXT_BASE,
+        MACHO_ARM64_CODE_OFFSET,
+        MACHO_ARM64_PAGE_ALIGN,
+        bss_vaddr,
+        6,
+        68,
+        32,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_macho64_arch(
     code: &[u8],
     entry_offset: usize,
     cpu_type: u32,
     cpu_subtype: u32,
+    text_base: u64,
+    code_offset: u64,
+    page_align: u64,
+    bss_vaddr: u64,
     thread_flavor: u32,
     thread_count: u32,
     pc_reg_idx: usize,
 ) -> Vec<u8> {
-    let text_file_size = MACHO_CODE_OFFSET + code.len() as u64;
-    let text_vm_size = align_up_u64(text_file_size, 0x1000);
-    let entry_vaddr = MACHO_TEXT_BASE + MACHO_CODE_OFFSET + entry_offset as u64;
+    let text_file_size = align_up_u64(code_offset + code.len() as u64, page_align);
+    let text_vm_size = text_file_size;
+    let entry_vaddr = text_base + code_offset + entry_offset as u64;
 
     // Load command sizes:
     // 0: LC_SEGMENT_64 __PAGEZERO (72 bytes)
@@ -60,7 +100,7 @@ fn emit_macho64_arch(
     let thread_cmd_sz: u32 = 16 + thread_count * 4;
     let sizeofcmds: u32 = pagezero_cmd_sz + text_cmd_sz + data_cmd_sz + thread_cmd_sz;
 
-    let mut buf = vec![0u8; MACHO_CODE_OFFSET as usize];
+    let mut buf = vec![0u8; code_offset as usize];
 
     // mach_header_64 (32 bytes)
     write_u32(&mut buf, 0, MH_MAGIC_64);
@@ -74,13 +114,13 @@ fn emit_macho64_arch(
 
     let mut off = 32usize;
 
-    // LC_SEGMENT_64: __PAGEZERO (prot = 0, covers 0..MACHO_TEXT_BASE)
+    // LC_SEGMENT_64: __PAGEZERO (prot = 0, covers 0..text_base)
     write_segment_64(
         &mut buf,
         off,
         b"__PAGEZERO\0\0\0\0\0\0",
         0,
-        MACHO_TEXT_BASE,
+        text_base,
         0,
         0,
         0,
@@ -93,7 +133,7 @@ fn emit_macho64_arch(
     write_u32(&mut buf, off, LC_SEGMENT_64);
     write_u32(&mut buf, off + 4, text_cmd_sz);
     buf[off + 8..off + 24].copy_from_slice(b"__TEXT\0\0\0\0\0\0\0\0\0\0");
-    write_u64(&mut buf, off + 24, MACHO_TEXT_BASE); // vmaddr
+    write_u64(&mut buf, off + 24, text_base); // vmaddr
     write_u64(&mut buf, off + 32, text_vm_size); // vmsize
     write_u64(&mut buf, off + 40, 0); // fileoff
     write_u64(&mut buf, off + 48, text_file_size); // filesize
@@ -106,9 +146,9 @@ fn emit_macho64_arch(
     let s = off + 72;
     buf[s..s + 16].copy_from_slice(b"__text\0\0\0\0\0\0\0\0\0\0");
     buf[s + 16..s + 32].copy_from_slice(b"__TEXT\0\0\0\0\0\0\0\0\0\0");
-    write_u64(&mut buf, s + 32, MACHO_TEXT_BASE + MACHO_CODE_OFFSET); // addr
+    write_u64(&mut buf, s + 32, text_base + code_offset); // addr
     write_u64(&mut buf, s + 40, code.len() as u64); // size
-    write_u32(&mut buf, s + 48, MACHO_CODE_OFFSET as u32); // offset
+    write_u32(&mut buf, s + 48, code_offset as u32); // offset
     write_u32(&mut buf, s + 52, 4); // align (2^4 = 16)
     write_u32(&mut buf, s + 56, 0); // reloff
     write_u32(&mut buf, s + 60, 0); // nreloc
@@ -119,13 +159,13 @@ fn emit_macho64_arch(
     );
     off += text_cmd_sz as usize;
 
-    // LC_SEGMENT_64: __DATA (zero-filled BSS page for argc/argv)
+    // LC_SEGMENT_64: __DATA (zero-filled BSS page)
     write_segment_64(
         &mut buf,
         off,
         b"__DATA\0\0\0\0\0\0\0\0\0\0",
-        MACHO_BSS_VADDR,
-        0x1000,
+        bss_vaddr,
+        page_align,
         0,
         0,
         VM_PROT_READ | VM_PROT_WRITE,
@@ -142,6 +182,8 @@ fn emit_macho64_arch(
     write_u64(&mut buf, off + 16 + pc_reg_idx * 8, entry_vaddr);
 
     buf.extend_from_slice(code);
+    // Pad file out to page_align so filesize matches __TEXT segment exactly
+    buf.resize(text_file_size as usize, 0);
     buf
 }
 
