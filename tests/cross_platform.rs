@@ -82,29 +82,69 @@ fn cross_platform_safety_rejects_dangling_borrow_with_json_diag() {
 }
 
 #[test]
+fn cross_platform_windows_pe32_plus_emits_valid_exe() {
+    let src = r#"
+    fn main() -> i64 {
+        let _ = write_str("hello windows\n")
+        return 0
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+        target: Target::WindowsX86_64,
+    };
+    let bin = compile_source(src, opts).expect("windows PE32+ compile failed");
+    assert_eq!(&bin.elf_bytes[0..2], b"MZ");
+    let pe_off = u32::from_le_bytes(bin.elf_bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bin.elf_bytes[pe_off..pe_off + 4], b"PE\0\0");
+    assert!(bin
+        .elf_bytes
+        .windows(b"kernel32.dll".len())
+        .any(|w| w == b"kernel32.dll"));
+}
+
+#[test]
+fn cross_platform_macos_macho64_emits_valid_binary() {
+    let src = r#"
+    fn main() -> i64 {
+        let _ = write_str("hello macos\n")
+        return 0
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+        target: Target::MacosX86_64,
+    };
+    let bin = compile_source(src, opts).expect("macos Mach-O compile failed");
+    assert_eq!(
+        u32::from_le_bytes(bin.elf_bytes[0..4].try_into().unwrap()),
+        0xFEED_FACF
+    );
+    assert!(bin
+        .elf_bytes
+        .windows(b"__TEXT".len())
+        .any(|w| w == b"__TEXT"));
+}
+
+#[test]
 fn cross_platform_unimplemented_targets_report_z3002() {
     let src = "fn main() -> i64 { return 0 }";
-    for target in [
-        Target::MacosX86_64,
-        Target::MacosAarch64,
-        Target::WindowsX86_64,
-    ] {
-        let opts = CompileOptions {
-            check_overflow: true,
-            optimize: true,
-            target,
-        };
-        let err = compile_source(src, opts);
-        match err {
-            Ok(_) => panic!("expected Z3002 for target {}", target),
-            Err(diags) => {
-                assert!(
-                    diags.iter().any(|d| d.code == "Z3002"),
-                    "expected Z3002 for target {}, got {:?}",
-                    target,
-                    diags
-                );
-            }
+    let opts = CompileOptions {
+        check_overflow: true,
+        optimize: true,
+        target: Target::MacosAarch64,
+    };
+    let err = compile_source(src, opts);
+    match err {
+        Ok(_) => panic!("expected Z3002 for target macos-aarch64"),
+        Err(diags) => {
+            assert!(
+                diags.iter().any(|d| d.code == "Z3002"),
+                "expected Z3002 for macos-aarch64, got {:?}",
+                diags
+            );
         }
     }
 }

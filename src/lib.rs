@@ -8,8 +8,10 @@ pub mod ir_lower;
 pub mod ir_opt;
 pub mod lexer;
 pub mod loader;
+pub mod macho;
 pub mod mono;
 pub mod parser;
+pub mod pe;
 pub mod sema;
 pub mod target;
 
@@ -87,11 +89,16 @@ pub fn compile_program(
             Span::new(0, 0),
         )
         .with_help(
-            "currently supported native backend: linux-x86_64 (use `zev check` on other hosts, or pass `--target linux-x86_64`)",
+            "currently supported native backends: linux-x86_64, macos-x86_64, windows-x86_64",
         )]);
     }
-    let asm = backend::x86_64::compile_module(&ir)?;
-    let elf_bytes = elf::emit_elf64(&asm.code, asm.entry_offset);
+    let asm = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
+    let elf_bytes = match opts.target {
+        Target::LinuxX86_64 => elf::emit_elf64(&asm.code, asm.entry_offset),
+        Target::MacosX86_64 => macho::emit_macho64(&asm.code, asm.entry_offset),
+        Target::WindowsX86_64 => pe::emit_pe64(&asm.code, asm.entry_offset),
+        Target::MacosAarch64 => unreachable!("guarded by supports_native_codegen"),
+    };
     Ok(CompiledBinary {
         ir,
         code: asm.code,

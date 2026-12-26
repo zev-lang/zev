@@ -52,3 +52,13 @@ jobs:
           ./target/release/zev run examples/cat.zev -- examples/hello.zev
           ./target/release/zev run selfhost/lexer.zev --release
           ./target/release/zev run selfhost/parser.zev --release
+
+      - name: Smoke-test native PE32+ executable (Windows x86-64)
+        if: runner.os == 'Windows' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          ./target/release/zev.exe build examples/hello.zev --target windows-x86_64 -o hello_win.exe --release
+          ./hello_win.exe
+          ./target/release/zev.exe build examples/region_structs.zev --target windows-x86_64 -o region_win.exe --release
+          ./region_win.exe
+          rm -f hello_win.exe region_win.exe

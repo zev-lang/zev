@@ -61,7 +61,10 @@ impl Target {
 
     /// True if native zero-dependency executable emission is currently implemented.
     pub fn supports_native_codegen(self) -> bool {
-        matches!(self, Self::LinuxX86_64)
+        matches!(
+            self,
+            Self::LinuxX86_64 | Self::MacosX86_64 | Self::WindowsX86_64
+        )
     }
 
     /// True if executables produced for this target can run directly on this host.
@@ -117,7 +120,8 @@ mod tests {
         assert_eq!(Target::LinuxX86_64.exe_ext(), "");
         assert_eq!(Target::WindowsX86_64.exe_ext(), ".exe");
         assert!(Target::LinuxX86_64.supports_native_codegen());
-        assert!(!Target::WindowsX86_64.supports_native_codegen());
+        assert!(Target::MacosX86_64.supports_native_codegen());
+        assert!(Target::WindowsX86_64.supports_native_codegen());
         assert!(!Target::MacosAarch64.supports_native_codegen());
     }
 }
