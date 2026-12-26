@@ -15,6 +15,13 @@ fn main() {
     }
 
     let cmd = args[0].as_str();
+    if cmd == "lsp" {
+        if let Err(e) = zev::lsp::run_stdio() {
+            eprintln!("error: lsp failed: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
     let mut file: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut dump_ir = false;
@@ -290,4 +297,5 @@ fn print_usage() {
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev test  <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
     eprintln!("  zev fmt   <file.zev> [-w|--write] [--check]");
+    eprintln!("  zev lsp   (start stdio JSON-RPC language server)");
 }

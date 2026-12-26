@@ -8,6 +8,7 @@ pub mod ir_lower;
 pub mod ir_opt;
 pub mod lexer;
 pub mod loader;
+pub mod lsp;
 pub mod macho;
 pub mod mono;
 pub mod parser;

@@ -1,13 +1,16 @@
 const vscode = require("vscode");
-const { execFile } = require("child_process");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
+const { spawn } = require("child_process");
 
 /** @type {vscode.DiagnosticCollection} */
 let diagnostics;
 /** @type {vscode.Terminal | undefined} */
 let zevTerminal;
+/** @type {import("child_process").ChildProcessWithoutNullStreams | undefined} */
+let lspProc;
+let nextId = 1;
+/** @type {Map<number, (res: any) => void>} */
+const pending = new Map();
+let recvBuf = Buffer.alloc(0);
 
 function getConfig() {
   const cfg = vscode.workspace.getConfiguration("zev");
@@ -26,123 +29,116 @@ function getTerminal() {
   return zevTerminal;
 }
 
-/**
- * Run `zev check <file> --error-format=json` and update squiggles.
- * @param {vscode.TextDocument} doc
- */
-function checkDocument(doc) {
-  if (doc.languageId !== "zev" || doc.isUntitled) {
-    return;
-  }
-  const { zevPath } = getConfig();
-  const filePath = doc.uri.fsPath;
-  const cwd = path.dirname(filePath);
-
-  execFile(
-    zevPath,
-    ["check", filePath, "--error-format=json"],
-    { cwd, maxBuffer: 4 * 1024 * 1024 },
-    (err, _stdout, stderr) => {
-      // Missing compiler binary: clear quietly without spamming errors.
-      if (err && err.code === "ENOENT") {
-        diagnostics.delete(doc.uri);
-        return;
-      }
-
-      const raw = (stderr || "").trim();
-      if (!raw) {
-        diagnostics.set(doc.uri, []);
-        return;
-      }
-
-      let items;
-      try {
-        items = JSON.parse(raw);
-      } catch {
-        diagnostics.set(doc.uri, []);
-        return;
-      }
-
-      if (!Array.isArray(items)) {
-        diagnostics.set(doc.uri, []);
-        return;
-      }
-
-      const mapped = items.map((d) => {
-        const line = Math.max(0, (d.line || 1) - 1);
-        const col = Math.max(0, (d.col || 1) - 1);
-        const spanLen =
-          d.span && d.span.end > d.span.start ? d.span.end - d.span.start : 1;
-        const range = new vscode.Range(
-          new vscode.Position(line, col),
-          new vscode.Position(line, col + spanLen)
-        );
-        const msg = d.help ? `${d.message}\nhelp: ${d.help}` : d.message;
-        const diag = new vscode.Diagnostic(
-          range,
-          msg,
-          vscode.DiagnosticSeverity.Error
-        );
-        diag.source = "zev";
-        if (d.code) {
-          diag.code = d.code;
-        }
-        return diag;
-      });
-
-      diagnostics.set(doc.uri, mapped);
-    }
-  );
+function sendLsp(obj) {
+  if (!lspProc || lspProc.killed || !lspProc.stdin.writable) return;
+  const body = Buffer.from(JSON.stringify(obj), "utf8");
+  const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
+  lspProc.stdin.write(Buffer.concat([header, body]));
 }
 
-/**
- * Format document using `zev fmt` via a temp file so unsaved edits are preserved.
- * @param {vscode.TextDocument} doc
- * @returns {Promise<vscode.TextEdit[]>}
- */
-function formatDocument(doc) {
-  const { zevPath } = getConfig();
-  const tmpPath = path.join(
-    os.tmpdir(),
-    `zev_fmt_${process.pid}_${Date.now()}.zev`
-  );
-  const original = doc.getText();
-  try {
-    fs.writeFileSync(tmpPath, original, "utf8");
-  } catch {
-    return Promise.resolve([]);
-  }
-
+function requestLsp(method, params) {
+  if (!lspProc || lspProc.killed) return Promise.resolve(null);
+  const id = nextId++;
   return new Promise((resolve) => {
-    execFile(
-      zevPath,
-      ["fmt", tmpPath],
-      { maxBuffer: 8 * 1024 * 1024 },
-      (err, stdout) => {
-        try {
-          fs.unlinkSync(tmpPath);
-        } catch {
-          // ignore cleanup failure
-        }
-        if (err || typeof stdout !== "string" || stdout === original) {
-          resolve([]);
-          return;
-        }
-        const fullRange = new vscode.Range(
-          doc.positionAt(0),
-          doc.positionAt(original.length)
-        );
-        resolve([vscode.TextEdit.replace(fullRange, stdout)]);
+    pending.set(id, resolve);
+    sendLsp({ jsonrpc: "2.0", id, method, params });
+  });
+}
+
+function handleLspMessage(msg) {
+  if (typeof msg.id === "number" && pending.has(msg.id)) {
+    const resolve = pending.get(msg.id);
+    pending.delete(msg.id);
+    resolve(msg.result);
+    return;
+  }
+  if (msg.method === "textDocument/publishDiagnostics" && msg.params) {
+    const uri = vscode.Uri.parse(msg.params.uri);
+    const items = (msg.params.diagnostics || []).map((d) => {
+      const start = d.range.start;
+      const end = d.range.end;
+      const range = new vscode.Range(
+        new vscode.Position(start.line, start.character),
+        new vscode.Position(end.line, end.character)
+      );
+      const diag = new vscode.Diagnostic(
+        range,
+        d.message,
+        vscode.DiagnosticSeverity.Error
+      );
+      diag.source = d.source || "zev";
+      if (d.code) diag.code = d.code;
+      return diag;
+    });
+    diagnostics.set(uri, items);
+  }
+}
+
+function startLsp() {
+  const { zevPath } = getConfig();
+  try {
+    lspProc = spawn(zevPath, ["lsp"], { stdio: ["pipe", "pipe", "ignore"] });
+  } catch {
+    lspProc = undefined;
+    return;
+  }
+  lspProc.on("error", () => {
+    lspProc = undefined;
+    for (const resolve of pending.values()) resolve(null);
+    pending.clear();
+  });
+  lspProc.on("exit", () => {
+    lspProc = undefined;
+    for (const resolve of pending.values()) resolve(null);
+    pending.clear();
+  });
+  lspProc.stdout.on("data", (chunk) => {
+    recvBuf = Buffer.concat([recvBuf, chunk]);
+    while (true) {
+      const headerEnd = recvBuf.indexOf("\r\n\r\n");
+      if (headerEnd === -1) break;
+      const header = recvBuf.slice(0, headerEnd).toString("ascii");
+      const m = /Content-Length:\s*(\d+)/i.exec(header);
+      if (!m) break;
+      const len = parseInt(m[1], 10);
+      const msgStart = headerEnd + 4;
+      if (recvBuf.length < msgStart + len) break;
+      const body = recvBuf.slice(msgStart, msgStart + len).toString("utf8");
+      recvBuf = recvBuf.slice(msgStart + len);
+      try {
+        handleLspMessage(JSON.parse(body));
+      } catch {
+        // ignore malformed frame
       }
-    );
+    }
+  });
+
+  requestLsp("initialize", {
+    processId: process.pid,
+    rootUri: null,
+    capabilities: {},
+  }).then(() => {
+    sendLsp({ jsonrpc: "2.0", method: "initialized", params: {} });
+    for (const doc of vscode.workspace.textDocuments) {
+      if (doc.languageId === "zev") {
+        sendLsp({
+          jsonrpc: "2.0",
+          method: "textDocument/didOpen",
+          params: {
+            textDocument: {
+              uri: doc.uri.toString(),
+              languageId: "zev",
+              version: doc.version,
+              text: doc.getText(),
+            },
+          },
+        });
+      }
+    }
   });
 }
 
 class ZevCodeLensProvider {
-  /**
-   * @param {vscode.TextDocument} doc
-   * @returns {vscode.CodeLens[]}
-   */
   provideCodeLenses(doc) {
     const lenses = [];
     for (let i = 0; i < doc.lineCount; i++) {
@@ -170,14 +166,12 @@ class ZevCodeLensProvider {
   }
 }
 
-/**
- * @param {vscode.ExtensionContext} context
- */
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection("zev");
   context.subscriptions.push(diagnostics);
 
-  // Commands
+  startLsp();
+
   context.subscriptions.push(
     vscode.commands.registerCommand("zev.runFile", (uri) => {
       const targetUri =
@@ -185,8 +179,7 @@ function activate(context) {
       if (!targetUri) return;
       const { zevPath, release } = getConfig();
       const flag = release ? " --release" : "";
-      const term = getTerminal();
-      term.sendText(`"${zevPath}" run "${targetUri.fsPath}"${flag}`);
+      getTerminal().sendText(`"${zevPath}" run "${targetUri.fsPath}"${flag}`);
     }),
     vscode.commands.registerCommand("zev.testFile", (uri) => {
       const targetUri =
@@ -194,52 +187,157 @@ function activate(context) {
       if (!targetUri) return;
       const { zevPath, release } = getConfig();
       const flag = release ? " --release" : "";
-      const term = getTerminal();
-      term.sendText(`"${zevPath}" test "${targetUri.fsPath}"${flag}`);
+      getTerminal().sendText(`"${zevPath}" test "${targetUri.fsPath}"${flag}`);
     }),
     vscode.commands.registerCommand("zev.checkFile", () => {
-      const doc =
-        vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
-      if (doc) checkDocument(doc);
+      const doc = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
+      if (!doc || doc.languageId !== "zev") return;
+      sendLsp({
+        jsonrpc: "2.0",
+        method: "textDocument/didChange",
+        params: {
+          textDocument: { uri: doc.uri.toString(), version: doc.version },
+          contentChanges: [{ text: doc.getText() }],
+        },
+      });
+    })
+  );
+
+  // Sync open/change/close for live unsaved-buffer diagnostics
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId !== "zev") return;
+      sendLsp({
+        jsonrpc: "2.0",
+        method: "textDocument/didOpen",
+        params: {
+          textDocument: {
+            uri: doc.uri.toString(),
+            languageId: "zev",
+            version: doc.version,
+            text: doc.getText(),
+          },
+        },
+      });
+    }),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document.languageId !== "zev") return;
+      sendLsp({
+        jsonrpc: "2.0",
+        method: "textDocument/didChange",
+        params: {
+          textDocument: { uri: e.document.uri.toString(), version: e.document.version },
+          contentChanges: [{ text: e.document.getText() }],
+        },
+      });
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.languageId !== "zev") return;
+      sendLsp({
+        jsonrpc: "2.0",
+        method: "textDocument/didClose",
+        params: { textDocument: { uri: doc.uri.toString() } },
+      });
+      diagnostics.delete(doc.uri);
+    })
+  );
+
+  // Hover provider
+  context.subscriptions.push(
+    vscode.languages.registerHoverProvider("zev", {
+      async provideHover(doc, pos) {
+        const res = await requestLsp("textDocument/hover", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.contents) return undefined;
+        return new vscode.Hover(new vscode.MarkdownString(res.contents.value));
+      },
+    })
+  );
+
+  // Completion provider
+  context.subscriptions.push(
+    vscode.languages.registerCompletionItemProvider(
+      "zev",
+      {
+        async provideCompletionItems(doc, pos) {
+          const res = await requestLsp("textDocument/completion", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (!Array.isArray(res)) return [];
+          return res.map((it) => {
+            const item = new vscode.CompletionItem(it.label, it.kind || vscode.CompletionItemKind.Text);
+            if (it.detail) item.detail = it.detail;
+            return item;
+          });
+        },
+      },
+      ".",
+      "@"
+    )
+  );
+
+  // Go-to-definition provider
+  context.subscriptions.push(
+    vscode.languages.registerDefinitionProvider("zev", {
+      async provideDefinition(doc, pos) {
+        const res = await requestLsp("textDocument/definition", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.uri || !res.range) return undefined;
+        const s = res.range.start;
+        const e = res.range.end;
+        return new vscode.Location(
+          vscode.Uri.parse(res.uri),
+          new vscode.Range(s.line, s.character, e.line, e.character)
+        );
+      },
     })
   );
 
   // Formatting provider
   context.subscriptions.push(
     vscode.languages.registerDocumentFormattingEditProvider("zev", {
-      provideDocumentFormattingEdits: formatDocument,
+      async provideDocumentFormattingEdits(doc) {
+        const res = await requestLsp("textDocument/formatting", {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((edit) =>
+          vscode.TextEdit.replace(
+            new vscode.Range(
+              edit.range.start.line,
+              edit.range.start.character,
+              edit.range.end.line,
+              edit.range.end.character
+            ),
+            edit.newText
+          )
+        );
+      },
     })
   );
 
-  // CodeLens provider (Run above main, Test above @test)
+  // CodeLens provider
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider(
       { language: "zev" },
       new ZevCodeLensProvider()
     )
   );
-
-  // Diagnostics lifecycle
-  context.subscriptions.push(
-    vscode.workspace.onDidOpenTextDocument(checkDocument),
-    vscode.workspace.onDidSaveTextDocument((doc) => {
-      if (getConfig().checkOnSave) checkDocument(doc);
-    }),
-    vscode.workspace.onDidCloseTextDocument((doc) => {
-      diagnostics.delete(doc.uri);
-    })
-  );
-
-  // Check already-open Zev documents on activation
-  for (const doc of vscode.workspace.textDocuments) {
-    checkDocument(doc);
-  }
 }
 
 function deactivate() {
-  if (diagnostics) {
-    diagnostics.dispose();
+  if (lspProc && !lspProc.killed) {
+    requestLsp("shutdown", null).finally(() => {
+      sendLsp({ jsonrpc: "2.0", method: "exit" });
+      lspProc.kill();
+    });
   }
+  if (diagnostics) diagnostics.dispose();
 }
 
 module.exports = { activate, deactivate };
