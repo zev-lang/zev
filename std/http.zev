@@ -1,0 +1,109 @@
+// Zero-copy HTTP/1.1 request parser and response writer written in pure Zev.
+// Built on region-backed StrBuf and str_slice for zero GC overhead per request.
+
+import std.json
+
+// Returns the HTTP request method (e.g. "GET", "POST"), or "" if malformed.
+fn http_method(req: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    while i < n && (str_byte_at(req, i) as i64) != 32 {
+        if (str_byte_at(req, i) as i64) == 13 || (str_byte_at(req, i) as i64) == 10 {
+            return ""
+        }
+        i = i + 1
+    }
+    if i >= n {
+        return ""
+    }
+    return str_slice(req, 0, i)
+}
+
+// Returns the HTTP request path (e.g. "/users"), or "" if malformed.
+fn http_path(req: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    while i < n && (str_byte_at(req, i) as i64) != 32 {
+        i = i + 1
+    }
+    if i >= n {
+        return ""
+    }
+    let start = i + 1
+    var j = start
+    while j < n {
+        let b = str_byte_at(req, j) as i64
+        if b == 32 || b == 13 || b == 10 {
+            break
+        }
+        j = j + 1
+    }
+    return str_slice(req, start, j)
+}
+
+// Returns the HTTP request body after `\r\n\r\n`, or "" if absent.
+fn http_body(req: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    while i + 3 < n {
+        if (str_byte_at(req, i) as i64) == 13
+        && (str_byte_at(req, i + 1) as i64) == 10
+        && (str_byte_at(req, i + 2) as i64) == 13
+        && (str_byte_at(req, i + 3) as i64) == 10
+        {
+            return str_slice(req, i + 4, n)
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn http_write_response(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str) {
+    sbuf_push_str(out, "HTTP/1.1 ")
+    json_push_i64(out, status)
+    sbuf_push_byte(out, 32)
+    sbuf_push_str(out, reason)
+    sbuf_push_str(out, "\r\nContent-Type: ")
+    sbuf_push_str(out, content_type)
+    sbuf_push_str(out, "\r\nConnection: close\r\nContent-Length: ")
+    json_push_i64(out, str_len(body))
+    sbuf_push_str(out, "\r\n\r\n")
+    sbuf_push_str(out, body)
+}
+
+fn http_write_json(out: mut StrBuf, status: i64, reason: str, json_body: str) {
+    http_write_response(out, status, reason, "application/json", json_body)
+}
+
+fn http_write_text(out: mut StrBuf, status: i64, reason: str, text_body: str) {
+    http_write_response(out, status, reason, "text/plain", text_body)
+}
+
+@test
+fn test_std_http() -> i64 {
+    let req = "POST /api/users HTTP/1.1\r\nHost: localhost\r\n\r\n{\"name\":\"zev\"}"
+    if !str_eq(http_method(req), "POST") {
+        return 1
+    }
+    if !str_eq(http_path(req), "/api/users") {
+        return 2
+    }
+    let body = http_body(req)
+    if !str_eq(body, "{\"name\":\"zev\"}") {
+        return 3
+    }
+    if !str_eq(json_get_str(body, "name"), "zev") {
+        return 4
+    }
+    region arena {
+        var resp = sbuf_new(arena, 256)
+        http_write_json(mut resp, 200, "OK", "{\"ok\":true}")
+        let rs = sbuf_as_str(ref resp)
+        let expected = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
+        if !str_eq(rs, expected) {
+            return 5
+        }
+        return 0
+    }
+    return 6
+}
