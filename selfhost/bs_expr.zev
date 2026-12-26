@@ -366,7 +366,13 @@ call_targets: mut Vec[i64],
                 }
             }
         } else {
-            bs_emit_mov_rax_imm64(code, 0)
+            let e_idx = bs_enum_find(src, starts, ends, sym_toks, vec_get(st, 4), vname)
+            let v_idx = bs_variant_find(src, starts, ends, sym_toks, e_idx, fname)
+            if v_idx >= 0 {
+                bs_emit_mov_rax_imm64(code, v_idx)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
         }
         vec_set(st, 0, pos + 3)
     } else if k == 1 {

@@ -102,6 +102,54 @@ name: str,
     return -1
 }
 
+// `sym_toks` enum layout (entries [256..512]):
+//   [256..288] enum name token index (up to 32 enums)
+//   [288..320] enum variant start offset (into [352..512])
+//   [320..352] enum variant count
+//   [352..512] flattened variant name token indices (up to 160 variants)
+fn bs_enum_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+enum_count: i64,
+name: str,
+) -> i64 {
+    var i = 0
+    while i < enum_count {
+        let t = vec_get(sym_toks, 256 + i)
+        if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn bs_variant_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+e_idx: i64,
+name: str,
+) -> i64 {
+    if e_idx < 0 {
+        return -1
+    }
+    let vstart = vec_get(sym_toks, 288 + e_idx)
+    let vcount = vec_get(sym_toks, 320 + e_idx)
+    var i = 0
+    while i < vcount {
+        let t = vec_get(sym_toks, 352 + vstart + i)
+        if str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
 // Decode a string literal token (including `\"` quotes) into `rodata`, returning byte length appended.
 fn bs_append_str_rodata(src: str, start: i64, end: i64, rodata: mut StrBuf) -> i64 {
     var written = 0

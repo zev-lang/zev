@@ -29,16 +29,19 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
             return 1
         }
 
-        // st[0] = cursor, st[1] = per-function sym_count, st[2] = struct_count, st[3] = total_field_count
-        var st = vec_new[i64](r, 4)
+        // st[0] = cursor, st[1] = per-function sym_count, st[2] = struct_count, st[3] = total_field_count,
+        // st[4] = enum_count, st[5] = total_variant_count
+        var st = vec_new[i64](r, 6)
+        vec_push(mut st, 0)
+        vec_push(mut st, 0)
         vec_push(mut st, 0)
         vec_push(mut st, 0)
         vec_push(mut st, 0)
         vec_push(mut st, 0)
 
-        var sym_toks = vec_new[i64](r, 256)
+        var sym_toks = vec_new[i64](r, 512)
         var si = 0
-        while si < 256 {
+        while si < 512 {
             if si >= 32 && si < 64 {
                 vec_push(mut sym_toks, -1)
             } else {
@@ -127,6 +130,53 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     vec_set(mut sym_toks, 128 + s_idx, f_count)
                     vec_set(mut st, 2, s_idx + 1)
                     vec_set(mut st, 3, f_start + f_count)
+                }
+                continue
+            }
+            if str_eq(top_txt, "enum") {
+                let e_name_tok = top_pos + 1
+                let e_idx = vec_get(ref st, 4)
+                let v_start = vec_get(ref st, 5)
+                var v_count = 0
+                vec_set(mut st, 0, top_pos + 2)
+                // Advance to opening `{`
+                while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 62 {
+                    vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                }
+                if vec_get(ref st, 0) < n {
+                    vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `{`
+                }
+                while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 63 {
+                    let vp = vec_get(ref st, 0)
+                    if vec_get(ref kinds, vp) == 1 {
+                        if v_start + v_count < 160 {
+                            vec_set(mut sym_toks, 352 + v_start + v_count, vp)
+                            v_count = v_count + 1
+                        }
+                        vec_set(mut st, 0, vp + 1)
+                        while vec_get(ref st, 0) < n {
+                            let tk = vec_get(ref kinds, vec_get(ref st, 0))
+                            if tk == 67 || tk == 63 {
+                                break
+                            }
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 67 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                    } else {
+                        vec_set(mut st, 0, vp + 1)
+                    }
+                }
+                if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 63 {
+                    vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
+                }
+                if e_idx < 32 {
+                    vec_set(mut sym_toks, 256 + e_idx, e_name_tok)
+                    vec_set(mut sym_toks, 288 + e_idx, v_start)
+                    vec_set(mut sym_toks, 320 + e_idx, v_count)
+                    vec_set(mut st, 4, e_idx + 1)
+                    vec_set(mut st, 5, v_start + v_count)
                 }
                 continue
             }
@@ -555,6 +605,11 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                             } else if str_eq(ptxt, "false") {
                                 pval = 0
                                 vec_set(mut st, 0, p + 1)
+                            } else if pk == 1 && p + 2 < n && vec_get(ref kinds, p + 1) == 68 && vec_get(ref kinds, p + 2) == 1 {
+                                let vname = bs_tok_text(src, ref starts, ref ends, p + 2)
+                                let e_idx = bs_enum_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 4), ptxt)
+                                pval = bs_variant_find(src, ref starts, ref ends, ref sym_toks, e_idx, vname)
+                                vec_set(mut st, 0, p + 3)
                             } else {
                                 pval = bs_parse_i64(src, vec_get(ref starts, p), vec_get(ref ends, p))
                                 vec_set(mut st, 0, p + 1)
@@ -887,6 +942,12 @@ fn test_selfhost_vec_ops() -> i64 {
 fn test_selfhost_match() -> i64 {
     let prog = "fn classify(x: i64) -> i64 { match x { -1 => return 1, 0 => return 2, 42 => return 40, _ => return 9, } } fn main() -> i64 { var acc = 0 match 2 { 1 => acc = 10, 2 => acc = 20, _ => acc = 30, } return classify(-1) + classify(0) + classify(42) + classify(7) + acc }"
     return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_match_out")
+}
+
+@test
+fn test_selfhost_enum_match() -> i64 {
+    let prog = "enum Color { Red, Green, Blue } fn score(c: Color) -> i64 { match c { Color.Red => return 10, Color.Green => return 20, Color.Blue => return 30, _ => return 0, } } fn main() -> i64 { return score(Color.Red) + score(Color.Green) + score(Color.Blue) }"
+    return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_enum_out")
 }
 
 fn main() -> i64 {
