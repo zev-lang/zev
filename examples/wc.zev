@@ -1,0 +1,35 @@
+import std.char
+
+fn main() -> i64 {
+    if argc() < 2 {
+        eprint_str("usage: wc <text>\n")
+        return 2
+    }
+    let text = arg_at(1)
+    let bytes = str_len(text)
+    var lines = 0
+    var words = 0
+    var in_word = false
+
+    for i in 0..bytes {
+        let b = str_byte_at(text, i)
+        if b == 10 {
+            lines = lines + 1
+        }
+        if is_ascii_space(b) {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            words = words + 1
+        }
+    }
+
+    write_str("lines=")
+    print_i64(lines)
+    write_str(" words=")
+    print_i64(words)
+    write_str(" bytes=")
+    print_i64(bytes)
+    write_str("\n")
+    return 0
+}

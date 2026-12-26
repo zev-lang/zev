@@ -1,0 +1,82 @@
+// Zero-copy CSV row parser written in pure Zev.
+// Splits a single line into `(start, end)` field spans stored in `starts`/`ends`.
+// Handles both plain and double-quoted fields (e.g. `"a,b",c,42`).
+
+fn csv_parse_row(line: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    let n = str_len(line)
+    var pos = 0
+
+    while pos <= n {
+        if pos < n && str_byte_at(line, pos) == 34 {
+            // Quoted field: skip opening '"'
+            let start = pos + 1
+            pos = start
+            while pos < n && str_byte_at(line, pos) != 34 {
+                pos = pos + 1
+            }
+            let end = pos
+            if pos < n {
+                pos = pos + 1 // skip closing '"'
+            }
+            vec_push(starts, start)
+            vec_push(ends, end)
+            if pos < n && str_byte_at(line, pos) == 44 {
+                pos = pos + 1
+                if pos == n {
+                    vec_push(starts, n)
+                    vec_push(ends, n)
+                    break
+                }
+            } else {
+                break
+            }
+        } else {
+            // Plain field up to ',' or EOL
+            let start = pos
+            while pos < n && str_byte_at(line, pos) != 44 {
+                pos = pos + 1
+            }
+            vec_push(starts, start)
+            vec_push(ends, pos)
+            if pos < n && str_byte_at(line, pos) == 44 {
+                pos = pos + 1
+                if pos == n {
+                    vec_push(starts, n)
+                    vec_push(ends, n)
+                    break
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    return vec_len(ref starts)
+}
+
+@test
+fn test_std_csv() -> i64 {
+    region arena {
+        var starts = vec_new[i64](arena, 16)
+        var ends = vec_new[i64](arena, 16)
+        let row = "zev,\"fast, safe\",2026"
+        let count = csv_parse_row(row, mut starts, mut ends)
+        if count != 3 {
+            return 1
+        }
+        let f0 = str_slice(row, vec_get(ref starts, 0), vec_get(ref ends, 0))
+        let f1 = str_slice(row, vec_get(ref starts, 1), vec_get(ref ends, 1))
+        let f2 = str_slice(row, vec_get(ref starts, 2), vec_get(ref ends, 2))
+        if !str_eq(f0, "zev") {
+            return 2
+        }
+        if !str_eq(f1, "fast, safe") {
+            return 3
+        }
+        if !str_eq(f2, "2026") {
+            return 4
+        }
+        return 0
+    }
+    return 5
+}
