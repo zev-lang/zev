@@ -495,6 +495,23 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     if vslot >= 0 {
                         bs_emit_vec_set(mut code, vslot)
                     }
+                } else if str_eq(txt, "vec_clear") {
+                    // `vec_clear([mut] v)`
+                    var p = pos + 2
+                    let pt = bs_tok_text(src, ref starts, ref ends, p)
+                    if str_eq(pt, "mut") || str_eq(pt, "ref") {
+                        p = p + 1
+                    }
+                    let vname = bs_tok_text(src, ref starts, ref ends, p)
+                    let vslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), vname)
+                    p = p + 1
+                    if p < n && vec_get(ref kinds, p) == 61 {
+                        p = p + 1 // skip `)`
+                    }
+                    vec_set(mut st, 0, p)
+                    if vslot >= 0 {
+                        bs_emit_vec_clear(mut code, vslot)
+                    }
                 } else if str_eq(txt, "print_i64") {
                     vec_set(mut st, 0, pos + 2) // skip `print_i64 (`
                     bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
@@ -763,6 +780,12 @@ fn test_selfhost_mini_compiler() -> i64 {
 fn test_selfhost_structs() -> i64 {
     let prog = "struct Point { x: i64, y: i64 } fn main() -> i64 { var p = Point { x: 10, y: 20 } p.x = p.x + 5 print_i64(p.x) return p.x + p.y }"
     return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_struct_out")
+}
+
+@test
+fn test_selfhost_vec_ops() -> i64 {
+    let prog = "fn main() -> i64 { region r { var v = vec_new[i64](r, 8) vec_push(mut v, 10) vec_push(mut v, 20) vec_push(mut v, 30) let last = vec_pop(mut v) let c = vec_cap(ref v) let l1 = vec_len(ref v) vec_clear(mut v) let l2 = vec_len(ref v) return last + c + l1 + l2 } return 1 }"
+    return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_vec_ops_out")
 }
 
 fn main() -> i64 {

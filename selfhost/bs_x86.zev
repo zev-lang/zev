@@ -486,6 +486,65 @@ fn bs_emit_vec_len(code: mut Vec[i64], vec_slot: i64) {
     bs_u8(code, 0x08) // mov rax, [rcx + 8] (len)
 }
 
+fn bs_emit_vec_cap(code: mut Vec[i64], vec_slot: i64) {
+    let vdisp = 0 - (vec_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, vdisp) // mov rcx, [rbp + vdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x10) // mov rax, [rcx + 16] (cap)
+}
+
+fn bs_emit_vec_clear(code: mut Vec[i64], vec_slot: i64) {
+    let vdisp = 0 - (vec_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, vdisp) // mov rcx, [rbp + vdisp32] (hdr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xC7)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08)
+    bs_u32_le(code, 0) // mov qword [rcx + 8], 0 (len = 0)
+}
+
+// Pops and returns the last element in `rax`; traps with `ud2` if empty.
+fn bs_emit_vec_pop(code: mut Vec[i64], vec_slot: i64) {
+    let vdisp = 0 - (vec_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, vdisp) // mov rcx, [rbp + vdisp32] (hdr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov r8, [rcx + 8] (len)
+    bs_u8(code, 0x4D)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xC0) // test r8, r8
+    bs_u8(code, 0x75)
+    bs_u8(code, 0x02) // jne +2
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x0B) // ud2
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC8) // dec r8
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov [rcx + 8], r8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x11) // mov rdx, [rcx] (data_ptr)
+    bs_u8(code, 0x4A)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0xC2) // mov rax, [rdx + r8*8]
+}
+
 // --- str fat-pointer (ptr, len) helpers ---
 
 fn bs_emit_lea_rodata_rax(code: mut Vec[i64]) -> i64 {

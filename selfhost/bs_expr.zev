@@ -261,6 +261,44 @@ call_targets: mut Vec[i64],
         } else {
             bs_emit_mov_rax_imm64(code, 0)
         }
+    } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && str_eq(bs_tok_text(src, starts, ends, pos), "vec_cap") {
+        // `vec_cap([ref] v)`
+        var p = pos + 2
+        let pt = bs_tok_text(src, starts, ends, p)
+        if str_eq(pt, "ref") || str_eq(pt, "mut") {
+            p = p + 1
+        }
+        let vname = bs_tok_text(src, starts, ends, p)
+        let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
+        p = p + 1
+        if p < n && vec_get(kinds, p) == 61 {
+            p = p + 1 // skip `)`
+        }
+        vec_set(st, 0, p)
+        if vslot >= 0 {
+            bs_emit_vec_cap(code, vslot)
+        } else {
+            bs_emit_mov_rax_imm64(code, 0)
+        }
+    } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && str_eq(bs_tok_text(src, starts, ends, pos), "vec_pop") {
+        // `vec_pop([mut] v)`
+        var p = pos + 2
+        let pt = bs_tok_text(src, starts, ends, p)
+        if str_eq(pt, "mut") || str_eq(pt, "ref") {
+            p = p + 1
+        }
+        let vname = bs_tok_text(src, starts, ends, p)
+        let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
+        p = p + 1
+        if p < n && vec_get(kinds, p) == 61 {
+            p = p + 1 // skip `)`
+        }
+        vec_set(st, 0, p)
+        if vslot >= 0 {
+            bs_emit_vec_pop(code, vslot)
+        } else {
+            bs_emit_mov_rax_imm64(code, 0)
+        }
     } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 {
         // Function call: `name(arg0, arg1, ...)`
         let target_tok = pos
