@@ -143,6 +143,12 @@ pub fn compile_module_for_target(
         enc.emit_mov_rax_iat_fixup(pe::IAT_EXIT_PROCESS);
         enc.emit(&[0xFF, 0x10]); // call qword ptr [rax]
         enc.emit_ud2();
+    } else if target == Target::MacosX86_64 {
+        // LC_MAIN entry via dyld receives (argc, argv) in (rdi, rsi) and runs as MH_PIE
+        enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
+        enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+        enc.emit_mov_eax_imm32(abi.sys_exit);
+        enc.emit_syscall();
     } else {
         // POSIX SysV _start: save argc/argv to BSS, call main, sys_exit
         enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp] (argc)

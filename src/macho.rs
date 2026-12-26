@@ -1,7 +1,10 @@
-//! Minimal zero-dependency macOS x86-64 Mach-O 64-bit (`MH_EXECUTE`) emitter.
+//! Minimal zero-dependency macOS Mach-O 64-bit (`MH_EXECUTE`) emitter.
 //!
-//! Emits a static Mach-O executable with `__PAGEZERO`, `__TEXT` (`__text`),
-//! `__DATA` (zero-filled BSS page), and `LC_UNIXTHREAD` (`x86_THREAD_STATE64`).
+//! Emits a PIE Mach-O executable with `__PAGEZERO`, `__TEXT` (`__text`),
+//! `__DATA` (zero-filled BSS page), `__LINKEDIT`, `LC_LOAD_DYLINKER`
+//! (`/usr/lib/dyld`), `LC_MAIN`, `LC_BUILD_VERSION`, and `LC_LOAD_DYLIB`
+//! (`/usr/lib/libSystem.B.dylib`). Zero libc calls are emitted in user code —
+//! compiled programs execute direct kernel syscalls (`svc #0x80` / `syscall`).
 
 pub const MACHO_TEXT_BASE: u64 = 0x0040_0000;
 pub const MACHO_BSS_VADDR: u64 = 0x0060_0000;
@@ -19,9 +22,18 @@ const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 const CPU_SUBTYPE_ARM64_ALL: u32 = 0;
 const MH_EXECUTE: u32 = 2;
 const MH_NOUNDEFS: u32 = 1;
+const MH_DYLDLINK: u32 = 0x4;
+const MH_TWOLEVEL: u32 = 0x80;
+const MH_PIE: u32 = 0x0020_0000;
 
 const LC_SEGMENT_64: u32 = 0x19;
-const LC_UNIXTHREAD: u32 = 0x05;
+const LC_LOAD_DYLIB: u32 = 0x0C;
+const LC_LOAD_DYLINKER: u32 = 0x0E;
+const LC_BUILD_VERSION: u32 = 0x32;
+const LC_MAIN: u32 = 0x8000_0028;
+
+const PLATFORM_MACOS: u32 = 1;
+const MACOS_MIN_OS: u32 = 0x000B_0000; // 11.0.0
 
 const VM_PROT_READ: u32 = 1;
 const VM_PROT_WRITE: u32 = 2;
@@ -30,7 +42,7 @@ const VM_PROT_EXECUTE: u32 = 4;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 
-/// Emit a standalone macOS x86-64 Mach-O 64-bit executable with zero external dependencies.
+/// Emit a standalone macOS x86-64 Mach-O 64-bit executable.
 pub fn emit_macho64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     emit_macho64_arch(
         code,
@@ -41,9 +53,6 @@ pub fn emit_macho64(code: &[u8], entry_offset: usize) -> Vec<u8> {
         MACHO_CODE_OFFSET,
         0x1000,
         MACHO_BSS_VADDR,
-        4,
-        42,
-        16,
     )
 }
 
@@ -55,7 +64,6 @@ pub fn emit_macho64_arm64(code: &[u8], entry_offset: usize) -> Vec<u8> {
         MACHO_ARM64_PAGE_ALIGN,
     );
     let bss_vaddr = MACHO_ARM64_TEXT_BASE + text_vm_size;
-    // ARM_THREAD_STATE64 = 6, count = 68 u32s, pc is register index 32
     emit_macho64_arch(
         code,
         entry_offset,
@@ -65,9 +73,6 @@ pub fn emit_macho64_arm64(code: &[u8], entry_offset: usize) -> Vec<u8> {
         MACHO_ARM64_CODE_OFFSET,
         MACHO_ARM64_PAGE_ALIGN,
         bss_vaddr,
-        6,
-        68,
-        32,
     )
 }
 
@@ -81,27 +86,36 @@ fn emit_macho64_arch(
     code_offset: u64,
     page_align: u64,
     bss_vaddr: u64,
-    thread_flavor: u32,
-    thread_count: u32,
-    pc_reg_idx: usize,
 ) -> Vec<u8> {
     let text_file_size = align_up_u64(code_offset + code.len() as u64, page_align);
     let text_vm_size = text_file_size;
-    let entry_vaddr = text_base + code_offset + entry_offset as u64;
+    let entry_off = code_offset + entry_offset as u64;
 
-    // Load command sizes:
-    // 0: LC_SEGMENT_64 __PAGEZERO (72 bytes)
-    // 1: LC_SEGMENT_64 __TEXT (72 bytes) + 1 section_64 __text (80 bytes) = 152 bytes
-    // 2: LC_SEGMENT_64 __DATA (72 bytes)
-    // 3: LC_SEGMENT_64 __LINKEDIT (72 bytes) — required for macOS codesign / LC_CODE_SIGNATURE
-    // 4: LC_UNIXTHREAD (16 bytes header + thread_count * 4)
+    // Load command sizes (all 8-byte aligned):
+    // 0: LC_SEGMENT_64 __PAGEZERO (72)
+    // 1: LC_SEGMENT_64 __TEXT (72) + section_64 __text (80) = 152
+    // 2: LC_SEGMENT_64 __DATA (72)
+    // 3: LC_SEGMENT_64 __LINKEDIT (72) — trailing segment required by codesign / dyld
+    // 4: LC_LOAD_DYLINKER /usr/lib/dyld (32)
+    // 5: LC_MAIN (24)
+    // 6: LC_BUILD_VERSION (24)
+    // 7: LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib (56)
     let pagezero_cmd_sz: u32 = 72;
     let text_cmd_sz: u32 = 72 + 80;
     let data_cmd_sz: u32 = 72;
     let linkedit_cmd_sz: u32 = 72;
-    let thread_cmd_sz: u32 = 16 + thread_count * 4;
-    let sizeofcmds: u32 =
-        pagezero_cmd_sz + text_cmd_sz + data_cmd_sz + linkedit_cmd_sz + thread_cmd_sz;
+    let dylinker_cmd_sz: u32 = 32;
+    let main_cmd_sz: u32 = 24;
+    let build_ver_cmd_sz: u32 = 24;
+    let dylib_cmd_sz: u32 = 56;
+    let sizeofcmds: u32 = pagezero_cmd_sz
+        + text_cmd_sz
+        + data_cmd_sz
+        + linkedit_cmd_sz
+        + dylinker_cmd_sz
+        + main_cmd_sz
+        + build_ver_cmd_sz
+        + dylib_cmd_sz;
 
     let mut buf = vec![0u8; code_offset as usize];
 
@@ -110,9 +124,9 @@ fn emit_macho64_arch(
     write_u32(&mut buf, 4, cpu_type);
     write_u32(&mut buf, 8, cpu_subtype);
     write_u32(&mut buf, 12, MH_EXECUTE);
-    write_u32(&mut buf, 16, 5); // ncmds
+    write_u32(&mut buf, 16, 8); // ncmds
     write_u32(&mut buf, 20, sizeofcmds);
-    write_u32(&mut buf, 24, MH_NOUNDEFS);
+    write_u32(&mut buf, 24, MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE);
     write_u32(&mut buf, 28, 0); // reserved
 
     let mut off = 32usize;
@@ -193,12 +207,37 @@ fn emit_macho64_arch(
     );
     off += linkedit_cmd_sz as usize;
 
-    // LC_UNIXTHREAD
-    write_u32(&mut buf, off, LC_UNIXTHREAD);
-    write_u32(&mut buf, off + 4, thread_cmd_sz);
-    write_u32(&mut buf, off + 8, thread_flavor);
-    write_u32(&mut buf, off + 12, thread_count);
-    write_u64(&mut buf, off + 16 + pc_reg_idx * 8, entry_vaddr);
+    // LC_LOAD_DYLINKER: /usr/lib/dyld (32 bytes)
+    write_u32(&mut buf, off, LC_LOAD_DYLINKER);
+    write_u32(&mut buf, off + 4, dylinker_cmd_sz);
+    write_u32(&mut buf, off + 8, 12); // name offset
+    buf[off + 12..off + 26].copy_from_slice(b"/usr/lib/dyld\0");
+    off += dylinker_cmd_sz as usize;
+
+    // LC_MAIN (24 bytes)
+    write_u32(&mut buf, off, LC_MAIN);
+    write_u32(&mut buf, off + 4, main_cmd_sz);
+    write_u64(&mut buf, off + 8, entry_off);
+    write_u64(&mut buf, off + 16, 0); // stacksize = default
+    off += main_cmd_sz as usize;
+
+    // LC_BUILD_VERSION (24 bytes)
+    write_u32(&mut buf, off, LC_BUILD_VERSION);
+    write_u32(&mut buf, off + 4, build_ver_cmd_sz);
+    write_u32(&mut buf, off + 8, PLATFORM_MACOS);
+    write_u32(&mut buf, off + 12, MACOS_MIN_OS);
+    write_u32(&mut buf, off + 16, MACOS_MIN_OS);
+    write_u32(&mut buf, off + 20, 0); // ntools
+    off += build_ver_cmd_sz as usize;
+
+    // LC_LOAD_DYLIB: /usr/lib/libSystem.B.dylib (56 bytes)
+    write_u32(&mut buf, off, LC_LOAD_DYLIB);
+    write_u32(&mut buf, off + 4, dylib_cmd_sz);
+    write_u32(&mut buf, off + 8, 24); // dylib.name.offset
+    write_u32(&mut buf, off + 12, 2); // timestamp
+    write_u32(&mut buf, off + 16, 0x0001_0000); // current_version
+    write_u32(&mut buf, off + 20, 0x0001_0000); // compatibility_version
+    buf[off + 24..off + 51].copy_from_slice(b"/usr/lib/libSystem.B.dylib\0");
 
     buf.extend_from_slice(code);
     // Pad file out to page_align so filesize matches __TEXT segment exactly
@@ -263,7 +302,11 @@ mod tests {
             u32::from_le_bytes(m[12..16].try_into().unwrap()),
             MH_EXECUTE
         );
-        assert_eq!(u32::from_le_bytes(m[16..20].try_into().unwrap()), 5);
+        assert_eq!(u32::from_le_bytes(m[16..20].try_into().unwrap()), 8);
+        assert_eq!(
+            u32::from_le_bytes(m[24..28].try_into().unwrap()),
+            MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+        );
         assert_eq!(m[MACHO_CODE_OFFSET as usize], 0xC3);
     }
 }

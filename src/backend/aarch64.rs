@@ -127,8 +127,14 @@ pub fn compile_module_for_target(
 
     // _start stub at offset 0: save argc/argv in x27/x28, call main, sys_exit(x0)
     let entry_offset = enc.byte_len();
-    enc.emit_ldr_uimm(X27, SP, 0); // ldr x27, [sp] (argc)
-    enc.emit_add_imm12(X28, SP, 8); // add x28, sp, #8 (argv)
+    if target == Target::MacosAarch64 {
+        // LC_MAIN entry via dyld receives (argc, argv) in (x0, x1)
+        enc.emit_mov_rr(X27, X0);
+        enc.emit_mov_rr(X28, X1);
+    } else {
+        enc.emit_ldr_uimm(X27, SP, 0); // ldr x27, [sp] (argc)
+        enc.emit_add_imm12(X28, SP, 8); // add x28, sp, #8 (argv)
+    }
     enc.emit_bl_fixup(FixupTarget::Func("main".to_string()));
     enc.emit_mov_imm64(abi.sys_reg, abi.sys_exit as i64);
     enc.emit_svc(abi.svc_imm);
