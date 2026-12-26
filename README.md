@@ -28,21 +28,27 @@ The bootstrap compiler is written in **pure Rust `std` only** (zero external cra
 ## Key Features Implemented
 - **Zero-dependency native binaries:** Direct Linux x86-64 ELF64 output with `_start → main → sys_exit` and writable `.bss` for `argc`/`argv`.
 - **Types & reuse:**
-  - `i64`, `f64` (SSE2 scalar), `bool`, `str` fat pointers (`{ ptr, len }`), `()`
+  - `i64`, `i32`, `u64`, `u8`, `f64` (SSE2 scalar), `bool`, `str` fat pointers (`{ ptr, len }`), `StrBuf`, `()`
+  - Explicit `as` casts (including SSE2 `int ↔ f64` conversions) — no implicit width mixing
   - Bitwise ops (`&`, `|`, `^`, `<<`, `>>`) with constant folding
-  - Structs, user-defined tagged `enum`s with exhaustive payload `match`
-  - Generic function & struct monomorphization (`fn id[T]`, `struct Pair[T, U]`)
+  - Nested structs (cycle-checked `Z1009`), chained field access (`r.origin.x`), user-defined tagged `enum`s with exhaustive payload `match`
+  - Generic function & struct monomorphization (`fn id[T]`, `struct Pair[T, U]`), generic `Vec[T]` (`i64`, `f64`, `bool`)
 - **Memory safety without `'a` lifetimes:**
   - Single-ownership / explicit `let` (immutable) vs `var` (mutable)
   - Second-class scoped borrows (`ref T`, `mut T`) — cannot return borrows (`Z2002`), cannot store in structs (`Z2003`), no conflicting aliasing in calls (`Z2004`), cannot mut-borrow immutable bindings (`Z2005`)
   - Lexical `region` bump arenas backed by `sys_mmap` / `sys_munmap` with static escape checks (`Z2006`)
-  - Region-backed `Vec[i64]` with runtime bounds checks (`jae trap`)
+  - Region-backed `Vec[T]` and `StrBuf` with runtime bounds checks (`jae trap`) and zero-copy `str_slice`
+- **Optimizer & Backend:**
+  - Constant/branch folding, strength reduction (`* 2^k` → `<< k` in `--release`), tiny leaf function inlining, self tail-call optimization (TCO)
+  - Linear-scan `VReg` register allocator, callee-saved slot promotion, `cmp+jcc` fusion, frame/`rbp` elision, single-use `rax` forwarding
+  - Dead-stripping of unused runtime helpers (`hello.zev` `text+rodata`: **153 bytes**)
 - **Explicit error handling & contracts:**
   - `Option[i64]` / `Result[i64, i64]` (returned in `rax:rdx`) with `?` propagation, `unwrap_or`, `is_some`, `is_ok`
   - Lightweight `requires` / `ensures` contracts (traps via `ud2` in safe mode)
 - **Clean control flow:** `if`/`else`, `while`, `for i in start..end`, `break`/`continue`, `match` (int, bool, enum variants, `_`), short-circuit `&&`/`||`.
-- **Direct Linux syscall I/O & CLI:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_read_echo`, `sys_close`, `str_len`, `str_eq`, `str_byte_at`, `argc()`, bounds-checked `arg_at(i)`.
-- **Tooling:** Multi-file DAG `import` (`Z1010` cycle detection), `@test` attribute + `zev test`, `zev run -- <args...>`, `--dump-ir`, `--release`, stable `Z0xxx–Z3xxx` error codes, and `--error-format=json`.
+- **Direct Linux syscall I/O & CLI:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_open_write`, `sys_write_fd`, `sys_read_echo`, `sys_close`, `str_len`, `str_eq`, `str_byte_at`, `str_slice`, `argc()`, bounds-checked `arg_at(i)`.
+- **Pure-Zev `std/` & Self-Hosting:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, plus **`selfhost/lexer.zev`** (Zev’s own lexer written in Zev).
+- **Tooling:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `@test` attribute + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, and `--error-format=json`.
 
 ## Quickstart
 ```bash
@@ -78,5 +84,6 @@ Reproduce with `./benchmarks/run.sh`:
 
 ## Tests
 ```bash
-cargo test   # 61/61 passing (unit + native ELF64 E2E + negative safety tests)
+cargo test   # 75/75 passing (unit + native ELF64 E2E + negative safety tests)
+./target/release/zev test selfhost/lexer.zev
 ```
