@@ -9,6 +9,7 @@ use std::fmt;
 pub enum Target {
     #[default]
     LinuxX86_64,
+    LinuxAarch64,
     MacosX86_64,
     MacosAarch64,
     WindowsX86_64,
@@ -19,6 +20,7 @@ impl Target {
     pub fn host() -> Option<Self> {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("linux", "x86_64") => Some(Self::LinuxX86_64),
+            ("linux", "aarch64") => Some(Self::LinuxAarch64),
             ("macos", "x86_64") => Some(Self::MacosX86_64),
             ("macos", "aarch64") => Some(Self::MacosAarch64),
             ("windows", "x86_64") => Some(Self::WindowsX86_64),
@@ -31,6 +33,10 @@ impl Target {
         match s {
             "linux-x86_64" | "x86_64-linux" | "x86_64-unknown-linux-gnu"
             | "x86_64-unknown-linux-musl" => Some(Self::LinuxX86_64),
+            "linux-aarch64" | "linux-arm64" | "aarch64-linux"
+            | "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl" => {
+                Some(Self::LinuxAarch64)
+            }
             "macos-x86_64" | "x86_64-macos" | "x86_64-apple-darwin" => Some(Self::MacosX86_64),
             "macos-aarch64" | "macos-arm64" | "aarch64-macos" | "aarch64-apple-darwin" => {
                 Some(Self::MacosAarch64)
@@ -45,6 +51,7 @@ impl Target {
     pub fn name(self) -> &'static str {
         match self {
             Self::LinuxX86_64 => "linux-x86_64",
+            Self::LinuxAarch64 => "linux-aarch64",
             Self::MacosX86_64 => "macos-x86_64",
             Self::MacosAarch64 => "macos-aarch64",
             Self::WindowsX86_64 => "windows-x86_64",
@@ -55,7 +62,10 @@ impl Target {
     pub fn exe_ext(self) -> &'static str {
         match self {
             Self::WindowsX86_64 => ".exe",
-            Self::LinuxX86_64 | Self::MacosX86_64 | Self::MacosAarch64 => "",
+            Self::LinuxX86_64
+            | Self::LinuxAarch64
+            | Self::MacosX86_64
+            | Self::MacosAarch64 => "",
         }
     }
 
@@ -63,7 +73,11 @@ impl Target {
     pub fn supports_native_codegen(self) -> bool {
         matches!(
             self,
-            Self::LinuxX86_64 | Self::MacosX86_64 | Self::WindowsX86_64
+            Self::LinuxX86_64
+                | Self::LinuxAarch64
+                | Self::MacosX86_64
+                | Self::MacosAarch64
+                | Self::WindowsX86_64
         )
     }
 
@@ -76,6 +90,7 @@ impl Target {
     pub fn all() -> &'static [Self] {
         &[
             Self::LinuxX86_64,
+            Self::LinuxAarch64,
             Self::MacosX86_64,
             Self::MacosAarch64,
             Self::WindowsX86_64,
@@ -120,8 +135,9 @@ mod tests {
         assert_eq!(Target::LinuxX86_64.exe_ext(), "");
         assert_eq!(Target::WindowsX86_64.exe_ext(), ".exe");
         assert!(Target::LinuxX86_64.supports_native_codegen());
+        assert!(Target::LinuxAarch64.supports_native_codegen());
         assert!(Target::MacosX86_64.supports_native_codegen());
+        assert!(Target::MacosAarch64.supports_native_codegen());
         assert!(Target::WindowsX86_64.supports_native_codegen());
-        assert!(!Target::MacosAarch64.supports_native_codegen());
     }
 }

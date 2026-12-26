@@ -88,7 +88,10 @@ impl SysAbi {
                 mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
                 o_wronly_creat_trunc: 0x0601,
             },
-            Target::LinuxX86_64 | Target::WindowsX86_64 | Target::MacosAarch64 => Self {
+            Target::LinuxX86_64
+            | Target::LinuxAarch64
+            | Target::WindowsX86_64
+            | Target::MacosAarch64 => Self {
                 target,
                 sys_read: 0,
                 sys_write: 1,

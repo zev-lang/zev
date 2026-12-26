@@ -10,6 +10,15 @@ const CODE_OFFSET: u64 = 0x1000;
 
 /// Emit a standalone Linux x86-64 ELF64 executable with zero external dependencies.
 pub fn emit_elf64(code: &[u8], entry_offset: usize) -> Vec<u8> {
+    emit_elf64_machine(code, entry_offset, 0x3E) // EM_X86_64
+}
+
+/// Emit a standalone Linux AArch64 (ARM64) ELF64 executable with zero external dependencies.
+pub fn emit_elf64_aarch64(code: &[u8], entry_offset: usize) -> Vec<u8> {
+    emit_elf64_machine(code, entry_offset, 0xB7) // EM_AARCH64
+}
+
+fn emit_elf64_machine(code: &[u8], entry_offset: usize, e_machine: u16) -> Vec<u8> {
     let total_file_size = CODE_OFFSET + code.len() as u64;
     let entry_vaddr = VADDR_BASE + CODE_OFFSET + entry_offset as u64;
 
@@ -22,7 +31,7 @@ pub fn emit_elf64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     buf[6] = 1; // EI_VERSION: current
     buf[7] = 0; // EI_OSABI: System V
     write_u16(&mut buf, 16, 2); // e_type: ET_EXEC
-    write_u16(&mut buf, 18, 0x3E); // e_machine: EM_X86_64
+    write_u16(&mut buf, 18, e_machine); // e_machine
     write_u32(&mut buf, 20, 1); // e_version: EV_CURRENT
     write_u64(&mut buf, 24, entry_vaddr); // e_entry
     write_u64(&mut buf, 32, ELF_HEADER_SIZE); // e_phoff

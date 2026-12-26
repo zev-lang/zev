@@ -62,3 +62,11 @@ jobs:
           ./target/release/zev.exe build examples/region_structs.zev --target windows-x86_64 -o region_win.exe --release
           ./region_win.exe
           rm -f hello_win.exe region_win.exe
+
+      - name: Smoke-test native Mach-O ARM64 executable (macOS Apple Silicon)
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: |
+          ./target/release/zev build examples/hello.zev --target macos-aarch64 -o hello_arm64 --release
+          codesign -s - --force hello_arm64 2>/dev/null || true
+          ./hello_arm64
+          rm -f hello_arm64

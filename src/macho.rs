@@ -10,6 +10,8 @@ pub const MACHO_CODE_OFFSET: u64 = 0x1000;
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 const CPU_SUBTYPE_X86_64_ALL: u32 = 3;
+const CPU_TYPE_ARM64: u32 = 0x0100_000C;
+const CPU_SUBTYPE_ARM64_ALL: u32 = 0;
 const MH_EXECUTE: u32 = 2;
 const MH_NOUNDEFS: u32 = 1;
 
@@ -25,6 +27,24 @@ const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 
 /// Emit a standalone macOS x86-64 Mach-O 64-bit executable with zero external dependencies.
 pub fn emit_macho64(code: &[u8], entry_offset: usize) -> Vec<u8> {
+    emit_macho64_arch(code, entry_offset, CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, 4, 42, 16)
+}
+
+/// Emit a standalone macOS Apple Silicon (ARM64) Mach-O 64-bit executable.
+pub fn emit_macho64_arm64(code: &[u8], entry_offset: usize) -> Vec<u8> {
+    // ARM_THREAD_STATE64 = 6, count = 68 u32s, pc is register index 32
+    emit_macho64_arch(code, entry_offset, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 6, 68, 32)
+}
+
+fn emit_macho64_arch(
+    code: &[u8],
+    entry_offset: usize,
+    cpu_type: u32,
+    cpu_subtype: u32,
+    thread_flavor: u32,
+    thread_count: u32,
+    pc_reg_idx: usize,
+) -> Vec<u8> {
     let text_file_size = MACHO_CODE_OFFSET + code.len() as u64;
     let text_vm_size = align_up_u64(text_file_size, 0x1000);
     let entry_vaddr = MACHO_TEXT_BASE + MACHO_CODE_OFFSET + entry_offset as u64;
@@ -33,19 +53,19 @@ pub fn emit_macho64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     // 0: LC_SEGMENT_64 __PAGEZERO (72 bytes)
     // 1: LC_SEGMENT_64 __TEXT (72 bytes) + 1 section_64 __text (80 bytes) = 152 bytes
     // 2: LC_SEGMENT_64 __DATA (72 bytes)
-    // 3: LC_UNIXTHREAD (16 bytes header + 168 bytes x86_THREAD_STATE64) = 184 bytes
+    // 3: LC_UNIXTHREAD (16 bytes header + thread_count * 4)
     let pagezero_cmd_sz: u32 = 72;
     let text_cmd_sz: u32 = 72 + 80;
     let data_cmd_sz: u32 = 72;
-    let thread_cmd_sz: u32 = 16 + 42 * 4;
+    let thread_cmd_sz: u32 = 16 + thread_count * 4;
     let sizeofcmds: u32 = pagezero_cmd_sz + text_cmd_sz + data_cmd_sz + thread_cmd_sz;
 
     let mut buf = vec![0u8; MACHO_CODE_OFFSET as usize];
 
     // mach_header_64 (32 bytes)
     write_u32(&mut buf, 0, MH_MAGIC_64);
-    write_u32(&mut buf, 4, CPU_TYPE_X86_64);
-    write_u32(&mut buf, 8, CPU_SUBTYPE_X86_64_ALL);
+    write_u32(&mut buf, 4, cpu_type);
+    write_u32(&mut buf, 8, cpu_subtype);
     write_u32(&mut buf, 12, MH_EXECUTE);
     write_u32(&mut buf, 16, 4); // ncmds
     write_u32(&mut buf, 20, sizeofcmds);
@@ -114,13 +134,12 @@ pub fn emit_macho64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     );
     off += data_cmd_sz as usize;
 
-    // LC_UNIXTHREAD (flavor = x86_THREAD_STATE64 = 4, count = 42 u32s)
+    // LC_UNIXTHREAD
     write_u32(&mut buf, off, LC_UNIXTHREAD);
     write_u32(&mut buf, off + 4, thread_cmd_sz);
-    write_u32(&mut buf, off + 8, 4); // x86_THREAD_STATE64
-    write_u32(&mut buf, off + 12, 42); // x86_THREAD_STATE64_COUNT
-    // rip is register index 16 inside x86_thread_state64 (offset 16 + 16*8 = 144)
-    write_u64(&mut buf, off + 16 + 16 * 8, entry_vaddr);
+    write_u32(&mut buf, off + 8, thread_flavor);
+    write_u32(&mut buf, off + 12, thread_count);
+    write_u64(&mut buf, off + 16 + pc_reg_idx * 8, entry_vaddr);
 
     buf.extend_from_slice(code);
     buf

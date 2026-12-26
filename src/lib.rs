@@ -92,12 +92,32 @@ pub fn compile_program(
             "currently supported native backends: linux-x86_64, macos-x86_64, windows-x86_64",
         )]);
     }
-    let asm = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
-    let elf_bytes = match opts.target {
-        Target::LinuxX86_64 => elf::emit_elf64(&asm.code, asm.entry_offset),
-        Target::MacosX86_64 => macho::emit_macho64(&asm.code, asm.entry_offset),
-        Target::WindowsX86_64 => pe::emit_pe64(&asm.code, asm.entry_offset),
-        Target::MacosAarch64 => unreachable!("guarded by supports_native_codegen"),
+    let (asm, elf_bytes) = match opts.target {
+        Target::LinuxX86_64 => {
+            let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
+            let b = elf::emit_elf64(&a.code, a.entry_offset);
+            (a, b)
+        }
+        Target::MacosX86_64 => {
+            let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
+            let b = macho::emit_macho64(&a.code, a.entry_offset);
+            (a, b)
+        }
+        Target::WindowsX86_64 => {
+            let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
+            let b = pe::emit_pe64(&a.code, a.entry_offset);
+            (a, b)
+        }
+        Target::LinuxAarch64 => {
+            let a = backend::aarch64::compile_module_for_target(&ir, opts.target)?;
+            let b = elf::emit_elf64_aarch64(&a.code, a.entry_offset);
+            (a, b)
+        }
+        Target::MacosAarch64 => {
+            let a = backend::aarch64::compile_module_for_target(&ir, opts.target)?;
+            let b = macho::emit_macho64_arm64(&a.code, a.entry_offset);
+            (a, b)
+        }
     };
     Ok(CompiledBinary {
         ir,
