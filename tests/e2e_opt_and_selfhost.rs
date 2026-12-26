@@ -781,12 +781,12 @@ fn selfhost_bootstrap_sbuf_and_file_io() {
                      sbuf_push_byte(mut b, 10)\n\
                      let out_s = sbuf_as_str(ref b)\n\
                      let path = \"{data_path_str}\"\n\
-                     let wfd = sys_open_write(path)\n\
-                     let wn = sys_write_fd(wfd, out_s)\n\
+                     let wfd = unwrap_or(sys_open_write(path), -1)\n\
+                     let wn = unwrap_or(sys_write_fd(wfd, out_s), -1)\n\
                      let _ = sys_close(wfd)\n\
                      var b2 = sbuf_new(r, 128)\n\
-                     let rfd = sys_open_read(path)\n\
-                     let rn = sys_read_fd(rfd, mut b2)\n\
+                     let rfd = unwrap_or(sys_open_read(path), -1)\n\
+                     let rn = unwrap_or(sys_read_fd(rfd, mut b2), -1)\n\
                      let _ = sys_close(rfd)\n\
                      let read_s = sbuf_as_str(ref b2)\n\
                      write_str(read_s)\n\
@@ -921,7 +921,7 @@ fn selfhost_stage2_cli_compiler_e2e() {
                  sbuf_push_byte(mut b, 15)\n\
                  sbuf_push_byte(mut b, 5)\n\
                  let elf = sbuf_as_str(ref b)\n\
-                 let fd = sys_open_write(out_path)\n\
+                 let fd = unwrap_or(sys_open_write(out_path), -1)\n\
                  let _ = sys_write_fd(fd, elf)\n\
                  let _ = sys_close(fd)\n\
              }\n\

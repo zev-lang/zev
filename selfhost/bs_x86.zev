@@ -388,7 +388,7 @@ fn bs_emit_region_enter(code: mut Vec[i64], base_slot: i64, cur_slot: i64) {
     bs_u8(code, 0x31)
     bs_u8(code, 0xFF) // xor edi, edi (addr = NULL)
     bs_u8(code, 0xBE)
-    bs_u32_le(code, 65536) // mov esi, 65536
+    bs_u32_le(code, 1048576) // mov esi, 1048576 (1 MiB)
     bs_u8(code, 0xBA)
     bs_u32_le(code, 3) // mov edx, PROT_READ | PROT_WRITE
     bs_u8(code, 0x41)
@@ -416,7 +416,7 @@ fn bs_emit_region_exit(code: mut Vec[i64], base_slot: i64) {
     bs_u8(code, 0xBD)
     bs_u32_le(code, bdisp) // mov rdi, [rbp + bdisp32]
     bs_u8(code, 0xBE)
-    bs_u32_le(code, 65536) // mov esi, 65536
+    bs_u32_le(code, 1048576) // mov esi, 1048576 (1 MiB)
     bs_u8(code, 0xB8)
     bs_u32_le(code, 11) // mov eax, 11 (SYS_munmap)
     bs_u8(code, 0x0F)
@@ -1073,6 +1073,30 @@ fn bs_emit_sys_open(code: mut Vec[i64], path_slot: i64, flags: i64, mode: i64) {
     bs_u8(code, 0x81)
     bs_u8(code, 0xC4)
     bs_u32_le(code, 256) // add rsp, 256
+    bs_emit_rax_to_result(code)
+}
+
+// Convert Linux syscall return in `rax` (negative = -errno, >=0 = ok val)
+// into Zev `Result[i64, i64]` pair `(tag in rax, val_or_errno in rdx)`.
+fn bs_emit_rax_to_result(code: mut Vec[i64]) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xC0) // test rax, rax
+    let jns_ok = bs_emit_jcc_rel32_placeholder(code, 0x89) // jns ok
+    bs_emit_neg_rax(code)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC2) // mov rdx, rax
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor eax, eax (tag = 0, Err)
+    let jmp_done = bs_emit_jmp_rel32_placeholder(code)
+    bs_patch_rel32(code, jns_ok, vec_len(code))
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC2) // mov rdx, rax
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1) // mov eax, 1 (tag = 1, Ok)
+    bs_patch_rel32(code, jmp_done, vec_len(code))
 }
 
 fn bs_emit_sys_read_fd(code: mut Vec[i64], fd_slot: i64, buf_slot: i64) {
@@ -1118,6 +1142,7 @@ fn bs_emit_sys_read_fd(code: mut Vec[i64], fd_slot: i64, buf_slot: i64) {
     bs_u8(code, 0x41)
     bs_u8(code, 0x08) // add [rcx + 8], rax
     bs_patch_rel32(code, jle_skip, vec_len(code))
+    bs_emit_rax_to_result(code)
 }
 
 fn bs_emit_sys_write_fd(code: mut Vec[i64], fd_slot: i64, str_slot: i64) {
@@ -1140,6 +1165,7 @@ fn bs_emit_sys_write_fd(code: mut Vec[i64], fd_slot: i64, str_slot: i64) {
     bs_u32_le(code, 1) // mov eax, 1 (SYS_write)
     bs_u8(code, 0x0F)
     bs_u8(code, 0x05) // syscall
+    bs_emit_rax_to_result(code)
 }
 
 fn bs_emit_sys_close(code: mut Vec[i64], fd_slot: i64) {

@@ -431,6 +431,20 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 63 {
                             vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
                         }
+                    } else if vec_get(ref kinds, rhs_pos) == 1 && rhs_pos + 1 < n && vec_get(ref kinds, rhs_pos + 1) == 60 && (str_eq(rhs_name, "sys_open_read") || str_eq(rhs_name, "sys_open_write") || str_eq(rhs_name, "sys_read_fd") || str_eq(rhs_name, "sys_write_fd")) {
+                        // Built-in `sys_*` `Result[i64, i64]` pair captured from `rax:rdx`.
+                        bs_emit_atom(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        let base_slot = vec_get(ref st, 1)
+                        vec_set(mut sym_toks, base_slot, name_tok)
+                        vec_set(mut sym_toks, 64 + base_slot, -5)
+                        vec_set(mut sym_toks, base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
+                        vec_set(mut st, 1, base_slot + 2)
+                        bs_emit_store_slot(mut code, base_slot) // tag (rax)
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x89)
+                        bs_u8(mut code, 0xD0) // mov rax, rdx
+                        bs_emit_store_slot(mut code, base_slot + 1) // val (rdx)
                     } else if vec_get(ref kinds, rhs_pos) == 1 && rhs_pos + 1 < n && vec_get(ref kinds, rhs_pos + 1) == 60 && bs_fn_find(src, ref starts, ref ends, ref fn_toks, rhs_name) >= 0 && vec_get(ref fn_ret_kinds, bs_fn_find(src, ref starts, ref ends, ref fn_toks, rhs_name)) != 0 {
                         // Two-word `str` (-3) or `Option`/`Result` (-5) return captured from `rax:rdx`.
                         let rk = vec_get(ref fn_ret_kinds, bs_fn_find(src, ref starts, ref ends, ref fn_toks, rhs_name))
@@ -646,7 +660,12 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 } else if str_eq(txt, "return") {
                     let r_pos = pos + 1
                     let r_txt = bs_tok_text(src, ref starts, ref ends, r_pos)
-                    if str_eq(r_txt, "None") {
+                    if r_pos >= n || vec_get(ref kinds, r_pos) == 63 {
+                        // Bare `return` in void function
+                        vec_set(mut st, 0, r_pos)
+                        bs_emit_mov_rax_imm64(mut code, 0)
+                        bs_emit_epilogue(mut code)
+                    } else if str_eq(r_txt, "None") {
                         bs_emit_mov_rax_imm64(mut code, 0)
                         bs_u8(mut code, 0x31)
                         bs_u8(mut code, 0xD2) // xor edx, edx
@@ -1046,8 +1065,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
         }
 
         // Emit standalone ELF64 executable directly into StrBuf (zero 40 KB temp Vec)
-        var buf = sbuf_new(r, 16384)
-        bs_emit_elf64_into_buf(ref code, sbuf_as_str(ref rodata), mut buf)
+        var buf = sbuf_new(r, 262144)
+        let ro_str = sbuf_as_str(ref rodata)
+        bs_emit_elf64_into_buf(ref code, ro_str, mut buf)
 
         let open_res = sys_open_write(out_path)
         if is_ok(open_res) == false {
@@ -1113,20 +1133,31 @@ fn main() -> i64 {
         region io_r {
             let open_res = sys_open_read(in_path)
             if is_ok(open_res) == false {
-                let _ = write_str("error: failed to open input file\n")
+                write_str("error: failed to open input file\n")
                 return 10
             }
             let fd = unwrap_or(open_res, -1)
-            var src_buf = sbuf_new(io_r, 8192)
-            let rd = sys_read_fd(fd, mut src_buf)
+            var src_buf = sbuf_new(io_r, 262144)
+            var rd_ok = true
+            while true {
+                let rd = sys_read_fd(fd, mut src_buf)
+                if is_ok(rd) == false {
+                    rd_ok = false
+                    break
+                }
+                if unwrap_or(rd, 0) == 0 {
+                    break
+                }
+            }
             let _ = sys_close(fd)
-            if is_ok(rd) == false {
-                let _ = write_str("error: failed to read input file\n")
+            if rd_ok == false {
+                write_str("error: failed to read input file\n")
                 return 11
             }
-            let rc = compile_mini_program_to_elf(sbuf_as_str(ref src_buf), out_path)
+            let src_text = sbuf_as_str(ref src_buf)
+            let rc = compile_mini_program_to_elf(src_text, out_path)
             if rc == 0 {
-                let _ = write_str("compiled ok\n")
+                write_str("compiled ok\n")
             }
             return rc
         }
@@ -1138,7 +1169,7 @@ fn main() -> i64 {
     let prog = "fn fib(n: i64) -> i64 { if n == 0 || n == 1 { return n } return fib(n - 1) + fib(n - 2) } fn main() -> i64 { var sum = 0 var i = 0 while i < 100 { i = i + 1 if i == 10 { break } if i > 0 && i % 2 == 0 { continue } sum = sum + i } write_str(\"fib(10) = \") print_i64(fib(10)) let bits = (1 << 4) | (3 ^ 1) print_i64(bits) return sum }"
     let rc = compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_out")
     if rc == 0 {
-        let _ = write_str("selfhost compiler emitted /tmp/zev_selfhost_out\n")
+        write_str("selfhost compiler emitted /tmp/zev_selfhost_out\n")
     }
     return rc
 }
