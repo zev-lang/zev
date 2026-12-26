@@ -31,9 +31,16 @@ impl<'a> FuncLowerer<'a> {
                 dst
             }
             ExprKind::Ident(name) => {
-                let (slot, _) = self.lookup_var(name);
                 let dst = self.new_vreg();
-                self.emit(Inst::LoadSlot { dst, slot });
+                if self.scopes.iter().rev().any(|s| s.contains_key(name)) {
+                    let (slot, _) = self.lookup_var(name);
+                    self.emit(Inst::LoadSlot { dst, slot });
+                } else {
+                    self.emit(Inst::FuncAddr {
+                        dst,
+                        name: name.clone(),
+                    });
+                }
                 dst
             }
             ExprKind::Borrow { name, .. } => {
@@ -470,6 +477,47 @@ impl<'a> FuncLowerer<'a> {
                         });
                     }
                     return ptr;
+                }
+
+                if let Some(binding) = self.scopes.iter().rev().find_map(|s| s.get(callee)).cloned()
+                    && let Type::Fn(params, ret_ast) = binding.ty
+                {
+                    let callee_ptr = self.new_vreg();
+                    self.emit(Inst::LoadSlot {
+                        dst: callee_ptr,
+                        slot: binding.slot,
+                    });
+                    let mut arg_regs = Vec::with_capacity(args.len());
+                    for (i, a) in args.iter().enumerate() {
+                        if matches!(
+                            params.get(i),
+                            Some(Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str)
+                        ) {
+                            let (t, v) = self.lower_pair_expr(a);
+                            arg_regs.push(t);
+                            arg_regs.push(v);
+                        } else {
+                            arg_regs.push(self.lower_expr(a));
+                        }
+                    }
+                    return if *ret_ast == Type::Unit {
+                        self.emit(Inst::CallIndirect {
+                            dst: None,
+                            callee_ptr,
+                            args: arg_regs,
+                        });
+                        let dummy = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                        dummy
+                    } else {
+                        let dst = self.new_vreg();
+                        self.emit(Inst::CallIndirect {
+                            dst: Some(dst),
+                            callee_ptr,
+                            args: arg_regs,
+                        });
+                        dst
+                    };
                 }
 
                 let mut arg_regs = Vec::with_capacity(args.len());

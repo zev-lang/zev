@@ -340,7 +340,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
                 other => other.clone(),
             };
             let fsize = match &norm_ty {
-                Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 | Type::Bool => 8,
+                Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 | Type::Bool | Type::Fn(_, _) => 8,
                 Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_) => 16,
                 Type::Vec(_) | Type::StrBuf => 24,
                 Type::Unit => 0,

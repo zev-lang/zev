@@ -17,6 +17,7 @@ pub enum Type {
     StrBuf,
     Option(Box<Type>),
     Result(Box<Type>, Box<Type>),
+    Fn(Vec<Type>, Box<Type>),
     Ref(Box<Type>),
     Mut(Box<Type>),
 }
@@ -39,6 +40,10 @@ impl Type {
             Type::StrBuf => "StrBuf".to_string(),
             Type::Option(t) => format!("Option[{}]", t.name()),
             Type::Result(ok, err) => format!("Result[{}, {}]", ok.name(), err.name()),
+            Type::Fn(params, ret) => {
+                let ps: Vec<String> = params.iter().map(|t| t.name()).collect();
+                format!("fn({}) -> {}", ps.join(", "), ret.name())
+            }
             Type::Ref(inner) => format!("ref {}", inner.name()),
             Type::Mut(inner) => format!("mut {}", inner.name()),
         }
@@ -59,6 +64,7 @@ impl Type {
                 | Type::Bool
                 | Type::StrBuf
                 | Type::Vec(_)
+                | Type::Fn(_, _)
                 | Type::TypeParam(_)
         )
     }

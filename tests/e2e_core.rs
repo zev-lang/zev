@@ -655,3 +655,30 @@ fn e2e_region_grows_past_1mib() {
     // 11 + 22 + 33 + 4 = 70 across linked mmap chunks (~3.4 MiB total)!
     assert_eq!(run_zev(src), 70);
 }
+
+#[test]
+fn e2e_first_class_function_pointers() {
+    let src = r#"
+    fn double(x: i64) -> i64 {
+        return x * 2
+    }
+
+    fn inc(x: i64) -> i64 {
+        return x + 1
+    }
+
+    fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+        return f(x)
+    }
+
+    fn main() -> i64 {
+        let g: fn(i64) -> i64 = double
+        let a = g(10)
+        let b = apply(inc, a)
+        let c = apply(double, b)
+        return c
+    }
+    "#;
+    // a = 20, b = 21, c = 42
+    assert_eq!(run_zev(src), 42);
+}

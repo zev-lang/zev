@@ -17,14 +17,17 @@ impl Checker {
             }
             ExprKind::Ident(name) => match self.lookup_var(name) {
                 Some(info) => Some(info.ty.clone()),
-                None => {
-                    self.diags.push(Diagnostic::new(
-                        "Z1003",
-                        format!("unknown variable '{}'", name),
-                        expr.span,
-                    ));
-                    None
-                }
+                None => match self.funcs.get(name) {
+                    Some(sig) => Some(Type::Fn(sig.params.clone(), Box::new(sig.ret_ty.clone()))),
+                    None => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown variable '{}'", name),
+                            expr.span,
+                        ));
+                        None
+                    }
+                },
             },
             ExprKind::Borrow { mutable, name } => {
                 let info = match self.lookup_var(name).cloned() {
@@ -646,17 +649,23 @@ impl Checker {
 
                 let sig = match self.funcs.get(callee).cloned() {
                     Some(s) => s,
-                    None => {
-                        self.diags.push(Diagnostic::new(
-                            "Z1004",
-                            format!("unknown function '{}'", callee),
-                            expr.span,
-                        ));
-                        for a in args {
-                            self.check_expr(a);
+                    None => match self.lookup_var(callee).map(|v| v.ty.clone()) {
+                        Some(Type::Fn(params, ret_ty)) => super::FuncSig {
+                            params,
+                            ret_ty: *ret_ty,
+                        },
+                        _ => {
+                            self.diags.push(Diagnostic::new(
+                                "Z1004",
+                                format!("unknown function '{}'", callee),
+                                expr.span,
+                            ));
+                            for a in args {
+                                self.check_expr(a);
+                            }
+                            return None;
                         }
-                        return None;
-                    }
+                    },
                 };
                 if args.len() != sig.params.len() {
                     self.diags.push(Diagnostic::new(

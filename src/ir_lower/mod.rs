@@ -143,12 +143,13 @@ pub(super) fn lower_type(ty: &Type) -> IrType {
         Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str => IrType::Pair,
-        Type::Struct(_) | Type::Vec(_) | Type::StrBuf | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
+        Type::Struct(_) | Type::Vec(_) | Type::StrBuf | Type::Ref(_) | Type::Mut(_) | Type::Fn(_, _) => IrType::Ptr,
         Type::Unit => IrType::Void,
         Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
     }
 }
 
+#[derive(Clone)]
 pub(super) struct VarBinding {
     pub(super) slot: SlotId,
     pub(super) ty: Type,

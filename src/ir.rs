@@ -390,6 +390,17 @@ pub enum Inst {
         callee: String,
         args: Vec<VReg>,
     },
+    /// Load address of a named function into `dst`.
+    FuncAddr {
+        dst: VReg,
+        name: String,
+    },
+    /// Call a function pointer held in `callee_ptr`.
+    CallIndirect {
+        dst: Option<VReg>,
+        callee_ptr: VReg,
+        args: Vec<VReg>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -487,7 +498,7 @@ impl Inst {
             | Inst::FNeg { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::Cast { dst, .. } => f(*dst),
-            Inst::Call { dst: Some(dst), .. } => f(*dst),
+            Inst::Call { dst: Some(dst), .. } | Inst::CallIndirect { dst: Some(dst), .. } | Inst::FuncAddr { dst, .. } => f(*dst),
             Inst::SysOpenRead {
                 dst_tag, dst_val, ..
             }
@@ -539,7 +550,8 @@ impl Inst {
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
             | Inst::VecSet { .. }
-            | Inst::Call { dst: None, .. } => {}
+            | Inst::Call { dst: None, .. }
+            | Inst::CallIndirect { dst: None, .. } => {}
         }
     }
 
@@ -583,7 +595,7 @@ impl Inst {
             | Inst::FNeg { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::Cast { dst, .. } => f(dst),
-            Inst::Call { dst: Some(dst), .. } => f(dst),
+            Inst::Call { dst: Some(dst), .. } | Inst::CallIndirect { dst: Some(dst), .. } | Inst::FuncAddr { dst, .. } => f(dst),
             Inst::SysOpenRead {
                 dst_tag, dst_val, ..
             }
@@ -635,7 +647,8 @@ impl Inst {
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
             | Inst::VecSet { .. }
-            | Inst::Call { dst: None, .. } => {}
+            | Inst::Call { dst: None, .. }
+            | Inst::CallIndirect { dst: None, .. } => {}
         }
     }
 
@@ -749,6 +762,14 @@ impl Inst {
                     f(*a);
                 }
             }
+            Inst::CallIndirect {
+                callee_ptr, args, ..
+            } => {
+                f(*callee_ptr);
+                for a in args {
+                    f(*a);
+                }
+            }
             Inst::VecNew { cap, .. } => f(*cap),
             Inst::VecPush { vec_ptr, val } => {
                 f(*vec_ptr);
@@ -772,7 +793,8 @@ impl Inst {
             | Inst::Argc { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
-            | Inst::RegionExit { .. } => {}
+            | Inst::RegionExit { .. }
+            | Inst::FuncAddr { .. } => {}
         }
     }
 
@@ -886,6 +908,14 @@ impl Inst {
                     f(a);
                 }
             }
+            Inst::CallIndirect {
+                callee_ptr, args, ..
+            } => {
+                f(callee_ptr);
+                for a in args {
+                    f(a);
+                }
+            }
             Inst::VecNew { cap, .. } => f(cap),
             Inst::VecPush { vec_ptr, val } => {
                 f(vec_ptr);
@@ -909,7 +939,8 @@ impl Inst {
             | Inst::Argc { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
-            | Inst::RegionExit { .. } => {}
+            | Inst::RegionExit { .. }
+            | Inst::FuncAddr { .. } => {}
         }
     }
 

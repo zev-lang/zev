@@ -159,6 +159,8 @@ pub(super) fn compile_func(
                 | Inst::FDiv { dst, .. }
                 | Inst::Cast { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
+                | Inst::CallIndirect { dst: Some(dst), .. }
+                | Inst::FuncAddr { dst, .. }
                 | Inst::Argc { dst }
                 | Inst::StrEq { dst, .. }
                 | Inst::StrByteAt { dst, .. }
@@ -252,6 +254,7 @@ pub(super) fn compile_func(
                 inst,
                 Inst::Call { .. }
                     | Inst::Call2 { .. }
+                    | Inst::CallIndirect { .. }
                     | Inst::PrintI64 { .. }
                     | Inst::SysReadEcho { .. }
                     | Inst::SysOpenRead { .. }
@@ -1484,6 +1487,44 @@ pub(super) fn compile_func(
                         load_into(enc, ARG_REGS[i], resolve(&val_cache, *arg));
                     }
                     enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
+                    let cleanup = extra * 8 + stack_pad;
+                    if cleanup > 0 {
+                        enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
+                    }
+                    if let Some(d) = dst {
+                        store_rax_if_needed(enc, &mut val_cache, *d);
+                    }
+                }
+                Inst::FuncAddr { dst, name } => {
+                    // RIP-relative lea rax, [rip + rel32] to function entry (PIC-safe on ELF/Mach-O/PE).
+                    enc.emit(&[0x48, 0x8D, 0x05]);
+                    enc.fixups.push(super::Fixup {
+                        patch_offset: enc.len(),
+                        is_abs64: false,
+                        target: FixupTarget::Func(name.clone()),
+                    });
+                    enc.emit_i32(0);
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::CallIndirect {
+                    dst,
+                    callee_ptr,
+                    args,
+                } => {
+                    let extra = args.len().saturating_sub(ARG_REGS.len());
+                    let stack_pad = if extra % 2 != 0 { 8 } else { 0 };
+                    if stack_pad > 0 {
+                        enc.emit_sub_rsp_imm32(stack_pad as i32);
+                    }
+                    for arg in args.iter().skip(ARG_REGS.len()).rev() {
+                        load_into(enc, Reg::Rax, resolve(&val_cache, *arg));
+                        enc.emit_push_reg(Reg::Rax);
+                    }
+                    for (i, arg) in args.iter().take(ARG_REGS.len()).enumerate() {
+                        load_into(enc, ARG_REGS[i], resolve(&val_cache, *arg));
+                    }
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *callee_ptr));
+                    enc.emit(&[0xFF, 0xD0]); // call rax
                     let cleanup = extra * 8 + stack_pad;
                     if cleanup > 0 {
                         enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);

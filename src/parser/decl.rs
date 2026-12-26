@@ -34,6 +34,27 @@ impl Parser {
                 let inner = self.parse_type()?;
                 Ok(Type::Mut(Box::new(inner)))
             }
+            TokenKind::Fn => {
+                self.advance();
+                self.expect(&TokenKind::LParen, "'('")?;
+                let mut params = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                    params.push(self.parse_type()?);
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen, "')'")?;
+                let ret = if matches!(self.peek_kind(), TokenKind::Arrow) {
+                    self.advance();
+                    self.parse_type()?
+                } else {
+                    Type::Unit
+                };
+                Ok(Type::Fn(params, Box::new(ret)))
+            }
             TokenKind::LParen => {
                 self.advance();
                 self.expect(&TokenKind::RParen, "')'")?;

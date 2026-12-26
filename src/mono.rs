@@ -111,6 +111,10 @@ fn mangle_ty(ty: &Type) -> String {
         Type::Struct(n) | Type::Enum(n) | Type::TypeParam(n) => n.clone(),
         Type::Ref(t) => format!("ref_{}", mangle_ty(t)),
         Type::Mut(t) => format!("mut_{}", mangle_ty(t)),
+        Type::Fn(params, ret) => {
+            let ps: Vec<String> = params.iter().map(mangle_ty).collect();
+            format!("fn_{}_to_{}", ps.join("_"), mangle_ty(ret))
+        }
     }
 }
 
@@ -124,6 +128,10 @@ fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Result(ok, err) => Type::Result(
             Box::new(subst_type(ok, map)),
             Box::new(subst_type(err, map)),
+        ),
+        Type::Fn(params, ret) => Type::Fn(
+            params.iter().map(|t| subst_type(t, map)).collect(),
+            Box::new(subst_type(ret, map)),
         ),
         other => other.clone(),
     }

@@ -465,6 +465,27 @@ pub(super) fn compile_func(
                         enc.emit_store_fp(X0, vreg_disp(*d));
                     }
                 }
+                Inst::FuncAddr { dst, name } => {
+                    enc.emit_adr_fixup(X9, FixupTarget::Func(name.clone()));
+                    enc.emit_store_fp(X9, vreg_disp(*dst));
+                }
+                Inst::CallIndirect {
+                    dst,
+                    callee_ptr,
+                    args,
+                } => {
+                    emit_call_args(enc, args, &vreg_disp);
+                    enc.emit_load_fp(X9, vreg_disp(*callee_ptr));
+                    enc.emit_u32(0xD63F_0120); // blr x9
+                    let extra = args.len().saturating_sub(ARG_REGS.len());
+                    if extra > 0 {
+                        let cleanup = ((extra * 8) + 15) & !15;
+                        enc.emit_add_sp(cleanup as i64);
+                    }
+                    if let Some(d) = dst {
+                        enc.emit_store_fp(X0, vreg_disp(*d));
+                    }
+                }
                 Inst::Call2 {
                     dst_tag,
                     dst_val,
