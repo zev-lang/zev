@@ -1306,3 +1306,82 @@ pub(super) fn emit_spawn_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_pop_rbp();
     enc.emit_ret();
 }
+
+/// Emit `sys_env_get(key)` helper `(rdi: key_ptr, rsi: key_len) -> (rax: tag, rdx: val_ptr, rcx: val_len)`.
+/// Scans `envp` saved at `BSS_VADDR + 16` by `_start`. Zero allocation, zero libc, zero syscall.
+pub(super) fn emit_env_get_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target != Target::LinuxX86_64 {
+        enc.emit(&[0x31, 0xC0]); // None: rax=0, rdx=0, rcx=0
+        enc.emit(&[0x31, 0xD2]);
+        enc.emit(&[0x31, 0xC9]);
+        enc.emit_ret();
+        return;
+    }
+    // rdi = key_ptr, rsi = key_len, r8 = envp_ptr, r9 = cur_entry, r10 = idx
+    enc.emit_mov_r_imm64(Reg::R8, (super::BSS_VADDR + 16) as i64);
+    enc.emit(&[0x4D, 0x8B, 0x00]); // mov r8, [r8] (envp)
+    enc.emit(&[0x4D, 0x85, 0xC0]); // test r8, r8
+    let jz_none1 = enc.len();
+    enc.emit(&[0x74, 0x00]); // je .none
+
+    // .entry_loop:
+    let entry_lbl = enc.len();
+    enc.emit(&[0x4D, 0x8B, 0x08]); // mov r9, [r8]
+    enc.emit(&[0x4D, 0x85, 0xC9]); // test r9, r9
+    let jz_none2 = enc.len();
+    enc.emit(&[0x74, 0x00]); // je .none
+    enc.emit(&[0x49, 0x83, 0xC0, 0x08]); // add r8, 8
+
+    // Compare key_len bytes: r9[0..rsi] == rdi[0..rsi]
+    enc.emit(&[0x45, 0x31, 0xD2]); // xor r10d, r10d (idx = 0)
+    let cmp_lbl = enc.len();
+    enc.emit(&[0x49, 0x39, 0xF2]); // cmp r10, rsi
+    let jge_eq_check = enc.len();
+    enc.emit(&[0x7D, 0x00]); // jge .eq_check
+    enc.emit(&[0x43, 0x0F, 0xB6, 0x04, 0x11]); // movzx eax, byte [r9 + r10]
+    enc.emit(&[0x84, 0xC0]); // test al, al
+    let jz_next1 = enc.len();
+    enc.emit(&[0x74, 0x00]); // je .entry_loop
+    enc.emit(&[0x42, 0x0F, 0xB6, 0x0C, 0x17]); // movzx ecx, byte [rdi + r10]
+    enc.emit(&[0x38, 0xC8]); // cmp al, cl
+    let jne_next2 = enc.len();
+    enc.emit(&[0x75, 0x00]); // jne .entry_loop
+    enc.emit(&[0x49, 0xFF, 0xC2]); // inc r10
+    enc.emit(&[0xEB, ((cmp_lbl as isize) - ((enc.len() + 2) as isize)) as u8]);
+
+    // .eq_check: r9[rsi] must be '=' (0x3D)
+    let eq_lbl = enc.len();
+    enc.emit(&[0x41, 0x80, 0x3C, 0x31, 0x3D]); // cmp byte [r9 + rsi], '='
+    let jne_next3 = enc.len();
+    enc.emit(&[0x75, 0x00]); // jne .entry_loop
+
+    // Match! val_ptr = r9 + rsi + 1; compute strlen -> rcx
+    enc.emit(&[0x4B, 0x8D, 0x54, 0x31, 0x01]); // lea rdx, [r9 + rsi + 1]
+    enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+    let slen_lbl = enc.len();
+    enc.emit(&[0x80, 0x3C, 0x0A, 0x00]); // cmp byte [rdx + rcx], 0
+    let je_found = enc.len();
+    enc.emit(&[0x74, 0x00]); // je .found
+    enc.emit(&[0x48, 0xFF, 0xC1]); // inc rcx
+    enc.emit(&[0xEB, ((slen_lbl as isize) - ((enc.len() + 2) as isize)) as u8]);
+
+    // .found: rax = 1, rdx = val_ptr, rcx = val_len
+    let found_lbl = enc.len();
+    enc.emit_mov_eax_imm32(1);
+    enc.emit_ret();
+
+    // .none: rax = 0, rdx = 0, rcx = 0
+    let none_lbl = enc.len();
+    enc.emit(&[0x31, 0xC0]);
+    enc.emit(&[0x31, 0xD2]);
+    enc.emit(&[0x31, 0xC9]);
+    enc.emit_ret();
+
+    enc.code[jz_none1 + 1] = ((none_lbl as isize) - ((jz_none1 + 2) as isize)) as u8;
+    enc.code[jz_none2 + 1] = ((none_lbl as isize) - ((jz_none2 + 2) as isize)) as u8;
+    enc.code[jge_eq_check + 1] = ((eq_lbl as isize) - ((jge_eq_check + 2) as isize)) as u8;
+    enc.code[jz_next1 + 1] = ((entry_lbl as isize) - ((jz_next1 + 2) as isize)) as u8;
+    enc.code[jne_next2 + 1] = ((entry_lbl as isize) - ((jne_next2 + 2) as isize)) as u8;
+    enc.code[jne_next3 + 1] = ((entry_lbl as isize) - ((jne_next3 + 2) as isize)) as u8;
+    enc.code[je_found + 1] = ((found_lbl as isize) - ((je_found + 2) as isize)) as u8;
+}

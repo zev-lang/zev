@@ -424,6 +424,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysReaddir { .. }
             | Inst::SysReadByte { .. }
             | Inst::SysSpawn { .. }
+            | Inst::SysEnvGet { .. }
             | Inst::SysReadFd { .. }
             | Inst::Argc { .. }
             | Inst::ArgAt { .. }
@@ -657,6 +658,12 @@ fn compute_vreg_spills(
                     dst_ptr,
                     dst_len,
                     ..
+                }
+                | Inst::SysEnvGet {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    ..
                 } => {
                     always_spill.insert(*dst_tag);
                     always_spill.insert(*dst_ptr);
@@ -780,6 +787,7 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysStat { .. }
                     | Inst::SysReaddir { .. }
                     | Inst::SysSpawn { .. }
+                    | Inst::SysEnvGet { .. }
                     | Inst::StrEq { .. }
                     | Inst::SysTcpListen { .. }
                     | Inst::SysTcpConnect { .. }

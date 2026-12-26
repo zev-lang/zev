@@ -648,6 +648,26 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_spawn".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysEnvGet {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                key_ptr,
+                key_len,
+            } => {
+                let p_loc = self.resolve(*key_ptr);
+                let l_loc = self.resolve(*key_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_env_get".to_string()));
+                let tag_disp = self.vreg_disp(*dst_tag);
+                let ptr_disp = self.vreg_disp(*dst_ptr);
+                let len_disp = self.vreg_disp(*dst_len);
+                self.enc.emit_store_rbp_rax(tag_disp);
+                self.enc.emit_store_rbp_rdx(ptr_disp);
+                self.enc.emit_store_rbp_rcx(len_disp);
+            }
             Inst::SysReadFd {
                 dst_tag,
                 dst_val,

@@ -13,10 +13,11 @@ use crate::Target;
 use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
-    emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper, emit_read_echo_helper,
-    emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper, emit_sbuf_grow_helper,
-    emit_spawn_helper, emit_stat_helper, emit_str_eq_helper, emit_tcp_connect_helper,
-    emit_tcp_listen_helper, emit_vec_grow_helper, emit_win_init_args_helper,
+    emit_env_get_helper, emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper,
+    emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
+    emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
+    emit_tcp_connect_helper, emit_tcp_listen_helper, emit_vec_grow_helper,
+    emit_win_init_args_helper,
 };
 
 const VADDR_BASE: u64 = 0x0040_0000;
@@ -215,6 +216,7 @@ pub fn compile_module_for_target(
     let mut needs_stat = false;
     let mut needs_readdir = false;
     let mut needs_spawn = false;
+    let mut needs_env_get = false;
     let mut needs_str_eq = false;
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
@@ -232,6 +234,7 @@ pub fn compile_module_for_target(
                     Inst::SysStat { .. } => needs_stat = true,
                     Inst::SysReaddir { .. } => needs_readdir = true,
                     Inst::SysSpawn { .. } => needs_spawn = true,
+                    Inst::SysEnvGet { .. } => needs_env_get = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
@@ -277,6 +280,10 @@ pub fn compile_module_for_target(
     if needs_spawn {
         func_offsets.insert("__zev_spawn".to_string(), enc.len());
         emit_spawn_helper(&mut enc, abi);
+    }
+    if needs_env_get {
+        func_offsets.insert("__zev_env_get".to_string(), enc.len());
+        emit_env_get_helper(&mut enc, abi);
     }
     if needs_str_eq {
         func_offsets.insert("__zev_str_eq".to_string(), enc.len());

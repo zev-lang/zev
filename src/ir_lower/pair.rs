@@ -16,6 +16,9 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
             ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
             ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
+            ExprKind::Call { callee, .. } if callee == "sys_env_get" => {
+                Type::Option(Box::new(Type::Str))
+            }
             ExprKind::Call { callee, .. }
                 if callee == "sys_open_read"
                     || callee == "sys_open_write"
@@ -290,6 +293,20 @@ impl<'a> FuncLowerer<'a> {
                     offset: 16,
                 });
                 (tag, w1, w2)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_env_get" => {
+                let (key_ptr, key_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::SysEnvGet {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    key_ptr,
+                    key_len,
+                });
+                (dst_tag, dst_ptr, dst_len)
             }
             ExprKind::Call { callee, args, .. } if callee == "Some" || callee == "Ok" => {
                 let tag = self.new_vreg();

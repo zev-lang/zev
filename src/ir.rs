@@ -247,6 +247,14 @@ pub enum Inst {
         cmd_ptr: VReg,
         cmd_len: VReg,
     },
+    /// Look up environment variable `key` from `envp` -> 3-word Option[str] `(tag, ptr, len)`.
+    SysEnvGet {
+        dst_tag: VReg,
+        dst_ptr: VReg,
+        dst_len: VReg,
+        key_ptr: VReg,
+        key_len: VReg,
+    },
     /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
     SysTcpConnect {
         dst_tag: VReg,
@@ -662,6 +670,12 @@ impl Inst {
                 dst_ptr,
                 dst_len,
                 ..
+            }
+            | Inst::SysEnvGet {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                ..
             } => {
                 f(*dst_tag);
                 f(*dst_ptr);
@@ -805,6 +819,12 @@ impl Inst {
                 dst_ptr,
                 dst_len,
                 ..
+            }
+            | Inst::SysEnvGet {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                ..
             } => {
                 f(dst_tag);
                 f(dst_ptr);
@@ -919,6 +939,12 @@ impl Inst {
             } => {
                 f(*cmd_ptr);
                 f(*cmd_len);
+            }
+            Inst::SysEnvGet {
+                key_ptr, key_len, ..
+            } => {
+                f(*key_ptr);
+                f(*key_len);
             }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(*fd);
@@ -1114,6 +1140,12 @@ impl Inst {
             } => {
                 f(cmd_ptr);
                 f(cmd_len);
+            }
+            Inst::SysEnvGet {
+                key_ptr, key_len, ..
+            } => {
+                f(key_ptr);
+                f(key_len);
             }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(fd);

@@ -72,6 +72,9 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
             ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
             ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
+            ExprKind::Call { callee, .. } if callee == "sys_env_get" => {
+                Type::Option(Box::new(Type::Str))
+            }
             ExprKind::Call { callee, .. }
                 if callee == "sys_open_read"
                     || callee == "sys_open_write"

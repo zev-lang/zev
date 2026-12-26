@@ -353,6 +353,13 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "sys_env_get".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: Type::Option(Box::new(Type::Str)),
+        },
+    );
+    checker.funcs.insert(
         "sys_read_echo".to_string(),
         FuncSig {
             params: vec![Type::I64],

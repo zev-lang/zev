@@ -1016,6 +1016,18 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
+                Inst::SysEnvGet {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    ..
+                } => {
+                    // Env lookup stub returns None on AArch64 for now.
+                    enc.emit_mov_imm64(X0, 0);
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X0, vreg_disp(*dst_ptr));
+                    enc.emit_store_fp(X0, vreg_disp(*dst_len));
+                }
                 Inst::SysReadByte {
                     dst_tag,
                     dst_val,

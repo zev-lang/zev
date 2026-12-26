@@ -1263,3 +1263,29 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn sys_env_get_e2e() {
+    let src = r#"
+fn main() -> i64 {
+    let p = sys_env_get("PATH")
+    if !is_some(p) {
+        return 1
+    }
+    let pv = unwrap_or(p, "")
+    if str_len(pv) == 0 {
+        return 2
+    }
+    let miss = sys_env_get("ZEV_DEFINITELY_MISSING_ENV_VAR_999")
+    if is_some(miss) {
+        return 3
+    }
+    let mv = unwrap_or(miss, "default")
+    if !str_eq(mv, "default") {
+        return 4
+    }
+    return 42
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}
