@@ -91,7 +91,13 @@ pub(super) fn linear_scan_vregs(
 
         for inst in &bb.insts {
             let cur = global_idx;
-            global_idx += 1;
+            // Pure value-cache ops emit no instructions and do not clobber rax.
+            if !matches!(
+                inst,
+                Inst::LoadSlot { .. } | Inst::ConstInt { .. } | Inst::ConstBool { .. }
+            ) {
+                global_idx += 1;
+            }
 
             let record = |v: VReg,
                           defs: &HashMap<VReg, usize>,

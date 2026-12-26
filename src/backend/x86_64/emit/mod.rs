@@ -79,6 +79,7 @@ impl<'a> EmitCtx<'a> {
             bb,
             inst_idx,
             inst_count,
+            self.slot_regs,
             self.vreg_uses,
             self.cross_block_vregs,
         ) {
@@ -122,17 +123,27 @@ fn is_used_only_next(
     bb: &BasicBlock,
     inst_idx: usize,
     inst_count: usize,
+    slot_regs: &HashMap<SlotId, Reg>,
     vreg_uses: &HashMap<VReg, usize>,
     cross_block_vregs: &HashSet<VReg>,
 ) -> bool {
     if vreg_uses.get(&d).copied().unwrap_or(0) != 1 || cross_block_vregs.contains(&d) {
         return false;
     }
-    if inst_idx + 1 == inst_count {
+    // Skip zero-instruction value-cache ops (promoted LoadSlot / ConstInt / ConstBool) that don't clobber rax.
+    let mut ni = inst_idx + 1;
+    while ni < inst_count {
+        match &bb.insts[ni] {
+            Inst::ConstInt { .. } | Inst::ConstBool { .. } => ni += 1,
+            Inst::LoadSlot { slot, .. } if slot_regs.contains_key(slot) => ni += 1,
+            _ => break,
+        }
+    }
+    if ni == inst_count {
         return matches!(&bb.term, Terminator::Ret(Some(v)) if *v == d)
             || matches!(&bb.term, Terminator::CondBr { cond, .. } if *cond == d);
     }
-    let next = &bb.insts[inst_idx + 1];
+    let next = &bb.insts[ni];
     match next {
         Inst::StoreSlot { src, .. } | Inst::Neg { src, .. } | Inst::Not { src, .. } => *src == d,
         Inst::Call { args, .. } => args.len() == 1 && args[0] == d,
@@ -595,7 +606,7 @@ fn compute_vreg_spills(
 
         for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
             let is_reg_forwarded = |d: VReg| -> bool {
-                is_used_only_next(d, bb, inst_idx, inst_count, vreg_uses, cross_block_vregs)
+                is_used_only_next(d, bb, inst_idx, inst_count, slot_regs, vreg_uses, cross_block_vregs)
             };
             match inst {
                 Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. } => {
