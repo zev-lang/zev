@@ -1,0 +1,271 @@
+import lex_core
+
+// Self-hosted recursive-descent Zev parser written in pure Zev.
+// Uses a region-backed flat AST (`nk`, `na`, `nb`) and explicit parser state `st = [pos, errs]`.
+//
+// AST node kind IDs:
+//   1 = IntLit   (a = tok_idx)
+//   2 = Ident    (a = tok_idx)
+//   3 = Binary   (a = op_kind, b = rhs_node)
+//   4 = Call     (a = name_tok_idx, b = arg_count)
+//   5 = Let/Var  (a = name_tok_idx, b = init_node)
+//   6 = Return   (a = expr_node or -1)
+//   7 = If       (a = cond_node)
+//   8 = While    (a = cond_node)
+//   9 = FuncDecl (a = name_tok_idx, b = param_count)
+
+fn p_peek(kinds: ref Vec[i64], st: ref Vec[i64]) -> i64 {
+    let pos = vec_get(st, 0)
+    let n = vec_len(kinds)
+    if pos >= n {
+        return 0
+    }
+    return vec_get(kinds, pos)
+}
+
+fn p_advance(kinds: ref Vec[i64], st: mut Vec[i64]) -> i64 {
+    let pos = vec_get(ref st, 0)
+    let k = p_peek(kinds, ref st)
+    if k != 0 {
+        vec_set(st, 0, pos + 1)
+    }
+    return pos
+}
+
+fn p_expect(kinds: ref Vec[i64], st: mut Vec[i64], expected: i64) -> i64 {
+    let k = p_peek(kinds, ref st)
+    if k == expected {
+        return p_advance(kinds, st)
+    }
+    vec_set(st, 1, vec_get(ref st, 1) + 1)
+    return -1
+}
+
+fn ast_push(nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64], kind: i64, a: i64, b: i64) -> i64 {
+    let id = vec_len(ref nk)
+    vec_push(nk, kind)
+    vec_push(na, a)
+    vec_push(nb, b)
+    return id
+}
+
+fn bin_prec(k: i64) -> i64 {
+    if k == 48 { return 1 } // ||
+    if k == 47 { return 2 } // &&
+    if k == 82 { return 3 } // |
+    if k == 83 { return 4 } // ^
+    if k == 81 { return 5 } // &
+    if k == 43 || k == 44 { return 6 } // == !=
+    if k == 73 || k == 74 || k == 45 || k == 46 { return 7 } // < > <= >=
+    if k == 49 || k == 50 { return 8 } // << >>
+    if k == 75 || k == 76 { return 9 } // + -
+    if k == 77 || k == 78 || k == 79 { return 10 } // * / %
+    return 0
+}
+
+fn parse_primary(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64]) -> i64 {
+    let k = p_peek(kinds, ref st)
+    if k == 2 || k == 3 || k == 31 || k == 32 {
+        let idx = p_advance(kinds, st)
+        return ast_push(nk, na, nb, 1, idx, 0)
+    }
+    if k == 60 {
+        p_advance(kinds, st) // (
+        let inner = parse_expr(kinds, st, nk, na, nb, 1)
+        p_expect(kinds, st, 61) // )
+        return inner
+    }
+    if k == 1 {
+        let name_idx = p_advance(kinds, st)
+        if p_peek(kinds, ref st) == 60 {
+            p_advance(kinds, st) // (
+            var argc = 0
+            while p_peek(kinds, ref st) != 61 && p_peek(kinds, ref st) != 0 {
+                parse_expr(kinds, st, nk, na, nb, 1)
+                argc = argc + 1
+                if p_peek(kinds, ref st) == 67 {
+                    p_advance(kinds, st) // ,
+                } else {
+                    break
+                }
+            }
+            p_expect(kinds, st, 61) // )
+            return ast_push(nk, na, nb, 4, name_idx, argc)
+        }
+        return ast_push(nk, na, nb, 2, name_idx, 0)
+    }
+    vec_set(st, 1, vec_get(ref st, 1) + 1)
+    return -1
+}
+
+fn parse_expr(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64], min_prec: i64) -> i64 {
+    var lhs = parse_primary(kinds, st, nk, na, nb)
+    while bin_prec(p_peek(kinds, ref st)) >= min_prec {
+        let op = p_peek(kinds, ref st)
+        let prec = bin_prec(op)
+        p_advance(kinds, st)
+        let rhs = parse_expr(kinds, st, nk, na, nb, prec + 1)
+        lhs = ast_push(nk, na, nb, 3, op, rhs)
+    }
+    return lhs
+}
+
+fn parse_block(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64]) -> i64 {
+    p_expect(kinds, st, 62) // {
+    while p_peek(kinds, ref st) != 63 && p_peek(kinds, ref st) != 0 {
+        let k = p_peek(kinds, ref st)
+        if k == 11 || k == 12 {
+            // let / var name [= expr]
+            p_advance(kinds, st)
+            let name_idx = p_expect(kinds, st, 1)
+            if p_peek(kinds, ref st) == 66 {
+                p_advance(kinds, st) // :
+                p_expect(kinds, st, 1) // type
+            }
+            p_expect(kinds, st, 72) // =
+            let init = parse_expr(kinds, st, nk, na, nb, 1)
+            ast_push(nk, na, nb, 5, name_idx, init)
+        } else if k == 21 {
+            // return [expr]
+            p_advance(kinds, st)
+            if p_peek(kinds, ref st) == 63 || p_peek(kinds, ref st) == 0 {
+                ast_push(nk, na, nb, 6, -1, 0)
+            } else {
+                let val = parse_expr(kinds, st, nk, na, nb, 1)
+                ast_push(nk, na, nb, 6, val, 0)
+            }
+        } else if k == 15 {
+            // if cond { ... } [else { ... }]
+            p_advance(kinds, st)
+            let cond = parse_expr(kinds, st, nk, na, nb, 1)
+            ast_push(nk, na, nb, 7, cond, 0)
+            parse_block(kinds, st, nk, na, nb)
+            if p_peek(kinds, ref st) == 16 {
+                p_advance(kinds, st)
+                parse_block(kinds, st, nk, na, nb)
+            }
+        } else if k == 17 {
+            // while cond { ... }
+            p_advance(kinds, st)
+            let cond = parse_expr(kinds, st, nk, na, nb, 1)
+            ast_push(nk, na, nb, 8, cond, 0)
+            parse_block(kinds, st, nk, na, nb)
+        } else {
+            parse_expr(kinds, st, nk, na, nb, 1)
+        }
+    }
+    p_expect(kinds, st, 63) // }
+    return 0
+}
+
+fn parse_program(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64]) -> i64 {
+    var fn_count = 0
+    while p_peek(kinds, ref st) != 0 {
+        p_expect(kinds, st, 10) // fn
+        let name_idx = p_expect(kinds, st, 1)
+        p_expect(kinds, st, 60) // (
+        var param_count = 0
+        while p_peek(kinds, ref st) != 61 && p_peek(kinds, ref st) != 0 {
+            p_expect(kinds, st, 1) // param name
+            p_expect(kinds, st, 66) // :
+            p_expect(kinds, st, 1) // param type
+            param_count = param_count + 1
+            if p_peek(kinds, ref st) == 67 {
+                p_advance(kinds, st) // ,
+            } else {
+                break
+            }
+        }
+        p_expect(kinds, st, 61) // )
+        if p_peek(kinds, ref st) == 40 {
+            p_advance(kinds, st) // ->
+            p_expect(kinds, st, 1) // ret type
+        }
+        ast_push(nk, na, nb, 9, name_idx, param_count)
+        parse_block(kinds, st, nk, na, nb)
+        fn_count = fn_count + 1
+    }
+    return fn_count
+}
+
+@test
+fn test_selfhost_parser_basic() -> i64 {
+    region arena {
+        var kinds = vec_new[i64](arena, 128)
+        var starts = vec_new[i64](arena, 128)
+        var ends = vec_new[i64](arena, 128)
+        var st = vec_new[i64](arena, 4)
+        vec_push(mut st, 0) // pos
+        vec_push(mut st, 0) // errs
+        var nk = vec_new[i64](arena, 128)
+        var na = vec_new[i64](arena, 128)
+        var nb = vec_new[i64](arena, 128)
+
+        let src = "fn add(a: i64, b: i64) -> i64 { let s = a + b * 2 return s } fn main() -> i64 { return add(3, 4) }"
+        lex_into(src, mut kinds, mut starts, mut ends)
+        let fns = parse_program(ref kinds, mut st, mut nk, mut na, mut nb)
+
+        if vec_get(ref st, 1) != 0 {
+            return 1 // parse error
+        }
+        if fns != 2 {
+            return 2
+        }
+        if vec_get(ref nk, 0) != 9 || vec_get(ref nb, 0) != 2 {
+            return 3 // add has 2 params
+        }
+        return 0
+    }
+    return 4
+}
+
+@test
+fn test_selfhost_parser_control_flow_and_error() -> i64 {
+    region arena {
+        var kinds = vec_new[i64](arena, 128)
+        var starts = vec_new[i64](arena, 128)
+        var ends = vec_new[i64](arena, 128)
+        var st = vec_new[i64](arena, 4)
+        vec_push(mut st, 0)
+        vec_push(mut st, 0)
+        var nk = vec_new[i64](arena, 128)
+        var na = vec_new[i64](arena, 128)
+        var nb = vec_new[i64](arena, 128)
+
+        let src = "fn f(x: i64) -> i64 { if x == 0 { return 1 } else { return x + 2 } }"
+        lex_into(src, mut kinds, mut starts, mut ends)
+        parse_program(ref kinds, mut st, mut nk, mut na, mut nb)
+        if vec_get(ref st, 1) != 0 {
+            return 1
+        }
+        return 0
+    }
+    return 2
+}
+
+fn main() -> i64 {
+    region arena {
+        var kinds = vec_new[i64](arena, 256)
+        var starts = vec_new[i64](arena, 256)
+        var ends = vec_new[i64](arena, 256)
+        var st = vec_new[i64](arena, 4)
+        vec_push(mut st, 0)
+        vec_push(mut st, 0)
+        var nk = vec_new[i64](arena, 256)
+        var na = vec_new[i64](arena, 256)
+        var nb = vec_new[i64](arena, 256)
+
+        let sample = "fn double(x: i64) -> i64 { return x * 2 } fn main() -> i64 { return double(21) }"
+        lex_into(sample, mut kinds, mut starts, mut ends)
+        let fns = parse_program(ref kinds, mut st, mut nk, mut na, mut nb)
+        write_str("Self-hosted Zev parser parsed ")
+        print_i64(fns)
+        write_str(" functions into ")
+        print_i64(vec_len(ref nk))
+        write_str(" AST nodes (errors=")
+        print_i64(vec_get(ref st, 1))
+        write_str(").\n")
+        return 0
+    }
+    return 1
+}
