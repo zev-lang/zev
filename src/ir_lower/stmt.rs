@@ -64,7 +64,10 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_open_write"
                     || callee == "sys_write_fd"
                     || callee == "sys_read_echo"
-                    || callee == "sys_read_fd" =>
+                    || callee == "sys_read_fd"
+                    || callee == "sys_tcp_listen"
+                    || callee == "sys_tcp_accept"
+                    || callee == "sys_tcp_connect" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }

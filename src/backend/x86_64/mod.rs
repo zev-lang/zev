@@ -14,7 +14,7 @@ use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
     emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_str_eq_helper,
-    emit_win_init_args_helper,
+    emit_tcp_connect_helper, emit_tcp_listen_helper, emit_win_init_args_helper,
 };
 
 const VADDR_BASE: u64 = 0x0040_0000;
@@ -166,6 +166,8 @@ pub fn compile_module_for_target(
     let mut needs_open_read = false;
     let mut needs_open_write = false;
     let mut needs_str_eq = false;
+    let mut needs_tcp_listen = false;
+    let mut needs_tcp_connect = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -175,6 +177,8 @@ pub fn compile_module_for_target(
                     Inst::SysOpenRead { .. } => needs_open_read = true,
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
+                    Inst::SysTcpListen { .. } => needs_tcp_listen = true,
+                    Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
                     _ => {}
                 }
             }
@@ -200,6 +204,14 @@ pub fn compile_module_for_target(
     if needs_str_eq {
         func_offsets.insert("__zev_str_eq".to_string(), enc.len());
         emit_str_eq_helper(&mut enc);
+    }
+    if needs_tcp_listen {
+        func_offsets.insert("__zev_tcp_listen".to_string(), enc.len());
+        emit_tcp_listen_helper(&mut enc);
+    }
+    if needs_tcp_connect {
+        func_offsets.insert("__zev_tcp_connect".to_string(), enc.len());
+        emit_tcp_connect_helper(&mut enc);
     }
     if needs_win_args {
         func_offsets.insert("__zev_win_init_args".to_string(), enc.len());

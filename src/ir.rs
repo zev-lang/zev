@@ -163,6 +163,24 @@ pub enum Inst {
         fd: VReg,
         buf_ptr: VReg,
     },
+    /// Opens a TCP listening socket on 0.0.0.0:port (SO_REUSEADDR, backlog 128) -> (tag, fd_or_errno).
+    SysTcpListen {
+        dst_tag: VReg,
+        dst_val: VReg,
+        port: VReg,
+    },
+    /// Accepts an incoming TCP connection on `listen_fd` -> (tag, client_fd_or_errno).
+    SysTcpAccept {
+        dst_tag: VReg,
+        dst_val: VReg,
+        listen_fd: VReg,
+    },
+    /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
+    SysTcpConnect {
+        dst_tag: VReg,
+        dst_val: VReg,
+        port: VReg,
+    },
     /// Loads process argc from BSS saved by `_start`.
     Argc {
         dst: VReg,
@@ -485,6 +503,15 @@ impl Inst {
             | Inst::SysReadFd {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysTcpListen {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysTcpAccept {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysTcpConnect {
+                dst_tag, dst_val, ..
+            }
             | Inst::Call2 {
                 dst_tag, dst_val, ..
             } => {
@@ -572,6 +599,15 @@ impl Inst {
             | Inst::SysReadFd {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysTcpListen {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysTcpAccept {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysTcpConnect {
+                dst_tag, dst_val, ..
+            }
             | Inst::Call2 {
                 dst_tag, dst_val, ..
             } => {
@@ -638,6 +674,8 @@ impl Inst {
             }
             Inst::SysClose { fd, .. } => f(*fd),
             Inst::SysReadEcho { fd, .. } => f(*fd),
+            Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(*port),
+            Inst::SysTcpAccept { listen_fd, .. } => f(*listen_fd),
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(*fd);
                 f(*buf_ptr);
@@ -773,6 +811,8 @@ impl Inst {
             }
             Inst::SysClose { fd, .. } => f(fd),
             Inst::SysReadEcho { fd, .. } => f(fd),
+            Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(port),
+            Inst::SysTcpAccept { listen_fd, .. } => f(listen_fd),
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(fd);
                 f(buf_ptr);

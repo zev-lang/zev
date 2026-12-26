@@ -39,6 +39,9 @@ const BUILTINS: &[(&str, &str)] = &[
     ("sys_write_fd", "fn sys_write_fd(fd: i64, s: str) -> Result[i64, i64]"),
     ("sys_read_echo", "fn sys_read_echo(fd: i64) -> Result[i64, i64]"),
     ("sys_close", "fn sys_close(fd: i64) -> i64"),
+    ("sys_tcp_listen", "fn sys_tcp_listen(port: i64) -> Result[i64, i64]"),
+    ("sys_tcp_accept", "fn sys_tcp_accept(listen_fd: i64) -> Result[i64, i64]"),
+    ("sys_tcp_connect", "fn sys_tcp_connect(port: i64) -> Result[i64, i64]"),
 ];
 
 

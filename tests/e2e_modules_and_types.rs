@@ -855,3 +855,68 @@ fn negative_strbuf_escape_region_rejected() {
     );
 }
 
+#[test]
+fn e2e_tcp_loopback_http_response() {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let src = format!(
+        r#"
+    fn main() -> i64 {{
+        let lres = sys_tcp_listen({port})
+        if is_ok(lres) == false {{ return 1 }}
+        let lfd = unwrap_or(lres, -1)
+        let cres = sys_tcp_accept(lfd)
+        if is_ok(cres) == false {{ let _ = sys_close(lfd) return 2 }}
+        let cfd = unwrap_or(cres, -1)
+        region req_arena {{
+            var req = sbuf_new(req_arena, 1024)
+            let _ = sys_read_fd(cfd, mut req)
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{{\"runtime\":\"kova\",\"ok\":true}}"
+            let _ = sys_write_fd(cfd, resp)
+        }}
+        let _ = sys_close(cfd)
+        let _ = sys_close(lfd)
+        return 0
+    }}
+    "#
+    );
+
+    let bin = compile_source(&src, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_tcp_http_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
+
+    let mut child = Command::new(&path).spawn().expect("failed to spawn server");
+    let mut stream = None;
+    for _ in 0..50 {
+        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)) {
+            stream = Some(s);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut stream = stream.expect("failed to connect to Zev TCP server");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+
+    let status = child.wait().unwrap();
+    let _ = fs::remove_file(&path);
+    assert_eq!(status.code(), Some(0));
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "got: {response:?}");
+    assert!(
+        response.ends_with(r#"{"runtime":"kova","ok":true}"#),
+        "got: {response:?}"
+    );
+}
+

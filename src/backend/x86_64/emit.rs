@@ -199,6 +199,15 @@ pub(super) fn compile_func(
                 }
                 | Inst::SysReadFd {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpListen {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpAccept {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpConnect {
+                    dst_tag, dst_val, ..
                 } => {
                     always_spill.insert(*dst_tag);
                     always_spill.insert(*dst_val);
@@ -248,6 +257,8 @@ pub(super) fn compile_func(
                     | Inst::SysOpenRead { .. }
                     | Inst::SysOpenWrite { .. }
                     | Inst::StrEq { .. }
+                    | Inst::SysTcpListen { .. }
+                    | Inst::SysTcpConnect { .. }
             )
         })
     });
@@ -651,6 +662,47 @@ pub(super) fn compile_func(
                 } => {
                     load_into(enc, Reg::Rdi, resolve(&val_cache, *fd));
                     enc.emit_call_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::SysTcpListen {
+                    dst_tag,
+                    dst_val,
+                    port,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *port));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_tcp_listen".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::SysTcpConnect {
+                    dst_tag,
+                    dst_val,
+                    port,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *port));
+                    enc.emit_call_fixup(FixupTarget::Func("__zev_tcp_connect".to_string()));
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::SysTcpAccept {
+                    dst_tag,
+                    dst_val,
+                    listen_fd,
+                } => {
+                    load_into(enc, Reg::Rdi, resolve(&val_cache, *listen_fd));
+                    enc.emit_xor_esi_esi();
+                    enc.emit_xor_edx_edx();
+                    enc.emit_mov_eax_imm32(43); // SYS_accept
+                    enc.emit_syscall();
+                    enc.emit_test_rax_rax();
+                    enc.emit(&[0x79, 0x0A]); // jns +10
+                    enc.emit_neg_rax();
+                    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0, Err)
+                    enc.emit(&[0xEB, 0x08]); // jmp +8
+                    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    enc.emit_mov_eax_imm32(1); // mov eax, 1 (tag = 1, Ok)
                     enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
                     enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
                 }

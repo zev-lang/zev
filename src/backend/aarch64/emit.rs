@@ -515,6 +515,21 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
+                Inst::SysTcpListen {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpAccept {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpConnect {
+                    dst_tag, dst_val, ..
+                } => {
+                    // ENOSYS (38 on Linux / 78 on macOS) until AArch64 socket helpers land.
+                    enc.emit_mov_imm64(X0, 0);
+                    enc.emit_mov_imm64(X1, if abi.is_macos { 78 } else { 38 });
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
                 Inst::SysReadFd {
                     dst_tag,
                     dst_val,

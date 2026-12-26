@@ -227,6 +227,27 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "sys_tcp_listen".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_tcp_accept".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_tcp_connect".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
         "sys_read_echo".to_string(),
         FuncSig {
             params: vec![Type::I64],

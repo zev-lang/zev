@@ -21,7 +21,10 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_open_write"
                     || callee == "sys_write_fd"
                     || callee == "sys_read_echo"
-                    || callee == "sys_read_fd" =>
+                    || callee == "sys_read_fd"
+                    || callee == "sys_tcp_listen"
+                    || callee == "sys_tcp_accept"
+                    || callee == "sys_tcp_connect" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -229,6 +232,39 @@ impl<'a> FuncLowerer<'a> {
                     dst_val,
                     fd,
                     buf_ptr,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_listen" => {
+                let port = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpListen {
+                    dst_tag,
+                    dst_val,
+                    port,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_accept" => {
+                let listen_fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpAccept {
+                    dst_tag,
+                    dst_val,
+                    listen_fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_connect" => {
+                let port = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpConnect {
+                    dst_tag,
+                    dst_val,
+                    port,
                 });
                 (dst_tag, dst_val)
             }
