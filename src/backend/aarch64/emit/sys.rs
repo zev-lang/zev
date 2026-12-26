@@ -596,6 +596,10 @@ impl<'a> EmitCtx<'a> {
                 Inst::Argc { dst } => {
                     self.store_vreg( X27, *dst);
                 }
+                Inst::SysTimeNs { dst } | Inst::SysSleepMs { dst, .. } => {
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.store_vreg(X0, *dst);
+                }
                 Inst::ArgAt {
                     dst_ptr,
                     dst_len,

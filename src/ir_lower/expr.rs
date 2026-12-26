@@ -324,6 +324,17 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::Argc { dst });
                     return dst;
                 }
+                if callee == "sys_time_ns" {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysTimeNs { dst });
+                    return dst;
+                }
+                if callee == "sys_sleep_ms" {
+                    let ms = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysSleepMs { dst, ms });
+                    return dst;
+                }
                 if callee == "print_i64" {
                     let val = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();

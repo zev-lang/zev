@@ -415,6 +415,8 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysEnvGet { .. }
             | Inst::SysReadFd { .. }
             | Inst::Argc { .. }
+            | Inst::SysTimeNs { .. }
+            | Inst::SysSleepMs { .. }
             | Inst::ArgAt { .. }
             | Inst::StrEq { .. }
             | Inst::StrByteAt { .. }
@@ -616,6 +618,8 @@ fn compute_vreg_spills(
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }
+                | Inst::SysTimeNs { dst }
+                | Inst::SysSleepMs { dst, .. }
                 | Inst::StrEq { dst, .. }
                 | Inst::StrByteAt { dst, .. }
                     if is_reg_forwarded(*dst) =>

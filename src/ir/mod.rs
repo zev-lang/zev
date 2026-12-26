@@ -266,6 +266,15 @@ pub enum Inst {
     Argc {
         dst: VReg,
     },
+    /// Monotonic clock in nanoseconds (`clock_gettime(CLOCK_MONOTONIC)`).
+    SysTimeNs {
+        dst: VReg,
+    },
+    /// Blocking sleep for `ms` milliseconds (`nanosleep`).
+    SysSleepMs {
+        dst: VReg,
+        ms: VReg,
+    },
     /// Bounds-checked argv[idx] -> (ptr, len) str fat pointer.
     ArgAt {
         dst_ptr: VReg,

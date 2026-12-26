@@ -53,6 +53,8 @@ impl Inst {
             | Inst::PrintI64 { dst, .. }
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
+            | Inst::SysTimeNs { dst }
+            | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
             | Inst::StrByteAt { dst, .. }
             | Inst::SBufNew { dst, .. }
@@ -202,6 +204,8 @@ impl Inst {
             | Inst::PrintI64 { dst, .. }
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
+            | Inst::SysTimeNs { dst }
+            | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
             | Inst::StrByteAt { dst, .. }
             | Inst::SBufNew { dst, .. }
@@ -431,6 +435,7 @@ impl Inst {
                 f(*fd);
                 f(*buf_ptr);
             }
+            Inst::SysSleepMs { ms, .. } => f(*ms),
             Inst::ArgAt { idx, .. } => f(*idx),
             Inst::StrEq {
                 a_ptr,
@@ -532,6 +537,7 @@ impl Inst {
             | Inst::AddrOfSlot { .. }
             | Inst::LoadSlot { .. }
             | Inst::Argc { .. }
+            | Inst::SysTimeNs { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
             | Inst::RegionExit { .. }
@@ -632,6 +638,7 @@ impl Inst {
                 f(fd);
                 f(buf_ptr);
             }
+            Inst::SysSleepMs { ms, .. } => f(ms),
             Inst::ArgAt { idx, .. } => f(idx),
             Inst::StrEq {
                 a_ptr,
@@ -733,6 +740,7 @@ impl Inst {
             | Inst::AddrOfSlot { .. }
             | Inst::LoadSlot { .. }
             | Inst::Argc { .. }
+            | Inst::SysTimeNs { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
             | Inst::RegionExit { .. }

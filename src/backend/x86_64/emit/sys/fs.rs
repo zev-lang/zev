@@ -361,6 +361,44 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x48, 0x8B, 0x01]); // mov rax, [rcx]
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::SysTimeNs { dst } => {
+                if self.abi.target == Target::LinuxX86_64 {
+                    // sub rsp, 16; clock_gettime(CLOCK_MONOTONIC=1, rsp)
+                    self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
+                    self.enc.emit(&[0xB8, 0xE4, 0x00, 0x00, 0x00]); // mov eax, 228
+                    self.enc.emit(&[0xBF, 0x01, 0x00, 0x00, 0x00]); // mov edi, 1
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit(&[0x0F, 0x05]); // syscall
+                    self.enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp]
+                    self.enc.emit(&[0x48, 0x69, 0xC0, 0x00, 0xCA, 0x9A, 0x3B]); // imul rax, rax, 1e9
+                    self.enc.emit(&[0x48, 0x03, 0x44, 0x24, 0x08]); // add rax, [rsp+8]
+                    self.enc.emit(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+                } else {
+                    self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::SysSleepMs { dst, ms } => {
+                let ms_loc = self.resolve(*ms);
+                self.load_into(Reg::Rax, ms_loc);
+                if self.abi.target == Target::LinuxX86_64 {
+                    self.enc.emit(&[0x48, 0x99]); // cqo
+                    self.enc.emit(&[0xB9, 0xE8, 0x03, 0x00, 0x00]); // mov ecx, 1000
+                    self.enc.emit(&[0x48, 0xF7, 0xF9]); // idiv rcx
+                    self.enc.emit(&[0x48, 0x69, 0xD2, 0x40, 0x42, 0x0F, 0x00]); // imul rdx, rdx, 1e6
+                    self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]); // sub rsp, 16
+                    self.enc.emit(&[0x48, 0x89, 0x04, 0x24]); // mov [rsp], rax
+                    self.enc.emit(&[0x48, 0x89, 0x54, 0x24, 0x08]); // mov [rsp+8], rdx
+                    self.enc.emit(&[0xB8, 0x23, 0x00, 0x00, 0x00]); // mov eax, 35 (nanosleep)
+                    self.enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+                    self.enc.emit(&[0x31, 0xF6]); // xor esi, esi
+                    self.enc.emit(&[0x0F, 0x05]); // syscall
+                    self.enc.emit(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+                } else {
+                    self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::ArgAt {
                 dst_ptr,
                 dst_len,

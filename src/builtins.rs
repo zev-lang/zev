@@ -355,6 +355,18 @@ pub const ALL: &[BuiltinDef] = &[
         params: Some(P_STR),
         ret: Some(BuiltinRet::OptionStr),
     },
+    BuiltinDef {
+        name: "sys_time_ns",
+        signature: "fn sys_time_ns() -> i64",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_sleep_ms",
+        signature: "fn sys_sleep_ms(ms: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
 ];
 
 /// Return the signature string for a built-in function, if known.
