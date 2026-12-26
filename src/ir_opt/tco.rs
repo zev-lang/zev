@@ -166,20 +166,82 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
         func.next_vreg += 1;
         let new_acc = VReg(func.next_vreg);
         func.next_vreg += 1;
-        bb.insts.push(Inst::LoadSlot {
-            dst: old_acc,
-            slot: acc_slot,
+
+        // If `other_v` was defined before trailing pure argument-prep instructions (e.g. `fib`:
+        // `v7 = call fib(n-1); v8 = load n; v9 = 2; v10 = sub v8, v9`), emit `acc += v7` right
+        // after `other_v`'s def so `v7` and `v10` don't overlap and consume two extra callee-saved regs!
+        let other_def_pos = bb.insts.iter().position(|inst| {
+            let mut defs_other = false;
+            inst.for_each_def(|d| {
+                if d == other_v {
+                    defs_other = true;
+                }
+            });
+            defs_other
         });
-        bb.insts.push(Inst::Add {
-            dst: new_acc,
-            lhs: old_acc,
-            rhs: other_v,
-            check_overflow: false,
-        });
-        bb.insts.push(Inst::StoreSlot {
-            slot: acc_slot,
-            src: new_acc,
-        });
+        let can_hoist_acc = args.len() == 1
+            && other_def_pos.is_some_and(|p| {
+                p + 1 < bb.insts.len()
+                    && bb.insts[p + 1..].iter().all(|inst| {
+                        matches!(
+                            inst,
+                            Inst::LoadSlot { slot, .. } if *slot != acc_slot
+                        ) || matches!(
+                            inst,
+                            Inst::ConstInt { .. }
+                                | Inst::Add { .. }
+                                | Inst::Sub { .. }
+                                | Inst::Mul { .. }
+                                | Inst::BitAnd { .. }
+                                | Inst::BitOr { .. }
+                                | Inst::BitXor { .. }
+                                | Inst::Shl { .. }
+                                | Inst::Shr { .. }
+                        )
+                    })
+            });
+
+        if can_hoist_acc {
+            let insert_at = other_def_pos.unwrap() + 1;
+            bb.insts.insert(
+                insert_at,
+                Inst::StoreSlot {
+                    slot: acc_slot,
+                    src: new_acc,
+                },
+            );
+            bb.insts.insert(
+                insert_at,
+                Inst::Add {
+                    dst: new_acc,
+                    lhs: old_acc,
+                    rhs: other_v,
+                    check_overflow: false,
+                },
+            );
+            bb.insts.insert(
+                insert_at,
+                Inst::LoadSlot {
+                    dst: old_acc,
+                    slot: acc_slot,
+                },
+            );
+        } else {
+            bb.insts.push(Inst::LoadSlot {
+                dst: old_acc,
+                slot: acc_slot,
+            });
+            bb.insts.push(Inst::Add {
+                dst: new_acc,
+                lhs: old_acc,
+                rhs: other_v,
+                check_overflow: false,
+            });
+            bb.insts.push(Inst::StoreSlot {
+                slot: acc_slot,
+                src: new_acc,
+            });
+        }
 
         if args.len() == 1 {
             // Single-parameter tail recursion: write directly without temp slot (avoids extra reg/movs).

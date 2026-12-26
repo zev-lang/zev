@@ -421,7 +421,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                             vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
                         }
                     } else {
-                        bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                         let name = bs_tok_text(src, ref starts, ref ends, name_tok)
                         let cur_syms = vec_get(ref st, 1)
                         var slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, name)
@@ -461,7 +461,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 } else if k == 1 && pos + 1 < n && vec_get(ref kinds, pos + 1) == 72 {
                     let name = txt
                     vec_set(mut st, 0, pos + 2)
-                    bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                    bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                     let cur_syms = vec_get(ref st, 1)
                     let slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, name)
                     if slot >= 0 {
@@ -618,9 +618,34 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     // Standalone call statement: `name(args...)`
                     bs_emit_atom(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                 } else if str_eq(txt, "return") {
-                    vec_set(mut st, 0, pos + 1)
-                    bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
-                    bs_emit_epilogue(mut code)
+                    let r_pos = pos + 1
+                    let r_txt = bs_tok_text(src, ref starts, ref ends, r_pos)
+                    if str_eq(r_txt, "None") {
+                        bs_emit_mov_rax_imm64(mut code, 0)
+                        bs_u8(mut code, 0x31)
+                        bs_u8(mut code, 0xD2) // xor edx, edx
+                        vec_set(mut st, 0, r_pos + 1)
+                        bs_emit_epilogue(mut code)
+                    } else if (str_eq(r_txt, "Some") || str_eq(r_txt, "Ok") || str_eq(r_txt, "Err")) && r_pos + 1 < n && vec_get(ref kinds, r_pos + 1) == 60 {
+                        var rtag = 1
+                        if str_eq(r_txt, "Err") {
+                            rtag = 0
+                        }
+                        vec_set(mut st, 0, r_pos + 2)
+                        bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 61 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x89)
+                        bs_u8(mut code, 0xC2) // mov rdx, rax (val)
+                        bs_emit_mov_rax_imm64(mut code, rtag) // rax = tag
+                        bs_emit_epilogue(mut code)
+                    } else {
+                        vec_set(mut st, 0, r_pos)
+                        bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        bs_emit_epilogue(mut code)
+                    }
                 } else if str_eq(txt, "match") {
                     // `match expr { pat => stmt, ... }` (int, negative int, bool, `_` wildcard)
                     vec_set(mut st, 0, pos + 1)

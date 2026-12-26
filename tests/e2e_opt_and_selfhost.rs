@@ -1062,3 +1062,77 @@ fn main() -> i64 {
 
     assert_eq!(final_out.status.code(), Some(0));
 }
+
+#[test]
+fn selfhost_stage2_compiles_bs_elf() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let elf_src = fs::read_to_string(manifest_dir.join("selfhost/bs_elf.zev")).unwrap();
+    let driver = r#"
+fn main() -> i64 {
+    region r {
+        var code = vec_new[i64](r, 4)
+        bs_u8(mut code, 0xB8)
+        bs_u32_le(mut code, 42)
+        bs_u8(mut code, 0xC3)
+        bs_patch_u32_le(mut code, 1, 77)
+        if vec_len(ref code) != 6 { return 1 }
+        if vec_get(ref code, 1) != 77 { return 2 }
+        var buf = sbuf_new(r, 8192)
+        let ro = "hi"
+        bs_emit_elf64_into_buf(ref code, ro, mut buf)
+        let s = sbuf_as_str(ref buf)
+        if str_len(s) != 4096 + 6 + 2 { return 3 }
+        if str_byte_at(s, 0) != 0x7F { return 4 }
+        if str_byte_at(s, 1) != 0x45 { return 5 }
+        return 0
+    }
+    return 9
+}
+"#;
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_elf_stage1_{}_{}", pid, id));
+    let combined_src = env::temp_dir().join(format!("zev_elf_src_{}_{}.zev", pid, id));
+    let stage2_bin = env::temp_dir().join(format!("zev_elf_bin_{}_{}", pid, id));
+
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    fs::write(&combined_src, format!("{}\n{}", elf_src, driver)).unwrap();
+
+    let s1_out = (0..50)
+        .find_map(|_| {
+            match Command::new(&stage1_path)
+                .arg(&combined_src)
+                .arg(&stage2_bin)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage1 compiler: {}", e),
+            }
+        })
+        .expect("stage1 compiler remained busy (ETXTBSY)");
+    assert_eq!(s1_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2_bin, perms).unwrap();
+    }
+
+    let final_out = exec_with_retry(&stage2_bin);
+    let _ = fs::remove_file(&stage1_path);
+    let _ = fs::remove_file(&combined_src);
+    let _ = fs::remove_file(&stage2_bin);
+
+    assert_eq!(final_out.status.code(), Some(0));
+}

@@ -458,6 +458,11 @@ call_targets: mut Vec[i64],
         bs_emit_mov_rax_imm64(code, 0)
         vec_set(st, 0, pos + 1)
     }
+    // Skip optional trailing `as <Type>` cast (no-op for i64/u8/bool in bootstrap).
+    let after_atom = vec_get(st, 0)
+    if after_atom + 1 < n && str_eq(bs_tok_text(src, starts, ends, after_atom), "as") {
+        vec_set(st, 0, after_atom + 2)
+    }
 }
 
 fn bs_emit_term(

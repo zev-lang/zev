@@ -3,9 +3,46 @@
 fn bs_parse_i64(src: str, start: i64, end: i64) -> i64 {
     var acc = 0
     var i = start
+    if end - start >= 3 && (str_byte_at(src, start) as i64) == 48 {
+        let pfx = str_byte_at(src, start + 1) as i64
+        if pfx == 120 || pfx == 88 {
+            // 0x / 0X hex literal
+            i = start + 2
+            while i < end {
+                let b = str_byte_at(src, i) as i64
+                if b == 95 {
+                    i = i + 1
+                    continue
+                }
+                if b >= 48 && b <= 57 {
+                    acc = acc * 16 + (b - 48)
+                } else if b >= 97 && b <= 102 {
+                    acc = acc * 16 + (b - 87)
+                } else if b >= 65 && b <= 70 {
+                    acc = acc * 16 + (b - 55)
+                }
+                i = i + 1
+            }
+            return acc
+        }
+        if pfx == 98 || pfx == 66 {
+            // 0b / 0B binary literal
+            i = start + 2
+            while i < end {
+                let b = str_byte_at(src, i) as i64
+                if b == 48 || b == 49 {
+                    acc = acc * 2 + (b - 48)
+                }
+                i = i + 1
+            }
+            return acc
+        }
+    }
     while i < end {
         let b = str_byte_at(src, i) as i64
-        acc = acc * 10 + (b - 48)
+        if b != 95 {
+            acc = acc * 10 + (b - 48)
+        }
         i = i + 1
     }
     return acc
