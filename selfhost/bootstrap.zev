@@ -69,6 +69,56 @@ name: str,
     return -1
 }
 
+// `sym_toks` layout (256 entries):
+//   [0..32]    variable name token index (-1 for hidden struct sub-slots)
+//   [32..64]   variable struct id (-1 for scalar i64/bool, >= 0 for struct)
+//   [64..96]   struct name token index
+//   [96..128]  struct field start offset (into [160..256])
+//   [128..160] struct field count
+//   [160..256] flattened field name token indices
+fn bs_struct_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+struct_count: i64,
+name: str,
+) -> i64 {
+    var i = 0
+    while i < struct_count {
+        let t = vec_get(sym_toks, 64 + i)
+        if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn bs_field_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+s_idx: i64,
+name: str,
+) -> i64 {
+    if s_idx < 0 {
+        return -1
+    }
+    let fstart = vec_get(sym_toks, 96 + s_idx)
+    let fcount = vec_get(sym_toks, 128 + s_idx)
+    var i = 0
+    while i < fcount {
+        let t = vec_get(sym_toks, 160 + fstart + i)
+        if str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
 // Decode a string literal token (including `\"` quotes) into `rodata`, returning byte length appended.
 fn bs_append_str_rodata(src: str, start: i64, end: i64, rodata: mut StrBuf) -> i64 {
     var written = 0
@@ -165,6 +215,24 @@ call_targets: mut Vec[i64],
         let patch = bs_emit_call_rel32_placeholder(code)
         vec_push(call_patches, patch)
         vec_push(call_targets, target_tok)
+    } else if k == 1 && pos + 2 < n && vec_get(kinds, pos + 1) == 68 && vec_get(kinds, pos + 2) == 1 {
+        // Struct field read: `var.field`
+        let vname = bs_tok_text(src, starts, ends, pos)
+        let fname = bs_tok_text(src, starts, ends, pos + 2)
+        let sym_count = vec_get(st, 1)
+        let base_slot = bs_sym_find(src, starts, ends, sym_toks, sym_count, vname)
+        if base_slot >= 0 {
+            let s_idx = vec_get(sym_toks, 32 + base_slot)
+            let f_idx = bs_field_find(src, starts, ends, sym_toks, s_idx, fname)
+            if f_idx >= 0 {
+                bs_emit_load_slot(code, base_slot + f_idx)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
+        } else {
+            bs_emit_mov_rax_imm64(code, 0)
+        }
+        vec_set(st, 0, pos + 3)
     } else if k == 1 {
         let name = bs_tok_text(src, starts, ends, pos)
         let sym_count = vec_get(st, 1)
@@ -396,15 +464,21 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
             return 1
         }
 
-        // st[0] = cursor, st[1] = per-function sym_count
+        // st[0] = cursor, st[1] = per-function sym_count, st[2] = struct_count, st[3] = total_field_count
         var st = vec_new[i64](r, 4)
         vec_push(mut st, 0)
         vec_push(mut st, 0)
+        vec_push(mut st, 0)
+        vec_push(mut st, 0)
 
-        var sym_toks = vec_new[i64](r, 32)
+        var sym_toks = vec_new[i64](r, 256)
         var si = 0
-        while si < 32 {
-            vec_push(mut sym_toks, 0)
+        while si < 256 {
+            if si >= 32 && si < 64 {
+                vec_push(mut sym_toks, -1)
+            } else {
+                vec_push(mut sym_toks, 0)
+            }
             si = si + 1
         }
 
@@ -441,10 +515,55 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
         let entry_call_patch = bs_emit_call_rel32_placeholder(mut code)
         bs_emit_exit_rax(mut code)
 
-        // Compile each top-level `fn name(params...) [-> T] { body }`
+        // Compile top-level `struct Name { ... }` and `fn name(params...) [-> T] { body }`
         while vec_get(ref st, 0) < n {
             let top_pos = vec_get(ref st, 0)
             let top_txt = bs_tok_text(src, ref starts, ref ends, top_pos)
+            if str_eq(top_txt, "struct") {
+                let s_name_tok = top_pos + 1
+                let s_idx = vec_get(ref st, 2)
+                let f_start = vec_get(ref st, 3)
+                var f_count = 0
+                vec_set(mut st, 0, top_pos + 2)
+                // Advance to opening `{`
+                while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 62 {
+                    vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                }
+                if vec_get(ref st, 0) < n {
+                    vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `{`
+                }
+                while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 63 {
+                    let fp = vec_get(ref st, 0)
+                    if vec_get(ref kinds, fp) == 1 && fp + 1 < n && vec_get(ref kinds, fp + 1) == 66 {
+                        vec_set(mut sym_toks, 160 + f_start + f_count, fp)
+                        f_count = f_count + 1
+                        vec_set(mut st, 0, fp + 2) // skip `field :`
+                        while vec_get(ref st, 0) < n {
+                            let tk = vec_get(ref kinds, vec_get(ref st, 0))
+                            if tk == 67 || tk == 63 {
+                                break
+                            }
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 67 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                    } else {
+                        vec_set(mut st, 0, fp + 1)
+                    }
+                }
+                if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 63 {
+                    vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
+                }
+                if s_idx < 32 {
+                    vec_set(mut sym_toks, 64 + s_idx, s_name_tok)
+                    vec_set(mut sym_toks, 96 + s_idx, f_start)
+                    vec_set(mut sym_toks, 128 + s_idx, f_count)
+                    vec_set(mut st, 2, s_idx + 1)
+                    vec_set(mut st, 3, f_start + f_count)
+                }
+                continue
+            }
             if str_eq(top_txt, "fn") == false {
                 vec_set(mut st, 0, top_pos + 1)
                 continue
@@ -463,6 +582,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 let p_pos = vec_get(ref st, 0)
                 if vec_get(ref kinds, p_pos) == 1 {
                     vec_set(mut sym_toks, sym_count, p_pos)
+                    vec_set(mut sym_toks, 32 + sym_count, -1)
                     bs_emit_store_param(mut code, sym_count)
                     sym_count = sym_count + 1
                     vec_set(mut st, 0, p_pos + 1)
@@ -497,16 +617,71 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 if str_eq(txt, "let") || str_eq(txt, "var") {
                     let name_tok = pos + 1
                     vec_set(mut st, 0, pos + 3) // skip `let|var name =`
-                    bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
-                    let name = bs_tok_text(src, ref starts, ref ends, name_tok)
-                    let cur_syms = vec_get(ref st, 1)
-                    var slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, name)
-                    if slot < 0 {
-                        slot = cur_syms
-                        vec_set(mut sym_toks, slot, name_tok)
-                        vec_set(mut st, 1, cur_syms + 1)
+                    let rhs_pos = vec_get(ref st, 0)
+                    let rhs_name = bs_tok_text(src, ref starts, ref ends, rhs_pos)
+                    let s_idx = bs_struct_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 2), rhs_name)
+                    if s_idx >= 0 && rhs_pos + 1 < n && vec_get(ref kinds, rhs_pos + 1) == 62 {
+                        // Struct literal: `let|var p = StructName { f0: expr, f1: expr, ... }`
+                        let f_count = vec_get(ref sym_toks, 128 + s_idx)
+                        let base_slot = vec_get(ref st, 1)
+                        vec_set(mut sym_toks, base_slot, name_tok)
+                        vec_set(mut sym_toks, 32 + base_slot, s_idx)
+                        var h = 1
+                        while h < f_count {
+                            vec_set(mut sym_toks, base_slot + h, -1)
+                            vec_set(mut sym_toks, 32 + base_slot + h, -1)
+                            h = h + 1
+                        }
+                        vec_set(mut st, 1, base_slot + f_count)
+                        vec_set(mut st, 0, rhs_pos + 2) // skip `StructName {`
+                        while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 63 {
+                            let fp = vec_get(ref st, 0)
+                            if vec_get(ref kinds, fp) == 1 && fp + 1 < n && vec_get(ref kinds, fp + 1) == 66 {
+                                let fname = bs_tok_text(src, ref starts, ref ends, fp)
+                                let f_idx = bs_field_find(src, ref starts, ref ends, ref sym_toks, s_idx, fname)
+                                vec_set(mut st, 0, fp + 2) // skip `field :`
+                                bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                                if f_idx >= 0 {
+                                    bs_emit_store_slot(mut code, base_slot + f_idx)
+                                }
+                                if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 67 {
+                                    vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `,`
+                                }
+                            } else {
+                                vec_set(mut st, 0, fp + 1)
+                            }
+                        }
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 63 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
+                        }
+                    } else {
+                        bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        let name = bs_tok_text(src, ref starts, ref ends, name_tok)
+                        let cur_syms = vec_get(ref st, 1)
+                        var slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, name)
+                        if slot < 0 {
+                            slot = cur_syms
+                            vec_set(mut sym_toks, slot, name_tok)
+                            vec_set(mut sym_toks, 32 + slot, -1)
+                            vec_set(mut st, 1, cur_syms + 1)
+                        }
+                        bs_emit_store_slot(mut code, slot)
                     }
-                    bs_emit_store_slot(mut code, slot)
+                } else if k == 1 && pos + 3 < n && vec_get(ref kinds, pos + 1) == 68 && vec_get(ref kinds, pos + 2) == 1 && vec_get(ref kinds, pos + 3) == 72 {
+                    // Field mutation: `p.field = expr`
+                    let vname = txt
+                    let fname = bs_tok_text(src, ref starts, ref ends, pos + 2)
+                    vec_set(mut st, 0, pos + 4) // skip `p . field =`
+                    bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                    let cur_syms = vec_get(ref st, 1)
+                    let base_slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, vname)
+                    if base_slot >= 0 {
+                        let s_idx = vec_get(ref sym_toks, 32 + base_slot)
+                        let f_idx = bs_field_find(src, ref starts, ref ends, ref sym_toks, s_idx, fname)
+                        if f_idx >= 0 {
+                            bs_emit_store_slot(mut code, base_slot + f_idx)
+                        }
+                    }
                 } else if k == 1 && pos + 1 < n && vec_get(ref kinds, pos + 1) == 72 {
                     let name = txt
                     vec_set(mut st, 0, pos + 2)
@@ -781,6 +956,12 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
 fn test_selfhost_mini_compiler() -> i64 {
     let prog = "fn fib(n: i64) -> i64 { if n == 0 || n == 1 { return n } return fib(n - 1) + fib(n - 2) } fn main() -> i64 { var sum = 0 var i = 0 while i < 100 { i = i + 1 if i == 10 { break } if i > 0 && i % 2 == 0 { continue } sum = sum + i } write_str(\"fib(10) = \") print_i64(fib(10)) let bits = (1 << 4) | (3 ^ 1) print_i64(bits) return sum }"
     return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_test_out")
+}
+
+@test
+fn test_selfhost_structs() -> i64 {
+    let prog = "struct Point { x: i64, y: i64 } fn main() -> i64 { var p = Point { x: 10, y: 20 } p.x = p.x + 5 print_i64(p.x) return p.x + p.y }"
+    return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_struct_out")
 }
 
 fn main() -> i64 {

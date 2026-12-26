@@ -550,3 +550,65 @@ fn selfhost_bootstrap_for_elseif_and_six_params() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "23\n28\n");
     assert_eq!(run_out.status.code(), Some(21));
 }
+
+#[test]
+fn selfhost_bootstrap_structs_and_field_mutation() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let compiler_path = env::temp_dir().join(format!("zev_selfhost_st_{}_{}", pid, id));
+    let input_path = env::temp_dir().join(format!("zev_selfhost_st_in_{}_{}.zev", pid, id));
+    let output_path = env::temp_dir().join(format!("zev_selfhost_st_out_{}_{}", pid, id));
+
+    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    fs::write(
+        &input_path,
+        "struct Point { x: i64, y: i64 }\n\
+         struct Box3 { a: i64, b: i64, c: i64 }\n\
+         fn main() -> i64 {\n\
+             var p = Point { x: 10, y: 20 }\n\
+             let q = Box3 { a: 1, b: 2, c: 3 }\n\
+             p.x = p.x + q.c + 2\n\
+             print_i64(p.x)\n\
+             return p.x + p.y + q.a + q.b\n\
+         }\n",
+    )
+    .unwrap();
+
+    let compile_out = (0..50)
+        .find_map(|_| match Command::new(&compiler_path)
+            .arg(&input_path)
+            .arg(&output_path)
+            .output()
+        {
+            Ok(out) => Some(out),
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                None
+            }
+            Err(e) => panic!("failed to run selfhost compiler: {}", e),
+        })
+        .expect("selfhost compiler remained busy (ETXTBSY)");
+    assert_eq!(compile_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&output_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&output_path, perms).unwrap();
+    }
+
+    let run_out = exec_with_retry(&output_path);
+    let _ = fs::remove_file(&compiler_path);
+    let _ = fs::remove_file(&input_path);
+    let _ = fs::remove_file(&output_path);
+
+    // p.x = 10 + 3 + 2 = 15; return = 15 + 20 + 1 + 2 = 38
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "15\n");
+    assert_eq!(run_out.status.code(), Some(38));
+}
