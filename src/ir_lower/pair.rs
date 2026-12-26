@@ -59,6 +59,9 @@ impl<'a> FuncLowerer<'a> {
                     .unwrap_or(Type::I64);
                 Type::Result(Box::new(Type::TypeParam("_".to_string())), Box::new(err_t))
             }
+            ExprKind::Call { callee, args, .. } if callee == "unwrap_or" => {
+                self.infer_expr_type(&args[1])
+            }
             ExprKind::Call { callee, args, .. } if callee == "vec_get" || callee == "vec_pop" => {
                 match self.infer_expr_type(&args[0]) {
                     Type::Ref(inner) | Type::Mut(inner) => match *inner {
@@ -76,6 +79,112 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             _ => Type::I64,
+        }
+    }
+
+    /// Lower a 3-word `Option[str]` / `Result[str, E]` / `Result[T, str]` / `Result[str, str]`
+    /// expression to `(tag, w1, w2)`. For `str` payloads, `(w1, w2) = (ptr, len)`.
+    /// For 1-word payloads, `(w1, w2) = (val, 0)`. tag = 1 for Some/Ok, 0 for None/Err.
+    pub(super) fn lower_triple_expr(&mut self, expr: &Expr) -> (VReg, VReg, VReg) {
+        match &expr.kind {
+            ExprKind::Ident(name) if name == "None" => {
+                let tag = self.new_vreg();
+                let w1 = self.new_vreg();
+                let w2 = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 0 });
+                self.emit(Inst::ConstInt { dst: w1, val: 0 });
+                self.emit(Inst::ConstInt { dst: w2, val: 0 });
+                (tag, w1, w2)
+            }
+            ExprKind::Ident(name) => {
+                let (slot, _) = self.lookup_var(name);
+                let ptr = self.new_vreg();
+                let tag = self.new_vreg();
+                let w1 = self.new_vreg();
+                let w2 = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                self.emit(Inst::LoadMem {
+                    dst: tag,
+                    ptr,
+                    offset: 0,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: w1,
+                    ptr,
+                    offset: 8,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: w2,
+                    ptr,
+                    offset: 16,
+                });
+                (tag, w1, w2)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Some" || callee == "Ok" => {
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 1 });
+                let arg_ty = self.infer_pair_type(&args[0]);
+                if arg_ty == Type::Str {
+                    let (p, l) = self.lower_pair_expr(&args[0]);
+                    (tag, p, l)
+                } else {
+                    let v = self.lower_expr(&args[0]);
+                    let z = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: z, val: 0 });
+                    (tag, v, z)
+                }
+            }
+            ExprKind::Call { callee, args, .. } if callee == "Err" => {
+                let tag = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: tag, val: 0 });
+                let arg_ty = self.infer_pair_type(&args[0]);
+                if arg_ty == Type::Str {
+                    let (p, l) = self.lower_pair_expr(&args[0]);
+                    (tag, p, l)
+                } else {
+                    let v = self.lower_expr(&args[0]);
+                    let z = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: z, val: 0 });
+                    (tag, v, z)
+                }
+            }
+            ExprKind::Call { callee, args, .. } => {
+                let mut arg_regs = Vec::with_capacity(args.len());
+                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(pt) = param_tys.get(i) {
+                        if pt.is_triple_ty() {
+                            let (t, w1, w2) = self.lower_triple_expr(a);
+                            arg_regs.push(t);
+                            arg_regs.push(w1);
+                            arg_regs.push(w2);
+                        } else if matches!(
+                            pt,
+                            Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+                        ) {
+                            let (t, v) = self.lower_pair_expr(a);
+                            arg_regs.push(t);
+                            arg_regs.push(v);
+                        } else {
+                            arg_regs.push(self.lower_expr(a));
+                        }
+                    } else {
+                        arg_regs.push(self.lower_expr(a));
+                    }
+                }
+                let dst_tag = self.new_vreg();
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::Call3 {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    callee: callee.clone(),
+                    args: arg_regs,
+                });
+                (dst_tag, dst_ptr, dst_len)
+            }
+            other => panic!("unexpected triple expression: {:?}", other),
         }
     }
 
@@ -153,6 +262,72 @@ impl<'a> FuncLowerer<'a> {
                 self.emit(Inst::ConstInt { dst: tag, val: 0 });
                 let val = self.lower_expr(&args[0]);
                 (tag, val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "unwrap_or" => {
+                let (tag, p_ok, l_ok) = self.lower_triple_expr(&args[0]);
+                let (p_def, l_def) = self.lower_pair_expr(&args[1]);
+                let res_slot = self.new_slot(2);
+                let ok_bb = self.new_block();
+                let def_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: tag,
+                    then_bb: ok_bb,
+                    else_bb: def_bb,
+                });
+                self.cur_bb = ok_bb;
+                let ptr1 = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: ptr1,
+                    slot: res_slot,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: ptr1,
+                    offset: 0,
+                    src: p_ok,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: ptr1,
+                    offset: 8,
+                    src: l_ok,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+                self.cur_bb = def_bb;
+                let ptr2 = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: ptr2,
+                    slot: res_slot,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: ptr2,
+                    offset: 0,
+                    src: p_def,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: ptr2,
+                    offset: 8,
+                    src: l_def,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+                self.cur_bb = merge_bb;
+                let ptr3 = self.new_vreg();
+                let out_p = self.new_vreg();
+                let out_l = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: ptr3,
+                    slot: res_slot,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: out_p,
+                    ptr: ptr3,
+                    offset: 0,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: out_l,
+                    ptr: ptr3,
+                    offset: 8,
+                });
+                (out_p, out_l)
             }
             ExprKind::Call { callee, args, .. } if callee == "str_slice" => {
                 let (ptr, len) = self.lower_pair_expr(&args[0]);

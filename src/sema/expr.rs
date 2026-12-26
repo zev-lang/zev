@@ -312,10 +312,10 @@ impl Checker {
                         self.diags.push(Diagnostic::new("Z1006", "'Some' expects 1 argument", expr.span));
                         Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
-                        if !t.is_word_scalar() {
+                        if !t.is_option_result_payload() {
                             self.diags.push(Diagnostic::new(
                                 "Z0103",
-                                format!("'Some' currently supports 1-word types, found '{}'", t.name()),
+                                format!("'Some' currently supports 1-word types and str, found '{}'", t.name()),
                                 args[0].span,
                             ));
                         }
@@ -330,10 +330,10 @@ impl Checker {
                         self.diags.push(Diagnostic::new("Z1006", "'Ok' expects 1 argument", expr.span));
                         Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
-                        if !t.is_word_scalar() {
+                        if !t.is_option_result_payload() {
                             self.diags.push(Diagnostic::new(
                                 "Z0103",
-                                format!("'Ok' currently supports 1-word types, found '{}'", t.name()),
+                                format!("'Ok' currently supports 1-word types and str, found '{}'", t.name()),
                                 args[0].span,
                             ));
                         }
@@ -351,10 +351,10 @@ impl Checker {
                         self.diags.push(Diagnostic::new("Z1006", "'Err' expects 1 argument", expr.span));
                         Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
-                        if !t.is_word_scalar() {
+                        if !t.is_option_result_payload() {
                             self.diags.push(Diagnostic::new(
                                 "Z0103",
-                                format!("'Err' currently supports 1-word types, found '{}'", t.name()),
+                                format!("'Err' currently supports 1-word types and str, found '{}'", t.name()),
                                 args[0].span,
                             ));
                         }

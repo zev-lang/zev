@@ -105,7 +105,42 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
                 other => other.clone(),
             };
-            if matches!(
+            if pty.is_triple_ty() {
+                let s0 = lb.new_slot(1);
+                let s1 = lb.new_slot(1);
+                let s2 = lb.new_slot(1);
+                lb.func.params.push((IrType::I64, s0));
+                lb.func.params.push((IrType::I64, s1));
+                lb.func.params.push((IrType::I64, s2));
+                let triple_slot = lb.new_slot(3);
+                let t = lb.new_vreg();
+                let w1 = lb.new_vreg();
+                let w2 = lb.new_vreg();
+                let ptr = lb.new_vreg();
+                lb.emit(Inst::LoadSlot { dst: t, slot: s0 });
+                lb.emit(Inst::LoadSlot { dst: w1, slot: s1 });
+                lb.emit(Inst::LoadSlot { dst: w2, slot: s2 });
+                lb.emit(Inst::AddrOfSlot {
+                    dst: ptr,
+                    slot: triple_slot,
+                });
+                lb.emit(Inst::StoreMem {
+                    ptr,
+                    offset: 0,
+                    src: t,
+                });
+                lb.emit(Inst::StoreMem {
+                    ptr,
+                    offset: 8,
+                    src: w1,
+                });
+                lb.emit(Inst::StoreMem {
+                    ptr,
+                    offset: 16,
+                    src: w2,
+                });
+                lb.define_var(p.name.clone(), triple_slot, pty);
+            } else if matches!(
                 pty,
                 Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
             ) {
@@ -183,6 +218,7 @@ pub(super) fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
+        t if t.is_triple_ty() => IrType::Triple,
         Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str => IrType::Pair,
         Type::Struct(_)
         | Type::Vec(_)

@@ -572,6 +572,24 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
+                Inst::Call3 {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    callee,
+                    args,
+                } => {
+                    emit_call_args(enc, args, &vreg_disp);
+                    enc.emit_bl_fixup(FixupTarget::Func(callee.clone()));
+                    let extra = args.len().saturating_sub(ARG_REGS.len());
+                    if extra > 0 {
+                        let cleanup = ((extra * 8) + 15) & !15;
+                        enc.emit_add_sp(cleanup as i64);
+                    }
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_ptr));
+                    enc.emit_store_fp(X2, vreg_disp(*dst_len));
+                }
                 Inst::SysOpenRead {
                     dst_tag,
                     dst_val,
@@ -1212,6 +1230,12 @@ pub(super) fn compile_func(
             Terminator::Ret2(t, v) => {
                 enc.emit_load_fp(X0, vreg_disp(*t));
                 enc.emit_load_fp(X1, vreg_disp(*v));
+                emit_epilogue_ret(enc);
+            }
+            Terminator::Ret3(t, p, l) => {
+                enc.emit_load_fp(X0, vreg_disp(*t));
+                enc.emit_load_fp(X1, vreg_disp(*p));
+                enc.emit_load_fp(X2, vreg_disp(*l));
                 emit_epilogue_ret(enc);
             }
             Terminator::Br(target) => {

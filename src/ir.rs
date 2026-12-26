@@ -19,6 +19,8 @@ pub enum IrType {
     Ptr,
     /// 2-word tagged union (tag, payload) returned in rax:rdx.
     Pair,
+    /// 3-word tagged fat value (tag, ptr, len) returned in rax:rdx:rcx.
+    Triple,
     Void,
 }
 
@@ -442,6 +444,14 @@ pub enum Inst {
         callee: String,
         args: Vec<VReg>,
     },
+    /// Call a function returning a 3-word Triple (tag in rax, ptr in rdx, len in rcx).
+    Call3 {
+        dst_tag: VReg,
+        dst_ptr: VReg,
+        dst_len: VReg,
+        callee: String,
+        args: Vec<VReg>,
+    },
     /// Load address of a named function into `dst`.
     FuncAddr {
         dst: VReg,
@@ -460,6 +470,8 @@ pub enum Terminator {
     Ret(Option<VReg>),
     /// Return a 2-word Pair (tag in rax, payload in rdx).
     Ret2(VReg, VReg),
+    /// Return a 3-word Triple (tag in rax, ptr in rdx, len in rcx).
+    Ret3(VReg, VReg, VReg),
     Br(BlockId),
     CondBr {
         cond: VReg,
@@ -604,6 +616,16 @@ impl Inst {
                 f(*dst_tag);
                 f(*dst_val);
             }
+            Inst::Call3 {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                ..
+            } => {
+                f(*dst_tag);
+                f(*dst_ptr);
+                f(*dst_len);
+            }
             Inst::ArgAt {
                 dst_ptr, dst_len, ..
             }
@@ -724,6 +746,16 @@ impl Inst {
             } => {
                 f(dst_tag);
                 f(dst_val);
+            }
+            Inst::Call3 {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                ..
+            } => {
+                f(dst_tag);
+                f(dst_ptr);
+                f(dst_len);
             }
             Inst::ArgAt {
                 dst_ptr, dst_len, ..
@@ -883,7 +915,7 @@ impl Inst {
                 f(*lhs);
                 f(*rhs);
             }
-            Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+            Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                 for a in args {
                     f(*a);
                 }
@@ -1058,7 +1090,7 @@ impl Inst {
                 f(lhs);
                 f(rhs);
             }
-            Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+            Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                 for a in args {
                     f(a);
                 }
@@ -1127,6 +1159,11 @@ impl Terminator {
                 f(*t);
                 f(*v);
             }
+            Terminator::Ret3(t, p, l) => {
+                f(*t);
+                f(*p);
+                f(*l);
+            }
             Terminator::CondBr { cond, .. } => f(*cond),
             Terminator::Ret(None)
             | Terminator::Br(_)
@@ -1142,6 +1179,11 @@ impl Terminator {
             Terminator::Ret2(t, v) => {
                 f(t);
                 f(v);
+            }
+            Terminator::Ret3(t, p, l) => {
+                f(t);
+                f(p);
+                f(l);
             }
             Terminator::CondBr { cond, .. } => f(cond),
             Terminator::Ret(None)

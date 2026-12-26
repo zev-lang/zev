@@ -259,6 +259,11 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                     rw(t);
                     rw(v);
                 }
+                Terminator::Ret3(t, p, l) => {
+                    rw(t);
+                    rw(p);
+                    rw(l);
+                }
                 Terminator::CondBr { cond, .. } => rw(cond),
                 _ => {}
             }

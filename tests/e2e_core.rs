@@ -1061,3 +1061,114 @@ fn main() -> i64 {
     let _ = fs::remove_file(&out_bin);
     assert_eq!(run.code(), Some(42));
 }
+
+#[test]
+fn option_str_and_unwrap_or_e2e() {
+    let src = r#"
+fn maybe_name(flag: bool) -> Option[str] {
+    if flag {
+        return Some("zev")
+    }
+    return None
+}
+
+fn len_of_opt(o: Option[str]) -> i64 {
+    match o {
+        Option.Some(s) => {
+            return str_len(s)
+        }
+        Option.None => {
+            return 0
+        }
+    }
+}
+
+fn main() -> i64 {
+    let a = maybe_name(true)
+    let b = maybe_name(false)
+    let s1 = unwrap_or(a, "fallback")
+    let s2 = unwrap_or(b, "fallback")
+    var score = 0
+    if is_some(a) {
+        score = score + 10
+    }
+    if !is_some(b) {
+        score = score + 10
+    }
+    if str_eq(s1, "zev") {
+        score = score + 10
+    }
+    if str_eq(s2, "fallback") {
+        score = score + 9
+    }
+    score = score + len_of_opt(a)
+    score = score + len_of_opt(b)
+    return score
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn result_str_both_directions_e2e() {
+    let src = r#"
+fn parse_ok(flag: bool) -> Result[str, i64] {
+    if flag {
+        return Ok("hello")
+    }
+    return Err(7)
+}
+
+fn parse_err_str(flag: bool) -> Result[i64, str] {
+    if flag {
+        return Ok(20)
+    }
+    return Err("boom")
+}
+
+fn main() -> i64 {
+    var total = 0
+    let r1 = parse_ok(true)
+    match r1 {
+        Result.Ok(s) => {
+            total = total + str_len(s)
+        }
+        Result.Err(e) => {
+            total = total + e
+        }
+    }
+    let r2 = parse_ok(false)
+    match r2 {
+        Result.Ok(s) => {
+            total = total + str_len(s)
+        }
+        Result.Err(e) => {
+            total = total + e
+        }
+    }
+    let r3 = parse_err_str(true)
+    match r3 {
+        Result.Ok(v) => {
+            total = total + v
+        }
+        Result.Err(msg) => {
+            total = total + str_len(msg)
+        }
+    }
+    let r4 = parse_err_str(false)
+    match r4 {
+        Result.Ok(v) => {
+            total = total + v
+        }
+        Result.Err(msg) => {
+            if str_eq(msg, "boom") {
+                total = total + 10
+            }
+        }
+    }
+    // 5 + 7 + 20 + 10 = 42
+    return total
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}

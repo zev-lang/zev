@@ -470,6 +470,20 @@ impl<'a> EmitCtx<'a> {
                 self.load_into(Reg::Rdx, val_loc);
                 emit_restore_and_ret(self.enc);
             }
+            Terminator::Ret3(tag, ptr, len) => {
+                let tag_loc = self.resolve(*tag);
+                let ptr_loc = self.resolve(*ptr);
+                let len_loc = self.resolve(*len);
+                // Stage via stack if any register source would be clobbered.
+                self.load_into(Reg::Rcx, len_loc);
+                self.enc.emit(&[0x51]); // push rcx
+                self.load_into(Reg::Rdx, ptr_loc);
+                self.enc.emit(&[0x52]); // push rdx
+                self.load_into(Reg::Rax, tag_loc);
+                self.enc.emit(&[0x5A]); // pop rdx
+                self.enc.emit(&[0x59]); // pop rcx
+                emit_restore_and_ret(self.enc);
+            }
             Terminator::Br(target) => {
                 if next_bb_id != Some(*target) {
                     self.enc
@@ -634,6 +648,16 @@ fn compute_vreg_spills(
                 | Inst::Rem { dst, .. } => {
                     always_spill.insert(*dst);
                 }
+                Inst::Call3 {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    ..
+                } => {
+                    always_spill.insert(*dst_tag);
+                    always_spill.insert(*dst_ptr);
+                    always_spill.insert(*dst_len);
+                }
                 Inst::Call2 {
                     dst_tag, dst_val, ..
                 }
@@ -729,6 +753,7 @@ fn func_has_call(func: &IrFunc) -> bool {
                 inst,
                 Inst::Call { .. }
                     | Inst::Call2 { .. }
+                    | Inst::Call3 { .. }
                     | Inst::CallIndirect { .. }
                     | Inst::PrintI64 { .. }
                     | Inst::SysReadEcho { .. }

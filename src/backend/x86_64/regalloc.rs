@@ -130,7 +130,7 @@ pub(super) fn linear_scan_vregs(
                     record(*lhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
                     record(*rhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
                 }
-                Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+                Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                     for a in args {
                         record(*a, &defs, &mut last_use, &mut has_call_between, &calls_seen);
                     }

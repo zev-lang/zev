@@ -82,10 +82,10 @@ impl Parser {
                         self.expect(&TokenKind::LBracket, "'['")?;
                         let inner = self.parse_type()?;
                         self.expect(&TokenKind::RBracket, "']'")?;
-                        if !inner.is_word_scalar() {
+                        if !inner.is_option_result_payload() {
                             self.error(
                                 "Z0103",
-                                format!("Option[T] currently supports 1-word types, found '{}'", inner.name()),
+                                format!("Option[T] currently supports 1-word types and str, found '{}'", inner.name()),
                                 tok.span,
                             );
                             return Err(());
@@ -98,11 +98,11 @@ impl Parser {
                         self.expect(&TokenKind::Comma, "','")?;
                         let err_t = self.parse_type()?;
                         self.expect(&TokenKind::RBracket, "']'")?;
-                        if !ok_t.is_word_scalar() || !err_t.is_word_scalar() {
+                        if !ok_t.is_option_result_payload() || !err_t.is_option_result_payload() {
                             self.error(
                                 "Z0103",
                                 format!(
-                                    "Result[T, E] currently supports 1-word types, found 'Result[{}, {}]'",
+                                    "Result[T, E] currently supports 1-word types and str, found 'Result[{}, {}]'",
                                     ok_t.name(),
                                     err_t.name()
                                 ),

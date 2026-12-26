@@ -478,6 +478,80 @@ impl Checker {
                                 }
                             }
                         }
+                        (
+                            Pattern::Variant {
+                                enum_name,
+                                variant,
+                                binding,
+                            },
+                            Some(Type::Option(inner)),
+                        ) if enum_name == "Option" => match variant.as_str() {
+                            "Some" => {
+                                matched_variants.insert("Some".to_string());
+                                if let Some(b) = binding {
+                                    arm_binding = Some((b.clone(), inner.as_ref().clone()));
+                                } else {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "variant 'Option.Some' requires a payload binding",
+                                        arm.span,
+                                    ));
+                                }
+                            }
+                            "None" => {
+                                matched_variants.insert("None".to_string());
+                                if binding.is_some() {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "variant 'Option.None' carries no payload",
+                                        arm.span,
+                                    ));
+                                }
+                            }
+                            _ => self.diags.push(Diagnostic::new(
+                                "Z1003",
+                                format!("Option has no variant '{}'", variant),
+                                arm.span,
+                            )),
+                        },
+                        (
+                            Pattern::Variant {
+                                enum_name,
+                                variant,
+                                binding,
+                            },
+                            Some(Type::Result(ok_t, err_t)),
+                        ) if enum_name == "Result" => match variant.as_str() {
+                            "Ok" => {
+                                matched_variants.insert("Ok".to_string());
+                                if let Some(b) = binding {
+                                    arm_binding = Some((b.clone(), ok_t.as_ref().clone()));
+                                } else {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "variant 'Result.Ok' requires a payload binding",
+                                        arm.span,
+                                    ));
+                                }
+                            }
+                            "Err" => {
+                                matched_variants.insert("Err".to_string());
+                                if let Some(b) = binding {
+                                    arm_binding = Some((b.clone(), err_t.as_ref().clone()));
+                                } else {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "variant 'Result.Err' requires a payload binding",
+                                        arm.span,
+                                    ));
+                                }
+                            }
+                            _ => self.diags.push(Diagnostic::new(
+                                "Z1003",
+                                format!("Result has no variant '{}'", variant),
+                                arm.span,
+                            )),
+                        },
                         (pat, Some(ty)) => {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
@@ -519,6 +593,12 @@ impl Checker {
                         .get(en)
                         .map(|l| matched_variants.len() == l.variants.len())
                         .unwrap_or(false),
+                    Some(Type::Option(_)) => {
+                        matched_variants.contains("Some") && matched_variants.contains("None")
+                    }
+                    Some(Type::Result(_, _)) => {
+                        matched_variants.contains("Ok") && matched_variants.contains("Err")
+                    }
                     _ => false,
                 };
                 let exhaustive = has_wildcard

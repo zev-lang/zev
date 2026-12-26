@@ -69,6 +69,20 @@ impl Type {
         )
     }
 
+    pub fn is_option_result_payload(&self) -> bool {
+        self.is_word_scalar() || matches!(self, Type::Str)
+    }
+
+    pub fn is_triple_ty(&self) -> bool {
+        match self {
+            Type::Option(inner) => matches!(inner.as_ref(), Type::Str),
+            Type::Result(ok, err) => {
+                matches!(ok.as_ref(), Type::Str) || matches!(err.as_ref(), Type::Str)
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_borrow(&self) -> bool {
         matches!(self, Type::Ref(_) | Type::Mut(_))
     }

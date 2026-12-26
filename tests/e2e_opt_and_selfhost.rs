@@ -212,10 +212,11 @@ fn e2e_generic_option_and_result_scalars() {
 }
 
 #[test]
-fn negative_option_multiword_str_rejected() {
+fn negative_option_struct_payload_rejected() {
     let src = r#"
+    struct Pair { a: i64, b: i64 }
     fn main() -> i64 {
-        let x: Option[str] = None
+        let x: Option[Pair] = None
         return 0
     }
     "#;
@@ -225,7 +226,7 @@ fn negative_option_multiword_str_rejected() {
         ..Default::default()
     };
     let err = match compile_source(src, opts) {
-        Ok(_) => panic!("expected Z0103 for Option[str]"),
+        Ok(_) => panic!("expected Z0103 for Option[Pair]"),
         Err(e) => e,
     };
     assert!(

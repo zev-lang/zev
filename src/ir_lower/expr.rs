@@ -377,6 +377,11 @@ impl<'a> FuncLowerer<'a> {
                     return out;
                 }
                 if callee == "is_ok" || callee == "is_some" {
+                    let arg_ty = self.infer_pair_type(&args[0]);
+                    if arg_ty.is_triple_ty() {
+                        let (tag, _, _) = self.lower_triple_expr(&args[0]);
+                        return tag;
+                    }
                     let (tag, _) = self.lower_pair_expr(&args[0]);
                     return tag;
                 }
@@ -635,13 +640,22 @@ impl<'a> FuncLowerer<'a> {
                 let mut arg_regs = Vec::with_capacity(args.len());
                 let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
                 for (i, a) in args.iter().enumerate() {
-                    if matches!(
-                        param_tys.get(i),
-                        Some(Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str)
-                    ) {
-                        let (t, v) = self.lower_pair_expr(a);
-                        arg_regs.push(t);
-                        arg_regs.push(v);
+                    if let Some(pt) = param_tys.get(i) {
+                        if pt.is_triple_ty() {
+                            let (t, w1, w2) = self.lower_triple_expr(a);
+                            arg_regs.push(t);
+                            arg_regs.push(w1);
+                            arg_regs.push(w2);
+                        } else if matches!(
+                            pt,
+                            Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+                        ) {
+                            let (t, v) = self.lower_pair_expr(a);
+                            arg_regs.push(t);
+                            arg_regs.push(v);
+                        } else {
+                            arg_regs.push(self.lower_expr(a));
+                        }
                     } else {
                         arg_regs.push(self.lower_expr(a));
                     }

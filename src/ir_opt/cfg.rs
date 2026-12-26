@@ -86,6 +86,7 @@ pub(super) fn prune_unreachable_blocks(func: &mut IrFunc) {
             }
             Terminator::Ret(_)
             | Terminator::Ret2(_, _)
+            | Terminator::Ret3(_, _, _)
             | Terminator::Trap(_)
             | Terminator::Unreachable => {}
         }

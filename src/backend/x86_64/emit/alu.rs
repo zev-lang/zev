@@ -299,6 +299,26 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::Call3 {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                callee,
+                args,
+            } => {
+                let cleanup = self.emit_call_args(args);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func(callee.clone()));
+                if cleanup > 0 {
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
+                }
+                let tag_disp = self.vreg_disp(*dst_tag);
+                let ptr_disp = self.vreg_disp(*dst_ptr);
+                let len_disp = self.vreg_disp(*dst_len);
+                self.enc.emit_store_rbp_rax(tag_disp);
+                self.enc.emit_store_rbp_rdx(ptr_disp);
+                self.enc.emit_store_rbp_rcx(len_disp);
+            }
             _ => unreachable!("non-alu/call instruction passed to emit_alu_or_call"),
         }
     }
