@@ -682,3 +682,75 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder) {
     patch(enc, js_err2, err_close);
 }
 
+/// Emit `__zev_region_grow(rdi: state_ptr, rsi: need_bytes) -> rax: alloc_ptr`.
+/// Allocates a new anonymous mmap chunk of size `max(REGION_BYTES, align_4k(need_bytes + 16))`,
+/// links `[new+0] = old_base`, `[new+8] = chunk_size`, updates `[state_ptr+0]` and `[state_ptr+8]`.
+pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // [rbp - 8] = state_ptr
+    enc.emit(&[0x48, 0x89, 0x75, 0xF0]); // [rbp - 16] = need_bytes
+
+    // chunk_size = (need_bytes + 16 + 4095) & !4095
+    enc.emit_mov_rr(Reg::Rax, Reg::Rsi);
+    enc.emit_add_reg_imm32(Reg::Rax, 16 + 4095);
+    enc.emit(&[0x48, 0x25]); // and rax, -4096
+    enc.code.extend_from_slice(&(-4096i32).to_le_bytes());
+    enc.emit_cmp_reg_imm32(Reg::Rax, super::REGION_BYTES);
+    enc.emit(&[0x73, 0x05]); // jae +5
+    enc.emit_mov_eax_imm32(super::REGION_BYTES as u32);
+    enc.emit(&[0x48, 0x89, 0x45, 0xE8]); // [rbp - 24] = chunk_size
+
+    // mmap(0, chunk_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rax);
+    enc.emit_xor_edi_edi();
+    enc.emit_mov_edx_imm32(3);
+    enc.emit_mov_r10d_imm32(abi.mmap_flags);
+    enc.emit_mov_r8_imm64(-1);
+    enc.emit_xor_r9d_r9d();
+    enc.emit_mov_eax_imm32(abi.sys_mmap);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit_jle_fixup(FixupTarget::Trap);
+
+    // Link chunk header: [new + 0] = old_base, [new + 8] = chunk_size
+    enc.emit(&[0x48, 0x8B, 0x4D, 0xF8]); // rcx = state_ptr
+    enc.emit(&[0x48, 0x8B, 0x11]); // rdx = [rcx] (old_base)
+    enc.emit(&[0x48, 0x89, 0x10]); // [new + 0] = old_base
+    enc.emit(&[0x48, 0x8B, 0x55, 0xE8]); // rdx = chunk_size
+    enc.emit(&[0x48, 0x89, 0x50, 0x08]); // [new + 8] = chunk_size
+
+    // Update state: base = new, cursor = new + 16 + need_bytes; return new + 16
+    enc.emit(&[0x48, 0x89, 0x01]); // [state_ptr + 0] = new
+    enc.emit(&[0x48, 0x8D, 0x50, 16]); // rdx = new + 16 (alloc_ptr)
+    enc.emit(&[0x48, 0x8B, 0x75, 0xF0]); // rsi = need_bytes
+    enc.emit_add_rr(Reg::Rsi, Reg::Rdx); // new_cursor = alloc_ptr + need_bytes
+    enc.emit(&[0x48, 0x89, 0x71, 0x08]); // [state_ptr + 8] = new_cursor
+    enc.emit_mov_rr(Reg::Rax, Reg::Rdx); // return alloc_ptr
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `__zev_region_free(rdi: head_chunk)` — unmaps every linked chunk via SYS_munmap.
+pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
+    let loop_top = enc.len();
+    enc.emit(&[0x48, 0x85, 0xFF]); // test rdi, rdi
+    enc.emit(&[0x74, 0x00]); // jz done
+    let jz_done = enc.len() - 1;
+    enc.emit(&[0x48, 0x8B, 0x07]); // mov rax, [rdi + 0] (prev)
+    enc.emit(&[0x48, 0x8B, 0x77, 0x08]); // mov rsi, [rdi + 8] (size)
+    enc.emit(&[0x50]); // push rax (save prev across syscall)
+    enc.emit_mov_eax_imm32(abi.sys_munmap);
+    enc.emit_syscall();
+    enc.emit(&[0x5F]); // pop rdi (prev)
+    let rel = (loop_top as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, rel as i8 as u8]); // jmp loop_top
+    let done = enc.len();
+    let done_rel = (done as isize) - ((jz_done + 1) as isize);
+    enc.code[jz_done] = done_rel as i8 as u8;
+    enc.emit_ret();
+}
+

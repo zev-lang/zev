@@ -13,8 +13,9 @@ use crate::Target;
 use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
-    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_str_eq_helper,
-    emit_tcp_connect_helper, emit_tcp_listen_helper, emit_win_init_args_helper,
+    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_region_free_helper,
+    emit_region_grow_helper, emit_str_eq_helper, emit_tcp_connect_helper, emit_tcp_listen_helper,
+    emit_win_init_args_helper,
 };
 
 const VADDR_BASE: u64 = 0x0040_0000;
@@ -168,6 +169,7 @@ pub fn compile_module_for_target(
     let mut needs_str_eq = false;
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
+    let mut needs_region = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -179,6 +181,7 @@ pub fn compile_module_for_target(
                     Inst::StrEq { .. } => needs_str_eq = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
+                    Inst::RegionEnter { .. } => needs_region = true,
                     _ => {}
                 }
             }
@@ -212,6 +215,12 @@ pub fn compile_module_for_target(
     if needs_tcp_connect {
         func_offsets.insert("__zev_tcp_connect".to_string(), enc.len());
         emit_tcp_connect_helper(&mut enc);
+    }
+    if needs_region && abi.target != Target::WindowsX86_64 {
+        func_offsets.insert("__zev_region_grow".to_string(), enc.len());
+        emit_region_grow_helper(&mut enc, abi);
+        func_offsets.insert("__zev_region_free".to_string(), enc.len());
+        emit_region_free_helper(&mut enc, abi);
     }
     if needs_win_args {
         func_offsets.insert("__zev_win_init_args".to_string(), enc.len());

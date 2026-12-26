@@ -630,3 +630,28 @@ fn negative_non_bool_contract_rejected() {
         .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
+
+#[test]
+fn e2e_region_grows_past_1mib() {
+    let src = r#"
+    fn main() -> i64 {
+        region big {
+            var a = sbuf_new(big, 600000)
+            var b = sbuf_new(big, 600000)
+            var c = sbuf_new(big, 600000)
+            var d = vec_new[i64](big, 200000)
+            sbuf_push_byte(mut a, 11)
+            sbuf_push_byte(mut b, 22)
+            sbuf_push_byte(mut c, 33)
+            vec_push(mut d, 4)
+            let sa = sbuf_as_str(ref a)
+            let sb = sbuf_as_str(ref b)
+            let sc = sbuf_as_str(ref c)
+            return (str_byte_at(sa, 0) as i64) + (str_byte_at(sb, 0) as i64) + (str_byte_at(sc, 0) as i64) + vec_get(ref d, 0)
+        }
+        return 0
+    }
+    "#;
+    // 11 + 22 + 33 + 4 = 70 across linked mmap chunks (~3.4 MiB total)!
+    assert_eq!(run_zev(src), 70);
+}
