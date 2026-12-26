@@ -9,21 +9,71 @@ use crate::{lexer, parser};
 
 use super::write_message;
 
+fn find_project_entry_uri(file_uri: &str) -> Option<String> {
+    let path = uri_to_path(file_uri)?;
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        let toml_path = d.join("zev.toml");
+        if let Ok(text) = fs::read_to_string(&toml_path) {
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line.starts_with("entry") {
+                    if let Some((_, val)) = line.split_once('=') {
+                        let entry = val.trim().trim_matches('"');
+                        let entry_path = d.join(entry);
+                        if entry_path.exists() {
+                            return Some(path_to_uri(&entry_path));
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+        dir = d.parent();
+    }
+    None
+}
+
 pub(super) fn check_buffer_with_imports(
     docs: &HashMap<String, String>,
     uri: &str,
     source: &str,
 ) -> Result<(), Vec<Diagnostic>> {
-    let tokens = lexer::lex(source)?;
-    let mut prog = parser::parse(tokens)?;
+    // If this file belongs to a `zev.toml` project, check from the project entry point
+    // so sibling modules and `fn main()` resolve accurately.
+    let root_uri = find_project_entry_uri(uri).unwrap_or_else(|| uri.to_string());
+    let root_src_owned: String;
+    let root_source = if root_uri == uri {
+        source
+    } else if let Some(open) = docs.get(&root_uri) {
+        open.as_str()
+    } else if let Some(rpath) = uri_to_path(&root_uri) {
+        match fs::read_to_string(rpath) {
+            Ok(t) => {
+                root_src_owned = t;
+                root_src_owned.as_str()
+            }
+            Err(_) => source,
+        }
+    } else {
+        source
+    };
 
-    // Merge declarations from transitively imported modules (skipping root, which uses unsaved `source`).
+    let tokens = lexer::lex(root_source)?;
+    let mut prog = parser::parse(tokens)?;
+    for f in &mut prog.functions {
+        if f.file.is_none() {
+            f.file = Some(root_uri.clone());
+        }
+    }
+
+    // Merge declarations from transitively imported modules (using unsaved `source` for `uri`).
     if !prog.imports.is_empty() {
         let mut visited = HashSet::new();
-        visited.insert(uri.to_string());
+        visited.insert(root_uri.clone());
         let mut stack: Vec<String> = Vec::new();
         for imp in &prog.imports {
-            if let Some(dep_path) = resolve_import_path(uri, &imp.path) {
+            if let Some(dep_path) = resolve_import_path(&root_uri, &imp.path) {
                 stack.push(path_to_uri(&dep_path));
             }
         }
@@ -34,7 +84,9 @@ pub(super) fn check_buffer_with_imports(
             if !visited.insert(dep_uri.clone()) {
                 continue;
             }
-            let dep_src = if let Some(open) = docs.get(&dep_uri) {
+            let dep_src = if dep_uri == uri {
+                source.to_string()
+            } else if let Some(open) = docs.get(&dep_uri) {
                 open.clone()
             } else if let Some(path) = uri_to_path(&dep_uri) {
                 let Ok(text) = fs::read_to_string(path) else {
