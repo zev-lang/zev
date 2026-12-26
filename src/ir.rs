@@ -156,6 +156,13 @@ pub enum Inst {
         dst_val: VReg,
         fd: VReg,
     },
+    /// Reads up to (cap - len) bytes from fd into StrBuf `buf_ptr`, advancing len -> (tag, n_or_errno).
+    SysReadFd {
+        dst_tag: VReg,
+        dst_val: VReg,
+        fd: VReg,
+        buf_ptr: VReg,
+    },
     /// Loads process argc from BSS saved by `_start`.
     Argc {
         dst: VReg,

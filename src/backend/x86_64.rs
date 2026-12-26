@@ -573,6 +573,10 @@ fn compile_func(
                 }
                 Inst::SysClose { fd, .. } => record_use(*fd, bb.id),
                 Inst::SysReadEcho { fd, .. } => record_use(*fd, bb.id),
+                Inst::SysReadFd { fd, buf_ptr, .. } => {
+                    record_use(*fd, bb.id);
+                    record_use(*buf_ptr, bb.id);
+                }
                 Inst::ArgAt { idx, .. } => record_use(*idx, bb.id),
                 Inst::StrEq {
                     a_ptr,
@@ -801,6 +805,9 @@ fn compile_func(
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysReadEcho {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReadFd {
                     dst_tag, dst_val, ..
                 } => {
                     always_spill.insert(*dst_tag);
@@ -1283,6 +1290,44 @@ fn compile_func(
                     enc.emit_call_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
                     enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
                     enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                }
+                Inst::SysReadFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    buf_ptr,
+                } => {
+                    if abi.target == Target::WindowsX86_64 {
+                        enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0 / Err)
+                        enc.emit(&[0xBA, 0x01, 0x00, 0x00, 0x00]); // mov edx, 1
+                        enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                        enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                    } else {
+                        load_into(enc, Reg::Rdi, resolve(&val_cache, *fd));
+                        load_into(enc, Reg::R8, resolve(&val_cache, *buf_ptr));
+                        enc.emit(&[0x49, 0x8B, 0x30]); // mov rsi, [r8] (data_ptr)
+                        enc.emit(&[0x49, 0x8B, 0x48, 0x08]); // mov rcx, [r8 + 8] (len)
+                        enc.emit(&[0x49, 0x8B, 0x50, 0x10]); // mov rdx, [r8 + 16] (cap)
+                        enc.emit(&[0x48, 0x01, 0xCE]); // add rsi, rcx (data_ptr + len)
+                        enc.emit(&[0x48, 0x29, 0xCA]); // sub rdx, rcx (cap - len)
+                        enc.emit(&[0x41, 0x50]); // push r8
+                        enc.emit_mov_eax_imm32(abi.sys_read);
+                        enc.emit_syscall();
+                        enc.emit(&[0x41, 0x58]); // pop r8
+                        enc.emit_test_rax_rax();
+                        enc.emit(&[0x79, 0x0A]); // jns .ok (+10: 3+3+2+2)
+                        enc.emit_neg_rax(); // 3 bytes
+                        enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // 3 bytes
+                        enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0 / Err) (2 bytes)
+                        enc.emit(&[0xEB, 0x0C]); // jmp .done (+12: 4+3+5)
+                        // .ok:
+                        enc.emit(&[0x49, 0x01, 0x40, 0x08]); // add [r8 + 8], rax (4 bytes)
+                        enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // 3 bytes
+                        enc.emit_mov_eax_imm32(1); // tag = 1 / Ok (5 bytes)
+                        // .done:
+                        enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
+                        enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
+                    }
                 }
                 Inst::Argc { dst } => {
                     if abi.target == Target::WindowsX86_64 {

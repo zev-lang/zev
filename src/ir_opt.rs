@@ -183,6 +183,10 @@ fn for_each_inst_use(inst: &Inst, mut f: impl FnMut(VReg)) {
         }
         Inst::SysClose { fd, .. } => f(*fd),
         Inst::SysReadEcho { fd, .. } => f(*fd),
+        Inst::SysReadFd { fd, buf_ptr, .. } => {
+            f(*fd);
+            f(*buf_ptr);
+        }
         Inst::ArgAt { idx, .. } => f(*idx),
         Inst::StrEq {
             a_ptr,
@@ -316,6 +320,10 @@ fn rewrite_inst_uses(inst: &mut Inst, map: &HashMap<VReg, VReg>) {
         }
         Inst::SysClose { fd, .. } => rw(fd),
         Inst::SysReadEcho { fd, .. } => rw(fd),
+        Inst::SysReadFd { fd, buf_ptr, .. } => {
+            rw(fd);
+            rw(buf_ptr);
+        }
         Inst::ArgAt { idx, .. } => rw(idx),
         Inst::StrEq {
             a_ptr,

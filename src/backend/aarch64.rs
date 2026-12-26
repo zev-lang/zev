@@ -739,6 +739,40 @@ fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
+                Inst::SysReadFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    buf_ptr,
+                } => {
+                    // x0 = fd, x9 = buf_ptr, x1 = data_ptr + len, x2 = cap - len
+                    enc.emit_load_fp(X0, vreg_disp(*fd));
+                    enc.emit_load_fp(X9, vreg_disp(*buf_ptr));
+                    enc.emit_ldr_uimm(X1, X9, 0);
+                    enc.emit_ldr_uimm(X10, X9, 1);
+                    enc.emit_ldr_uimm(X2, X9, 2);
+                    enc.emit_add(X1, X1, X10);
+                    enc.emit_sub(X2, X2, X10);
+                    enc.emit_mov_imm64(abi.sys_reg, abi.sys_read as i64);
+                    enc.emit_svc(abi.svc_imm);
+                    // cmp x0, xzr
+                    enc.emit_subs(XZR, X0, XZR);
+                    // b.ge .ok (+4 words: sub, movz, b)
+                    enc.emit_bcond_imm(COND_GE, 4);
+                    enc.emit_sub(X1, XZR, X0); // val = -errno
+                    enc.emit_mov_imm64(X0, 0); // tag = 0 (Err)
+                    enc.emit_b_imm(6); // b .done (+6 words: ldr_fp, ldr, add, str, mov, movz)
+                    // .ok:
+                    enc.emit_load_fp(X9, vreg_disp(*buf_ptr));
+                    enc.emit_ldr_uimm(X10, X9, 1);
+                    enc.emit_add(X10, X10, X0);
+                    enc.emit_str_uimm(X10, X9, 1);
+                    enc.emit_mov_rr(X1, X0); // val = n
+                    enc.emit_mov_imm64(X0, 1); // tag = 1 (Ok)
+                    // .done:
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
                 Inst::Argc { dst } => {
                     enc.emit_store_fp(X27, vreg_disp(*dst));
                 }

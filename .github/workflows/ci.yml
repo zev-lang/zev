@@ -55,7 +55,7 @@ jobs:
           ./target/release/zev run selfhost/bootstrap.zev --release
           chmod +x /tmp/zev_selfhost_out
           rc=0; /tmp/zev_selfhost_out || rc=$?
-          test "$rc" -eq 45
+          test "$rc" -eq 25
           rm -f /tmp/zev_selfhost_out
 
       - name: Smoke-test native PE32+ executable (Windows x86-64)

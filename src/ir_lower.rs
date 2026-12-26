@@ -358,7 +358,8 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "sys_open_read"
                     || callee == "sys_open_write"
                     || callee == "sys_write_fd"
-                    || callee == "sys_read_echo" =>
+                    || callee == "sys_read_echo"
+                    || callee == "sys_read_fd" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -1482,7 +1483,8 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "sys_open_read"
                     || callee == "sys_open_write"
                     || callee == "sys_write_fd"
-                    || callee == "sys_read_echo" =>
+                    || callee == "sys_read_echo"
+                    || callee == "sys_read_fd" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -1677,6 +1679,19 @@ impl<'a> FuncLowerer<'a> {
                     dst_tag,
                     dst_val,
                     fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_fd" => {
+                let fd = self.lower_expr(&args[0]);
+                let buf_ptr = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    buf_ptr,
                 });
                 (dst_tag, dst_val)
             }
