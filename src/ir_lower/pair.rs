@@ -24,7 +24,9 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_read_fd"
                     || callee == "sys_tcp_listen"
                     || callee == "sys_tcp_accept"
-                    || callee == "sys_tcp_connect" =>
+                    || callee == "sys_tcp_connect"
+                    || callee == "sys_set_nonblock"
+                    || callee == "sys_poll_read" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -303,6 +305,30 @@ impl<'a> FuncLowerer<'a> {
                     dst_tag,
                     dst_val,
                     listen_fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_set_nonblock" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysSetNonblock {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_poll_read" => {
+                let fd = self.lower_expr(&args[0]);
+                let timeout_ms = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysPollRead {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    timeout_ms,
                 });
                 (dst_tag, dst_val)
             }

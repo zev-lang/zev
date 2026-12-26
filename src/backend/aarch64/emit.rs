@@ -655,6 +655,18 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
+                Inst::SysSetNonblock {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysPollRead {
+                    dst_tag, dst_val, ..
+                } => {
+                    // Placeholder returning Err(ENOSYS=38) on AArch64 until fcntl/ppoll wiring lands.
+                    enc.emit_mov_imm64(X0, 0);
+                    enc.emit_mov_imm64(X1, 38);
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
                 Inst::SysReadFd {
                     dst_tag,
                     dst_val,

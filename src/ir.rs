@@ -175,6 +175,17 @@ pub enum Inst {
         dst_val: VReg,
         listen_fd: VReg,
     },
+    SysSetNonblock {
+        dst_tag: VReg,
+        dst_val: VReg,
+        fd: VReg,
+    },
+    SysPollRead {
+        dst_tag: VReg,
+        dst_val: VReg,
+        fd: VReg,
+        timeout_ms: VReg,
+    },
     /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
     SysTcpConnect {
         dst_tag: VReg,
@@ -533,6 +544,12 @@ impl Inst {
             | Inst::SysTcpAccept {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysSetNonblock {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysPollRead {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -633,6 +650,12 @@ impl Inst {
             | Inst::SysTcpAccept {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysSetNonblock {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysPollRead {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -706,6 +729,11 @@ impl Inst {
             Inst::SysReadEcho { fd, .. } => f(*fd),
             Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(*port),
             Inst::SysTcpAccept { listen_fd, .. } => f(*listen_fd),
+            Inst::SysSetNonblock { fd, .. } => f(*fd),
+            Inst::SysPollRead { fd, timeout_ms, .. } => {
+                f(*fd);
+                f(*timeout_ms);
+            }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(*fd);
                 f(*buf_ptr);
@@ -855,6 +883,11 @@ impl Inst {
             Inst::SysReadEcho { fd, .. } => f(fd),
             Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(port),
             Inst::SysTcpAccept { listen_fd, .. } => f(listen_fd),
+            Inst::SysSetNonblock { fd, .. } => f(fd),
+            Inst::SysPollRead { fd, timeout_ms, .. } => {
+                f(fd);
+                f(timeout_ms);
+            }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(fd);
                 f(buf_ptr);

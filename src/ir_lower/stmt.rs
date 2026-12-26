@@ -80,7 +80,9 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_read_fd"
                     || callee == "sys_tcp_listen"
                     || callee == "sys_tcp_accept"
-                    || callee == "sys_tcp_connect" =>
+                    || callee == "sys_tcp_connect"
+                    || callee == "sys_set_nonblock"
+                    || callee == "sys_poll_read" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }

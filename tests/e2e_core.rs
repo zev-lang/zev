@@ -822,3 +822,56 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn tcp_nonblock_and_poll_read_loopback() {
+    let src = r#"
+fn main() -> i64 {
+    let port = 19847
+    let lres = sys_tcp_listen(port)
+    if !is_ok(lres) { return 1 }
+    let lfd = unwrap_or(lres, -1)
+
+    if !is_ok(sys_set_nonblock(lfd)) {
+        sys_close(lfd)
+        return 2
+    }
+
+    // Idle listener with timeout_ms=0 must return Ok(0) immediately.
+    let p_idle = sys_poll_read(lfd, 0)
+    if !is_ok(p_idle) || unwrap_or(p_idle, -1) != 0 {
+        sys_close(lfd)
+        return 3
+    }
+
+    // Connect a client to trigger readiness on the listener.
+    let cres = sys_tcp_connect(port)
+    if !is_ok(cres) {
+        sys_close(lfd)
+        return 4
+    }
+    let cfd = unwrap_or(cres, -1)
+
+    // Listener should now report readable (Ok(1)).
+    let p_ready = sys_poll_read(lfd, 100)
+    if !is_ok(p_ready) || unwrap_or(p_ready, -1) != 1 {
+        sys_close(cfd)
+        sys_close(lfd)
+        return 5
+    }
+
+    let ares = sys_tcp_accept(lfd)
+    if !is_ok(ares) {
+        sys_close(cfd)
+        sys_close(lfd)
+        return 6
+    }
+    let afd = unwrap_or(ares, -1)
+    sys_close(afd)
+    sys_close(cfd)
+    sys_close(lfd)
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}

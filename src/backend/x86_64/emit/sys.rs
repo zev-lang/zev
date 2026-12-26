@@ -212,6 +212,98 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_mov_eax_imm32(1);
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysSetNonblock {
+                dst_tag,
+                dst_val,
+                fd,
+            } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                    self.enc.emit(&[0xBA, 0x01, 0x00, 0x00, 0x00]); // errno = 1
+                } else {
+                    let fd_loc = self.resolve(*fd);
+                    self.load_into(Reg::Rdi, fd_loc);
+                    self.enc.emit(&[0x57]); // push rdi (save fd)
+                    self.enc.emit_mov_esi_imm32(3); // F_GETFL
+                    self.enc.emit_xor_edx_edx();
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_fcntl);
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x5F]); // pop rdi (restore fd)
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x00]); // jns .set
+                    let jns_set = self.enc.len() - 1;
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done1 = self.enc.len() - 1;
+                    // .set: fcntl(fd, F_SETFL=4, flags | o_nonblock)
+                    let set_lbl = self.enc.len();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x48, 0x81, 0xCA]); // or rdx, imm32
+                    self.enc
+                        .code
+                        .extend_from_slice(&self.abi.o_nonblock.to_le_bytes());
+                    self.enc.emit_mov_esi_imm32(4); // F_SETFL
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_fcntl);
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x00]); // jns .ok
+                    let jns_ok = self.enc.len() - 1;
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                    let jmp_done2 = self.enc.len() - 1;
+                    // .ok:
+                    let ok_lbl = self.enc.len();
+                    self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jns_set] = ((set_lbl as isize) - ((jns_set + 1) as isize)) as u8;
+                    self.enc.code[jmp_done1] =
+                        ((done_lbl as isize) - ((jmp_done1 + 1) as isize)) as u8;
+                    self.enc.code[jns_ok] = ((ok_lbl as isize) - ((jns_ok + 1) as isize)) as u8;
+                    self.enc.code[jmp_done2] =
+                        ((done_lbl as isize) - ((jmp_done2 + 1) as isize)) as u8;
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysPollRead {
+                dst_tag,
+                dst_val,
+                fd,
+                timeout_ms,
+            } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xBA, 0x01, 0x00, 0x00, 0x00]);
+                } else {
+                    let fd_loc = self.resolve(*fd);
+                    let t_loc = self.resolve(*timeout_ms);
+                    self.load_into(Reg::Rax, fd_loc);
+                    self.load_into(Reg::Rdx, t_loc);
+                    // Build struct pollfd { int fd; short events; short revents; } on stack (16B aligned).
+                    self.enc.emit_sub_rsp_imm32(16);
+                    self.enc.emit(&[0x89, 0x04, 0x24]); // mov [rsp], eax (fd)
+                    self.enc.emit(&[0x66, 0xC7, 0x44, 0x24, 0x04, 1, 0]); // events = POLLIN (1)
+                    self.enc.emit(&[0x66, 0xC7, 0x44, 0x24, 0x06, 0, 0]); // revents = 0
+                    self.enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+                    self.enc.emit_mov_esi_imm32(1); // nfds = 1
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_poll);
+                    self.enc.emit_syscall();
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x0A]); // jns .ok
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                    self.enc.emit(&[0xEB, 0x08]); // jmp .done
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // val = ready count (0 or 1)
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysReadFd {
                 dst_tag,
                 dst_val,

@@ -413,6 +413,8 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysTcpListen { .. }
             | Inst::SysTcpConnect { .. }
             | Inst::SysTcpAccept { .. }
+            | Inst::SysSetNonblock { .. }
+            | Inst::SysPollRead { .. }
             | Inst::SysReadFd { .. }
             | Inst::Argc { .. }
             | Inst::ArgAt { .. }
@@ -649,6 +651,12 @@ fn compute_vreg_spills(
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysTcpAccept {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysSetNonblock {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysPollRead {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysTcpConnect {

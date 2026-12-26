@@ -45,6 +45,8 @@ const BUILTINS: &[(&str, &str)] = &[
     ("sys_tcp_listen", "fn sys_tcp_listen(port: i64) -> Result[i64, i64]"),
     ("sys_tcp_accept", "fn sys_tcp_accept(listen_fd: i64) -> Result[i64, i64]"),
     ("sys_tcp_connect", "fn sys_tcp_connect(port: i64) -> Result[i64, i64]"),
+    ("sys_set_nonblock", "fn sys_set_nonblock(fd: i64) -> Result[i64, i64]"),
+    ("sys_poll_read", "fn sys_poll_read(fd: i64, timeout_ms: i64) -> Result[i64, i64]"),
 ];
 
 
