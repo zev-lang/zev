@@ -96,7 +96,12 @@ impl Loader {
         self.structs.extend(prog.structs);
         self.enums.extend(prog.enums);
         self.externs.extend(prog.externs);
-        self.functions.extend(prog.functions);
+        for mut f in prog.functions {
+            if f.file.is_none() {
+                f.file = Some(file_label.clone());
+            }
+            self.functions.push(f);
+        }
 
         self.visiting.remove(&canonical);
         self.visited.insert(canonical);

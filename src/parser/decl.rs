@@ -369,6 +369,7 @@ impl Parser {
             is_test,
             body,
             span,
+            file: None,
         })
     }
 

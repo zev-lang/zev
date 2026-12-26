@@ -558,7 +558,15 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     }
 
     for f in &program.functions {
+        let prev = checker.diags.len();
         checker.check_func(f);
+        if let Some(ref file) = f.file {
+            for d in &mut checker.diags[prev..] {
+                if d.file.is_none() {
+                    d.file = Some(file.clone());
+                }
+            }
+        }
     }
 
     if checker.diags.is_empty() {

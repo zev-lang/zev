@@ -228,6 +228,7 @@ pub fn compile_tests_file(
                 span: Span::new(0, 0),
             },
             span: Span::new(0, 0),
+            file: None,
         });
 
         let bin = compile_program(&prog, opts)?;

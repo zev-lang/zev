@@ -165,6 +165,7 @@ pub struct FuncDecl {
     pub is_test: bool,
     pub body: Block,
     pub span: Span,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
