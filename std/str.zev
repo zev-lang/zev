@@ -31,6 +31,88 @@ fn str_ends_with(s: str, suffix: str) -> bool {
     return true
 }
 
+fn str_find_byte(s: str, target: i64, start: i64) -> i64 {
+    let n = str_len(s)
+    var i = start
+    while i < n {
+        if (str_byte_at(s, i) as i64) == target {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn str_line_end(s: str, start: i64) -> i64 {
+    let nl = str_find_byte(s, 10, start)
+    if nl < 0 {
+        return str_len(s)
+    }
+    return nl
+}
+
+fn str_line_count(s: str) -> i64 {
+    let n = str_len(s)
+    if n == 0 {
+        return 0
+    }
+    var count = 1
+    var i = 0
+    while i < n {
+        if (str_byte_at(s, i) as i64) == 10 && i + 1 < n {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+fn str_split_lines(s: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    let n = str_len(s)
+    var pos = 0
+    var count = 0
+    while pos <= n {
+        if pos == n && count > 0 {
+            break
+        }
+        let end = str_line_end(s, pos)
+        vec_push(starts, pos)
+        vec_push(ends, end)
+        count = count + 1
+        if end >= n {
+            break
+        }
+        pos = end + 1
+    }
+    return count
+}
+
+@test
+fn test_std_str_lines() -> i64 {
+    let s = "alpha\nbeta\ngamma"
+    if str_line_count(s) != 3 {
+        return 1
+    }
+    if str_line_count("") != 0 {
+        return 2
+    }
+    region r {
+        var starts = vec_new[i64](r, 8)
+        var ends = vec_new[i64](r, 8)
+        let cnt = str_split_lines(s, mut starts, mut ends)
+        if cnt != 3 {
+            return 3
+        }
+        let l0 = str_slice(s, vec_get(ref starts, 0), vec_get(ref ends, 0))
+        let l1 = str_slice(s, vec_get(ref starts, 1), vec_get(ref ends, 1))
+        let l2 = str_slice(s, vec_get(ref starts, 2), vec_get(ref ends, 2))
+        if !str_eq(l0, "alpha") || !str_eq(l1, "beta") || !str_eq(l2, "gamma") {
+            return 4
+        }
+    }
+    return 0
+}
+
 @test
 fn test_std_str_basic() -> i64 {
     if !str_is_empty("") || str_is_empty("zev") {

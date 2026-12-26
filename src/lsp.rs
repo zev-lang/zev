@@ -78,6 +78,7 @@ pub fn run_stdio() -> io::Result<()> {
                         "\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},",
                         "\"definitionProvider\":true,",
                         "\"documentFormattingProvider\":true,",
+                        "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},",
                         "\"semanticTokensProvider\":{",
                         "\"legend\":{\"tokenTypes\":[\"keyword\",\"type\",\"function\",\"number\",\"string\",\"comment\"],\"tokenModifiers\":[]},",
                         "\"full\":true",
@@ -164,6 +165,13 @@ pub fn run_stdio() -> io::Result<()> {
             "textDocument/formatting" => {
                 if let Some(id) = id {
                     let res = handle_formatting(&docs, params);
+                    write_response(&mut writer, id, &res)?;
+                }
+            }
+            "textDocument/signatureHelp" => {
+                if let Some(id) = id {
+                    let res =
+                        handle_signature_help(&docs, params).unwrap_or_else(|| "null".to_string());
                     write_response(&mut writer, id, &res)?;
                 }
             }
@@ -587,6 +595,84 @@ fn handle_definition(docs: &HashMap<String, String>, params: Option<&Json>) -> O
                 c0,
                 l0,
                 c0 + word.len()
+            ));
+        }
+    }
+    None
+}
+
+/// Find the enclosing function call name and active 0-based parameter index before `(line, ch)`.
+fn find_call_context(source: &str, line: usize, ch: usize) -> Option<(String, usize)> {
+    let line_str = source.lines().nth(line)?;
+    let end = ch.min(line_str.len());
+    let prefix = line_str[..end].as_bytes();
+    let mut depth: usize = 0;
+    let mut commas: usize = 0;
+    let mut i = prefix.len();
+    while i > 0 {
+        i -= 1;
+        match prefix[i] {
+            b')' => depth += 1,
+            b',' if depth == 0 => commas += 1,
+            b'(' => {
+                if depth == 0 {
+                    // Read identifier immediately before '('
+                    let mut name_end = i;
+                    while name_end > 0 && prefix[name_end - 1].is_ascii_whitespace() {
+                        name_end -= 1;
+                    }
+                    let mut name_start = name_end;
+                    while name_start > 0
+                        && (prefix[name_start - 1].is_ascii_alphanumeric()
+                            || prefix[name_start - 1] == b'_')
+                    {
+                        name_start -= 1;
+                    }
+                    if name_start < name_end {
+                        let name = std::str::from_utf8(&prefix[name_start..name_end]).ok()?;
+                        return Some((name.to_string(), commas));
+                    }
+                    return None;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn handle_signature_help(docs: &HashMap<String, String>, params: Option<&Json>) -> Option<String> {
+    let (uri, line, ch) = extract_uri_pos(params)?;
+    let src = docs.get(uri)?;
+    let (callee, active_param) = find_call_context(src, line, ch)?;
+
+    if let Some((_, sig)) = BUILTINS.iter().find(|(n, _)| *n == callee) {
+        return Some(format!(
+            "{{\"signatures\":[{{\"label\":\"{}\"}}],\"activeSignature\":0,\"activeParameter\":{}}}",
+            escape_json(sig),
+            active_param
+        ));
+    }
+    for (_mod_uri, _mod_src, prog) in collect_module_scope(docs, uri) {
+        if let Some(f) = prog.functions.iter().find(|f| f.name == callee) {
+            let sig = format_func_sig(f);
+            let pjson: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{{\"label\":\"{}: {}\"}}",
+                        escape_json(&p.name),
+                        escape_json(&p.ty.name())
+                    )
+                })
+                .collect();
+            return Some(format!(
+                "{{\"signatures\":[{{\"label\":\"{}\",\"parameters\":[{}]}}],\"activeSignature\":0,\"activeParameter\":{}}}",
+                escape_json(&sig),
+                pjson.join(","),
+                active_param
             ));
         }
     }

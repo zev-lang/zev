@@ -351,6 +351,39 @@ function activate(context) {
       legend
     )
   );
+
+  // Signature help provider (triggered on '(' and ',')
+  context.subscriptions.push(
+    vscode.languages.registerSignatureHelpProvider(
+      "zev",
+      {
+        async provideSignatureHelp(doc, pos) {
+          const res = await requestLsp("textDocument/signatureHelp", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (!res || !Array.isArray(res.signatures) || res.signatures.length === 0) {
+            return undefined;
+          }
+          const help = new vscode.SignatureHelp();
+          help.signatures = res.signatures.map((s) => {
+            const info = new vscode.SignatureInformation(s.label);
+            if (Array.isArray(s.parameters)) {
+              info.parameters = s.parameters.map(
+                (p) => new vscode.ParameterInformation(p.label)
+              );
+            }
+            return info;
+          });
+          help.activeSignature = res.activeSignature || 0;
+          help.activeParameter = res.activeParameter || 0;
+          return help;
+        },
+      },
+      "(",
+      ","
+    )
+  );
 }
 
 function deactivate() {

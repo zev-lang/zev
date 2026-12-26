@@ -70,6 +70,72 @@ fn is_odd(n: i64) -> bool {
     return (n & 1) == 1
 }
 
+fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 {
+        return -x
+    }
+    return x
+}
+
+fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+fn sqrt_f64(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    var g = x
+    if g < 1.0 {
+        g = 1.0
+    }
+    for _i in 0..20 {
+        g = 0.5 * (g + x / g)
+    }
+    return g
+}
+
+@test
+fn test_std_math_f64() -> i64 {
+    if abs_f64(-3.5) != 3.5 {
+        return 1
+    }
+    if min_f64(2.5, 7.5) != 2.5 || max_f64(2.5, 7.5) != 7.5 {
+        return 2
+    }
+    if clamp_f64(12.0, 0.0, 10.0) != 10.0 {
+        return 3
+    }
+    let s = sqrt_f64(144.0)
+    if abs_f64(s - 12.0) > 0.0001 {
+        return 4
+    }
+    if sqrt_f64(0.0) != 0.0 {
+        return 5
+    }
+    return 0
+}
+
 @test
 fn test_std_math_basic() -> i64 {
     if abs_i64(-7) != 7 {
