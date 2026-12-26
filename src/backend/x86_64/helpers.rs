@@ -1187,3 +1187,120 @@ pub(super) fn emit_readdir_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.code[je_slen_done + 1] = ((slen_done_lbl as isize) - ((je_slen_done + 2) as isize)) as u8;
     enc.code[ja_skip_copy + 1] = ((skip_copy_lbl as isize) - ((ja_skip_copy + 2) as isize)) as u8;
 }
+
+/// Emit `sys_spawn(cmd)` helper `(rdi: cmd_ptr, rsi: cmd_len) -> (rax: tag, rdx: exit_code_or_errno)`.
+/// Linux x86-64: runs `/bin/sh -c <cmd>` via `fork(57)` + `execve(59)` + `wait4(61)`.
+pub(super) fn emit_spawn_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target != Target::LinuxX86_64 {
+        enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+        enc.emit(&[0xBA, 38, 0, 0, 0]);
+        enc.emit_ret();
+        return;
+    }
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(4192);
+
+    enc.emit_cmp_reg_imm32(Reg::Rsi, 4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+
+    // Copy cmd string to [rsp] and NUL-terminate
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi);
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdi);
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // mov byte [rdi], 0
+
+    // Write "/bin/sh\0" at [rsp + 4096]
+    enc.emit_mov_r_imm64(Reg::Rax, 0x0068_732F_6E69_622F_i64);
+    enc.emit(&[0x48, 0x89, 0x84, 0x24, 0x00, 0x10, 0x00, 0x00]); // mov [rsp+4096], rax
+    // Write "-c\0" at [rsp + 4104]
+    enc.emit_mov_r_imm64(Reg::Rax, 0x0000_0000_0000_632D_i64);
+    enc.emit(&[0x48, 0x89, 0x84, 0x24, 0x08, 0x10, 0x00, 0x00]); // mov [rsp+4104], rax
+    // argv at [rsp + 4112]: { "/bin/sh", "-c", cmd, NULL }
+    enc.emit(&[0x48, 0x8D, 0x84, 0x24, 0x00, 0x10, 0x00, 0x00]); // lea rax, [rsp+4096]
+    enc.emit(&[0x48, 0x89, 0x84, 0x24, 0x10, 0x10, 0x00, 0x00]); // mov [rsp+4112], rax
+    enc.emit(&[0x48, 0x8D, 0x84, 0x24, 0x08, 0x10, 0x00, 0x00]); // lea rax, [rsp+4104]
+    enc.emit(&[0x48, 0x89, 0x84, 0x24, 0x18, 0x10, 0x00, 0x00]); // mov [rsp+4120], rax
+    enc.emit(&[0x48, 0x89, 0xA4, 0x24, 0x20, 0x10, 0x00, 0x00]); // mov [rsp+4128], rsp
+    enc.emit(&[0x48, 0xC7, 0x84, 0x24, 0x28, 0x10, 0x00, 0x00, 0, 0, 0, 0]); // mov qword [rsp+4136], 0
+    // envp at [rsp + 4144]: { NULL }
+    enc.emit(&[0x48, 0xC7, 0x84, 0x24, 0x30, 0x10, 0x00, 0x00, 0, 0, 0, 0]); // mov qword [rsp+4144], 0
+
+    // pid = fork() (SYS_fork = 57)
+    enc.emit_mov_eax_imm32(57);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    let jl_fork_err = enc.len();
+    enc.emit(&[0x0F, 0x8C, 0, 0, 0, 0]); // jl .err
+    let jz_child = enc.len();
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]); // je .child
+
+    // .parent: wait4(pid=rax, status=&[rsp+4152], options=0, rusage=NULL) (SYS_wait4 = 61)
+    enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+    enc.emit(&[0x48, 0x8D, 0xB4, 0x24, 0x38, 0x10, 0x00, 0x00]); // lea rsi, [rsp+4152]
+    enc.emit(&[0x31, 0xD2]); // xor edx, edx
+    enc.emit(&[0x45, 0x31, 0xD2]); // xor r10d, r10d
+    enc.emit_mov_eax_imm32(61);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    let jl_wait_err = enc.len();
+    enc.emit(&[0x0F, 0x8C, 0, 0, 0, 0]); // jl .err
+
+    // Decode wait status: if (status & 0x7F) == 0 -> (status >> 8) & 0xFF else 128 + (status & 0x7F)
+    enc.emit(&[0x8B, 0x84, 0x24, 0x38, 0x10, 0x00, 0x00]); // mov eax, [rsp+4152]
+    enc.emit(&[0x89, 0xC2]); // mov edx, eax
+    enc.emit(&[0x83, 0xE2, 0x7F]); // and edx, 0x7F
+    let jz_normal = enc.len();
+    enc.emit(&[0x74, 0x00]); // je .normal
+    // .signal: rdx = 128 + sig
+    enc.emit(&[0x81, 0xC2, 0x80, 0x00, 0x00, 0x00]); // add edx, 128
+    let jmp_ok = enc.len();
+    enc.emit(&[0xEB, 0x00]); // jmp .ok
+    // .normal:
+    let normal_lbl = enc.len();
+    enc.emit(&[0x89, 0xC2]); // mov edx, eax
+    enc.emit(&[0xC1, 0xEA, 8]); // shr edx, 8
+    enc.emit(&[0x81, 0xE2, 0xFF, 0x00, 0x00, 0x00]); // and edx, 0xFF
+    // .ok:
+    let ok_lbl = enc.len();
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+    let jmp_done = enc.len();
+    enc.emit(&[0xE9, 0, 0, 0, 0]); // jmp .done
+
+    // .child: execve("/bin/sh", argv, envp) (SYS_execve = 59)
+    let child_lbl = enc.len();
+    enc.emit(&[0x48, 0x8D, 0xBC, 0x24, 0x00, 0x10, 0x00, 0x00]); // lea rdi, [rsp+4096]
+    enc.emit(&[0x48, 0x8D, 0xB4, 0x24, 0x10, 0x10, 0x00, 0x00]); // lea rsi, [rsp+4112]
+    enc.emit(&[0x48, 0x8D, 0x94, 0x24, 0x30, 0x10, 0x00, 0x00]); // lea rdx, [rsp+4144]
+    enc.emit_mov_eax_imm32(59);
+    enc.emit_syscall();
+    // execve failed -> exit(127)
+    enc.emit(&[0xBF, 127, 0, 0, 0]); // mov edi, 127
+    enc.emit_mov_eax_imm32(60);
+    enc.emit_syscall();
+
+    // .err:
+    let err_lbl = enc.len();
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+
+    // .done:
+    let done_lbl = enc.len();
+    let patch_rel32 = |enc: &mut Encoder, pos: usize, target: usize| {
+        let rel = (target as isize - (pos + 4) as isize) as i32;
+        enc.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    };
+    patch_rel32(enc, jl_fork_err + 2, err_lbl);
+    patch_rel32(enc, jz_child + 2, child_lbl);
+    patch_rel32(enc, jl_wait_err + 2, err_lbl);
+    patch_rel32(enc, jmp_done + 1, done_lbl);
+    enc.code[jz_normal + 1] = ((normal_lbl as isize) - ((jz_normal + 2) as isize)) as u8;
+    enc.code[jmp_ok + 1] = ((ok_lbl as isize) - ((jmp_ok + 2) as isize)) as u8;
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}

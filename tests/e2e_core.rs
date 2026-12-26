@@ -1249,3 +1249,17 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn sys_spawn_e2e() {
+    let src = r#"
+fn main() -> i64 {
+    let r = sys_spawn("exit 42")
+    if !is_ok(r) {
+        return 1
+    }
+    return unwrap_or(r, 2)
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}

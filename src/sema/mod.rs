@@ -346,6 +346,13 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "sys_spawn".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
         "sys_read_echo".to_string(),
         FuncSig {
             params: vec![Type::I64],

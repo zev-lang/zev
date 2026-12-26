@@ -1006,6 +1006,9 @@ pub(super) fn compile_func(
                 }
                 | Inst::SysReaddir {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysSpawn {
+                    dst_tag, dst_val, ..
                 } => {
                     // Unlink/mkdir/stat/readdir path helpers remain x86-64 POSIX for now.
                     enc.emit_mov_imm64(X0, 0);

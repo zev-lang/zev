@@ -240,6 +240,13 @@ pub enum Inst {
         dst_val: VReg,
         fd: VReg,
     },
+    /// Spawn `/bin/sh -c cmd` and wait for exit -> `(tag, exit_code_or_errno)`.
+    SysSpawn {
+        dst_tag: VReg,
+        dst_val: VReg,
+        cmd_ptr: VReg,
+        cmd_len: VReg,
+    },
     /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
     SysTcpConnect {
         dst_tag: VReg,
@@ -638,6 +645,9 @@ impl Inst {
             | Inst::SysReadByte {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysSpawn {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -778,6 +788,9 @@ impl Inst {
             | Inst::SysReadByte {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysSpawn {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -901,6 +914,12 @@ impl Inst {
                 f(*buf_ptr);
             }
             Inst::SysReadByte { fd, .. } => f(*fd),
+            Inst::SysSpawn {
+                cmd_ptr, cmd_len, ..
+            } => {
+                f(*cmd_ptr);
+                f(*cmd_len);
+            }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(*fd);
                 f(*buf_ptr);
@@ -1090,6 +1109,12 @@ impl Inst {
                 f(buf_ptr);
             }
             Inst::SysReadByte { fd, .. } => f(fd),
+            Inst::SysSpawn {
+                cmd_ptr, cmd_len, ..
+            } => {
+                f(cmd_ptr);
+                f(cmd_len);
+            }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(fd);
                 f(buf_ptr);

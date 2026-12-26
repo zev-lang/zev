@@ -634,6 +634,20 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysSpawn {
+                dst_tag,
+                dst_val,
+                cmd_ptr,
+                cmd_len,
+            } => {
+                let p_loc = self.resolve(*cmd_ptr);
+                let l_loc = self.resolve(*cmd_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_spawn".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysReadFd {
                 dst_tag,
                 dst_val,

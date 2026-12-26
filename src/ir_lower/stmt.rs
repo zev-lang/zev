@@ -94,7 +94,8 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_stat_size"
                     || callee == "sys_stat_is_dir"
                     || callee == "sys_readdir"
-                    || callee == "sys_read_byte" =>
+                    || callee == "sys_read_byte"
+                    || callee == "sys_spawn" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }

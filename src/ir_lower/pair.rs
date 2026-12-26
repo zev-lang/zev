@@ -38,7 +38,8 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_stat_size"
                     || callee == "sys_stat_is_dir"
                     || callee == "sys_readdir"
-                    || callee == "sys_read_byte" =>
+                    || callee == "sys_read_byte"
+                    || callee == "sys_spawn" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -786,6 +787,18 @@ impl<'a> FuncLowerer<'a> {
                     dst_tag,
                     dst_val,
                     fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_spawn" => {
+                let (cmd_ptr, cmd_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysSpawn {
+                    dst_tag,
+                    dst_val,
+                    cmd_ptr,
+                    cmd_len,
                 });
                 (dst_tag, dst_val)
             }
