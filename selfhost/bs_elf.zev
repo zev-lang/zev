@@ -56,7 +56,6 @@ fn bs_patch_rel32(code: mut Vec[i64], patch_pos: i64, target_pos: i64) {
     bs_patch_u32_le(code, patch_pos, rel)
 }
 
-
 // Write ELF64 header + PT_LOAD + padding + code + .rodata directly into `out` StrBuf.
 fn bs_emit_elf64_into_buf(code: ref Vec[i64], rodata: str, out: mut StrBuf) {
     let vaddr_base = 0x400000
@@ -113,4 +112,3 @@ fn bs_emit_elf64_into_buf(code: ref Vec[i64], rodata: str, out: mut StrBuf) {
         j = j + 1
     }
 }
-
