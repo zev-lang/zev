@@ -1,0 +1,273 @@
+import std.char
+
+// Self-hosted Zev lexer written in pure Zev (zero libc, region bump allocation).
+//
+// Token kind IDs:
+//   0 = EOF
+//   1 = Ident
+//   2 = Int
+//   3 = Str
+//  10..=32 = Keywords
+//  40..=50 = Two-char operators
+//  60..=85 = Single-char punctuation/operators
+//  99 = Unknown
+
+fn is_ident_start(b: i64) -> bool {
+    return is_ascii_alpha(b) || b == 95
+}
+
+fn is_ident_cont(b: i64) -> bool {
+    return is_ascii_alpha(b) || is_ascii_digit(b) || b == 95
+}
+
+fn keyword_kind(text: str) -> i64 {
+    if str_eq(text, "fn") { return 10 }
+    if str_eq(text, "let") { return 11 }
+    if str_eq(text, "var") { return 12 }
+    if str_eq(text, "struct") { return 13 }
+    if str_eq(text, "enum") { return 14 }
+    if str_eq(text, "if") { return 15 }
+    if str_eq(text, "else") { return 16 }
+    if str_eq(text, "while") { return 17 }
+    if str_eq(text, "for") { return 18 }
+    if str_eq(text, "in") { return 19 }
+    if str_eq(text, "match") { return 20 }
+    if str_eq(text, "return") { return 21 }
+    if str_eq(text, "break") { return 22 }
+    if str_eq(text, "continue") { return 23 }
+    if str_eq(text, "region") { return 24 }
+    if str_eq(text, "ref") { return 25 }
+    if str_eq(text, "mut") { return 26 }
+    if str_eq(text, "requires") { return 27 }
+    if str_eq(text, "ensures") { return 28 }
+    if str_eq(text, "import") { return 29 }
+    if str_eq(text, "as") { return 30 }
+    if str_eq(text, "true") { return 31 }
+    if str_eq(text, "false") { return 32 }
+    return 1 // Ident
+}
+
+fn two_char_kind(a: i64, b: i64) -> i64 {
+    if a == 45 && b == 62 { return 40 } // ->
+    if a == 61 && b == 62 { return 41 } // =>
+    if a == 46 && b == 46 { return 42 } // ..
+    if a == 61 && b == 61 { return 43 } // ==
+    if a == 33 && b == 61 { return 44 } // !=
+    if a == 60 && b == 61 { return 45 } // <=
+    if a == 62 && b == 61 { return 46 } // >=
+    if a == 38 && b == 38 { return 47 } // &&
+    if a == 124 && b == 124 { return 48 } // ||
+    if a == 60 && b == 60 { return 49 } // <<
+    if a == 62 && b == 62 { return 50 } // >>
+    return 0
+}
+
+fn one_char_kind(b: i64) -> i64 {
+    match b {
+        40 => return 60, // (
+        41 => return 61, // )
+        123 => return 62, // {
+        125 => return 63, // }
+        91 => return 64, // [
+        93 => return 65, // ]
+        58 => return 66, // :
+        44 => return 67, // ,
+        46 => return 68, // .
+        59 => return 69, // ;
+        63 => return 70, // ?
+        64 => return 71, // @
+        61 => return 72, // =
+        60 => return 73, // <
+        62 => return 74, // >
+        43 => return 75, // +
+        45 => return 76, // -
+        42 => return 77, // *
+        47 => return 78, // /
+        37 => return 79, // %
+        33 => return 80, // !
+        38 => return 81, // &
+        124 => return 82, // |
+        94 => return 83, // ^
+        _ => return 99,
+    }
+}
+
+fn lex_into(src: str, kinds: mut Vec[i64], starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    let n = str_len(src)
+    var pos = 0
+
+    while pos < n {
+        let b = str_byte_at(src, pos)
+
+        // Skip ASCII whitespace
+        if is_ascii_space(b) {
+            pos = pos + 1
+            continue
+        }
+
+        // Skip line comment `// ...`
+        if b == 47 && pos + 1 < n && str_byte_at(src, pos + 1) == 47 {
+            pos = pos + 2
+            while pos < n && str_byte_at(src, pos) != 10 {
+                pos = pos + 1
+            }
+            continue
+        }
+
+        // Skip nestable block comment `/* ... */`
+        if b == 47 && pos + 1 < n && str_byte_at(src, pos + 1) == 42 {
+            pos = pos + 2
+            var depth = 1
+            while pos < n && depth > 0 {
+                let c = str_byte_at(src, pos)
+                if c == 47 && pos + 1 < n && str_byte_at(src, pos + 1) == 42 {
+                    depth = depth + 1
+                    pos = pos + 2
+                } else if c == 42 && pos + 1 < n && str_byte_at(src, pos + 1) == 47 {
+                    depth = depth - 1
+                    pos = pos + 2
+                } else {
+                    pos = pos + 1
+                }
+            }
+            continue
+        }
+
+        let start = pos
+
+        // Identifier or keyword
+        if is_ident_start(b) {
+            pos = pos + 1
+            while pos < n && is_ident_cont(str_byte_at(src, pos)) {
+                pos = pos + 1
+            }
+            let text = str_slice(src, start, pos)
+            vec_push(kinds, keyword_kind(text))
+            vec_push(starts, start)
+            vec_push(ends, pos)
+            continue
+        }
+
+        // Integer literal (supports 0x, 0b, '_' separators)
+        if is_ascii_digit(b) {
+            pos = pos + 1
+            while pos < n && (is_ascii_digit(str_byte_at(src, pos)) || is_ascii_alpha(str_byte_at(src, pos)) || str_byte_at(src, pos) == 95) {
+                pos = pos + 1
+            }
+            vec_push(kinds, 2)
+            vec_push(starts, start)
+            vec_push(ends, pos)
+            continue
+        }
+
+        // String literal `"..."`
+        if b == 34 {
+            pos = pos + 1
+            while pos < n {
+                let ch = str_byte_at(src, pos)
+                if ch == 92 {
+                    pos = pos + 2
+                } else if ch == 34 {
+                    pos = pos + 1
+                    break
+                } else {
+                    pos = pos + 1
+                }
+            }
+            vec_push(kinds, 3)
+            vec_push(starts, start)
+            vec_push(ends, pos)
+            continue
+        }
+
+        // Two-char operator
+        if pos + 1 < n {
+            let tk = two_char_kind(b, str_byte_at(src, pos + 1))
+            if tk != 0 {
+                pos = pos + 2
+                vec_push(kinds, tk)
+                vec_push(starts, start)
+                vec_push(ends, pos)
+                continue
+            }
+        }
+
+        // Single-char punctuation/operator
+        pos = pos + 1
+        vec_push(kinds, one_char_kind(b))
+        vec_push(starts, start)
+        vec_push(ends, pos)
+    }
+
+    vec_push(kinds, 0) // EOF
+    vec_push(starts, n)
+    vec_push(ends, n)
+    return vec_len(ref kinds)
+}
+
+@test
+fn test_selfhost_lexer_basic() -> i64 {
+    region arena {
+        var kinds = vec_new[i64](arena, 128)
+        var starts = vec_new[i64](arena, 128)
+        var ends = vec_new[i64](arena, 128)
+
+        let src = "fn main() -> i64 { /* /* nested */ */ return 42 // hi\n}"
+        let count = lex_into(src, mut kinds, mut starts, mut ends)
+        // Expected: fn(10) main(1) ((60) )(61) ->(40) i64(1) {(62) return(21) 42(2) }(63) EOF(0) => 11
+        if count != 11 {
+            return 1
+        }
+        if vec_get(ref kinds, 0) != 10 { return 2 } // fn
+        if vec_get(ref kinds, 1) != 1 { return 3 }  // main
+        if vec_get(ref kinds, 4) != 40 { return 4 } // ->
+        if vec_get(ref kinds, 7) != 21 { return 5 } // return
+        if vec_get(ref kinds, 8) != 2 { return 6 }  // 42
+        if vec_get(ref kinds, 10) != 0 { return 7 } // EOF
+
+        let tok_text = str_slice(src, vec_get(ref starts, 1), vec_get(ref ends, 1))
+        if !str_eq(tok_text, "main") {
+            return 8
+        }
+        return 0
+    }
+    return 9
+}
+
+@test
+fn test_selfhost_lexer_strings_and_ops() -> i64 {
+    region arena {
+        var kinds = vec_new[i64](arena, 64)
+        var starts = vec_new[i64](arena, 64)
+        var ends = vec_new[i64](arena, 64)
+
+        let src = "let s = \"hi\" if a == b && c <= 0x2A"
+        let count = lex_into(src, mut kinds, mut starts, mut ends)
+        // let s = "hi" if a == b && c <= 0x2A EOF => 13 tokens
+        if count != 13 {
+            return 1
+        }
+        if vec_get(ref kinds, 3) != 3 { return 2 }  // "hi"
+        if vec_get(ref kinds, 6) != 43 { return 3 } // ==
+        if vec_get(ref kinds, 8) != 47 { return 4 } // &&
+        if vec_get(ref kinds, 10) != 45 { return 5 } // <=
+        if vec_get(ref kinds, 11) != 2 { return 6 } // 0x2A
+        return 0
+    }
+    return 7
+}
+
+fn main() -> i64 {
+    region arena {
+        var kinds = vec_new[i64](arena, 256)
+        var starts = vec_new[i64](arena, 256)
+        var ends = vec_new[i64](arena, 256)
+        let sample = "fn add(a: i64, b: i64) -> i64 { return a + b }"
+        let n = lex_into(sample, mut kinds, mut starts, mut ends)
+        write_str("Self-hosted Zev lexer tokenized ")
+        print_i64(n)
+        write_str(" tokens (including EOF).\n")
+        return 0
+    }
+    return 1
+}
