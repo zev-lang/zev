@@ -1356,7 +1356,7 @@ pub(super) fn emit_env_get_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit(&[0x75, 0x00]); // jne .entry_loop
 
     // Match! val_ptr = r9 + rsi + 1; compute strlen -> rcx
-    enc.emit(&[0x4B, 0x8D, 0x54, 0x31, 0x01]); // lea rdx, [r9 + rsi + 1]
+    enc.emit(&[0x49, 0x8D, 0x54, 0x31, 0x01]); // lea rdx, [r9 + rsi + 1] (REX.WB, index=rsi)
     enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
     let slen_lbl = enc.len();
     enc.emit(&[0x80, 0x3C, 0x0A, 0x00]); // cmp byte [rdx + rcx], 0
