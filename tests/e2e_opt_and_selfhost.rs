@@ -1396,3 +1396,135 @@ fn main() -> i64 {
 
     let _ = fs::remove_file(&stage1_path);
 }
+
+#[test]
+fn selfhost_stage2_compiles_algo_codegen_and_elf() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_s2ace_stage1_{}_{}", pid, id));
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+
+    let cases: [(&str, &str); 3] = [
+        (
+            "std/algo.zev",
+            r#"
+fn main() -> i64 {
+    region r {
+        var v = vec_new[i64](r, 16)
+        vec_push(mut v, 40)
+        vec_push(mut v, 10)
+        vec_push(mut v, 30)
+        vec_push(mut v, 20)
+        if vec_sum(ref v) != 100 { return 1 }
+        if unwrap_or(vec_min(ref v), -1) != 10 { return 2 }
+        if unwrap_or(vec_max(ref v), -1) != 40 { return 3 }
+        if unwrap_or(vec_find(ref v, 30), -1) != 2 { return 4 }
+        if !vec_contains(ref v, 10) || vec_contains(ref v, 99) { return 5 }
+        vec_sort(mut v)
+        if vec_get(ref v, 0) != 10 || vec_get(ref v, 3) != 40 { return 6 }
+        if unwrap_or(vec_binary_search(ref v, 30), -1) != 2 { return 7 }
+        if is_some(vec_binary_search(ref v, 99)) { return 8 }
+        vec_reverse(mut v)
+        if vec_get(ref v, 0) != 40 || vec_get(ref v, 3) != 10 { return 9 }
+        return 0
+    }
+    return 99
+}
+"#,
+        ),
+        (
+            "selfhost/codegen.zev",
+            r#"
+fn main() -> i64 {
+    region r {
+        var code = vec_new[i64](r, 64)
+        emit_u8(mut code, 0xB8)
+        emit_u32_le(mut code, 42)
+        emit_u8(mut code, 0xC3)
+        if vec_len(ref code) != 6 { return 1 }
+        if vec_get(ref code, 0) != 0xB8 { return 2 }
+        if vec_get(ref code, 1) != 42 { return 3 }
+        return 0
+    }
+    return 9
+}
+"#,
+        ),
+        (
+            "selfhost/elf.zev",
+            r#"
+fn main() -> i64 {
+    region r {
+        var code = vec_new[i64](r, 16)
+        vec_push(mut code, 0xC3)
+        var out = vec_new[i64](r, 4200)
+        let n = elf_build_exec(ref code, 0, mut out)
+        if n != 4097 { return 1 }
+        if vec_get(ref out, 0) != 0x7F { return 2 }
+        if vec_get(ref out, 1) != 0x45 { return 3 }
+        if vec_get(ref out, 4096) != 0xC3 { return 4 }
+        return 0
+    }
+    return 9
+}
+"#,
+        ),
+    ];
+
+    for (idx, (rel_path, driver)) in cases.iter().enumerate() {
+        let full = fs::read_to_string(manifest_dir.join(rel_path)).unwrap();
+        let src = full.split("@test").next().unwrap();
+        let combined_src =
+            env::temp_dir().join(format!("zev_s2ace_src_{}_{}_{}.zev", pid, id, idx));
+        let stage2_bin = env::temp_dir().join(format!("zev_s2ace_bin_{}_{}_{}", pid, id, idx));
+        fs::write(&combined_src, format!("{}\n{}", src, driver)).unwrap();
+
+        let s1_out = (0..50)
+            .find_map(|_| {
+                match Command::new(&stage1_path)
+                    .arg(&combined_src)
+                    .arg(&stage2_bin)
+                    .output()
+                {
+                    Ok(out) => Some(out),
+                    Err(e) if e.raw_os_error() == Some(26) => {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        None
+                    }
+                    Err(e) => panic!("failed to run stage1 compiler: {}", e),
+                }
+            })
+            .expect("stage1 compiler remained busy (ETXTBSY)");
+        assert_eq!(
+            s1_out.status.code(),
+            Some(0),
+            "stage1 failed for {}",
+            rel_path
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&stage2_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&stage2_bin, perms).unwrap();
+        }
+
+        let final_out = exec_with_retry(&stage2_bin);
+        let _ = fs::remove_file(&combined_src);
+        let _ = fs::remove_file(&stage2_bin);
+        assert_eq!(
+            final_out.status.code(),
+            Some(0),
+            "stage2 binary failed for {}",
+            rel_path
+        );
+    }
+
+    let _ = fs::remove_file(&stage1_path);
+}
