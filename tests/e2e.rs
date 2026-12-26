@@ -356,6 +356,7 @@ fn negative_region_escape_return_rejected() {
     assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
 }
 
+
 #[test]
 fn negative_region_escape_outer_assign_rejected() {
     let src = r#"
@@ -373,6 +374,7 @@ fn negative_region_escape_outer_assign_rejected() {
     let err = compile_source(src, CompileOptions::default()).err().unwrap();
     assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
 }
+
 
 #[test]
 fn e2e_vec_push_get_set_len_in_region() {
@@ -468,6 +470,7 @@ fn negative_vec_escape_region_rejected() {
     let err = compile_source(src, CompileOptions::default()).err().unwrap();
     assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
 }
+
 
 #[test]
 fn e2e_for_range_with_continue_and_break() {
@@ -1427,6 +1430,63 @@ fn negative_strbuf_escape_region_rejected() {
     let err = compile_source(src, CompileOptions::default()).err().unwrap();
     assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
 }
+
+#[test]
+fn e2e_tail_call_optimization_million_depth() {
+    let src = r#"
+    fn sum_tail(n: i64, acc: i64) -> i64 {
+        if n == 0 {
+            return acc
+        }
+        return sum_tail(n - 1, acc + n)
+    }
+
+    fn main() -> i64 {
+        return sum_tail(1000000, 0) % 256
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_tco_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    // sum(1..=1_000_000) = 500_000_500_000; % 256 = 32
+    assert_eq!(out.status.code(), Some(32));
+}
+
+#[test]
+fn e2e_leaf_inlining_and_strength_reduction_ir() {
+    let src = r#"
+    fn mul_eight(x: i64) -> i64 {
+        return x * 8
+    }
+
+    fn main() -> i64 {
+        var x = 5
+        if argc() > 99 {
+            x = 7
+        }
+        return mul_eight(x)
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: false,
+        optimize: true,
+    };
+    let bin = compile_source(src, opts).unwrap();
+    let ir_text = format!("{}", bin.ir);
+    assert!(ir_text.contains("Shl"), "expected Mul * 8 to strength-reduce to Shl:\n{}", ir_text);
+    assert!(!ir_text.contains("callee: \"mul_eight\""), "expected mul_eight to be inlined:\n{}", ir_text);
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_inl_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(40));
+}
+
 
 
 
