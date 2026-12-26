@@ -1,0 +1,116 @@
+// Byte buffer, little-endian patching, and ELF64 emission helpers for the self-hosted bootstrap compiler.
+
+fn bs_sb_u8(out: mut StrBuf, b: i64) {
+    sbuf_push_byte(out, b & 255)
+}
+
+fn bs_sb_u16_le(out: mut StrBuf, v: i64) {
+    bs_sb_u8(out, v & 255)
+    bs_sb_u8(out, (v >> 8) & 255)
+}
+
+fn bs_sb_u32_le(out: mut StrBuf, v: i64) {
+    bs_sb_u16_le(out, v)
+    bs_sb_u16_le(out, v >> 16)
+}
+
+fn bs_sb_u64_le(out: mut StrBuf, v: i64) {
+    bs_sb_u32_le(out, v)
+    bs_sb_u32_le(out, v >> 32)
+}
+
+fn bs_sb_zeros(out: mut StrBuf, count: i64) {
+    var i = 0
+    while i < count {
+        sbuf_push_byte(out, 0)
+        i = i + 1
+    }
+}
+
+fn bs_u8(out: mut Vec[i64], b: i64) {
+    vec_push(out, b & 255)
+}
+
+fn bs_u32_le(out: mut Vec[i64], v: i64) {
+    bs_u8(out, v & 255)
+    bs_u8(out, (v >> 8) & 255)
+    bs_u8(out, (v >> 16) & 255)
+    bs_u8(out, (v >> 24) & 255)
+}
+
+fn bs_u64_le(out: mut Vec[i64], v: i64) {
+    bs_u32_le(out, v)
+    bs_u32_le(out, v >> 32)
+}
+
+fn bs_patch_u32_le(code: mut Vec[i64], pos: i64, v: i64) {
+    vec_set(code, pos, v & 255)
+    vec_set(code, pos + 1, (v >> 8) & 255)
+    vec_set(code, pos + 2, (v >> 16) & 255)
+    vec_set(code, pos + 3, (v >> 24) & 255)
+}
+
+// Patch a `rel32` jump/call/rip-relative displacement starting at `patch_pos` to target `target_pos`.
+fn bs_patch_rel32(code: mut Vec[i64], patch_pos: i64, target_pos: i64) {
+    let rel = target_pos - (patch_pos + 4)
+    bs_patch_u32_le(code, patch_pos, rel)
+}
+
+
+// Write ELF64 header + PT_LOAD + padding + code + .rodata directly into `out` StrBuf.
+fn bs_emit_elf64_into_buf(code: ref Vec[i64], rodata: str, out: mut StrBuf) {
+    let vaddr_base = 0x400000
+    let code_offset = 0x1000
+    let code_len = vec_len(code)
+    let rodata_len = str_len(rodata)
+    let total_size = code_offset + code_len + rodata_len
+    let entry_vaddr = vaddr_base + code_offset
+
+    // ELF64 header (64 bytes)
+    bs_sb_u8(out, 0x7F)
+    bs_sb_u8(out, 0x45)
+    bs_sb_u8(out, 0x4C)
+    bs_sb_u8(out, 0x46)
+    bs_sb_u8(out, 2)
+    bs_sb_u8(out, 1)
+    bs_sb_u8(out, 1)
+    bs_sb_u8(out, 0)
+    bs_sb_zeros(out, 8)
+    bs_sb_u16_le(out, 2) // ET_EXEC
+    bs_sb_u16_le(out, 0x3E) // EM_X86_64
+    bs_sb_u32_le(out, 1)
+    bs_sb_u64_le(out, entry_vaddr)
+    bs_sb_u64_le(out, 64)
+    bs_sb_u64_le(out, 0)
+    bs_sb_u32_le(out, 0)
+    bs_sb_u16_le(out, 64)
+    bs_sb_u16_le(out, 56)
+    bs_sb_u16_le(out, 1)
+    bs_sb_u16_le(out, 0)
+    bs_sb_u16_le(out, 0)
+    bs_sb_u16_le(out, 0)
+
+    // PT_LOAD (PF_R | PF_X, 56 bytes)
+    bs_sb_u32_le(out, 1)
+    bs_sb_u32_le(out, 5)
+    bs_sb_u64_le(out, 0)
+    bs_sb_u64_le(out, vaddr_base)
+    bs_sb_u64_le(out, vaddr_base)
+    bs_sb_u64_le(out, total_size)
+    bs_sb_u64_le(out, total_size)
+    bs_sb_u64_le(out, 0x1000)
+
+    bs_sb_zeros(out, code_offset - 120)
+
+    var i = 0
+    while i < code_len {
+        bs_sb_u8(out, vec_get(code, i))
+        i = i + 1
+    }
+    var j = 0
+    while j < rodata_len {
+        bs_sb_u8(out, str_byte_at(rodata, j) as i64)
+        j = j + 1
+    }
+}
+

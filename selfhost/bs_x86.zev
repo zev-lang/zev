@@ -1,0 +1,307 @@
+import bs_elf
+
+// x86-64 emission helpers for the self-hosted bootstrap compiler.
+
+fn bs_emit_prologue(code: mut Vec[i64]) {
+    bs_u8(code, 0x55) // push rbp
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xE5) // mov rbp, rsp
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x81)
+    bs_u8(code, 0xEC)
+    bs_u32_le(code, 256) // sub rsp, 256 (32 local i64 slots)
+}
+
+fn bs_emit_epilogue(code: mut Vec[i64]) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xEC) // mov rsp, rbp
+    bs_u8(code, 0x5D) // pop rbp
+    bs_u8(code, 0xC3) // ret
+}
+
+fn bs_emit_mov_rax_imm64(code: mut Vec[i64], imm: i64) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xB8)
+    bs_u64_le(code, imm) // mov rax, imm64
+}
+
+fn bs_emit_neg_rax(code: mut Vec[i64]) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xF7)
+    bs_u8(code, 0xD8) // neg rax
+}
+
+fn bs_emit_load_slot(code: mut Vec[i64], slot: i64) {
+    let disp = 0 - (slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x85)
+    bs_u32_le(code, disp) // mov rax, [rbp + disp32]
+}
+
+fn bs_emit_store_slot(code: mut Vec[i64], slot: i64) {
+    let disp = 0 - (slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x85)
+    bs_u32_le(code, disp) // mov [rbp + disp32], rax
+}
+
+fn bs_emit_store_param(code: mut Vec[i64], param_idx: i64) {
+    let disp = 0 - (param_idx + 1) * 8
+    if param_idx == 4 {
+        bs_u8(code, 0x4C)
+        bs_u8(code, 0x89)
+        bs_u8(code, 0x85) // mov [rbp + disp32], r8
+    } else if param_idx == 5 {
+        bs_u8(code, 0x4C)
+        bs_u8(code, 0x89)
+        bs_u8(code, 0x8D) // mov [rbp + disp32], r9
+    } else {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x89)
+        if param_idx == 0 {
+            bs_u8(code, 0xBD) // mov [rbp + disp32], rdi
+        } else if param_idx == 1 {
+            bs_u8(code, 0xB5) // mov [rbp + disp32], rsi
+        } else if param_idx == 2 {
+            bs_u8(code, 0x95) // mov [rbp + disp32], rdx
+        } else {
+            bs_u8(code, 0x8D) // mov [rbp + disp32], rcx
+        }
+    }
+    bs_u32_le(code, disp)
+}
+
+fn bs_emit_pop_arg(code: mut Vec[i64], arg_idx: i64) {
+    if arg_idx == 0 {
+        bs_u8(code, 0x5F) // pop rdi
+    } else if arg_idx == 1 {
+        bs_u8(code, 0x5E) // pop rsi
+    } else if arg_idx == 2 {
+        bs_u8(code, 0x5A) // pop rdx
+    } else if arg_idx == 3 {
+        bs_u8(code, 0x59) // pop rcx
+    } else if arg_idx == 4 {
+        bs_u8(code, 0x41)
+        bs_u8(code, 0x58) // pop r8
+    } else {
+        bs_u8(code, 0x41)
+        bs_u8(code, 0x59) // pop r9
+    }
+}
+
+fn bs_emit_push_rax(code: mut Vec[i64]) {
+    bs_u8(code, 0x50) // push rax
+}
+
+fn bs_emit_pop_rax(code: mut Vec[i64]) {
+    bs_u8(code, 0x58) // pop rax
+}
+
+fn bs_emit_mov_rcx_rax(code: mut Vec[i64]) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC1) // mov rcx, rax
+}
+
+fn bs_emit_binop(code: mut Vec[i64], op: i64) {
+    if op == 75 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x01)
+        bs_u8(code, 0xC8) // add rax, rcx
+    } else if op == 76 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x29)
+        bs_u8(code, 0xC8) // sub rax, rcx
+    } else if op == 77 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x0F)
+        bs_u8(code, 0xAF)
+        bs_u8(code, 0xC1) // imul rax, rcx
+    } else if op == 78 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x99) // cqo
+        bs_u8(code, 0x48)
+        bs_u8(code, 0xF7)
+        bs_u8(code, 0xF9) // idiv rcx
+    } else if op == 79 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x99) // cqo
+        bs_u8(code, 0x48)
+        bs_u8(code, 0xF7)
+        bs_u8(code, 0xF9) // idiv rcx
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x89)
+        bs_u8(code, 0xD0) // mov rax, rdx
+    } else if op == 81 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x21)
+        bs_u8(code, 0xC8) // and rax, rcx
+    } else if op == 82 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x09)
+        bs_u8(code, 0xC8) // or rax, rcx
+    } else if op == 83 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x31)
+        bs_u8(code, 0xC8) // xor rax, rcx
+    } else if op == 49 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0xD3)
+        bs_u8(code, 0xE0) // shl rax, cl
+    } else if op == 50 {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0xD3)
+        bs_u8(code, 0xF8) // sar rax, cl
+    }
+}
+
+fn bs_emit_call_rel32_placeholder(code: mut Vec[i64]) -> i64 {
+    bs_u8(code, 0xE8) // call rel32
+    let patch = vec_len(code)
+    bs_u32_le(code, 0)
+    return patch
+}
+
+fn bs_emit_jmp_rel32_placeholder(code: mut Vec[i64]) -> i64 {
+    bs_u8(code, 0xE9) // jmp rel32
+    let patch = vec_len(code)
+    bs_u32_le(code, 0)
+    return patch
+}
+
+fn bs_emit_jcc_rel32_placeholder(code: mut Vec[i64], cc: i64) -> i64 {
+    bs_u8(code, 0x0F)
+    bs_u8(code, cc)
+    let patch = vec_len(code)
+    bs_u32_le(code, 0)
+    return patch
+}
+
+fn bs_emit_write_rodata_str(code: mut Vec[i64], slen: i64) -> i64 {
+    // lea rsi, [rip + rel32]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8D)
+    bs_u8(code, 0x35)
+    let patch = vec_len(code)
+    bs_u32_le(code, 0)
+    // mov edx, slen
+    bs_u8(code, 0xBA)
+    bs_u32_le(code, slen)
+    // mov edi, 1 (stdout)
+    bs_u8(code, 0xBF)
+    bs_u32_le(code, 1)
+    // mov eax, 1 (SYS_write)
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1)
+    // syscall
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05)
+    return patch
+}
+
+fn bs_emit_exit_rax(code: mut Vec[i64]) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC7) // mov rdi, rax
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 60) // mov eax, 60 (SYS_exit)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+}
+
+// Emit real runtime i64-to-decimal ASCII formatting loop + SYS_write(1, buf, len) for value in `rax`.
+fn bs_emit_print_rax(code: mut Vec[i64]) {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x83)
+    bs_u8(code, 0xEC)
+    bs_u8(code, 0x20) // sub rsp, 32
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xE6) // mov rsi, rsp
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x83)
+    bs_u8(code, 0xC6)
+    bs_u8(code, 0x1F) // add rsi, 31
+    bs_u8(code, 0xC6)
+    bs_u8(code, 0x06)
+    bs_u8(code, 0x0A) // mov byte [rsi], '\n'
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xC7)
+    bs_u8(code, 0xC0)
+    bs_u32_le(code, 1) // mov r8, 1
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xC7)
+    bs_u8(code, 0xC1)
+    bs_u32_le(code, 10) // mov r9, 10
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xD2) // xor r10d, r10d
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xC0) // test rax, rax
+    let jns_patch = bs_emit_jcc_rel32_placeholder(code, 0x89) // jns
+    bs_emit_neg_rax(code)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC2) // inc r10d
+    bs_patch_rel32(code, jns_patch, vec_len(code))
+
+    let loop_start = vec_len(code)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xD2) // xor rdx, rdx
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xF7)
+    bs_u8(code, 0xF1) // div r9
+    bs_u8(code, 0x80)
+    bs_u8(code, 0xC2)
+    bs_u8(code, 0x30) // add dl, '0'
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xCE) // dec rsi
+    bs_u8(code, 0x88)
+    bs_u8(code, 0x16) // mov [rsi], dl
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC0) // inc r8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xC0) // test rax, rax
+    let jne_patch = bs_emit_jcc_rel32_placeholder(code, 0x85) // jne
+    bs_patch_rel32(code, jne_patch, loop_start)
+
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xD2) // test r10d, r10d
+    let je_minus_patch = bs_emit_jcc_rel32_placeholder(code, 0x84) // je
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xCE) // dec rsi
+    bs_u8(code, 0xC6)
+    bs_u8(code, 0x06)
+    bs_u8(code, 0x2D) // mov byte [rsi], '-'
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC0) // inc r8
+    bs_patch_rel32(code, je_minus_patch, vec_len(code))
+
+    bs_u8(code, 0xBF)
+    bs_u32_le(code, 1) // mov edi, 1
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC2) // mov rdx, r8
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1) // mov eax, 1 (SYS_write)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x83)
+    bs_u8(code, 0xC4)
+    bs_u8(code, 0x20) // add rsp, 32
+}
+
