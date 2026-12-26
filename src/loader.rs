@@ -76,27 +76,44 @@ impl Loader {
             }
             dep.set_extension("zev");
             if !dep.exists() && imp.path.first().map(|s| s.as_str()) == Some("std") {
-                // Fallback 1: CWD/std/...
-                let mut cwd_dep = PathBuf::new();
-                for seg in &imp.path {
-                    cwd_dep.push(seg);
-                }
-                cwd_dep.set_extension("zev");
-                if cwd_dep.exists() {
-                    dep = cwd_dep;
-                } else if let Ok(exe) = std::env::current_exe() {
-                    // Fallback 2: repo root relative to target/{debug,release}/zev
-                    let mut root = exe;
-                    for _ in 0..3 {
-                        root.pop();
-                    }
-                    let mut exe_dep = root;
+                // Fallback 1: walk ancestor directories of the importing file
+                let mut found = None;
+                for anc in base_dir.ancestors() {
+                    let mut anc_dep = anc.to_path_buf();
                     for seg in &imp.path {
-                        exe_dep.push(seg);
+                        anc_dep.push(seg);
                     }
-                    exe_dep.set_extension("zev");
-                    if exe_dep.exists() {
-                        dep = exe_dep;
+                    anc_dep.set_extension("zev");
+                    if anc_dep.exists() {
+                        found = Some(anc_dep);
+                        break;
+                    }
+                }
+                if let Some(anc_dep) = found {
+                    dep = anc_dep;
+                } else {
+                    // Fallback 2: CWD/std/...
+                    let mut cwd_dep = PathBuf::new();
+                    for seg in &imp.path {
+                        cwd_dep.push(seg);
+                    }
+                    cwd_dep.set_extension("zev");
+                    if cwd_dep.exists() {
+                        dep = cwd_dep;
+                    } else if let Ok(exe) = std::env::current_exe() {
+                        // Fallback 3: repo root relative to target/{debug,release}/zev
+                        let mut root = exe;
+                        for _ in 0..3 {
+                            root.pop();
+                        }
+                        let mut exe_dep = root;
+                        for seg in &imp.path {
+                            exe_dep.push(seg);
+                        }
+                        exe_dep.set_extension("zev");
+                        if exe_dep.exists() {
+                            dep = exe_dep;
+                        }
                     }
                 }
             }

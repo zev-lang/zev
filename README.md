@@ -47,7 +47,7 @@ The bootstrap compiler is written in **pure Rust `std` only** (zero external cra
   - Lightweight `requires` / `ensures` contracts (traps via `ud2` in safe mode)
 - **Clean control flow:** `if`/`else`, `while`, `for i in start..end`, `break`/`continue`, `match` (int, bool, enum variants, `_`), short-circuit `&&`/`||`.
 - **Direct Linux syscall I/O & CLI:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_open_write`, `sys_write_fd`, `sys_read_echo`, `sys_close`, `str_len`, `str_eq`, `str_byte_at`, `str_slice`, `argc()`, bounds-checked `arg_at(i)`.
-- **Pure-Zev `std/` & Self-Hosting Pipeline:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, plus the complete pure-Zev self-hosting pipeline: **`selfhost/lex_core.zev` → `lexer.zev` → `parser.zev` → `sema.zev` → `ir.zev` → `codegen.zev` → `elf.zev`**, and **`selfhost/bootstrap.zev`** (compiles `"fn main() -> i64 { return 20 + 22 }"` to a runnable 4111-byte Linux ELF64 executable exiting `42`).
+- **Pure-Zev `std/` & Self-Hosting Pipeline:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, plus the complete pure-Zev self-hosting pipeline: **`selfhost/lex_core.zev` → `lexer.zev` → `parser.zev` → `sema.zev` → `ir.zev` → `codegen.zev` → `elf.zev`**, and **`selfhost/bootstrap.zev`** (emits real runtime x86-64 machine code for `let`/`var`, reassignment, `+`/`-`/`*`/`/`/`%`, `if`/`else`, `while`, `print_i64`, and `return` into a standalone 4.4 KB Linux ELF64 executable).
 - **Tooling & Editor Support:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `--target linux-x86_64|linux-aarch64|macos-x86_64|macos-aarch64|windows-x86_64`, zero-dependency stdio JSON-RPC LSP (**`zev lsp`** with live diagnostics, cross-file hover/completion/go-to-definition, semantic tokens, and formatting), **VS Code extension** (`editors/vscode/`), `@test` + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, `--error-format=json`, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
 
 ## Quickstart
@@ -98,5 +98,5 @@ cargo test   # 99/99 passing (unit + cross-platform + native ELF64 E2E + negativ
 ./target/release/zev test selfhost/ir.zev
 ./target/release/zev test selfhost/codegen.zev
 ./target/release/zev test selfhost/elf.zev
-./target/release/zev run selfhost/bootstrap.zev --release && chmod +x /tmp/zev_selfhost_out && /tmp/zev_selfhost_out  # exits 42
+./target/release/zev run selfhost/bootstrap.zev --release && chmod +x /tmp/zev_selfhost_out && /tmp/zev_selfhost_out  # prints 45, exits 45
 ```

@@ -360,6 +360,18 @@ fn resolve_import_path(base_uri: &str, segs: &[String]) -> Option<PathBuf> {
         return Some(dep);
     }
     if segs.first().map(|s| s.as_str()) == Some("std") {
+        // Fallback 1: walk ancestor directories of the importing file (finds repo/project `std/`)
+        for anc in base_dir.ancestors() {
+            let mut anc_dep = anc.to_path_buf();
+            for seg in segs {
+                anc_dep.push(seg);
+            }
+            anc_dep.set_extension("zev");
+            if anc_dep.exists() {
+                return Some(anc_dep);
+            }
+        }
+        // Fallback 2: CWD/std/...
         let mut cwd_dep = PathBuf::new();
         for seg in segs {
             cwd_dep.push(seg);
@@ -368,7 +380,7 @@ fn resolve_import_path(base_uri: &str, segs: &[String]) -> Option<PathBuf> {
         if cwd_dep.exists() {
             return Some(cwd_dep);
         }
-        // Fallback: repo root relative to target/{debug,release}/zev
+        // Fallback 3: repo root relative to target/{debug,release}/zev
         if let Ok(exe) = std::env::current_exe() {
             let mut root = exe;
             for _ in 0..3 {
