@@ -216,3 +216,137 @@ pub(super) fn emit_open_helper(enc: &mut Encoder, abi: SysAbi, flags: u64, mode:
     enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
     enc.emit_u32(0xD65F_03C0); // ret
 }
+
+/// Emit `__zev_region_grow(x0: state_ptr, x1: need_bytes) -> x0: alloc_ptr`.
+/// Allocates a new anonymous mmap chunk of size `max(REGION_BYTES, align_4k(need_bytes + 16))`,
+/// links `[new+0] = old_base`, `[new+8] = chunk_size`, updates `[state_ptr+0]` and `[state_ptr+8]`.
+pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(32);
+
+    enc.emit_store_fp(X0, -8); // state_ptr
+    enc.emit_store_fp(X1, -16); // need_bytes
+
+    // chunk_size = max(REGION_BYTES, (need_bytes + 16 + 4095) & !4095)
+    enc.emit_mov_imm64(X9, 16 + 4095);
+    enc.emit_add(X1, X1, X9);
+    enc.emit_mov_imm64(X9, -4096);
+    enc.emit_and(X1, X1, X9);
+    enc.emit_mov_imm64(X9, REGION_BYTES);
+    enc.emit_cmp_rr(X1, X9);
+    enc.emit_bcond_imm(COND_CS, 2); // if x1 >= REGION_BYTES skip next insn
+    enc.emit_mov_rr(X1, X9);
+    enc.emit_store_fp(X1, -24); // chunk_size
+
+    // mmap(0, chunk_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
+    enc.emit_mov_imm64(X0, 0);
+    enc.emit_mov_imm64(X2, 3);
+    enc.emit_mov_imm64(X3, abi.mmap_flags as i64);
+    enc.emit_mov_imm64(X4, -1);
+    enc.emit_mov_imm64(X5, 0);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_mmap as i64);
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_cmp_reg_imm0(X0);
+    enc.emit_bcond_fixup(COND_LE, FixupTarget::Trap);
+
+    // Link header: [new + 0] = old_base, [new + 8] = chunk_size
+    enc.emit_load_fp(X9, -8); // state_ptr
+    enc.emit_ldr_uimm(X10, X9, 0); // old_base
+    enc.emit_str_uimm(X10, X0, 0);
+    enc.emit_load_fp(X10, -24); // chunk_size
+    enc.emit_str_uimm(X10, X0, 1);
+
+    // Update state: base = new, cursor = new + 16 + need_bytes; return new + 16
+    enc.emit_str_uimm(X0, X9, 0);
+    enc.emit_add_imm12(X10, X0, 16); // alloc_ptr
+    enc.emit_load_fp(X11, -16); // need_bytes
+    enc.emit_add(X11, X10, X11);
+    enc.emit_str_uimm(X11, X9, 1);
+    enc.emit_mov_rr(X0, X10);
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}
+
+/// Emit `__zev_region_free(x0: head_chunk)` — walks linked chunks and unmaps each via SYS_munmap.
+pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(16);
+
+    let loop_top = enc.word_len();
+    enc.emit_cmp_reg_imm0(X0);
+    let cbz_done = enc.word_len();
+    enc.emit_bcond_imm(COND_EQ, 0);
+    enc.emit_ldr_uimm(X9, X0, 0); // prev
+    enc.emit_store_fp(X9, -8);
+    enc.emit_ldr_uimm(X1, X0, 1); // size
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_munmap as i64);
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_load_fp(X0, -8); // prev
+    let rel_back = (loop_top as i32) - (enc.word_len() as i32);
+    enc.emit_b_imm(rel_back);
+
+    let done = enc.word_len();
+    let rel_done = (done as i32) - (cbz_done as i32);
+    let insn = 0x5400_0000u32 | (((rel_done as u32) & 0x7FFFF) << 5) | COND_EQ;
+    let b = cbz_done * 4;
+    enc.code[b..b + 4].copy_from_slice(&insn.to_le_bytes());
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}
+
+/// Emit `__zev_vec_grow(x0: vec_ptr)` — doubles Vec capacity (min 8) inside its owning region.
+pub(super) fn emit_vec_grow_helper(enc: &mut Encoder) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(32);
+
+    enc.emit_store_fp(X0, -8); // vec_ptr
+    enc.emit_ldr_uimm(X10, X0, 2); // old_cap
+    enc.emit_cmp_reg_imm0(X10);
+    enc.emit_bcond_imm(COND_NE, 3); // skip mov x10, #8
+    enc.emit_mov_imm64(X10, 8);
+    enc.emit_b_imm(2); // skip lsl
+    enc.emit_u32(0xD37F_F800 | (X10 << 5) | X10); // lsl x10, x10, #1
+    enc.emit_store_fp(X10, -16); // new_cap
+
+    enc.emit_u32(0xD37D_F000 | (X10 << 5) | X1); // lsl x1, x10, #3 (need_bytes)
+    enc.emit_ldr_uimm(X0, X0, 3); // region_state_ptr
+    enc.emit_bl_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+    enc.emit_store_fp(X0, -24); // new_data_ptr
+
+    // Copy old_len words from old_data_ptr -> new_data_ptr
+    enc.emit_load_fp(X9, -8); // vec_ptr
+    enc.emit_ldr_uimm(X10, X9, 0); // old_data_ptr
+    enc.emit_ldr_uimm(X11, X9, 1); // old_len
+    enc.emit_mov_imm64(X12, 0); // i = 0
+    let lh = enc.word_len();
+    enc.emit_cmp_rr(X12, X11);
+    let jge_done = enc.word_len();
+    enc.emit_bcond_imm(COND_GE, 0);
+    enc.emit_u32(0xF860_7800 | (X12 << 16) | (X10 << 5) | X13); // ldr x13, [x10, x12, lsl #3]
+    enc.emit_u32(0xF820_7800 | (X12 << 16) | (X0 << 5) | X13); // str x13, [x0, x12, lsl #3]
+    enc.emit_add_imm12(X12, X12, 1);
+    let rel_back = (lh as i32) - (enc.word_len() as i32);
+    enc.emit_b_imm(rel_back);
+    let done = enc.word_len();
+    let rel_done = (done as i32) - (jge_done as i32);
+    let insn = 0x5400_0000u32 | (((rel_done as u32) & 0x7FFFF) << 5) | COND_GE;
+    let b = jge_done * 4;
+    enc.code[b..b + 4].copy_from_slice(&insn.to_le_bytes());
+
+    // Update header: data_ptr, cap
+    enc.emit_load_fp(X10, -24);
+    enc.emit_str_uimm(X10, X9, 0);
+    enc.emit_load_fp(X10, -16);
+    enc.emit_str_uimm(X10, X9, 2);
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}

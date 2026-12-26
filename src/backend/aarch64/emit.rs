@@ -314,8 +314,13 @@ pub(super) fn compile_func(
                     enc.emit_svc(abi.svc_imm);
                     enc.emit_cmp_reg_imm0(X0);
                     enc.emit_bcond_fixup(COND_LE, FixupTarget::Trap);
+                    // Init chunk header: [x0 + 0] = prev (0), [x0 + 8] = REGION_BYTES
+                    enc.emit_str_uimm(XZR, X0, 0);
+                    enc.emit_mov_imm64(X9, REGION_BYTES);
+                    enc.emit_str_uimm(X9, X0, 1);
                     enc.emit_store_fp(X0, base_disp);
-                    enc.emit_store_fp(X0, base_disp + 8);
+                    enc.emit_add_imm12(X9, X0, 16);
+                    enc.emit_store_fp(X9, base_disp + 8);
                 }
                 Inst::RegionAlloc {
                     dst,
@@ -325,21 +330,24 @@ pub(super) fn compile_func(
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X9, base_disp + 8); // cursor
                     enc.emit_mov_imm64(X10, *size as i64);
-                    enc.emit_add(X10, X9, X10); // next cursor
+                    enc.emit_add(X12, X9, X10); // next cursor
                     enc.emit_load_fp(X11, base_disp); // base
-                    enc.emit_mov_imm64(X12, REGION_BYTES);
-                    enc.emit_add(X11, X11, X12); // end
-                    enc.emit_cmp_rr(X10, X11);
-                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
-                    enc.emit_store_fp(X10, base_disp + 8);
+                    enc.emit_ldr_uimm(X13, X11, 1); // chunk_size
+                    enc.emit_add(X11, X11, X13); // end
+                    enc.emit_cmp_rr(X12, X11);
+                    enc.emit_bcond_imm(COND_HI, 3); // slow path if > end
+                    enc.emit_store_fp(X12, base_disp + 8);
+                    enc.emit_b_imm(5); // skip slow path (4 insns)
+                    enc.emit_addr_fp(X0, base_disp);
+                    enc.emit_mov_imm64(X1, *size as i64);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+                    enc.emit_mov_rr(X9, X0);
                     enc.emit_store_fp(X9, vreg_disp(*dst));
                 }
                 Inst::RegionExit { state_slot } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X0, base_disp);
-                    enc.emit_mov_imm64(X1, REGION_BYTES);
-                    enc.emit_mov_imm64(abi.sys_reg, abi.sys_munmap as i64);
-                    enc.emit_svc(abi.svc_imm);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_region_free".to_string()));
                 }
                 Inst::StrEq {
                     dst,
@@ -392,27 +400,32 @@ pub(super) fn compile_func(
                 } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X10, vreg_disp(*cap));
-                    enc.emit_mov_imm64(X11, (REGION_BYTES - 24) / 8);
-                    enc.emit_cmp_rr(X10, X11);
-                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
-                    // bytes = cap * 8 + 24
+                    enc.emit_cmp_reg_imm0(X10);
+                    enc.emit_bcond_fixup(COND_LT, FixupTarget::Trap);
+                    // bytes = cap * 8 + 32
                     enc.emit_u32(0xD37D_F000 | (X10 << 5) | X11); // lsl x11, x10, #3
-                    enc.emit_mov_imm64(X12, 24);
-                    enc.emit_add(X11, X11, X12);
+                    enc.emit_add_imm12(X11, X11, 32);
                     enc.emit_load_fp(X9, base_disp + 8); // cursor
+                    enc.emit_load_fp(X13, base_disp); // base
+                    enc.emit_ldr_uimm(X12, X13, 1); // chunk_size
+                    enc.emit_add(X13, X13, X12); // end
                     enc.emit_add(X12, X9, X11); // next cursor
-                    enc.emit_load_fp(X11, base_disp); // base
-                    enc.emit_mov_imm64(X13, REGION_BYTES);
-                    enc.emit_add(X11, X11, X13);
-                    enc.emit_cmp_rr(X12, X11);
-                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
+                    enc.emit_cmp_rr(X12, X13);
+                    enc.emit_bcond_imm(COND_HI, 3); // slow path
                     enc.emit_store_fp(X12, base_disp + 8);
-                    // header: [x9+0]=x9+24, [x9+8]=0, [x9+16]=cap
-                    enc.emit_mov_imm64(X11, 24);
-                    enc.emit_add(X12, X9, X11);
+                    enc.emit_b_imm(6); // skip slow path (5 insns)
+                    enc.emit_addr_fp(X0, base_disp);
+                    enc.emit_mov_rr(X1, X11);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+                    enc.emit_mov_rr(X9, X0);
+                    enc.emit_load_fp(X10, vreg_disp(*cap));
+                    // header: [x9+0]=x9+32, [x9+8]=0, [x9+16]=cap, [x9+24]=&state_slot
+                    enc.emit_add_imm12(X12, X9, 32);
                     enc.emit_str_uimm(X12, X9, 0);
                     enc.emit_str_uimm(XZR, X9, 1);
                     enc.emit_str_uimm(X10, X9, 2);
+                    enc.emit_addr_fp(X12, base_disp);
+                    enc.emit_str_uimm(X12, X9, 3);
                     enc.emit_store_fp(X9, vreg_disp(*dst));
                 }
                 Inst::VecPush { vec_ptr, val } => {
@@ -420,12 +433,16 @@ pub(super) fn compile_func(
                     enc.emit_ldr_uimm(X10, X9, 1); // len
                     enc.emit_ldr_uimm(X11, X9, 2); // cap
                     enc.emit_cmp_rr(X10, X11);
-                    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    enc.emit_bcond_imm(COND_CS, 2); // slow path if len >= cap
+                    enc.emit_b_imm(5); // skip slow path (4 insns)
+                    enc.emit_mov_rr(X0, X9);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                    enc.emit_load_fp(X9, vreg_disp(*vec_ptr));
+                    enc.emit_ldr_uimm(X10, X9, 1); // reload len
                     enc.emit_ldr_uimm(X11, X9, 0); // data_ptr
                     enc.emit_load_fp(X12, vreg_disp(*val));
                     enc.emit_u32(0xF820_7800 | (X10 << 16) | (X11 << 5) | X12); // str x12, [x11, x10, lsl #3]
-                    enc.emit_mov_imm64(X12, 1);
-                    enc.emit_add(X10, X10, X12);
+                    enc.emit_add_imm12(X10, X10, 1);
                     enc.emit_str_uimm(X10, X9, 1);
                 }
                 Inst::VecGet { dst, vec_ptr, idx } => {

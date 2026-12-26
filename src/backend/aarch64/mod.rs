@@ -18,7 +18,8 @@ use crate::Target;
 use emit::compile_func;
 use encoder::Encoder;
 use helpers::{
-    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_str_eq_helper,
+    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_region_free_helper,
+    emit_region_grow_helper, emit_str_eq_helper, emit_vec_grow_helper,
 };
 
 /// Hardware AArch64 general-purpose registers (0..=31).
@@ -173,6 +174,7 @@ pub fn compile_module_for_target(
     let mut needs_read_echo = false;
     let mut needs_open_read = false;
     let mut needs_open_write = false;
+    let mut needs_region = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -182,6 +184,7 @@ pub fn compile_module_for_target(
                     Inst::SysReadEcho { .. } => needs_read_echo = true,
                     Inst::SysOpenRead { .. } => needs_open_read = true,
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
+                    Inst::RegionEnter { .. } => needs_region = true,
                     _ => {}
                 }
             }
@@ -207,6 +210,14 @@ pub fn compile_module_for_target(
     if needs_open_write {
         func_offsets.insert("__zev_open_write".to_string(), enc.byte_len());
         emit_open_helper(&mut enc, abi, abi.o_wronly_creat_trunc, 0o644);
+    }
+    if needs_region {
+        func_offsets.insert("__zev_region_grow".to_string(), enc.byte_len());
+        emit_region_grow_helper(&mut enc, abi);
+        func_offsets.insert("__zev_region_free".to_string(), enc.byte_len());
+        emit_region_free_helper(&mut enc, abi);
+        func_offsets.insert("__zev_vec_grow".to_string(), enc.byte_len());
+        emit_vec_grow_helper(&mut enc);
     }
 
     // Append .rodata string literals (4-byte aligned)
