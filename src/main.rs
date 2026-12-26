@@ -45,6 +45,7 @@ fn main() {
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
     let mut target = Target::LinuxX86_64;
+    let mut link_libs: Vec<String> = Vec::new();
     let mut run_args: Vec<String> = Vec::new();
 
     let mut i = 1;
@@ -65,6 +66,14 @@ fn main() {
             "--dump-ir" => dump_ir = true,
             "--dump-asm" => dump_asm = true,
             "--release" => release = true,
+            "--link" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing library or object path after --link");
+                    process::exit(2);
+                }
+                link_libs.push(args[i].clone());
+            }
             "-w" | "--write" => fmt_write = true,
             "--check" => fmt_check = true,
             "--error-format=json" => error_format = ErrorFormat::Json,
@@ -157,7 +166,12 @@ fn main() {
                     print_asm_dump(&bin.code, bin.entry_offset);
                 }
                 let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
-                if let Err(e) = write_executable(&out_path, &bin.elf_bytes) {
+                if bin.is_object {
+                    if let Err(e) = link_object(&bin.elf_bytes, &out_path, &link_libs) {
+                        eprintln!("error: {}", e);
+                        process::exit(1);
+                    }
+                } else if let Err(e) = write_executable(&out_path, &bin.elf_bytes) {
                     eprintln!("error: failed to write '{}': {}", out_path.display(), e);
                     process::exit(1);
                 }
@@ -187,7 +201,12 @@ fn main() {
                     process::exit(1);
                 }
                 let tmp = env::temp_dir().join(format!("zev_run_{}", process::id()));
-                if let Err(e) = write_executable(&tmp, &bin.elf_bytes) {
+                if bin.is_object {
+                    if let Err(e) = link_object(&bin.elf_bytes, &tmp, &link_libs) {
+                        eprintln!("error: {}", e);
+                        process::exit(1);
+                    }
+                } else if let Err(e) = write_executable(&tmp, &bin.elf_bytes) {
                     eprintln!("error: failed to write temp binary: {}", e);
                     process::exit(1);
                 }
@@ -304,6 +323,32 @@ fn default_out_path(input: &str) -> PathBuf {
     )
 }
 
+fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Result<(), String> {
+    let obj_path = env::temp_dir().join(format!("zev_obj_{}.o", process::id()));
+    fs::write(&obj_path, obj_bytes)
+        .map_err(|e| format!("failed to write temp object '{}': {}", obj_path.display(), e))?;
+    let mut cmd = Command::new("cc");
+    cmd.arg("-no-pie").arg(&obj_path).arg("-o").arg(out_path);
+    for lib in link_libs {
+        if lib.ends_with(".o") || lib.ends_with(".a") || lib.contains('/') {
+            cmd.arg(lib);
+        } else {
+            cmd.arg(format!("-l{}", lib));
+        }
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke 'cc' linker: {}", e))?;
+    let _ = fs::remove_file(&obj_path);
+    if !output.status.success() {
+        return Err(format!(
+            "linker failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+
 fn scaffold_project(dir: &Path) -> std::io::Result<()> {
     let name = dir
         .file_name()
@@ -337,8 +382,8 @@ fn test_greet() -> i64 {
 fn print_usage() {
     eprintln!("usage:");
     eprintln!("  zev new   <dir>");
-    eprintln!("  zev build <file.zev> [-o <out>] [--target <triple>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
-    eprintln!("  zev run   <file.zev> [--target <triple>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
+    eprintln!("  zev build <file.zev> [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
+    eprintln!("  zev run   <file.zev> [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev test  <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
     eprintln!("  zev fmt   <file.zev> [-w|--write] [--check]");

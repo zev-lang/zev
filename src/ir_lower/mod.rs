@@ -11,7 +11,7 @@ use crate::sema::{EnumLayout, SemaResult, StructLayout};
 
 pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrModule {
     let mut strings: Vec<Vec<u8>> = Vec::new();
-    let func_ret_tys: HashMap<String, IrType> = program
+    let mut func_ret_tys: HashMap<String, IrType> = program
         .functions
         .iter()
         .map(|fd| {
@@ -22,7 +22,10 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             (fd.name.clone(), rt)
         })
         .collect();
-    let func_ast_ret_tys: HashMap<String, Type> = program
+    for ef in &program.externs {
+        func_ret_tys.insert(ef.name.clone(), lower_type(&ef.ret_ty));
+    }
+    let mut func_ast_ret_tys: HashMap<String, Type> = program
         .functions
         .iter()
         .map(|fd| {
@@ -33,8 +36,11 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             (fd.name.clone(), rt)
         })
         .collect();
+    for ef in &program.externs {
+        func_ast_ret_tys.insert(ef.name.clone(), ef.ret_ty.clone());
+    }
 
-    let func_param_tys: HashMap<String, Vec<Type>> = program
+    let mut func_param_tys: HashMap<String, Vec<Type>> = program
         .functions
         .iter()
         .map(|fd| {
@@ -49,6 +55,12 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             (fd.name.clone(), pts)
         })
         .collect();
+    for ef in &program.externs {
+        func_param_tys.insert(
+            ef.name.clone(),
+            ef.params.iter().map(|p| p.ty.clone()).collect(),
+        );
+    }
 
     let mut funcs = Vec::with_capacity(program.functions.len());
     for f in &program.functions {
@@ -159,7 +171,12 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
 
         funcs.push(lb.func);
     }
-    IrModule { strings, funcs }
+    let externs = program.externs.iter().map(|e| e.name.clone()).collect();
+    IrModule {
+        strings,
+        externs,
+        funcs,
+    }
 }
 
 pub(super) fn lower_type(ty: &Type) -> IrType {

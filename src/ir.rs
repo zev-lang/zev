@@ -51,6 +51,7 @@ pub enum TrapKind {
 #[derive(Debug, Clone)]
 pub struct IrModule {
     pub strings: Vec<Vec<u8>>,
+    pub externs: Vec<String>,
     pub funcs: Vec<IrFunc>,
 }
 

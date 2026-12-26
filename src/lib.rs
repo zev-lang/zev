@@ -2,6 +2,7 @@ pub mod ast;
 pub mod backend;
 pub mod diag;
 pub mod elf;
+pub mod elf_obj;
 pub mod fmt;
 pub mod ir;
 pub mod ir_lower;
@@ -45,6 +46,7 @@ pub struct CompiledBinary {
     pub code: Vec<u8>,
     pub entry_offset: usize,
     pub elf_bytes: Vec<u8>,
+    pub is_object: bool,
 }
 
 pub struct CompiledTest {
@@ -93,6 +95,27 @@ pub fn compile_program(
             "currently supported native backends: linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64, windows-x86_64",
         )]);
     }
+    if !ir.externs.is_empty() {
+        if opts.target != Target::LinuxX86_64 {
+            return Err(vec![Diagnostic::new(
+                "Z3002",
+                format!(
+                    "extern \"C\" object emission is currently supported on linux-x86_64 only (got '{}')",
+                    opts.target
+                ),
+                Span::new(0, 0),
+            )]);
+        }
+        let obj = backend::x86_64::compile_module_object(&ir)?;
+        let elf_bytes = elf_obj::emit_elf64_object(&obj);
+        return Ok(CompiledBinary {
+            ir,
+            code: obj.text,
+            entry_offset: obj.main_offset as usize,
+            elf_bytes,
+            is_object: true,
+        });
+    }
     let (asm, elf_bytes) = match opts.target {
         Target::LinuxX86_64 => {
             let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
@@ -125,6 +148,7 @@ pub fn compile_program(
         code: asm.code,
         entry_offset: asm.entry_offset,
         elf_bytes,
+        is_object: false,
     })
 }
 

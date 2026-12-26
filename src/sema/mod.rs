@@ -458,6 +458,25 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     }
 
     // 3. Register function signatures and reject returning borrows
+    // Register extern C function declarations (scalar/pointer params & returns in v0.1).
+    for ef in &program.externs {
+        if checker.funcs.contains_key(&ef.name) {
+            checker.diags.push(Diagnostic::new(
+                "Z1001",
+                format!("duplicate function '{}'", ef.name),
+                ef.span,
+            ));
+            continue;
+        }
+        checker.funcs.insert(
+            ef.name.clone(),
+            FuncSig {
+                params: ef.params.iter().map(|p| p.ty.clone()).collect(),
+                ret_ty: ef.ret_ty.clone(),
+            },
+        );
+    }
+
     for f in &program.functions {
         if checker.funcs.contains_key(&f.name) {
             checker.diags.push(Diagnostic::new(

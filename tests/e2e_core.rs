@@ -1007,3 +1007,57 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn extern_c_calls_compiled_c_object() {
+    use std::fs;
+    use std::process::Command;
+
+    let pid = std::process::id();
+    let c_src = std::env::temp_dir().join(format!("zev_ffi_test_{}.c", pid));
+    let c_obj = std::env::temp_dir().join(format!("zev_ffi_c_{}.o", pid));
+    let z_obj = std::env::temp_dir().join(format!("zev_ffi_z_{}.o", pid));
+    let out_bin = std::env::temp_dir().join(format!("zev_ffi_bin_{}", pid));
+
+    fs::write(
+        &c_src,
+        "long c_add_mul(long a, long b, long c) { return (a + b) * c; }\n",
+    )
+    .unwrap();
+    let cc_c = Command::new("cc")
+        .args(["-c", "-O2"])
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&c_obj)
+        .status()
+        .expect("cc must be available");
+    assert!(cc_c.success());
+
+    let src = r#"
+extern "C" fn c_add_mul(a: i64, b: i64, c: i64) -> i64
+
+fn main() -> i64 {
+    return c_add_mul(10, 11, 2)
+}
+"#;
+    let bin = zev::compile_source(src, zev::CompileOptions::default()).unwrap();
+    assert!(bin.is_object);
+    fs::write(&z_obj, &bin.elf_bytes).unwrap();
+
+    let link = Command::new("cc")
+        .arg("-no-pie")
+        .arg(&z_obj)
+        .arg(&c_obj)
+        .arg("-o")
+        .arg(&out_bin)
+        .status()
+        .expect("cc linker must succeed");
+    assert!(link.success());
+
+    let run = Command::new(&out_bin).status().unwrap();
+    let _ = fs::remove_file(&c_src);
+    let _ = fs::remove_file(&c_obj);
+    let _ = fs::remove_file(&z_obj);
+    let _ = fs::remove_file(&out_bin);
+    assert_eq!(run.code(), Some(42));
+}

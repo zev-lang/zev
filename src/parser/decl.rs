@@ -145,6 +145,54 @@ impl Parser {
         }
     }
 
+    pub(super) fn parse_extern_func(&mut self) -> Result<ExternFuncDecl, ()> {
+        let start = self.advance().span; // consume `extern`
+        if let TokenKind::Str(abi) = self.peek_kind().clone() {
+            if abi != "C" {
+                let sp = self.peek().span;
+                self.error(
+                    "Z0105",
+                    format!("unsupported extern ABI '{}'; only \"C\" is supported", abi),
+                    sp,
+                );
+                return Err(());
+            }
+            self.advance();
+        }
+        self.expect(&TokenKind::Fn, "'fn'")?;
+        let (name, _) = self.expect_ident("extern function name")?;
+        self.expect(&TokenKind::LParen, "'('")?;
+        let mut params = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+            let (pname, pspan) = self.expect_ident("parameter name")?;
+            self.expect(&TokenKind::Colon, "':'")?;
+            let ty = self.parse_type()?;
+            params.push(Param {
+                name: pname,
+                ty,
+                span: pspan,
+            });
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RParen, "')'")?.span;
+        let ret_ty = if matches!(self.peek_kind(), TokenKind::Arrow) {
+            self.advance();
+            self.parse_type()?
+        } else {
+            Type::Unit
+        };
+        Ok(ExternFuncDecl {
+            name,
+            params,
+            ret_ty,
+            span: Span::new(start.start as usize, end.end as usize),
+        })
+    }
+
     pub(super) fn parse_enum(&mut self) -> Result<EnumDecl, ()> {
         let kw = self.expect(&TokenKind::Enum, "'enum'")?;
         let (name, _) = self.expect_ident("enum name")?;

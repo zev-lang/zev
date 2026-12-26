@@ -85,7 +85,16 @@ pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub externs: Vec<ExternFuncDecl>,
     pub functions: Vec<FuncDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternFuncDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Type,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

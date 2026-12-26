@@ -15,6 +15,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
     let mut imports = Vec::new();
     let mut structs = Vec::new();
     let mut enums = Vec::new();
+    let mut externs = Vec::new();
     let mut functions = Vec::new();
     while !p.is_eof() {
         match p.peek_kind() {
@@ -30,6 +31,10 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 Ok(e) => enums.push(e),
                 Err(()) => p.sync_to_top(),
             },
+            TokenKind::Ident(s) if s == "extern" => match p.parse_extern_func() {
+                Ok(ef) => externs.push(ef),
+                Err(()) => p.sync_to_top(),
+            },
             TokenKind::Fn | TokenKind::At => match p.parse_func() {
                 Ok(f) => functions.push(f),
                 Err(()) => p.sync_to_top(),
@@ -38,7 +43,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 let tok = p.peek().clone();
                 p.error(
                     "Z0101",
-                    format!("expected 'import', 'fn', '@test', 'enum', or 'struct', found {:?}", tok.kind),
+                    format!("expected 'import', 'fn', 'extern', '@test', 'enum', or 'struct', found {:?}", tok.kind),
                     tok.span,
                 );
                 p.advance();
@@ -50,6 +55,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
             imports,
             structs,
             enums,
+            externs,
             functions,
         })
     } else {

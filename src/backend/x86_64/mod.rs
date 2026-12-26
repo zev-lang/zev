@@ -350,3 +350,150 @@ pub fn compile_module_for_target(
         Err(diags)
     }
 }
+
+/// Compile an IR module containing `extern "C"` declarations into a relocatable
+/// Linux x86-64 ELF64 `.o` payload (`.text` + `.rodata` + relocations).
+pub fn compile_module_object(
+    module: &IrModule,
+) -> Result<crate::elf_obj::ObjInput, Vec<Diagnostic>> {
+    use crate::elf_obj::{ObjInput, ObjReloc, R_X86_64_64, R_X86_64_PLT32};
+
+    let abi = SysAbi::for_target(Target::LinuxX86_64);
+    let mut enc = Encoder::new();
+    let mut diags = Vec::new();
+    let mut func_offsets: HashMap<String, usize> = HashMap::new();
+    let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
+
+    for (func_idx, func) in module.funcs.iter().enumerate() {
+        func_offsets.insert(func.name.clone(), enc.len());
+        compile_func(&mut enc, func_idx, func, abi, &mut block_offsets, &mut diags);
+    }
+
+    let trap_offset = enc.len();
+    enc.emit_ud2();
+
+    // Emit any referenced runtime helpers
+    let mut needs_print_i64 = false;
+    let mut needs_str_eq = false;
+    let mut needs_region = false;
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    Inst::PrintI64 { .. } => needs_print_i64 = true,
+                    Inst::StrEq { .. } => needs_str_eq = true,
+                    Inst::RegionEnter { .. } => needs_region = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if needs_print_i64 {
+        func_offsets.insert("__zev_print_i64".to_string(), enc.len());
+        emit_print_i64_helper(&mut enc, abi);
+    }
+    if needs_str_eq {
+        func_offsets.insert("__zev_str_eq".to_string(), enc.len());
+        emit_str_eq_helper(&mut enc);
+    }
+    if needs_region {
+        func_offsets.insert("__zev_region_grow".to_string(), enc.len());
+        emit_region_grow_helper(&mut enc, abi);
+        func_offsets.insert("__zev_region_free".to_string(), enc.len());
+        emit_region_free_helper(&mut enc, abi);
+        func_offsets.insert("__zev_vec_grow".to_string(), enc.len());
+        emit_vec_grow_helper(&mut enc);
+        func_offsets.insert("__zev_sbuf_grow".to_string(), enc.len());
+        emit_sbuf_grow_helper(&mut enc);
+    }
+
+    let mut rodata = Vec::new();
+    let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
+    for s in &module.strings {
+        str_offsets.push(rodata.len());
+        rodata.extend_from_slice(s);
+    }
+
+    let extern_set: std::collections::HashSet<&str> =
+        module.externs.iter().map(|s| s.as_str()).collect();
+    let mut relocs = Vec::new();
+
+    for fx in enc.fixups {
+        if fx.is_abs64 {
+            match fx.target {
+                FixupTarget::StrAddr(StrId(sid)) => {
+                    relocs.push(ObjReloc {
+                        offset: fx.patch_offset as u64,
+                        sym_name: String::new(),
+                        r_type: R_X86_64_64,
+                        addend: str_offsets[sid as usize] as i64,
+                        is_rodata: true,
+                    });
+                }
+                _ => {
+                    diags.push(Diagnostic::new(
+                        "Z3003",
+                        "unsupported absolute relocation in ELF64 object output",
+                        crate::diag::Span::new(0, 0),
+                    ));
+                }
+            }
+        } else {
+            let target_addr = match fx.target {
+                FixupTarget::Func(ref name) if extern_set.contains(name.as_str()) => {
+                    relocs.push(ObjReloc {
+                        offset: fx.patch_offset as u64,
+                        sym_name: name.clone(),
+                        r_type: R_X86_64_PLT32,
+                        addend: -4,
+                        is_rodata: false,
+                    });
+                    continue;
+                }
+                FixupTarget::Func(name) => match func_offsets.get(&name) {
+                    Some(&off) => off,
+                    None => {
+                        diags.push(Diagnostic::new(
+                            "Z3003",
+                            format!("unresolved function symbol '{}'", name),
+                            crate::diag::Span::new(0, 0),
+                        ));
+                        continue;
+                    }
+                },
+                FixupTarget::Block(fi, bi) => match block_offsets.get(&(fi, bi)) {
+                    Some(&off) => off,
+                    None => {
+                        diags.push(Diagnostic::new(
+                            "Z3003",
+                            format!("unresolved basic block target ({}, {:?})", fi, bi),
+                            crate::diag::Span::new(0, 0),
+                        ));
+                        continue;
+                    }
+                },
+                FixupTarget::Trap => trap_offset,
+                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
+                    unreachable!()
+                }
+            };
+            let next_ip = fx.patch_offset + 4;
+            let rel = (target_addr as i64) - (next_ip as i64);
+            let rel32 = i32::try_from(rel).expect("branch target out of rel32 range");
+            enc.code[fx.patch_offset..fx.patch_offset + 4].copy_from_slice(&rel32.to_le_bytes());
+        }
+    }
+
+    let main_offset = *func_offsets.get("main").unwrap_or(&0) as u64;
+    if diags.is_empty() {
+        Ok(ObjInput {
+            text: enc.code,
+            rodata,
+            main_offset,
+            extern_syms: module.externs.clone(),
+            relocs,
+        })
+    } else {
+        Err(diags)
+    }
+}
