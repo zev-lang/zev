@@ -80,6 +80,9 @@ pub(super) struct SysAbi {
     pub(super) sys_accept: u64,
     pub(super) sys_connect: u64,
     pub(super) sys_setsockopt: u64,
+    pub(super) sys_fcntl: u64,
+    pub(super) sys_poll: u64,
+    pub(super) o_nonblock: u64,
     pub(super) sol_socket: u64,
     pub(super) so_reuseaddr: u64,
     pub(super) mmap_flags: u64,
@@ -106,6 +109,9 @@ impl SysAbi {
                 sys_accept: 30,
                 sys_connect: 98,
                 sys_setsockopt: 105,
+                sys_fcntl: 92,
+                sys_poll: 230, // poll(fds, nfds, timeout_ms)
+                o_nonblock: 0x0004,
                 sol_socket: 0xFFFF,
                 so_reuseaddr: 0x0004,
                 mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
@@ -129,6 +135,9 @@ impl SysAbi {
                 sys_accept: 202,
                 sys_connect: 203,
                 sys_setsockopt: 208,
+                sys_fcntl: 25,
+                sys_poll: 73, // ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)
+                o_nonblock: 0x0800,
                 sol_socket: 1,
                 so_reuseaddr: 2,
                 mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
