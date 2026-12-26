@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ir::*;
 
@@ -6,6 +6,7 @@ pub fn optimize(module: &mut IrModule) {
     // Pass 1: constant folding, algebraic identities, strength reduction, branch folding.
     for func in &mut module.funcs {
         fold_and_strength_reduce(func);
+        prune_unreachable_blocks(func);
     }
 
     // Pass 2: inline tiny pure single-block leaf functions (e.g. abs_i64, bit_get, is_even).
@@ -16,9 +17,60 @@ pub fn optimize(module: &mut IrModule) {
         optimize_tail_calls(func);
     }
 
-    // Pass 4: clean up newly exposed constants after inlining.
+    // Pass 4: clean up newly exposed constants and dead blocks after inlining/TCO.
     for func in &mut module.funcs {
         fold_and_strength_reduce(func);
+        prune_unreachable_blocks(func);
+    }
+}
+
+/// Remove basic blocks not reachable from the entry block (`blocks[0]`).
+/// Shrinks emitted machine code and eliminates dead edges for register allocation.
+fn prune_unreachable_blocks(func: &mut IrFunc) {
+    if func.blocks.len() <= 1 {
+        return;
+    }
+    let id_to_idx: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let mut reachable: HashSet<BlockId> = HashSet::new();
+    let mut queue: VecDeque<BlockId> = VecDeque::new();
+    let entry = func.blocks[0].id;
+    reachable.insert(entry);
+    queue.push_back(entry);
+
+    while let Some(bid) = queue.pop_front() {
+        let Some(&idx) = id_to_idx.get(&bid) else {
+            continue;
+        };
+        match func.blocks[idx].term {
+            Terminator::Br(target) => {
+                if reachable.insert(target) {
+                    queue.push_back(target);
+                }
+            }
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                if reachable.insert(then_bb) {
+                    queue.push_back(then_bb);
+                }
+                if reachable.insert(else_bb) {
+                    queue.push_back(else_bb);
+                }
+            }
+            Terminator::Ret(_)
+            | Terminator::Ret2(_, _)
+            | Terminator::Trap(_)
+            | Terminator::Unreachable => {}
+        }
+    }
+
+    if reachable.len() < func.blocks.len() {
+        func.blocks.retain(|b| reachable.contains(&b.id));
     }
 }
 

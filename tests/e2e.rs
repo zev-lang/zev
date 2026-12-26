@@ -1636,6 +1636,130 @@ fn negative_option_multiword_str_rejected() {
     assert!(err.iter().any(|d| d.code == "Z0103"), "expected Z0103, got: {:?}", err);
 }
 
+#[test]
+fn e2e_unreachable_block_pruning() {
+    let src = r#"
+    fn main() -> i64 {
+        if false {
+            return 99
+        }
+        return 17
+    }
+    "#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            check_overflow: true,
+            optimize: true,
+        },
+    )
+    .unwrap();
+    let main_fn = bin.ir.funcs.iter().find(|f| f.name == "main").unwrap();
+    let ir_text = format!("{}", bin.ir);
+    assert!(
+        !ir_text.contains("val: 99"),
+        "expected unreachable branch with 99 to be pruned:\n{}",
+        ir_text
+    );
+    assert!(main_fn.blocks.len() <= 3, "expected dead blocks pruned, got {}", main_fn.blocks.len());
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_prune_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(17));
+}
+
+#[test]
+fn e2e_bmi2_variable_and_imm_shifts() {
+    let src = r#"
+    fn dyn_shifts(x: i64, s: i64) -> i64 {
+        let a = x << s
+        let b = a >> 2
+        return b
+    }
+
+    fn main() -> i64 {
+        var s = 4
+        if argc() > 99 {
+            s = 3
+        }
+        // (3 << 4) >> 2 = 48 >> 2 = 12
+        let r1 = dyn_shifts(3, s)
+        // (-64) >> 3 = -8 -> 12 + (-8) = 4
+        let neg = -64
+        var s2 = 3
+        if argc() > 99 {
+            s2 = 2
+        }
+        let r2 = neg >> s2
+        return r1 + r2 + 10
+    }
+    "#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            check_overflow: false,
+            optimize: true,
+        },
+    )
+    .unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_bmi2_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(14));
+}
+
+#[test]
+fn e2e_avx2_str_eq_all_lengths() {
+    let src = r#"
+    fn main() -> i64 {
+        var score = 0
+        // Empty
+        if str_eq("", "") { score = score + 1 }
+        // Short (<8)
+        if str_eq("abc", "abc") { score = score + 2 }
+        if !str_eq("abc", "abd") { score = score + 4 }
+        // Medium (8..31)
+        if str_eq("0123456789abcdef", "0123456789abcdef") { score = score + 8 }
+        if !str_eq("0123456789abcdef", "0123456789abcdeX") { score = score + 16 }
+        // Exact 32 bytes (1 AVX2 chunk)
+        let a32 = "0123456789abcdef0123456789abcdef"
+        let b32 = "0123456789abcdef0123456789abcdef"
+        let c32 = "0123456789abcdef0123456789abcdeZ"
+        if str_eq(a32, b32) { score = score + 32 }
+        if !str_eq(a32, c32) { score = score + 64 }
+        // >32 bytes (AVX2 loop + 8-byte + 1-byte scalar tail)
+        let a45 = "0123456789abcdef0123456789abcdef_TAIL_1234567"
+        let b45 = "0123456789abcdef0123456789abcdef_TAIL_1234567"
+        let c45 = "0123456789abcdef0123456789abcdef_TAIL_123456X"
+        if str_eq(a45, b45) { score = score + 1 }
+        if !str_eq(a45, c45) { score = score + 2 }
+        // Length mismatch
+        if !str_eq("short", "longer_string") { score = score + 4 }
+        return score
+    }
+    "#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            check_overflow: true,
+            optimize: true,
+        },
+    )
+    .unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_avx2_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    // 1+2+4+8+16+32+64+1+2+4 = 134
+    assert_eq!(out.status.code(), Some(134));
+}
+
 
 
 

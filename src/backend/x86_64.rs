@@ -1422,27 +1422,37 @@ fn compile_func(
                 Inst::Shl { dst, lhs, rhs } => {
                     let ll = resolve(&val_cache, *lhs);
                     let rl = resolve(&val_cache, *rhs);
-                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
-                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                    if let ValLoc::Imm(k) = rl {
                         load_into(enc, Reg::Rax, ll);
+                        enc.emit_shl_rax_imm8((k as u8) & 63);
                     } else {
-                        load_into(enc, Reg::Rax, ll);
-                        load_into(enc, Reg::Rcx, rl);
+                        if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                            enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                            load_into(enc, Reg::Rax, ll);
+                        } else {
+                            load_into(enc, Reg::Rax, ll);
+                            load_into(enc, Reg::Rcx, rl);
+                        }
+                        enc.emit_shlx_rax_rcx(); // BMI2: shlx rax, rax, rcx (1 uop, no flags)
                     }
-                    enc.emit(&[0x48, 0xD3, 0xE0]); // shl rax, cl
                     store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Shr { dst, lhs, rhs } => {
                     let ll = resolve(&val_cache, *lhs);
                     let rl = resolve(&val_cache, *rhs);
-                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
-                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                    if let ValLoc::Imm(k) = rl {
                         load_into(enc, Reg::Rax, ll);
+                        enc.emit_sar_rax_imm8((k as u8) & 63);
                     } else {
-                        load_into(enc, Reg::Rax, ll);
-                        load_into(enc, Reg::Rcx, rl);
+                        if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                            enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                            load_into(enc, Reg::Rax, ll);
+                        } else {
+                            load_into(enc, Reg::Rax, ll);
+                            load_into(enc, Reg::Rcx, rl);
+                        }
+                        enc.emit_sarx_rax_rcx(); // BMI2: sarx rax, rax, rcx (1 uop, no flags)
                     }
-                    enc.emit(&[0x48, 0xD3, 0xF8]); // sar rax, cl
                     store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Cmp { dst, op, lhs, rhs } => {
@@ -2085,6 +2095,34 @@ impl Encoder {
         self.emit(&[0x0F, 0x05]);
     }
 
+    // x86-64-v3 BMI2 variable shifts (1 uop, non-flag-clobbering)
+    fn emit_shlx_rax_rcx(&mut self) {
+        self.emit(&[0xC4, 0xE2, 0xF1, 0xF7, 0xC0]); // shlx rax, rax, rcx
+    }
+    fn emit_sarx_rax_rcx(&mut self) {
+        self.emit(&[0xC4, 0xE2, 0xF2, 0xF7, 0xC0]); // sarx rax, rax, rcx
+    }
+    fn emit_shl_rax_imm8(&mut self, imm: u8) {
+        self.emit(&[0x48, 0xC1, 0xE0, imm]); // shl rax, imm8
+    }
+    fn emit_sar_rax_imm8(&mut self, imm: u8) {
+        self.emit(&[0x48, 0xC1, 0xF8, imm]); // sar rax, imm8
+    }
+
+    // x86-64-v3 AVX2 256-bit string compare helpers
+    fn emit_vmovdqu_ymm0_rdi(&mut self) {
+        self.emit(&[0xC5, 0xFE, 0x6F, 0x07]); // vmovdqu ymm0, [rdi]
+    }
+    fn emit_vpcmpeqb_ymm0_rsi(&mut self) {
+        self.emit(&[0xC5, 0xFD, 0x74, 0x06]); // vpcmpeqb ymm0, ymm0, [rsi]
+    }
+    fn emit_vpmovmskb_eax_ymm0(&mut self) {
+        self.emit(&[0xC5, 0xFD, 0xD7, 0xC0]); // vpmovmskb eax, ymm0
+    }
+    fn emit_vzeroupper(&mut self) {
+        self.emit(&[0xC5, 0xF8, 0x77]); // vzeroupper
+    }
+
     fn emit_ud2(&mut self) {
         self.emit(&[0x0F, 0x0B]);
     }
@@ -2261,25 +2299,84 @@ fn emit_open_helper(enc: &mut Encoder, flags: u32, mode: u32) {
 }
 
 /// Emit `__zev_str_eq(rdi: a_ptr, rsi: a_len, rdx: b_ptr, rcx: b_len) -> rax: 0|1`.
+/// Uses an x86-64-v3 AVX2 32-byte chunk fast path with 8-byte and 1-byte scalar tails.
 fn emit_str_eq_helper(enc: &mut Encoder) {
+    // if a_len != b_len { return 0; }
     enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
-    let jne1 = enc.len() + 1;
+    let jne_len = enc.len() + 2;
+    enc.emit(&[0x0F, 0x85, 0x00, 0x00, 0x00, 0x00]); // jne .false
+
+    // rsi = b_ptr, rcx = remaining length
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdx);
+
+    // .loop32: while rcx >= 32
+    let loop32 = enc.len();
+    enc.emit(&[0x48, 0x83, 0xF9, 0x20]); // cmp rcx, 32
+    let jb_loop8 = enc.len() + 1;
+    enc.emit(&[0x72, 0x00]); // jb .loop8
+    enc.emit_vmovdqu_ymm0_rdi(); // vmovdqu ymm0, [rdi]
+    enc.emit_vpcmpeqb_ymm0_rsi(); // vpcmpeqb ymm0, ymm0, [rsi]
+    enc.emit_vpmovmskb_eax_ymm0(); // vpmovmskb eax, ymm0
+    enc.emit(&[0x83, 0xF8, 0xFF]); // cmp eax, -1 (0xFFFFFFFF)
+    let jne_avx_false = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]); // jne .avx_false
+    enc.emit(&[0x48, 0x83, 0xC7, 0x20]); // add rdi, 32
+    enc.emit(&[0x48, 0x83, 0xC6, 0x20]); // add rsi, 32
+    enc.emit(&[0x48, 0x83, 0xE9, 0x20]); // sub rcx, 32
+    let jmp_loop32 = (loop32 as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_loop32 as u8]); // jmp .loop32
+
+    // .loop8: clear upper YMM before scalar ops (safe even if loop32 ran 0 times, fast ~1 cycle).
+    let loop8_entry = enc.len();
+    enc.code[jb_loop8] = (loop8_entry - (jb_loop8 + 1)) as u8;
+    enc.emit_vzeroupper();
+    let loop8 = enc.len();
+    enc.emit(&[0x48, 0x83, 0xF9, 0x08]); // cmp rcx, 8
+    let jb_loop1 = enc.len() + 1;
+    enc.emit(&[0x72, 0x00]); // jb .loop1
+    enc.emit(&[0x48, 0x8B, 0x07]); // mov rax, [rdi]
+    enc.emit(&[0x48, 0x3B, 0x06]); // cmp rax, [rsi]
+    let jne_scalar_false1 = enc.len() + 1;
     enc.emit(&[0x75, 0x00]); // jne .false
+    enc.emit(&[0x48, 0x83, 0xC7, 0x08]); // add rdi, 8
+    enc.emit(&[0x48, 0x83, 0xC6, 0x08]); // add rsi, 8
+    enc.emit(&[0x48, 0x83, 0xE9, 0x08]); // sub rcx, 8
+    let jmp_loop8 = (loop8 as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_loop8 as u8]); // jmp .loop8
+
+    // .loop1: byte tail
+    let loop1 = enc.len();
+    enc.code[jb_loop1] = (loop1 - (jb_loop1 + 1)) as u8;
     enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
     let je_true = enc.len() + 1;
     enc.emit(&[0x74, 0x00]); // je .true
-    enc.emit_mov_rr(Reg::Rsi, Reg::Rdx); // rsi = b_ptr
-    enc.emit(&[0xFC]); // cld
-    enc.emit(&[0xF3, 0xA6]); // repe cmpsb
-    let jne2 = enc.len() + 1;
+    enc.emit(&[0x0F, 0xB6, 0x07]); // movzx eax, byte ptr [rdi]
+    enc.emit(&[0x3A, 0x06]); // cmp al, byte ptr [rsi]
+    let jne_scalar_false2 = enc.len() + 1;
     enc.emit(&[0x75, 0x00]); // jne .false
+    enc.emit(&[0x48, 0xFF, 0xC7]); // inc rdi
+    enc.emit(&[0x48, 0xFF, 0xC6]); // inc rsi
+    enc.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
+    let jmp_loop1 = (loop1 as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_loop1 as u8]); // jmp .loop1
+
+    // .true:
     let true_lbl = enc.len();
     enc.code[je_true] = (true_lbl - (je_true + 1)) as u8;
     enc.emit(&[0xB8, 0x01, 0x00, 0x00, 0x00]); // mov eax, 1
     enc.emit(&[0xC3]); // ret
+
+    // .avx_false:
+    let avx_false_lbl = enc.len();
+    enc.code[jne_avx_false] = (avx_false_lbl - (jne_avx_false + 1)) as u8;
+    enc.emit_vzeroupper();
+
+    // .false:
     let false_lbl = enc.len();
-    enc.code[jne1] = (false_lbl - (jne1 + 1)) as u8;
-    enc.code[jne2] = (false_lbl - (jne2 + 1)) as u8;
+    let rel = (false_lbl as isize - (jne_len as isize + 4)) as i32;
+    enc.code[jne_len..jne_len + 4].copy_from_slice(&rel.to_le_bytes());
+    enc.code[jne_scalar_false1] = (false_lbl - (jne_scalar_false1 + 1)) as u8;
+    enc.code[jne_scalar_false2] = (false_lbl - (jne_scalar_false2 + 1)) as u8;
     enc.emit(&[0x31, 0xC0]); // xor eax, eax
     enc.emit(&[0xC3]); // ret
 }
@@ -2299,6 +2396,32 @@ mod tests {
         assert_eq!(
             enc.code,
             vec![0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0x0F, 0x05, 0xC3]
+        );
+    }
+
+    #[test]
+    fn encoder_matches_bmi2_and_avx2_bytes() {
+        let mut enc = Encoder::new();
+        enc.emit_shlx_rax_rcx();
+        enc.emit_sarx_rax_rcx();
+        enc.emit_shl_rax_imm8(3);
+        enc.emit_sar_rax_imm8(2);
+        enc.emit_vmovdqu_ymm0_rdi();
+        enc.emit_vpcmpeqb_ymm0_rsi();
+        enc.emit_vpmovmskb_eax_ymm0();
+        enc.emit_vzeroupper();
+        assert_eq!(
+            enc.code,
+            vec![
+                0xC4, 0xE2, 0xF1, 0xF7, 0xC0, // shlx rax, rax, rcx
+                0xC4, 0xE2, 0xF2, 0xF7, 0xC0, // sarx rax, rax, rcx
+                0x48, 0xC1, 0xE0, 0x03,       // shl rax, 3
+                0x48, 0xC1, 0xF8, 0x02,       // sar rax, 2
+                0xC5, 0xFE, 0x6F, 0x07,       // vmovdqu ymm0, [rdi]
+                0xC5, 0xFD, 0x74, 0x06,       // vpcmpeqb ymm0, ymm0, [rsi]
+                0xC5, 0xFD, 0xD7, 0xC0,       // vpmovmskb eax, ymm0
+                0xC5, 0xF8, 0x77,             // vzeroupper
+            ]
         );
     }
 }
