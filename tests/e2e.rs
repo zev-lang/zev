@@ -1861,3 +1861,106 @@ fn e2e_avx2_str_eq_all_lengths() {
     // 1+2+4+8+16+32+64+1+2+4 = 134
     assert_eq!(out.status.code(), Some(134));
 }
+
+#[test]
+fn sys_read_fd_reads_file_into_strbuf() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let data_path = env::temp_dir().join(format!("zev_read_fd_{}_{}.txt", std::process::id(), id));
+    let expected = "hello from sys_read_fd!\n";
+    fs::write(&data_path, expected).unwrap();
+    let src = format!(
+        r#"
+    fn main() -> i64 {{
+        region r {{
+            let res = sys_open_read("{}")
+            if !is_ok(res) {{ return 1 }}
+            let fd = unwrap_or(res, -1)
+            var buf = sbuf_new(r, 128)
+            let rd = sys_read_fd(fd, mut buf)
+            let _ = sys_close(fd)
+            if !is_ok(rd) {{ return 2 }}
+            let n = unwrap_or(rd, 0)
+            if n != 24 {{ return 3 }}
+            if !str_eq(sbuf_as_str(ref buf), "hello from sys_read_fd!\n") {{ return 4 }}
+            return n
+        }}
+    }}
+    "#,
+        data_path.display()
+    );
+    let bin = compile_source(
+        &src,
+        CompileOptions {
+            check_overflow: true,
+            optimize: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let path = env::temp_dir().join(format!("zev_read_fd_bin_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&data_path);
+    assert_eq!(out.status.code(), Some(24));
+}
+
+#[test]
+fn selfhost_bootstrap_compiles_file_cli() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let compiler_path =
+        env::temp_dir().join(format!("zev_selfhost_cli_{}_{}", std::process::id(), id));
+    let input_path =
+        env::temp_dir().join(format!("zev_selfhost_in_{}_{}.zev", std::process::id(), id));
+    let output_path =
+        env::temp_dir().join(format!("zev_selfhost_out_{}_{}", std::process::id(), id));
+
+    let bootstrap_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(
+        &bootstrap_path,
+        CompileOptions {
+            check_overflow: false,
+            optimize: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+
+    fs::write(
+        &input_path,
+        "fn fact(n: i64) -> i64 { if n <= 1 { return 1 } return n * fact(n - 1) }\nfn main() -> i64 { let f = fact(5) write_str(\"5! = \") print_i64(f) return f }\n",
+    )
+    .unwrap();
+
+    let compile_out = Command::new(&compiler_path)
+        .arg(&input_path)
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        compile_out.status.code(),
+        Some(0),
+        "bootstrap compiler failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&compile_out.stdout),
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    // chmod +x on output emitted by bootstrap
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&output_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&output_path, perms).unwrap();
+    }
+
+    let run_out = exec_with_retry(&output_path);
+    let _ = fs::remove_file(&compiler_path);
+    let _ = fs::remove_file(&input_path);
+    let _ = fs::remove_file(&output_path);
+
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "5! = 120\n");
+    assert_eq!(run_out.status.code(), Some(120));
+}
