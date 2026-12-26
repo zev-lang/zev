@@ -462,11 +462,20 @@ impl Checker {
                         Type::I64
                     } else if type_args.len() == 1 {
                         let t = self.norm_ty(&type_args[0]);
-                        if !matches!(t, Type::I64 | Type::F64 | Type::Bool) {
+                        if !matches!(
+                            t,
+                            Type::I64
+                                | Type::F64
+                                | Type::Bool
+                                | Type::Str
+                                | Type::Option(_)
+                                | Type::Result(_, _)
+                                | Type::Enum(_)
+                        ) {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "Vec[T] currently supports scalar 8-byte types (i64, f64, bool), found '{}'",
+                                    "Vec[T] supports scalar (i64, f64, bool) and 2-word (str, Option, Result, enum) types, found '{}'",
                                     t.name()
                                 ),
                                 expr.span,
@@ -535,7 +544,7 @@ impl Checker {
                     }
                     let val_t = self.check_expr(&args[1]);
                     if let (Some(expected), Some(actual)) = (elem_ty, val_t)
-                        && actual != expected {
+                        && !types_match(&expected, &actual) {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!("'vec_push' expects '{}', found '{}'", expected.name(), actual.name()),
@@ -588,7 +597,7 @@ impl Checker {
                     }
                     let val_t = self.check_expr(&args[2]);
                     if let (Some(expected), Some(actual)) = (elem_ty, val_t)
-                        && actual != expected {
+                        && !types_match(&expected, &actual) {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!("'vec_set' expects '{}', found '{}'", expected.name(), actual.name()),

@@ -767,7 +767,7 @@ pub(super) fn emit_vec_grow_helper(enc: &mut Encoder) {
     enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
     enc.emit(&[0x75, 0x07]); // jne +7
     enc.emit(&[0xB9, 8, 0, 0, 0]); // mov ecx, 8
-    enc.emit(&[0xEB, 0x04]); // jmp +4
+    enc.emit(&[0xEB, 0x03]); // jmp +3 (skip shl rcx, 1)
     enc.emit(&[0x48, 0xD1, 0xE1]); // shl rcx, 1
     enc.emit(&[0x48, 0x89, 0x4D, 0xF0]); // [rbp - 16] = new_cap
 

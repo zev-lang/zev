@@ -920,3 +920,48 @@ fn e2e_tcp_loopback_http_response() {
     );
 }
 
+
+#[test]
+fn e2e_vec_str_and_option_elements() {
+    let src = r#"
+    fn main() -> i64 {
+        region r {
+            var words = vec_new[str](r, 2)
+            vec_push(mut words, "hello")
+            vec_push(mut words, "world")
+            vec_push(mut words, "zev")
+            vec_set(mut words, 1, "fast")
+            if vec_len(ref words) != 3 {
+                return 1
+            }
+            let w0 = vec_get(ref words, 0)
+            let w1 = vec_get(ref words, 1)
+            let w2 = vec_pop(mut words)
+            if !str_eq(w0, "hello") {
+                return 2
+            }
+            if !str_eq(w1, "fast") {
+                return 3
+            }
+            if !str_eq(w2, "zev") {
+                return 4
+            }
+            if vec_len(ref words) != 2 {
+                return 5
+            }
+
+            var opts = vec_new[Option[i64]](r, 2)
+            vec_push(mut opts, Some(10))
+            vec_push(mut opts, None)
+            vec_push(mut opts, Some(32))
+            let o0 = unwrap_or(vec_get(ref opts, 0), 0)
+            let o1 = unwrap_or(vec_get(ref opts, 1), 0)
+            let o2 = unwrap_or(vec_pop(mut opts), 0)
+            return o0 + o1 + o2
+        }
+        return 0
+    }
+    "#;
+    // 10 + 0 + 32 = 42
+    assert_eq!(run_zev(src), 42);
+}

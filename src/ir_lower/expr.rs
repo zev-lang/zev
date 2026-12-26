@@ -3,6 +3,21 @@ use crate::ir::*;
 
 use super::FuncLowerer;
 
+fn is_pair_vec_ty(ty: &Type) -> bool {
+    let inner = match ty {
+        Type::Ref(t) | Type::Mut(t) => t.as_ref(),
+        other => other,
+    };
+    matches!(
+        inner,
+        Type::Vec(elem)
+            if matches!(
+                elem.as_ref(),
+                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+            )
+    )
+}
+
 impl<'a> FuncLowerer<'a> {
     pub(super) fn lower_expr(&mut self, expr: &Expr) -> VReg {
         match &expr.kind {
@@ -271,7 +286,7 @@ impl<'a> FuncLowerer<'a> {
                 let (t, _) = self.lower_pair_expr(expr);
                 t
             }
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call { callee, type_args, args } => {
                 // Built-in direct Linux sys_write stdout (1) / stderr (2) (zero libc!)
                 if callee == "write_str" || callee == "eprint_str" {
                     let fd = if callee == "write_str" { 1 } else { 2 };
@@ -408,7 +423,24 @@ impl<'a> FuncLowerer<'a> {
                         _ => unreachable!(),
                     };
                     let state_slot = self.lookup_region_slot(&rname);
-                    let cap = self.lower_expr(&args[1]);
+                    let is_pair = type_args.first().is_some_and(|t| {
+                        matches!(
+                            t,
+                            Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                        )
+                    });
+                    let mut cap = self.lower_expr(&args[1]);
+                    if is_pair {
+                        let one = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: one, val: 1 });
+                        let doubled = self.new_vreg();
+                        self.emit(Inst::Shl {
+                            dst: doubled,
+                            lhs: cap,
+                            rhs: one,
+                        });
+                        cap = doubled;
+                    }
                     let dst = self.new_vreg();
                     self.emit(Inst::VecNew {
                         dst,
@@ -418,9 +450,16 @@ impl<'a> FuncLowerer<'a> {
                     return dst;
                 }
                 if callee == "vec_push" {
+                    let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
                     let vec_ptr = self.lower_expr(&args[0]);
-                    let val = self.lower_expr(&args[1]);
-                    self.emit(Inst::VecPush { vec_ptr, val });
+                    if is_pair {
+                        let (a, b) = self.lower_pair_expr(&args[1]);
+                        self.emit(Inst::VecPush { vec_ptr, val: a });
+                        self.emit(Inst::VecPush { vec_ptr, val: b });
+                    } else {
+                        let val = self.lower_expr(&args[1]);
+                        self.emit(Inst::VecPush { vec_ptr, val });
+                    }
                     let dummy = self.new_vreg();
                     self.emit(Inst::ConstInt { dst: dummy, val: 0 });
                     return dummy;
@@ -433,24 +472,78 @@ impl<'a> FuncLowerer<'a> {
                     return dst;
                 }
                 if callee == "vec_set" {
+                    let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
                     let vec_ptr = self.lower_expr(&args[0]);
                     let idx = self.lower_expr(&args[1]);
-                    let val = self.lower_expr(&args[2]);
-                    self.emit(Inst::VecSet { vec_ptr, idx, val });
+                    if is_pair {
+                        let (a, b) = self.lower_pair_expr(&args[2]);
+                        let one = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: one, val: 1 });
+                        let idx0 = self.new_vreg();
+                        self.emit(Inst::Shl {
+                            dst: idx0,
+                            lhs: idx,
+                            rhs: one,
+                        });
+                        let idx1 = self.new_vreg();
+                        self.emit(Inst::Add {
+                            dst: idx1,
+                            lhs: idx0,
+                            rhs: one,
+                            check_overflow: false,
+                        });
+                        self.emit(Inst::VecSet {
+                            vec_ptr,
+                            idx: idx0,
+                            val: a,
+                        });
+                        self.emit(Inst::VecSet {
+                            vec_ptr,
+                            idx: idx1,
+                            val: b,
+                        });
+                    } else {
+                        let val = self.lower_expr(&args[2]);
+                        self.emit(Inst::VecSet { vec_ptr, idx, val });
+                    }
                     let dummy = self.new_vreg();
                     self.emit(Inst::ConstInt { dst: dummy, val: 0 });
                     return dummy;
                 }
                 if callee == "vec_len" {
+                    let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
                     let vec_ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::VecLen { dst, vec_ptr });
+                    if is_pair {
+                        let one = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: one, val: 1 });
+                        let half = self.new_vreg();
+                        self.emit(Inst::Shr {
+                            dst: half,
+                            lhs: dst,
+                            rhs: one,
+                        });
+                        return half;
+                    }
                     return dst;
                 }
                 if callee == "vec_cap" {
+                    let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
                     let vec_ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::VecCap { dst, vec_ptr });
+                    if is_pair {
+                        let one = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: one, val: 1 });
+                        let half = self.new_vreg();
+                        self.emit(Inst::Shr {
+                            dst: half,
+                            lhs: dst,
+                            rhs: one,
+                        });
+                        return half;
+                    }
                     return dst;
                 }
                 if callee == "vec_clear" {

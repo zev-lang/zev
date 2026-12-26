@@ -49,6 +49,15 @@ impl<'a> FuncLowerer<'a> {
                     .unwrap_or(Type::I64);
                 Type::Result(Box::new(Type::TypeParam("_".to_string())), Box::new(err_t))
             }
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" || callee == "vec_pop" => {
+                match self.infer_expr_type(&args[0]) {
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Vec(elem) => *elem,
+                        other => other,
+                    },
+                    other => other,
+                }
+            }
             ExprKind::Call { callee, .. } => {
                 if let Some(rt) = self.func_ast_ret_tys.get(callee) {
                     rt.clone()
@@ -234,6 +243,46 @@ impl<'a> FuncLowerer<'a> {
                     buf_ptr,
                 });
                 (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" => {
+                let vec_ptr = self.lower_expr(&args[0]);
+                let idx = self.lower_expr(&args[1]);
+                let one = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: one, val: 1 });
+                let idx0 = self.new_vreg();
+                self.emit(Inst::Shl {
+                    dst: idx0,
+                    lhs: idx,
+                    rhs: one,
+                });
+                let idx1 = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: idx1,
+                    lhs: idx0,
+                    rhs: one,
+                    check_overflow: false,
+                });
+                let a = self.new_vreg();
+                let b = self.new_vreg();
+                self.emit(Inst::VecGet {
+                    dst: a,
+                    vec_ptr,
+                    idx: idx0,
+                });
+                self.emit(Inst::VecGet {
+                    dst: b,
+                    vec_ptr,
+                    idx: idx1,
+                });
+                (a, b)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "vec_pop" => {
+                let vec_ptr = self.lower_expr(&args[0]);
+                let b = self.new_vreg();
+                let a = self.new_vreg();
+                self.emit(Inst::VecPop { dst: b, vec_ptr });
+                self.emit(Inst::VecPop { dst: a, vec_ptr });
+                (a, b)
             }
             ExprKind::Call { callee, args, .. } if callee == "sys_tcp_listen" => {
                 let port = self.lower_expr(&args[0]);
