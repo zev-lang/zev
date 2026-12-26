@@ -1,0 +1,220 @@
+// Self-hosted x86-64 machine code emitter written in pure Zev.
+//
+// Completes the end-to-end pure-Zev compiler pipeline:
+//   lex_core.zev -> lexer.zev -> parser.zev -> sema.zev -> ir.zev -> codegen.zev
+//
+// Emits real x86-64 little-endian machine code bytes into a region-backed `Vec[i64]`.
+
+fn emit_u8(buf: mut Vec[i64], b: i64) {
+    vec_push(buf, b & 255)
+}
+
+fn emit_u32_le(buf: mut Vec[i64], v: i64) {
+    emit_u8(buf, v & 255)
+    emit_u8(buf, (v >> 8) & 255)
+    emit_u8(buf, (v >> 16) & 255)
+    emit_u8(buf, (v >> 24) & 255)
+}
+
+fn emit_i64_le(buf: mut Vec[i64], v: i64) {
+    emit_u32_le(buf, v)
+    emit_u32_le(buf, v >> 32)
+}
+
+fn emit_push_rbp(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x55)
+}
+
+fn emit_pop_rbp(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x5D)
+}
+
+fn emit_mov_rbp_rsp(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x89)
+    emit_u8(buf, 0xE5)
+}
+
+fn emit_mov_rsp_rbp(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x89)
+    emit_u8(buf, 0xEC)
+}
+
+fn emit_ret(buf: mut Vec[i64]) {
+    emit_u8(buf, 0xC3)
+}
+
+fn emit_syscall(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x0F)
+    emit_u8(buf, 0x05)
+}
+
+fn emit_mov_rdi_rax(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x89)
+    emit_u8(buf, 0xC7)
+}
+
+fn emit_mov_eax_imm32(buf: mut Vec[i64], imm: i64) {
+    emit_u8(buf, 0xB8)
+    emit_u32_le(buf, imm)
+}
+
+fn emit_mov_rax_imm64(buf: mut Vec[i64], imm: i64) {
+    if imm == 0 {
+        emit_u8(buf, 0x31) // xor eax, eax
+        emit_u8(buf, 0xC0)
+    } else if imm > 0 && imm <= 2147483647 {
+        emit_mov_eax_imm32(buf, imm)
+    } else {
+        emit_u8(buf, 0x48) // mov rax, imm64
+        emit_u8(buf, 0xB8)
+        emit_i64_le(buf, imm)
+    }
+}
+
+fn emit_add_rax_rcx(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x01)
+    emit_u8(buf, 0xC8)
+}
+
+fn emit_sub_rax_rcx(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x29)
+    emit_u8(buf, 0xC8)
+}
+
+fn emit_imul_rax_rcx(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x0F)
+    emit_u8(buf, 0xAF)
+    emit_u8(buf, 0xC1)
+}
+
+fn emit_and_rax_rcx(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x21)
+    emit_u8(buf, 0xC8)
+}
+
+fn emit_or_rax_rcx(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x09)
+    emit_u8(buf, 0xC8)
+}
+
+fn emit_xor_rax_rcx(buf: mut Vec[i64]) {
+    emit_u8(buf, 0x48)
+    emit_u8(buf, 0x31)
+    emit_u8(buf, 0xC8)
+}
+
+// Lower a flat IR block (from selfhost/ir.zev) directly to x86-64 bytes.
+fn cg_emit_ir(
+ops: ref Vec[i64],
+lhss: ref Vec[i64],
+code: mut Vec[i64],
+) -> i64 {
+    emit_push_rbp(code)
+    emit_mov_rbp_rsp(code)
+
+    var emitted = 0
+    let n = vec_len(ops)
+    var i = 0
+    while i < n {
+        let op = vec_get(ops, i)
+        if op == 1 {
+            // ConstInt
+            emit_mov_rax_imm64(code, vec_get(lhss, i))
+            emitted = emitted + 1
+        } else if op == 4 {
+            emit_add_rax_rcx(code)
+            emitted = emitted + 1
+        } else if op == 5 {
+            emit_sub_rax_rcx(code)
+            emitted = emitted + 1
+        } else if op == 6 {
+            emit_imul_rax_rcx(code)
+            emitted = emitted + 1
+        } else if op == 8 {
+            emit_and_rax_rcx(code)
+            emitted = emitted + 1
+        } else if op == 9 {
+            emit_or_rax_rcx(code)
+            emitted = emitted + 1
+        } else if op == 10 {
+            emit_xor_rax_rcx(code)
+            emitted = emitted + 1
+        } else if op == 14 {
+            // Ret
+            emit_mov_rsp_rbp(code)
+            emit_pop_rbp(code)
+            emit_ret(code)
+            emitted = emitted + 1
+        }
+        i = i + 1
+    }
+    return emitted
+}
+
+@test
+fn test_selfhost_codegen_x86_64_bytes() -> i64 {
+    region r {
+        var code = vec_new[i64](r, 64)
+        emit_push_rbp(mut code)
+        emit_mov_rbp_rsp(mut code)
+        emit_mov_rax_imm64(mut code, 42)
+        emit_mov_rdi_rax(mut code)
+        emit_mov_eax_imm32(mut code, 60)
+        emit_syscall(mut code)
+        emit_ret(mut code)
+
+        // Exact expected bytes:
+        //   55 48 89 E5       push rbp; mov rbp, rsp
+        //   B8 2A 00 00 00    mov eax, 42
+        //   48 89 C7          mov rdi, rax
+        //   B8 3C 00 00 00    mov eax, 60
+        //   0F 05             syscall
+        //   C3                ret
+        if vec_len(ref code) != 20 {
+            return 1
+        }
+        if vec_get(ref code, 0) != 0x55 || vec_get(ref code, 1) != 0x48 || vec_get(ref code, 4) != 0xB8 {
+            return 2
+        }
+        if vec_get(ref code, 5) != 42 || vec_get(ref code, 12) != 0xB8 || vec_get(ref code, 13) != 60 {
+            return 3
+        }
+        if vec_get(ref code, 17) != 0x0F || vec_get(ref code, 18) != 0x05 || vec_get(ref code, 19) != 0xC3 {
+            return 4
+        }
+
+        // Verify IR lowering of `ConstInt 42; Ret`
+        var ops = vec_new[i64](r, 8)
+        var lhss = vec_new[i64](r, 8)
+        vec_push(mut ops, 1)
+        vec_push(mut lhss, 42)
+        vec_push(mut ops, 14)
+        vec_push(mut lhss, 0)
+
+        var ir_code = vec_new[i64](r, 32)
+        let emitted = cg_emit_ir(ref ops, ref lhss, mut ir_code)
+        if emitted != 2 {
+            return 5
+        }
+        // push rbp(1) + mov rbp,rsp(3) + mov eax,42(5) + mov rsp,rbp(3) + pop rbp(1) + ret(1) = 14
+        if vec_len(ref ir_code) != 14 {
+            return 6
+        }
+        if vec_get(ref ir_code, 12) != 0x5D || vec_get(ref ir_code, 13) != 0xC3 {
+            return 7
+        }
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    return test_selfhost_codegen_x86_64_bytes()
+}

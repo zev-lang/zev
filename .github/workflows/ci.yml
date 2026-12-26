@@ -36,7 +36,7 @@ jobs:
       - name: Run native @test suites (Linux x86-64)
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
-          for f in std/algo.zev std/bits.zev std/char.zev std/fs.zev std/map.zev std/math.zev std/str.zev selfhost/lexer.zev selfhost/parser.zev selfhost/sema.zev selfhost/ir.zev; do
+          for f in std/algo.zev std/bits.zev std/char.zev std/fs.zev std/map.zev std/math.zev std/str.zev selfhost/lexer.zev selfhost/parser.zev selfhost/sema.zev selfhost/ir.zev selfhost/codegen.zev; do
             ./target/release/zev test "$f"
           done
           rm -f /tmp/zev_std_fs_test.txt
