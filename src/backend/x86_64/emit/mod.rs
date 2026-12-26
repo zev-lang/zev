@@ -1,0 +1,862 @@
+mod alu;
+mod mem;
+mod sys;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::diag::Diagnostic;
+use crate::ir::*;
+
+use super::encoder::{Encoder, Reg};
+use super::regalloc::{allocate_slot_regs, linear_scan_vregs};
+use super::{ARG_REGS, FixupTarget, SysAbi};
+
+#[derive(Clone, Copy)]
+pub(super) enum ValLoc {
+    Imm(i64),
+    Reg(Reg),
+    Stack(i32),
+}
+
+/// Per-function emission context shared across instruction lowering modules.
+pub(super) struct EmitCtx<'a> {
+    pub(super) enc: &'a mut Encoder,
+    pub(super) abi: SysAbi,
+    pub(super) slot_regs: &'a HashMap<SlotId, Reg>,
+    pub(super) slot_disps: &'a [i32],
+    pub(super) vreg_regs: &'a HashMap<VReg, Reg>,
+    pub(super) vreg_disps: &'a HashMap<VReg, i32>,
+    pub(super) vreg_uses: &'a HashMap<VReg, usize>,
+    pub(super) cross_block_vregs: &'a HashSet<VReg>,
+    pub(super) val_cache: HashMap<VReg, ValLoc>,
+}
+
+impl<'a> EmitCtx<'a> {
+    pub(super) fn slot_disp(&self, s: SlotId) -> i32 {
+        self.slot_disps[s.0 as usize]
+    }
+
+    pub(super) fn vreg_disp(&self, v: VReg) -> i32 {
+        *self
+            .vreg_disps
+            .get(&v)
+            .unwrap_or_else(|| panic!("missing stack disp for {:?}", v))
+    }
+
+    pub(super) fn resolve(&self, v: VReg) -> ValLoc {
+        self.val_cache
+            .get(&v)
+            .copied()
+            .unwrap_or_else(|| ValLoc::Stack(self.vreg_disp(v)))
+    }
+
+    pub(super) fn load_into(&mut self, reg: Reg, loc: ValLoc) {
+        match loc {
+            ValLoc::Imm(imm) => self.enc.emit_mov_r_imm64(reg, imm),
+            ValLoc::Reg(src) => {
+                if src != reg {
+                    self.enc.emit_mov_rr(reg, src);
+                }
+            }
+            ValLoc::Stack(disp) => self.enc.emit_load_reg_rbp(reg, disp),
+        }
+    }
+
+    pub(super) fn store_rax_if_needed(
+        &mut self,
+        dst: VReg,
+        bb: &BasicBlock,
+        inst_idx: usize,
+        inst_count: usize,
+    ) {
+        if let Some(&reg) = self.vreg_regs.get(&dst) {
+            if reg != Reg::Rax {
+                self.enc.emit_mov_rr(reg, Reg::Rax);
+            }
+            self.val_cache.insert(dst, ValLoc::Reg(reg));
+        } else if is_used_only_next(
+            dst,
+            bb,
+            inst_idx,
+            inst_count,
+            self.vreg_uses,
+            self.cross_block_vregs,
+        ) {
+            self.val_cache.insert(dst, ValLoc::Reg(Reg::Rax));
+        } else if self.vreg_disps.contains_key(&dst) {
+            self.enc.emit_store_rbp_rax(self.vreg_disp(dst));
+        }
+    }
+
+    pub(super) fn next_single_arg_call(
+        &self,
+        d: VReg,
+        bb: &BasicBlock,
+        inst_idx: usize,
+        inst_count: usize,
+    ) -> bool {
+        if self.vreg_uses.get(&d).copied().unwrap_or(0) != 1 || self.cross_block_vregs.contains(&d)
+        {
+            return false;
+        }
+        if inst_idx + 1 == inst_count {
+            return false;
+        }
+        matches!(&bb.insts[inst_idx + 1], Inst::Call { args, .. } if args.len() == 1 && args[0] == d)
+    }
+
+    pub(super) fn emit_store_pair(&mut self, dst_a: VReg, dst_b: VReg, b_is_rcx: bool) {
+        self.enc.emit_store_rbp_rax(self.vreg_disp(dst_a));
+        if b_is_rcx {
+            self.enc.emit_store_rbp_rcx(self.vreg_disp(dst_b));
+        } else {
+            self.enc.emit_store_rbp_rdx(self.vreg_disp(dst_b));
+        }
+    }
+}
+
+/// True when `d` is used ONLY by the immediately following instruction or block
+/// terminator in this same basic block — safe to keep live in `rax` without spilling.
+fn is_used_only_next(
+    d: VReg,
+    bb: &BasicBlock,
+    inst_idx: usize,
+    inst_count: usize,
+    vreg_uses: &HashMap<VReg, usize>,
+    cross_block_vregs: &HashSet<VReg>,
+) -> bool {
+    if vreg_uses.get(&d).copied().unwrap_or(0) != 1 || cross_block_vregs.contains(&d) {
+        return false;
+    }
+    if inst_idx + 1 == inst_count {
+        return matches!(&bb.term, Terminator::Ret(Some(v)) if *v == d)
+            || matches!(&bb.term, Terminator::CondBr { cond, .. } if *cond == d);
+    }
+    let next = &bb.insts[inst_idx + 1];
+    match next {
+        Inst::StoreSlot { src, .. } | Inst::Neg { src, .. } | Inst::Not { src, .. } => *src == d,
+        Inst::Call { args, .. } => args.len() == 1 && args[0] == d,
+        Inst::Add { lhs, rhs, .. }
+        | Inst::Sub { lhs, rhs, .. }
+        | Inst::Mul { lhs, rhs, .. }
+        | Inst::Cmp { lhs, rhs, .. }
+        | Inst::FAdd { lhs, rhs, .. }
+        | Inst::FSub { lhs, rhs, .. }
+        | Inst::FMul { lhs, rhs, .. }
+        | Inst::FDiv { lhs, rhs, .. }
+        | Inst::FCmp { lhs, rhs, .. } => (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d),
+        _ => false,
+    }
+}
+
+pub(super) fn fits_i32(v: i64) -> Option<i32> {
+    i32::try_from(v).ok()
+}
+
+pub(super) fn compile_func(
+    enc: &mut Encoder,
+    func_idx: usize,
+    func: &IrFunc,
+    abi: SysAbi,
+    block_offsets: &mut HashMap<(usize, BlockId), usize>,
+    _diags: &mut Vec<Diagnostic>,
+) {
+    let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
+
+    // Count global vreg uses and detect cross-block vregs (must be spilled to stack slot).
+    let mut vreg_def_bb: HashMap<VReg, BlockId> = HashMap::new();
+    let mut vreg_uses: HashMap<VReg, usize> = HashMap::new();
+    let mut cross_block_vregs: HashSet<VReg> = HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            inst.for_each_def(|d| {
+                vreg_def_bb.insert(d, bb.id);
+            });
+        }
+    }
+    let mut record_use = |v: VReg, bb_id: BlockId| {
+        *vreg_uses.entry(v).or_insert(0) += 1;
+        if let Some(&def_bb) = vreg_def_bb.get(&v)
+            && def_bb != bb_id
+        {
+            cross_block_vregs.insert(v);
+        }
+    };
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            inst.for_each_use(|v| record_use(v, bb.id));
+        }
+        bb.term.for_each_use(|v| record_use(v, bb.id));
+    }
+
+    // Run linear-scan VReg allocation on remaining callee-saved registers.
+    let (vreg_regs, vreg_callee_used) =
+        linear_scan_vregs(func, &cross_block_vregs, &vreg_uses, &free_callee_regs);
+    used_callee_regs.extend(vreg_callee_used);
+
+    // Reserve space for saved callee-saved registers at [rbp - 8*K .. rbp - 8]
+    // before allocating non-promoted stack slots and spilled vregs.
+    let mut slot_disps: Vec<i32> = Vec::with_capacity(func.slot_words.len());
+    let mut total_words: usize = used_callee_regs.len();
+    let mut needs_stack_slots = false;
+    for (i, &words) in func.slot_words.iter().enumerate() {
+        let sid = SlotId(i as u32);
+        if slot_regs.contains_key(&sid) {
+            slot_disps.push(0);
+        } else {
+            needs_stack_slots = true;
+            total_words += words as usize;
+            slot_disps.push(-(total_words as i32 * 8));
+        }
+    }
+
+    let (vreg_disps, needs_vreg_spills) = compute_vreg_spills(
+        func,
+        &slot_regs,
+        &vreg_regs,
+        &vreg_uses,
+        &cross_block_vregs,
+        &mut total_words,
+    );
+
+    let has_call = func_has_call(func);
+    let raw_bytes = total_words * 8;
+    let pushed_bytes = used_callee_regs.len() * 8;
+    let mut frame_size = (raw_bytes + 15) & !15;
+    if (frame_size + pushed_bytes) % 16 != 0 {
+        frame_size += 8;
+    }
+    let sub_rsp_bytes = if needs_stack_slots || needs_vreg_spills {
+        frame_size.saturating_sub(pushed_bytes)
+    } else if has_call && (pushed_bytes % 16 == 0) {
+        8
+    } else {
+        0
+    };
+    let omit_rbp = !needs_stack_slots && !needs_vreg_spills && func.params.len() <= ARG_REGS.len();
+
+    let mut skip_blocks: HashSet<BlockId> = HashSet::new();
+    emit_shrink_wrap_fast_path(enc, func_idx, func, &cross_block_vregs, block_offsets, &mut skip_blocks);
+
+    // Prologue
+    if !omit_rbp {
+        enc.emit_push_rbp();
+        enc.emit_mov_rbp_rsp();
+    }
+    for &r in &used_callee_regs {
+        enc.emit_push_reg(r);
+    }
+    if sub_rsp_bytes > 0 {
+        enc.emit_sub_rsp_imm32(sub_rsp_bytes as i32);
+    }
+
+    // Incoming SysV AMD64 parameter registers (0..6) and stack arguments (6..)
+    for (i, &(_, slot)) in func.params.iter().enumerate() {
+        if i < ARG_REGS.len() {
+            if let Some(&r) = slot_regs.get(&slot) {
+                if r != ARG_REGS[i] {
+                    enc.emit_mov_rr(r, ARG_REGS[i]);
+                }
+            } else {
+                enc.emit_store_rbp_arg(slot_disps[slot.0 as usize], ARG_REGS[i]);
+            }
+        } else {
+            let arg_disp = 16 + ((i - ARG_REGS.len()) as i32 * 8);
+            if let Some(&r) = slot_regs.get(&slot) {
+                enc.emit_load_reg_rbp(r, arg_disp);
+            } else {
+                enc.emit_load_reg_rbp(Reg::Rax, arg_disp);
+                enc.emit_store_rbp_rax(slot_disps[slot.0 as usize]);
+            }
+        }
+    }
+
+    let emit_restore_and_ret = |enc: &mut Encoder| {
+        if !omit_rbp {
+            if !used_callee_regs.is_empty() {
+                if sub_rsp_bytes > 0 {
+                    enc.emit_lea_rsp_rbp(-(used_callee_regs.len() as i32 * 8));
+                }
+                for &r in used_callee_regs.iter().rev() {
+                    enc.emit_pop_reg(r);
+                }
+            } else {
+                enc.emit_mov_rsp_rbp();
+            }
+            enc.emit_pop_rbp();
+        } else {
+            if sub_rsp_bytes > 0 {
+                enc.emit_add_reg_imm32(Reg::Rsp, sub_rsp_bytes as i32);
+            }
+            for &r in used_callee_regs.iter().rev() {
+                enc.emit_pop_reg(r);
+            }
+        }
+        enc.emit_ret();
+    };
+
+    let mut ctx = EmitCtx {
+        enc,
+        abi,
+        slot_regs: &slot_regs,
+        slot_disps: &slot_disps,
+        vreg_regs: &vreg_regs,
+        vreg_disps: &vreg_disps,
+        vreg_uses: &vreg_uses,
+        cross_block_vregs: &cross_block_vregs,
+        val_cache: HashMap::new(),
+    };
+
+    for (bb_pos, bb) in func.blocks.iter().enumerate() {
+        if skip_blocks.contains(&bb.id) {
+            continue;
+        }
+        block_offsets.insert((func_idx, bb.id), ctx.enc.len());
+        let next_bb_id = func.blocks.get(bb_pos + 1).map(|b| b.id);
+        ctx.val_cache.clear();
+
+        // Check if last instruction is `Cmp` fused directly into `CondBr`
+        let fused_cmp: Option<(CmpOp, VReg, VReg)> = match (&bb.term, bb.insts.last()) {
+            (Terminator::CondBr { cond, .. }, Some(Inst::Cmp { dst, op, lhs, rhs }))
+                if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
+            {
+                Some((*op, *lhs, *rhs))
+            }
+            _ => None,
+        };
+        let inst_count = if fused_cmp.is_some() {
+            bb.insts.len() - 1
+        } else {
+            bb.insts.len()
+        };
+
+        for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
+            ctx.emit_inst(inst, bb, inst_idx, inst_count);
+        }
+
+        ctx.emit_term(&bb.term, func_idx, next_bb_id, fused_cmp, &emit_restore_and_ret);
+    }
+}
+
+impl<'a> EmitCtx<'a> {
+    fn emit_inst(&mut self, inst: &Inst, bb: &BasicBlock, inst_idx: usize, inst_count: usize) {
+        match inst {
+            Inst::ConstInt { dst, val } => {
+                if self.cross_block_vregs.contains(dst) {
+                    self.enc.emit_mov_r_imm64(Reg::Rax, *val);
+                    self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                } else {
+                    self.val_cache.insert(*dst, ValLoc::Imm(*val));
+                }
+            }
+            Inst::ConstBool { dst, val } => {
+                let imm = if *val { 1 } else { 0 };
+                if self.cross_block_vregs.contains(dst) {
+                    self.enc.emit_mov_r_imm64(Reg::Rax, imm);
+                    self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                } else {
+                    self.val_cache.insert(*dst, ValLoc::Imm(imm));
+                }
+            }
+            Inst::ConstStrPtr { dst, str_id } => {
+                self.enc.emit_mov_rax_str_fixup(*str_id);
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::AddrOfSlot { dst, slot } => {
+                self.enc.emit_lea_rax_rbp(self.slot_disp(*slot));
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::LoadSlot { dst, slot } => {
+                if let Some(&r) = self.slot_regs.get(slot) {
+                    if self.cross_block_vregs.contains(dst) {
+                        self.enc.emit_mov_rr(Reg::Rax, r);
+                        self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                    } else {
+                        self.val_cache.insert(*dst, ValLoc::Reg(r));
+                    }
+                } else {
+                    self.enc.emit_load_reg_rbp(Reg::Rax, self.slot_disp(*slot));
+                    self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                }
+            }
+            Inst::StoreSlot { slot, src } => {
+                let loc = self.resolve(*src);
+                if let Some(&r) = self.slot_regs.get(slot) {
+                    self.load_into(r, loc);
+                } else {
+                    self.load_into(Reg::Rax, loc);
+                    self.enc.emit_store_rbp_rax(self.slot_disp(*slot));
+                }
+            }
+            Inst::LoadMem { dst, ptr, offset } => {
+                let loc = self.resolve(*ptr);
+                self.load_into(Reg::Rax, loc);
+                self.enc.emit_load_rax_mem(*offset);
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::StoreMem { ptr, offset, src } => {
+                let ptr_loc = self.resolve(*ptr);
+                let src_loc = self.resolve(*src);
+                self.load_into(Reg::Rax, ptr_loc);
+                self.load_into(Reg::Rcx, src_loc);
+                self.enc.emit_store_mem_rcx(*offset);
+            }
+            // Syscalls, I/O, TCP, CLI args, strings, and StrBuf
+            Inst::WriteStr { .. }
+            | Inst::PrintI64 { .. }
+            | Inst::Exit { .. }
+            | Inst::SysClose { .. }
+            | Inst::SysOpenRead { .. }
+            | Inst::SysOpenWrite { .. }
+            | Inst::SysWriteFd { .. }
+            | Inst::SysReadEcho { .. }
+            | Inst::SysTcpListen { .. }
+            | Inst::SysTcpConnect { .. }
+            | Inst::SysTcpAccept { .. }
+            | Inst::SysReadFd { .. }
+            | Inst::Argc { .. }
+            | Inst::ArgAt { .. }
+            | Inst::StrEq { .. }
+            | Inst::StrByteAt { .. }
+            | Inst::StrSlice { .. }
+            | Inst::SBufNew { .. }
+            | Inst::SBufPushStr { .. }
+            | Inst::SBufPushByte { .. }
+            | Inst::SBufAsStr { .. } => self.emit_sys_or_str(inst, bb, inst_idx, inst_count),
+            // Region arenas & Vec
+            Inst::RegionEnter { .. }
+            | Inst::RegionAlloc { .. }
+            | Inst::RegionExit { .. }
+            | Inst::VecNew { .. }
+            | Inst::VecPush { .. }
+            | Inst::VecGet { .. }
+            | Inst::VecSet { .. }
+            | Inst::VecLen { .. }
+            | Inst::VecCap { .. }
+            | Inst::VecClear { .. }
+            | Inst::VecPop { .. } => self.emit_region_or_vec(inst),
+            // ALU, bitwise, comparisons, floats, casts, and calls
+            _ => self.emit_alu_or_call(inst, bb, inst_idx, inst_count),
+        }
+    }
+
+    fn emit_term(
+        &mut self,
+        term: &Terminator,
+        func_idx: usize,
+        next_bb_id: Option<BlockId>,
+        fused_cmp: Option<(CmpOp, VReg, VReg)>,
+        emit_restore_and_ret: &impl Fn(&mut Encoder),
+    ) {
+        match term {
+            Terminator::Ret(val) => {
+                if let Some(v) = val {
+                    let loc = self.resolve(*v);
+                    self.load_into(Reg::Rax, loc);
+                }
+                emit_restore_and_ret(self.enc);
+            }
+            Terminator::Ret2(tag, val) => {
+                let tag_loc = self.resolve(*tag);
+                let val_loc = self.resolve(*val);
+                self.load_into(Reg::Rax, tag_loc);
+                self.load_into(Reg::Rdx, val_loc);
+                emit_restore_and_ret(self.enc);
+            }
+            Terminator::Br(target) => {
+                if next_bb_id != Some(*target) {
+                    self.enc
+                        .emit_jmp_fixup(FixupTarget::Block(func_idx, *target));
+                }
+            }
+            Terminator::CondBr {
+                cond,
+                then_bb,
+                else_bb,
+            } => {
+                if let Some((op, lhs, rhs)) = fused_cmp {
+                    let ll = self.resolve(lhs);
+                    let rl = self.resolve(rhs);
+                    let lhs_reg = match ll {
+                        ValLoc::Reg(r) => r,
+                        other => {
+                            self.load_into(Reg::Rax, other);
+                            Reg::Rax
+                        }
+                    };
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            self.enc.emit_cmp_reg_imm32(lhs_reg, imm as i32);
+                        }
+                        ValLoc::Reg(r) => self.enc.emit_cmp_rr(lhs_reg, r),
+                        other => {
+                            self.load_into(Reg::Rcx, other);
+                            self.enc.emit_cmp_rr(lhs_reg, Reg::Rcx);
+                        }
+                    }
+                    if next_bb_id == Some(*then_bb) {
+                        self.enc
+                            .emit_jcc_fixup(invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
+                    } else if next_bb_id == Some(*else_bb) {
+                        self.enc
+                            .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
+                    } else {
+                        self.enc
+                            .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
+                        self.enc
+                            .emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
+                    }
+                } else {
+                    let loc = self.resolve(*cond);
+                    self.load_into(Reg::Rax, loc);
+                    self.enc.emit_test_rax_rax();
+                    self.enc
+                        .emit_je_fixup(FixupTarget::Block(func_idx, *else_bb));
+                    if next_bb_id != Some(*then_bb) {
+                        self.enc
+                            .emit_jmp_fixup(FixupTarget::Block(func_idx, *then_bb));
+                    }
+                }
+            }
+            Terminator::Trap(_) | Terminator::Unreachable => {
+                self.enc.emit_ud2();
+            }
+        }
+    }
+}
+
+fn compute_vreg_spills(
+    func: &IrFunc,
+    slot_regs: &HashMap<SlotId, Reg>,
+    vreg_regs: &HashMap<VReg, Reg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    cross_block_vregs: &HashSet<VReg>,
+    total_words: &mut usize,
+) -> (HashMap<VReg, i32>, bool) {
+    let mut vreg_disps: HashMap<VReg, i32> = HashMap::new();
+    let mut needs_vreg_spills = false;
+    let mut always_spill: HashSet<VReg> = HashSet::new();
+    let mut cached_only: HashSet<VReg> = HashSet::new();
+
+    for bb in &func.blocks {
+        let fused_cmp_dst: Option<VReg> = match (&bb.term, bb.insts.last()) {
+            (Terminator::CondBr { cond, .. }, Some(Inst::Cmp { dst, .. }))
+                if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
+            {
+                Some(*dst)
+            }
+            _ => None,
+        };
+        let inst_count = if fused_cmp_dst.is_some() {
+            bb.insts.len() - 1
+        } else {
+            bb.insts.len()
+        };
+        if let Some(d) = fused_cmp_dst {
+            cached_only.insert(d);
+        }
+
+        // Precompute last use index of each VReg in this block in O(B) instead of O(B^2).
+        let mut last_use_in_bb: HashMap<VReg, usize> = HashMap::new();
+        for (j, later) in bb.insts.iter().enumerate() {
+            later.for_each_use(|u| {
+                last_use_in_bb.insert(u, j);
+            });
+        }
+        bb.term.for_each_use(|u| {
+            last_use_in_bb.insert(u, bb.insts.len());
+        });
+
+        for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
+            let is_reg_forwarded = |d: VReg| -> bool {
+                is_used_only_next(d, bb, inst_idx, inst_count, vreg_uses, cross_block_vregs)
+            };
+            match inst {
+                Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. } => {
+                    cached_only.insert(*dst);
+                }
+                Inst::LoadSlot { dst, slot }
+                    if slot_regs.contains_key(slot) && {
+                        let last_use = last_use_in_bb.get(dst).copied().unwrap_or(inst_idx);
+                        !bb.insts[inst_idx + 1..last_use.min(bb.insts.len())]
+                            .iter()
+                            .any(|i| matches!(i, Inst::StoreSlot { slot: s, .. } if s == slot))
+                    } =>
+                {
+                    cached_only.insert(*dst);
+                }
+                Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Div { dst, .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. }
+                | Inst::FNeg { dst, .. }
+                | Inst::FAdd { dst, .. }
+                | Inst::FSub { dst, .. }
+                | Inst::FMul { dst, .. }
+                | Inst::FDiv { dst, .. }
+                | Inst::Cast { dst, .. }
+                | Inst::Call { dst: Some(dst), .. }
+                | Inst::CallIndirect { dst: Some(dst), .. }
+                | Inst::Argc { dst }
+                | Inst::StrEq { dst, .. }
+                | Inst::StrByteAt { dst, .. }
+                    if is_reg_forwarded(*dst) =>
+                {
+                    cached_only.insert(*dst);
+                }
+                Inst::ConstStrPtr { dst, .. }
+                | Inst::FuncAddr { dst, .. }
+                | Inst::AddrOfSlot { dst, .. }
+                | Inst::LoadMem { dst, .. }
+                | Inst::WriteStr { dst, .. }
+                | Inst::PrintI64 { dst, .. }
+                | Inst::SysClose { dst, .. }
+                | Inst::RegionAlloc { dst, .. }
+                | Inst::VecNew { dst, .. }
+                | Inst::SBufNew { dst, .. }
+                | Inst::VecGet { dst, .. }
+                | Inst::VecLen { dst, .. }
+                | Inst::VecCap { dst, .. }
+                | Inst::VecPop { dst, .. }
+                | Inst::Cmp { dst, .. }
+                | Inst::FCmp { dst, .. }
+                | Inst::Rem { dst, .. } => {
+                    always_spill.insert(*dst);
+                }
+                Inst::Call2 {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysOpenRead {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysOpenWrite {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysWriteFd {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReadEcho {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReadFd {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpListen {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpAccept {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpConnect {
+                    dst_tag, dst_val, ..
+                } => {
+                    always_spill.insert(*dst_tag);
+                    always_spill.insert(*dst_val);
+                }
+                Inst::ArgAt {
+                    dst_ptr, dst_len, ..
+                }
+                | Inst::StrSlice {
+                    dst_ptr, dst_len, ..
+                }
+                | Inst::SBufAsStr {
+                    dst_ptr, dst_len, ..
+                } => {
+                    always_spill.insert(*dst_ptr);
+                    always_spill.insert(*dst_len);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for vid in 0..func.next_vreg {
+        let v = VReg(vid);
+        if vreg_regs.contains_key(&v) {
+            continue;
+        }
+        let only_cached = cached_only.contains(&v) && !cross_block_vregs.contains(&v);
+        if !only_cached
+            && (always_spill.contains(&v)
+                || cross_block_vregs.contains(&v)
+                || vreg_uses.get(&v).copied().unwrap_or(0) > 0)
+        {
+            needs_vreg_spills = true;
+            *total_words += 1;
+            vreg_disps.insert(v, -(*total_words as i32 * 8));
+        }
+    }
+
+    (vreg_disps, needs_vreg_spills)
+}
+
+fn func_has_call(func: &IrFunc) -> bool {
+    func.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| {
+            matches!(
+                inst,
+                Inst::Call { .. }
+                    | Inst::Call2 { .. }
+                    | Inst::CallIndirect { .. }
+                    | Inst::PrintI64 { .. }
+                    | Inst::SysReadEcho { .. }
+                    | Inst::SysOpenRead { .. }
+                    | Inst::SysOpenWrite { .. }
+                    | Inst::StrEq { .. }
+                    | Inst::SysTcpListen { .. }
+                    | Inst::SysTcpConnect { .. }
+                    | Inst::RegionEnter { .. }
+                    | Inst::RegionExit { .. }
+                    | Inst::RegionAlloc { .. }
+                    | Inst::SBufNew { .. }
+                    | Inst::VecNew { .. }
+                    | Inst::VecPush { .. }
+            )
+        })
+    })
+}
+
+enum ShrinkRet {
+    Param(usize),
+    Imm(i64),
+}
+
+fn emit_shrink_wrap_fast_path(
+    enc: &mut Encoder,
+    func_idx: usize,
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+    block_offsets: &mut HashMap<(usize, BlockId), usize>,
+    skip_blocks: &mut HashSet<BlockId>,
+) {
+    let Some((cmp_param_idx, cmp_op, cmp_imm, ret_val, then_bb, _slow_bb)) =
+        detect_shrink_wrap(func, cross_block_vregs)
+    else {
+        return;
+    };
+    let param_reg = ARG_REGS[cmp_param_idx];
+    enc.emit_cmp_reg_imm32(param_reg, cmp_imm);
+    let jcc_opcode = match invert_cmp(cmp_op) {
+        CmpOp::Eq => 0x74,
+        CmpOp::NotEq => 0x75,
+        CmpOp::Lt => 0x7C,
+        CmpOp::LtEq => 0x7E,
+        CmpOp::Gt => 0x7F,
+        CmpOp::GtEq => 0x7D,
+    };
+    let jcc_patch = enc.len() + 1;
+    enc.emit(&[jcc_opcode, 0x00]); // short rel8 jcc .slow
+    match ret_val {
+        ShrinkRet::Param(ridx) => enc.emit_mov_rr(Reg::Rax, ARG_REGS[ridx]),
+        ShrinkRet::Imm(c) => enc.emit_mov_r_imm64(Reg::Rax, c),
+    }
+    enc.emit_ret();
+    let slow_label = enc.len();
+    enc.code[jcc_patch] = (slow_label - (jcc_patch + 1)) as u8;
+    skip_blocks.insert(func.blocks[0].id);
+    let then_has_other_pred = func.blocks[1..].iter().any(|b| match b.term {
+        Terminator::Br(t) => t == then_bb,
+        Terminator::CondBr {
+            then_bb: tb,
+            else_bb: eb,
+            ..
+        } => tb == then_bb || eb == then_bb,
+        _ => false,
+    });
+    if !then_has_other_pred {
+        skip_blocks.insert(then_bb);
+    }
+    block_offsets.insert((func_idx, func.blocks[0].id), 0);
+}
+
+/// Detect functions whose entry block is solely a parameter-vs-imm32 guard branching to
+/// a trivial leaf return block (`return param` or `return const`), with no back-edge to `bb0`.
+fn detect_shrink_wrap(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+) -> Option<(usize, CmpOp, i32, ShrinkRet, BlockId, BlockId)> {
+    if func.params.is_empty() || func.params.len() > ARG_REGS.len() || func.blocks.len() < 3 {
+        return None;
+    }
+    let entry = &func.blocks[0];
+    if entry.insts.len() != 3 {
+        return None;
+    }
+    let entry_id = entry.id;
+    let has_back_edge = func.blocks.iter().any(|b| match b.term {
+        Terminator::Br(t) => t == entry_id,
+        Terminator::CondBr {
+            then_bb, else_bb, ..
+        } => then_bb == entry_id || else_bb == entry_id,
+        _ => false,
+    });
+    if has_back_edge {
+        return None;
+    }
+    let (load_dst, load_slot) = match entry.insts[0] {
+        Inst::LoadSlot { dst, slot } => (dst, slot),
+        _ => return None,
+    };
+    let (imm_dst, imm_val) = match entry.insts[1] {
+        Inst::ConstInt { dst, val } => (dst, val),
+        _ => return None,
+    };
+    let imm32 = fits_i32(imm_val)?;
+    let (cmp_dst, cmp_op, cmp_lhs, cmp_rhs) = match entry.insts[2] {
+        Inst::Cmp { dst, op, lhs, rhs } => (dst, op, lhs, rhs),
+        _ => return None,
+    };
+    if cmp_lhs != load_dst
+        || cmp_rhs != imm_dst
+        || cross_block_vregs.contains(&load_dst)
+        || cross_block_vregs.contains(&imm_dst)
+    {
+        return None;
+    }
+    let (then_bb, else_bb) = match entry.term {
+        Terminator::CondBr {
+            cond,
+            then_bb,
+            else_bb,
+        } if cond == cmp_dst => (then_bb, else_bb),
+        _ => return None,
+    };
+    let cmp_param_idx = func.params.iter().position(|&(_, s)| s == load_slot)?;
+
+    let then_block = func.blocks.iter().find(|b| b.id == then_bb)?;
+    let ret_v = match then_block.term {
+        Terminator::Ret(Some(v)) => v,
+        _ => return None,
+    };
+    if then_block.insts.len() != 1 {
+        return None;
+    }
+    let ret_val = match then_block.insts[0] {
+        Inst::LoadSlot { dst, slot } if dst == ret_v => {
+            let ridx = func.params.iter().position(|&(_, s)| s == slot)?;
+            ShrinkRet::Param(ridx)
+        }
+        Inst::ConstInt { dst, val } if dst == ret_v => ShrinkRet::Imm(val),
+        _ => return None,
+    };
+    let first_slow_bb = func.blocks[1..].iter().find(|b| b.id != then_bb)?.id;
+    if first_slow_bb != else_bb {
+        return None;
+    }
+    Some((cmp_param_idx, cmp_op, imm32, ret_val, then_bb, else_bb))
+}
+
+fn invert_cmp(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::NotEq,
+        CmpOp::NotEq => CmpOp::Eq,
+        CmpOp::Lt => CmpOp::GtEq,
+        CmpOp::LtEq => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::LtEq,
+        CmpOp::GtEq => CmpOp::Lt,
+    }
+}
