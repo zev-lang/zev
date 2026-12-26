@@ -875,3 +875,53 @@ fn bs_emit_sys_close(code: mut Vec[i64], fd_slot: i64) {
     bs_u8(code, 0x0F)
     bs_u8(code, 0x05) // syscall
 }
+
+// --- Process argv helpers (Linux _start stack layout: [rsp] = argc, rsp+8 = argv) ---
+// Saves argc -> r14, argv -> r15 (callee-saved, untouched by bootstrap codegen).
+fn bs_emit_save_argv(code: mut Vec[i64]) {
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x34)
+    bs_u8(code, 0x24) // mov r14, [rsp]
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8D)
+    bs_u8(code, 0x7C)
+    bs_u8(code, 0x24)
+    bs_u8(code, 0x08) // lea r15, [rsp + 8]
+}
+
+fn bs_emit_argc(code: mut Vec[i64]) {
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xF0) // mov rax, r14
+}
+
+// Expects `idx` in `rax`; stores `(ptr, len)` str fat pointer into `(dst_slot, dst_slot + 1)`.
+fn bs_emit_arg_at(code: mut Vec[i64], dst_slot: i64) {
+    bs_u8(code, 0x49)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x34)
+    bs_u8(code, 0xC7) // mov rsi, [r15 + rax*8] (cstr ptr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xF0) // mov rax, rsi
+    bs_emit_store_slot(code, dst_slot)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xD2) // xor edx, edx (len = 0)
+    let lh = vec_len(code)
+    bs_u8(code, 0x80)
+    bs_u8(code, 0x3C)
+    bs_u8(code, 0x16)
+    bs_u8(code, 0x00) // cmp byte ptr [rsi + rdx], 0
+    let je_done = bs_emit_jcc_rel32_placeholder(code, 0x84) // je done
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC2) // inc rdx
+    let jback = bs_emit_jmp_rel32_placeholder(code)
+    bs_patch_rel32(code, jback, lh)
+    bs_patch_rel32(code, je_done, vec_len(code))
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xD0) // mov rax, rdx
+    bs_emit_store_slot(code, dst_slot + 1)
+}

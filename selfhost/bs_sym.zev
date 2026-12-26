@@ -1,0 +1,141 @@
+// Token, symbol, struct/field lookup, and rodata escaping helpers for the self-hosted bootstrap compiler.
+
+fn bs_parse_i64(src: str, start: i64, end: i64) -> i64 {
+    var acc = 0
+    var i = start
+    while i < end {
+        let b = str_byte_at(src, i) as i64
+        acc = acc * 10 + (b - 48)
+        i = i + 1
+    }
+    return acc
+}
+
+fn bs_tok_text(src: str, starts: ref Vec[i64], ends: ref Vec[i64], idx: i64) -> str {
+    return str_slice(src, vec_get(starts, idx), vec_get(ends, idx))
+}
+
+fn bs_sym_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+sym_count: i64,
+name: str,
+) -> i64 {
+    var i = sym_count - 1
+    while i >= 0 {
+        let t = vec_get(sym_toks, i)
+        if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn bs_fn_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+fn_toks: ref Vec[i64],
+name: str,
+) -> i64 {
+    var i = vec_len(fn_toks) - 1
+    while i >= 0 {
+        let t = vec_get(fn_toks, i)
+        if str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+// `sym_toks` layout (256 entries):
+//   [0..32]    variable name token index (-1 for hidden struct sub-slots)
+//   [32..64]   variable struct id (-1 for scalar i64/bool, >= 0 for struct)
+//   [64..96]   struct name token index
+//   [96..128]  struct field start offset (into [160..256])
+//   [128..160] struct field count
+//   [160..256] flattened field name token indices
+fn bs_struct_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+struct_count: i64,
+name: str,
+) -> i64 {
+    var i = 0
+    while i < struct_count {
+        let t = vec_get(sym_toks, 64 + i)
+        if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn bs_field_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+s_idx: i64,
+name: str,
+) -> i64 {
+    if s_idx < 0 {
+        return -1
+    }
+    let fstart = vec_get(sym_toks, 96 + s_idx)
+    let fcount = vec_get(sym_toks, 128 + s_idx)
+    var i = 0
+    while i < fcount {
+        let t = vec_get(sym_toks, 160 + fstart + i)
+        if str_eq(name, bs_tok_text(src, starts, ends, t)) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// Decode a string literal token (including `\"` quotes) into `rodata`, returning byte length appended.
+fn bs_append_str_rodata(src: str, start: i64, end: i64, rodata: mut StrBuf) -> i64 {
+    var written = 0
+    var i = start + 1 // skip opening '"'
+    let limit = end - 1 // skip closing '"'
+    while i < limit {
+        let b = str_byte_at(src, i) as i64
+        if b == 92 && i + 1 < limit {
+            let nxt = str_byte_at(src, i + 1) as i64
+            if nxt == 110 {
+                sbuf_push_byte(rodata, 10) // \n
+            } else if nxt == 116 {
+                sbuf_push_byte(rodata, 9) // \t
+            } else if nxt == 114 {
+                sbuf_push_byte(rodata, 13) // \r
+            } else if nxt == 92 {
+                sbuf_push_byte(rodata, 92) // \\
+            } else if nxt == 34 {
+                sbuf_push_byte(rodata, 34) // \"
+            } else {
+                sbuf_push_byte(rodata, nxt)
+            }
+            written = written + 1
+            i = i + 2
+        } else {
+            sbuf_push_byte(rodata, b)
+            written = written + 1
+            i = i + 1
+        }
+    }
+    return written
+}
+
+// --- x86-64 emission helpers ---
+
+// --- Expression codegen with precedence (atom -> term -> expr) ---
+// `st[0]` = token cursor, `st[1]` = current function `sym_count`.

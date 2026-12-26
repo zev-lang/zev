@@ -936,8 +936,8 @@ pub(super) fn compile_func(
                 } => {
                     let base_disp = slot_disp(*state_slot);
                     load_into(enc, Reg::Rcx, resolve(&val_cache, *cap));
-                    // Guard negative or huge capacity (max 8189 elements in 64 KiB arena)
-                    enc.emit_cmp_reg_imm32(Reg::Rcx, 8189);
+                    // Guard negative or huge capacity against REGION_BYTES
+                    enc.emit_cmp_reg_imm32(Reg::Rcx, (REGION_BYTES - 24) / 8);
                     enc.emit_ja_fixup(FixupTarget::Trap); // unsigned > 8189 catches negative too!
                     enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 24, 0, 0, 0]); // lea rsi, [rcx*8 + 24]
                     enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8); // cursor

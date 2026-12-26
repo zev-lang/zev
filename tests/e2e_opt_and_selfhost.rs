@@ -832,3 +832,155 @@ fn selfhost_bootstrap_sbuf_and_file_io() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "zev!\n");
     assert_eq!(run_out.status.code(), Some(10));
 }
+
+#[test]
+fn selfhost_stage2_cli_compiler_e2e() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    // Stage 0 (Rust zev) compiles bootstrap.zev -> stage1
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile stage1 bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_stage1_{}_{}", pid, id));
+    let stage2_src = env::temp_dir().join(format!("zev_stage2_src_{}_{}.zev", pid, id));
+    let stage2_path = env::temp_dir().join(format!("zev_stage2_{}_{}", pid, id));
+    let out_bin = env::temp_dir().join(format!("zev_stage2_out_{}_{}", pid, id));
+
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    // Stage 2 is a standalone Zev CLI program that accepts `<out_path>`, uses argc/arg_at + region +
+    // StrBuf + sys_open_write/sys_write_fd/sys_close to emit a working Linux x86-64 ELF64 binary exiting 42!
+    fs::write(
+        &stage2_src,
+        "fn push_u16(b: mut StrBuf, v: i64) {\n\
+             sbuf_push_byte(mut b, v & 255)\n\
+             sbuf_push_byte(mut b, (v >> 8) & 255)\n\
+         }\n\
+         fn push_u32(b: mut StrBuf, v: i64) {\n\
+             sbuf_push_byte(mut b, v & 255)\n\
+             sbuf_push_byte(mut b, (v >> 8) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 16) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 24) & 255)\n\
+         }\n\
+         fn push_u64(b: mut StrBuf, v: i64) {\n\
+             sbuf_push_byte(mut b, v & 255)\n\
+             sbuf_push_byte(mut b, (v >> 8) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 16) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 24) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 32) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 40) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 48) & 255)\n\
+             sbuf_push_byte(mut b, (v >> 56) & 255)\n\
+         }\n\
+         fn main() -> i64 {\n\
+             if argc() < 2 {\n\
+                 return 99\n\
+             }\n\
+             let out_path = arg_at(1)\n\
+             region r {\n\
+                 var b = sbuf_new(r, 8192)\n\
+                 // ELF64 header (64 bytes)\n\
+                 sbuf_push_byte(mut b, 127)\n\
+                 sbuf_push_byte(mut b, 69)\n\
+                 sbuf_push_byte(mut b, 76)\n\
+                 sbuf_push_byte(mut b, 70)\n\
+                 sbuf_push_byte(mut b, 2)\n\
+                 sbuf_push_byte(mut b, 1)\n\
+                 sbuf_push_byte(mut b, 1)\n\
+                 sbuf_push_byte(mut b, 0)\n\
+                 for i in 0..8 { sbuf_push_byte(mut b, 0) }\n\
+                 push_u16(mut b, 2)\n\
+                 push_u16(mut b, 62)\n\
+                 push_u32(mut b, 1)\n\
+                 push_u64(mut b, 4198400)\n\
+                 push_u64(mut b, 64)\n\
+                 push_u64(mut b, 0)\n\
+                 push_u32(mut b, 0)\n\
+                 push_u16(mut b, 64)\n\
+                 push_u16(mut b, 56)\n\
+                 push_u16(mut b, 1)\n\
+                 push_u16(mut b, 0)\n\
+                 push_u16(mut b, 0)\n\
+                 push_u16(mut b, 0)\n\
+                 // PT_LOAD (56 bytes)\n\
+                 push_u32(mut b, 1)\n\
+                 push_u32(mut b, 5)\n\
+                 push_u64(mut b, 0)\n\
+                 push_u64(mut b, 4194304)\n\
+                 push_u64(mut b, 4194304)\n\
+                 push_u64(mut b, 4108)\n\
+                 push_u64(mut b, 4108)\n\
+                 push_u64(mut b, 4096)\n\
+                 for j in 0..3976 { sbuf_push_byte(mut b, 0) }\n\
+                 // x86-64: mov edi, 42; mov eax, 60; syscall (12 bytes)\n\
+                 sbuf_push_byte(mut b, 191)\n\
+                 push_u32(mut b, 42)\n\
+                 sbuf_push_byte(mut b, 184)\n\
+                 push_u32(mut b, 60)\n\
+                 sbuf_push_byte(mut b, 15)\n\
+                 sbuf_push_byte(mut b, 5)\n\
+                 let elf = sbuf_as_str(ref b)\n\
+                 let fd = sys_open_write(out_path)\n\
+                 let _ = sys_write_fd(fd, elf)\n\
+                 let _ = sys_close(fd)\n\
+             }\n\
+             return 0\n\
+         }\n",
+    )
+    .unwrap();
+
+    // Stage 1 compiles stage2.zev -> stage2
+    let s1_out = (0..50)
+        .find_map(|_| match Command::new(&stage1_path)
+            .arg(&stage2_src)
+            .arg(&stage2_path)
+            .output()
+        {
+            Ok(out) => Some(out),
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                None
+            }
+            Err(e) => panic!("failed to run stage1 compiler: {}", e),
+        })
+        .expect("stage1 compiler remained busy (ETXTBSY)");
+    assert_eq!(s1_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2_path, perms).unwrap();
+    }
+
+    // Stage 2 runs with CLI arg <out_bin> -> emits standalone ELF64 exiting 42
+    let s2_out = (0..50)
+        .find_map(|_| match Command::new(&stage2_path).arg(&out_bin).output() {
+            Ok(out) => Some(out),
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                None
+            }
+            Err(e) => panic!("failed to run stage2 compiler: {}", e),
+        })
+        .expect("stage2 compiler remained busy (ETXTBSY)");
+    assert_eq!(s2_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&out_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&out_bin, perms).unwrap();
+    }
+
+    let final_out = exec_with_retry(&out_bin);
+    let _ = fs::remove_file(&stage1_path);
+    let _ = fs::remove_file(&stage2_src);
+    let _ = fs::remove_file(&stage2_path);
+    let _ = fs::remove_file(&out_bin);
+
+    assert_eq!(final_out.status.code(), Some(42));
+}

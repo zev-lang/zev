@@ -392,7 +392,7 @@ pub(super) fn compile_func(
                 } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X10, vreg_disp(*cap));
-                    enc.emit_mov_imm64(X11, 8189);
+                    enc.emit_mov_imm64(X11, (REGION_BYTES - 24) / 8);
                     enc.emit_cmp_rr(X10, X11);
                     enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
                     // bytes = cap * 8 + 24
