@@ -1270,10 +1270,12 @@ pub(super) fn emit_spawn_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit(&[0xE9, 0, 0, 0, 0]); // jmp .done
 
     // .child: execve("/bin/sh", argv, envp) (SYS_execve = 59)
+    // Inherit parent process envp saved at BSS_VADDR + 16 by `_start`.
     let child_lbl = enc.len();
     enc.emit(&[0x48, 0x8D, 0xBC, 0x24, 0x00, 0x10, 0x00, 0x00]); // lea rdi, [rsp+4096]
     enc.emit(&[0x48, 0x8D, 0xB4, 0x24, 0x10, 0x10, 0x00, 0x00]); // lea rsi, [rsp+4112]
-    enc.emit(&[0x48, 0x8D, 0x94, 0x24, 0x30, 0x10, 0x00, 0x00]); // lea rdx, [rsp+4144]
+    enc.emit_mov_r_imm64(Reg::Rdx, (super::BSS_VADDR + 16) as i64);
+    enc.emit(&[0x48, 0x8B, 0x12]); // mov rdx, [rdx]
     enc.emit_mov_eax_imm32(59);
     enc.emit_syscall();
     // execve failed -> exit(127)

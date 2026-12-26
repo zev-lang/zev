@@ -179,12 +179,14 @@ pub fn compile_module_for_target(
         enc.emit_mov_eax_imm32(abi.sys_exit);
         enc.emit_syscall();
     } else {
-        // POSIX SysV _start: save argc/argv to BSS, call main, sys_exit
+        // POSIX SysV _start: save argc/argv/envp to BSS, call main, sys_exit
         enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp] (argc)
         enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
         enc.emit(&[0x48, 0x89, 0x01]); // mov [rcx], rax
-        enc.emit(&[0x48, 0x8D, 0x44, 0x24, 0x08]); // lea rax, [rsp + 8] (argv)
-        enc.emit(&[0x48, 0x89, 0x41, 0x08]); // mov [rcx + 8], rax
+        enc.emit(&[0x48, 0x8D, 0x54, 0x24, 0x08]); // lea rdx, [rsp + 8] (argv)
+        enc.emit(&[0x48, 0x89, 0x51, 0x08]); // mov [rcx + 8], rdx
+        enc.emit(&[0x48, 0x8D, 0x54, 0xC2, 0x08]); // lea rdx, [rdx + rax*8 + 8] (envp)
+        enc.emit(&[0x48, 0x89, 0x51, 0x10]); // mov [rcx + 16], rdx
         enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
         enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
         enc.emit_mov_eax_imm32(abi.sys_exit);
