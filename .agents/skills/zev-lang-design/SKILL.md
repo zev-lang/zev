@@ -89,3 +89,26 @@ fn main() -> i64 {
 - Comments: `//` line comments, `/* ... */` nestable block comments
 - Every AST node carries a `Span { start: u32, end: u32 }` for clear, source-accurate diagnostics.
 - Parse errors must include exact line/column, expected token, found token, and a concise fix hint.
+
+## Sum Types & Pattern Matching
+- `Option[T]` and `Result[T, E]` support:
+  - 1-word scalar payloads (`rax:rdx` / `x0:x1`, `IrType::Pair`)
+  - `str` payloads (`rax:rdx:rcx` / `x0:x1:x2`, `IrType::Triple`)
+  - `Struct` payloads (caller-allocated `sret` hidden first pointer param, works uniformly across all 5 targets)
+- Native exhaustive matching uses qualified variants: `Option.Some(v)`, `Option.None`, `Result.Ok(v)`, `Result.Err(e)`.
+- Nested `Option[Option[T]]` is currently rejected with `Z0103`.
+
+## Competitive Positioning & Future Design Notes (vs. Blood / Rust)
+Blood (`https://blood-lang.org/`, early pre-alpha) targets *"Rust without lifetimes + typed effects + large stdlib (via LLVM `--release`)"*.
+
+**Zev's core moat (do NOT compromise):**
+- **Zero external compiler dependencies** (`std`-only Rust, no LLVM) and **standalone tiny native binaries** (~4–25 KB, no libc required for pure Zev).
+- **Direct native emission** across 5 targets (Linux/macOS x86-64 & ARM64, Windows x86-64).
+- **Lexical `region` bump arenas** — compile-time memory safety with no GC and no `'a` lifetime annotations.
+- **Byte-for-byte self-hosted bootstrap** (`stage2 == stage2b`).
+
+**High-leverage ideas worth adopting (when staying zero-dep):**
+1. **Content-addressed incremental check cache** (`.zev/store` or per-function hash cache) for sub-millisecond `zev check` on large codebases like `trex`.
+2. **Lightweight opt-in effect/capability annotations** (`needs fs, net`) paired with `requires`/`ensures` to make side effects auditable and mockable in `zev test`.
+3. **Property-based testing (`@prop` with shrinking)** in `zev test`.
+4. **Direct WebAssembly backend (`.wasm`)** as a 6th zero-dependency target (no LLVM).
