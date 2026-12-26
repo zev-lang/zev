@@ -1,6 +1,6 @@
 # Zev
 
-**Zev** is a memory-safe, high-performance systems programming language that **compiles directly to native Linux x86-64 machine code (ELF64)** — no C compiler, no LLVM/clang, no libc, and no Rust runtime in compiled outputs.
+**Zev** is a memory-safe, high-performance systems programming language that **compiles directly to native machine code** — Linux x86-64 ELF64, Windows x86-64 PE32+ (`.exe`), and macOS x86-64 Mach-O — with no C compiler, no LLVM/clang, no libc, and no Rust runtime in compiled outputs.
 
 ## Why Zev?
 | Language | Strength | Gap Zev Targets |
@@ -19,14 +19,14 @@
   → DAG Module Loader (`import foo.bar`, cycle detection)
   → Sema & Safety (types, second-class borrows, region escape checks, contracts)
   → Zev IR (typed 3-address IR + const/branch folding)
-  → Direct x86-64 Backend (callee-save regalloc, cmp+jcc fusion, direct syscalls)
-  → Standalone ELF64 Emitter (`ET_EXEC`, ~4.3 KB, zero external deps)
+  → Direct x86-64 Backend (callee-save regalloc, >6 stack args, cmp+jcc fusion, direct OS syscalls/IAT)
+  → Standalone Native Emitter (ELF64 / PE32+ `.exe` / Mach-O 64, ~4.2 KB, zero external deps)
 ```
 
 The bootstrap compiler is written in **pure Rust `std` only** (zero external crates).
 
 ## Key Features Implemented
-- **Zero-dependency native binaries:** Direct Linux x86-64 ELF64 output with `_start → main → sys_exit` and writable `.bss` for `argc`/`argv`.
+- **Zero-dependency native binaries:** Direct Linux x86-64 ELF64, Windows x86-64 PE32+ (`.exe`, `kernel32.dll` IAT only including `CreateFileA`/`ReadFile`/`WriteFile`/`VirtualAlloc`), and macOS x86-64 Mach-O 64-bit output via `--target <triple>`.
 - **Types & reuse:**
   - `i64`, `i32`, `u64`, `u8`, `f64` (SSE2 scalar), `bool`, `str` fat pointers (`{ ptr, len }`), `StrBuf`, `()`
   - Explicit `as` casts (including SSE2 `int ↔ f64` conversions) — no implicit width mixing
@@ -47,8 +47,8 @@ The bootstrap compiler is written in **pure Rust `std` only** (zero external cra
   - Lightweight `requires` / `ensures` contracts (traps via `ud2` in safe mode)
 - **Clean control flow:** `if`/`else`, `while`, `for i in start..end`, `break`/`continue`, `match` (int, bool, enum variants, `_`), short-circuit `&&`/`||`.
 - **Direct Linux syscall I/O & CLI:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_open_write`, `sys_write_fd`, `sys_read_echo`, `sys_close`, `str_len`, `str_eq`, `str_byte_at`, `str_slice`, `argc()`, bounds-checked `arg_at(i)`.
-- **Pure-Zev `std/` & Self-Hosting:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, plus **`selfhost/lexer.zev`** (Zev’s own lexer written in Zev).
-- **Tooling:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `@test` attribute + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, and `--error-format=json`.
+- **Pure-Zev `std/` & Self-Hosting:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, plus **`selfhost/lexer.zev`**, **`selfhost/parser.zev`**, and **`selfhost/sema.zev`** written in pure Zev.
+- **Tooling:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `--target linux-x86_64|macos-x86_64|windows-x86_64`, `@test` attribute + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, `--error-format=json`, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
 
 ## Quickstart
 ```bash
@@ -63,8 +63,10 @@ cargo build --release
 # Run inline @test functions
 ./target/release/zev test examples/safe_math.zev
 
-# Build a standalone native ELF64 binary
+# Build standalone native binaries (Linux ELF64, Windows PE32+, macOS Mach-O)
 ./target/release/zev build examples/hello.zev -o hello --release
+./target/release/zev build examples/hello.zev --target windows-x86_64 -o hello.exe --release
+./target/release/zev build examples/hello.zev --target macos-x86_64 -o hello_macos --release
 ./hello
 
 # Inspect IR or emit structured JSON diagnostics
@@ -80,10 +82,12 @@ Reproduce with `./benchmarks/run.sh`:
 | **Binary size** (`fib`) | **4.2 KB** | 16 KB | 4.4 MB |
 | **Compile time** (`fib`) | **0.00s** (<10 ms) | 0.13s | 0.14s |
 | **Loop 100M** | **0.06s** (8.7× faster vs baseline) | 0.00s (closed-form folded) | — |
-| **Fib(38)** | 0.53s | 0.10s | 0.15s |
+| **Fib(38)** | **0.17s** | 0.06s | 0.08s |
 
 ## Tests
 ```bash
-cargo test   # 75/75 passing (unit + native ELF64 E2E + negative safety tests)
+cargo test   # 95/95 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
 ./target/release/zev test selfhost/lexer.zev
+./target/release/zev test selfhost/parser.zev
+./target/release/zev test selfhost/sema.zev
 ```

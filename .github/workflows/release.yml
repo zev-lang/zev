@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: zev-linux-x86_64
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: zev-macos-aarch64
+            ext: ""
+          - os: macos-13
+            target: x86_64-apple-darwin
+            asset: zev-macos-x86_64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: zev-windows-x86_64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package binary
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/zev${{ matrix.ext }}"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp "$BIN" "zev${{ matrix.ext }}"
+            7z a "${{ matrix.asset }}.zip" "zev${{ matrix.ext }}"
+          else
+            cp "$BIN" "zev"
+            tar -czf "${{ matrix.asset }}.tar.gz" zev
+          fi
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ matrix.asset }}.tar.gz
+            ${{ matrix.asset }}.zip

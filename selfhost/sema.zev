@@ -1,0 +1,203 @@
+import lex_core
+
+// Self-hosted semantic checker (symbol table, mutability & basic type checks)
+// written in pure Zev.
+//
+// Builds directly on the token stream from `selfhost/lex_core.zev`.
+// Type IDs:
+//   0 = Unknown / Error
+//   1 = i64
+//   2 = bool
+//   3 = str
+//   4 = ()
+//
+// Error codes tracked in `st = [err_count, last_err_code]`:
+//   1001 = undefined variable
+//   1002 = duplicate variable in same scope
+//   1003 = type mismatch
+//   2005 = assign/mut-borrow of immutable `let` binding
+
+fn sym_find(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+name_tok: i64,
+) -> i64 {
+    let target = str_slice(src, vec_get(starts, name_tok), vec_get(ends, name_tok))
+    var i = vec_len(sym_toks) - 1
+    while i >= 0 {
+        let t = vec_get(sym_toks, i)
+        let s = str_slice(src, vec_get(starts, t), vec_get(ends, t))
+        if str_eq(target, s) {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn sym_define(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: mut Vec[i64],
+sym_types: mut Vec[i64],
+sym_muts: mut Vec[i64],
+st: mut Vec[i64],
+name_tok: i64,
+ty: i64,
+is_mut: i64,
+) -> i64 {
+    let existing = sym_find(src, starts, ends, ref sym_toks, name_tok)
+    if existing >= 0 {
+        vec_set(st, 0, vec_get(ref st, 0) + 1)
+        vec_set(st, 1, 1002)
+        return existing
+    }
+    let id = vec_len(ref sym_toks)
+    vec_push(sym_toks, name_tok)
+    vec_push(sym_types, ty)
+    vec_push(sym_muts, is_mut)
+    return id
+}
+
+fn check_ident_use(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+sym_types: ref Vec[i64],
+st: mut Vec[i64],
+name_tok: i64,
+) -> i64 {
+    let idx = sym_find(src, starts, ends, sym_toks, name_tok)
+    if idx < 0 {
+        vec_set(st, 0, vec_get(ref st, 0) + 1)
+        vec_set(st, 1, 1001)
+        return 0
+    }
+    return vec_get(sym_types, idx)
+}
+
+fn check_assign(
+src: str,
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+sym_types: ref Vec[i64],
+sym_muts: ref Vec[i64],
+st: mut Vec[i64],
+name_tok: i64,
+rhs_ty: i64,
+) -> i64 {
+    let idx = sym_find(src, starts, ends, sym_toks, name_tok)
+    if idx < 0 {
+        vec_set(st, 0, vec_get(ref st, 0) + 1)
+        vec_set(st, 1, 1001)
+        return 0
+    }
+    if vec_get(sym_muts, idx) == 0 {
+        vec_set(st, 0, vec_get(ref st, 0) + 1)
+        vec_set(st, 1, 2005)
+        return 0
+    }
+    let lhs_ty = vec_get(sym_types, idx)
+    if lhs_ty != rhs_ty && lhs_ty != 0 && rhs_ty != 0 {
+        vec_set(st, 0, vec_get(ref st, 0) + 1)
+        vec_set(st, 1, 1003)
+        return 0
+    }
+    return 1
+}
+
+fn check_binop_types(lhs_ty: i64, rhs_ty: i64, st: mut Vec[i64]) -> i64 {
+    if lhs_ty == 0 || rhs_ty == 0 {
+        return 0
+    }
+    if lhs_ty != rhs_ty {
+        vec_set(st, 0, vec_get(ref st, 0) + 1)
+        vec_set(st, 1, 1003)
+        return 0
+    }
+    return lhs_ty
+}
+
+@test
+fn test_selfhost_sema_valid_and_errors() -> i64 {
+    let src = "let x = 1 var y = 2 x y z"
+    region r {
+        var kinds = vec_new[i64](r, 32)
+        var starts = vec_new[i64](r, 32)
+        var ends = vec_new[i64](r, 32)
+        let tok_count = lex_into(src, mut kinds, mut starts, mut ends)
+        if tok_count < 11 {
+            return 1
+        }
+        // Token indices: 0=let, 1=x, 2==, 3=1, 4=var, 5=y, 6==, 7=2, 8=x, 9=y, 10=z
+        var sym_toks = vec_new[i64](r, 16)
+        var sym_types = vec_new[i64](r, 16)
+        var sym_muts = vec_new[i64](r, 16)
+        var st = vec_new[i64](r, 4)
+        vec_push(mut st, 0) // err_count
+        vec_push(mut st, 0) // last_err_code
+
+        // Define immutable x: i64 and mutable y: i64
+        sym_define(src, ref starts, ref ends, mut sym_toks, mut sym_types, mut sym_muts, mut st, 1, 1, 0)
+        sym_define(src, ref starts, ref ends, mut sym_toks, mut sym_types, mut sym_muts, mut st, 5, 1, 1)
+        if vec_get(ref st, 0) != 0 {
+            return 2
+        }
+
+        // Valid uses of x and y
+        let tx = check_ident_use(src, ref starts, ref ends, ref sym_toks, ref sym_types, mut st, 8)
+        let ty = check_ident_use(src, ref starts, ref ends, ref sym_toks, ref sym_types, mut st, 9)
+        if tx != 1 || ty != 1 {
+            return 3
+        }
+        if check_binop_types(tx, ty, mut st) != 1 {
+            return 4
+        }
+
+        // Valid assignment to mutable y: i64
+        if check_assign(src, ref starts, ref ends, ref sym_toks, ref sym_types, ref sym_muts, mut st, 9, 1) != 1 {
+            return 5
+        }
+        if vec_get(ref st, 0) != 0 {
+            return 6
+        }
+
+        // Assigning to immutable x must report 2005
+        check_assign(src, ref starts, ref ends, ref sym_toks, ref sym_types, ref sym_muts, mut st, 8, 1)
+        if vec_get(ref st, 1) != 2005 {
+            return 7
+        }
+
+        // Using undefined z must report 1001
+        check_ident_use(src, ref starts, ref ends, ref sym_toks, ref sym_types, mut st, 10)
+        if vec_get(ref st, 1) != 1001 {
+            return 8
+        }
+
+        // Duplicate definition of x must report 1002
+        sym_define(src, ref starts, ref ends, mut sym_toks, mut sym_types, mut sym_muts, mut st, 8, 1, 0)
+        if vec_get(ref st, 1) != 1002 {
+            return 9
+        }
+
+        // Type mismatch (i64 + bool) must report 1003
+        check_binop_types(1, 2, mut st)
+        if vec_get(ref st, 1) != 1003 {
+            return 10
+        }
+
+        if vec_get(ref st, 0) != 4 {
+            return 11
+        }
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    return test_selfhost_sema_valid_and_errors()
+}

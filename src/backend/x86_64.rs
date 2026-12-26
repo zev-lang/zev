@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::diag::{Diagnostic, Span};
+use crate::diag::Diagnostic;
 use crate::ir::*;
 use crate::pe;
 use crate::Target;
@@ -143,18 +143,6 @@ pub fn compile_module_for_target(
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
 
     for (func_idx, func) in module.funcs.iter().enumerate() {
-        if func.params.len() > ARG_REGS.len() {
-            diags.push(Diagnostic::new(
-                "Z3001",
-                format!(
-                    "function '{}' has {} parameters (v0.1 supports up to 6)",
-                    func.name,
-                    func.params.len()
-                ),
-                Span::new(0, 0),
-            ));
-            continue;
-        }
         func_offsets.insert(func.name.clone(), enc.len());
         compile_func(&mut enc, func_idx, func, abi, &mut block_offsets, &mut diags);
     }
@@ -473,7 +461,7 @@ fn compile_func(
     func: &IrFunc,
     abi: SysAbi,
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
-    diags: &mut Vec<Diagnostic>,
+    _diags: &mut Vec<Diagnostic>,
 ) {
     let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
 
@@ -869,7 +857,7 @@ fn compile_func(
             .unwrap_or_else(|| panic!("missing stack disp for {:?}", v))
     };
 
-    let omit_rbp = !needs_stack_slots && !needs_vreg_spills;
+    let omit_rbp = !needs_stack_slots && !needs_vreg_spills && func.params.len() <= ARG_REGS.len();
 
     // Prologue
     if !omit_rbp {
@@ -883,14 +871,24 @@ fn compile_func(
         enc.emit_sub_rsp_imm32(sub_rsp_bytes as i32);
     }
 
-    // Incoming SysV AMD64 parameter registers -> promoted reg or stack slot
+    // Incoming SysV AMD64 parameter registers (0..6) and stack arguments (6..)
     for (i, &(_, slot)) in func.params.iter().enumerate() {
-        if let Some(&r) = slot_regs.get(&slot) {
-            if r != ARG_REGS[i] {
-                enc.emit_mov_rr(r, ARG_REGS[i]);
+        if i < ARG_REGS.len() {
+            if let Some(&r) = slot_regs.get(&slot) {
+                if r != ARG_REGS[i] {
+                    enc.emit_mov_rr(r, ARG_REGS[i]);
+                }
+            } else {
+                enc.emit_store_rbp_arg(slot_disp(slot), ARG_REGS[i]);
             }
         } else {
-            enc.emit_store_rbp_arg(slot_disp(slot), ARG_REGS[i]);
+            let arg_disp = 16 + ((i - ARG_REGS.len()) as i32 * 8);
+            if let Some(&r) = slot_regs.get(&slot) {
+                enc.emit_load_reg_rbp(r, arg_disp);
+            } else {
+                enc.emit_load_reg_rbp(Reg::Rax, arg_disp);
+                enc.emit_store_rbp_rax(slot_disp(slot));
+            }
         }
     }
 
@@ -1849,22 +1847,23 @@ fn compile_func(
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
                 Inst::Call { dst, callee, args } => {
-                    if args.len() > ARG_REGS.len() {
-                        diags.push(Diagnostic::new(
-                            "Z3001",
-                            format!(
-                                "call to '{}' has {} arguments (v0.1 supports up to 6)",
-                                callee,
-                                args.len()
-                            ),
-                            Span::new(0, 0),
-                        ));
-                        continue;
+                    let extra = args.len().saturating_sub(ARG_REGS.len());
+                    let stack_pad = if extra % 2 != 0 { 8 } else { 0 };
+                    if stack_pad > 0 {
+                        enc.emit_sub_rsp_imm32(stack_pad as i32);
                     }
-                    for (i, arg) in args.iter().enumerate() {
+                    for arg in args.iter().skip(ARG_REGS.len()).rev() {
+                        load_into(enc, Reg::Rax, resolve(&val_cache, *arg));
+                        enc.emit_push_reg(Reg::Rax);
+                    }
+                    for (i, arg) in args.iter().take(ARG_REGS.len()).enumerate() {
                         load_into(enc, ARG_REGS[i], resolve(&val_cache, *arg));
                     }
                     enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
+                    let cleanup = extra * 8 + stack_pad;
+                    if cleanup > 0 {
+                        enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
+                    }
                     if let Some(d) = dst {
                         store_rax_if_needed(enc, &mut val_cache, *d);
                     }
@@ -1875,22 +1874,23 @@ fn compile_func(
                     callee,
                     args,
                 } => {
-                    if args.len() > ARG_REGS.len() {
-                        diags.push(Diagnostic::new(
-                            "Z3001",
-                            format!(
-                                "call to '{}' has {} arguments (v0.1 supports up to 6)",
-                                callee,
-                                args.len()
-                            ),
-                            Span::new(0, 0),
-                        ));
-                        continue;
+                    let extra = args.len().saturating_sub(ARG_REGS.len());
+                    let stack_pad = if extra % 2 != 0 { 8 } else { 0 };
+                    if stack_pad > 0 {
+                        enc.emit_sub_rsp_imm32(stack_pad as i32);
                     }
-                    for (i, arg) in args.iter().enumerate() {
+                    for arg in args.iter().skip(ARG_REGS.len()).rev() {
+                        load_into(enc, Reg::Rax, resolve(&val_cache, *arg));
+                        enc.emit_push_reg(Reg::Rax);
+                    }
+                    for (i, arg) in args.iter().take(ARG_REGS.len()).enumerate() {
                         load_into(enc, ARG_REGS[i], resolve(&val_cache, *arg));
                     }
                     enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
+                    let cleanup = extra * 8 + stack_pad;
+                    if cleanup > 0 {
+                        enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
+                    }
                     enc.emit_store_rbp_rax(vreg_disp(*dst_tag));
                     enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
                 }

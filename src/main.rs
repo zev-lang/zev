@@ -240,8 +240,9 @@ fn main() {
         },
         "fmt" => {
             let formatted = zev::fmt::format_source(&source);
+            let normalized = source.replace("\r\n", "\n");
             if fmt_check {
-                if formatted != source {
+                if formatted != normalized {
                     eprintln!("format check failed: '{}'", file_path);
                     process::exit(1);
                 }

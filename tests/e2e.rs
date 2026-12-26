@@ -125,6 +125,25 @@ fn e2e_six_arguments_sysv_abi() {
 }
 
 #[test]
+fn e2e_more_than_six_arguments_stack_passed() {
+    let src = r#"
+    fn sum8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64 {
+        return a + b + c + d + e + f + g + h
+    }
+
+    fn sum9(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64) -> i64 {
+        return a + b + c + d + e + f + g + h + i
+    }
+
+    fn main() -> i64 {
+        return sum8(1, 2, 3, 4, 5, 6, 7, 8) + sum9(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    }
+    "#;
+    // 36 + 45 = 81
+    assert_eq!(run_zev(src), 81);
+}
+
+#[test]
 fn negative_immutable_assign_rejected_with_json() {
     let src = r#"
     fn main() -> i64 {
