@@ -20,6 +20,7 @@ pub const KERNEL32_IMPORTS: &[&str] = &[
     "CloseHandle",
     "CreateFileA",
     "ReadFile",
+    "GetCommandLineA",
 ];
 
 pub const IAT_EXIT_PROCESS: usize = 0;
@@ -30,6 +31,7 @@ pub const IAT_VIRTUAL_FREE: usize = 4;
 pub const IAT_CLOSE_HANDLE: usize = 5;
 pub const IAT_CREATE_FILE_A: usize = 6;
 pub const IAT_READ_FILE: usize = 7;
+pub const IAT_GET_COMMAND_LINE_A: usize = 8;
 
 fn align_up(v: usize, align: usize) -> usize {
     (v + align - 1) & !(align - 1)
@@ -53,6 +55,14 @@ pub fn pe_iat_vaddr(text_len: usize, import_idx: usize) -> u64 {
     PE_IMAGE_BASE + iat_rva as u64
 }
 
+/// Fixed virtual address of the writable 4 KiB `.bss` page (used for `argc`/`argv`).
+pub fn pe_bss_vaddr(text_len: usize) -> u64 {
+    let rdata_rva = pe_rdata_rva(text_len);
+    let rdata_len = build_rdata(rdata_rva).len() as u32;
+    let bss_rva = rdata_rva + align_up_u32(rdata_len, PE_SECTION_ALIGN);
+    PE_IMAGE_BASE + bss_rva as u64
+}
+
 /// Build a standalone Windows x86-64 PE32+ executable from raw `.text`+`.rodata` bytes.
 pub fn emit_pe64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     let text_vsize = code.len().max(1) as u32;
@@ -65,13 +75,16 @@ pub fn emit_pe64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     let rdata_raw_size = align_up(rdata_bytes.len(), PE_FILE_ALIGN as usize) as u32;
     let rdata_raw_ptr = text_raw_ptr + text_raw_size;
 
+    let bss_rva = rdata_rva + align_up_u32(rdata_vsize, PE_SECTION_ALIGN);
+    let bss_vsize: u32 = 0x1000;
+
     let table_len = ((KERNEL32_IMPORTS.len() + 1) * 8) as u32;
     let idt_rva = rdata_rva;
     let idt_size = 40u32;
     let iat_rva = rdata_rva + 40 + table_len;
     let iat_size = table_len;
 
-    let size_of_image = rdata_rva + align_up_u32(rdata_vsize, PE_SECTION_ALIGN);
+    let size_of_image = bss_rva + bss_vsize;
     let entry_rva = PE_TEXT_RVA + entry_offset as u32;
 
     let total_size = (rdata_raw_ptr + rdata_raw_size) as usize;
@@ -90,7 +103,7 @@ pub fn emit_pe64(code: &[u8], entry_offset: usize) -> Vec<u8> {
     let coff = pe + 4;
     let opt_size: u16 = 240; // PE32+ Optional Header size
     write_u16(&mut buf, coff, 0x8664); // Machine: IMAGE_FILE_MACHINE_AMD64
-    write_u16(&mut buf, coff + 2, 2); // NumberOfSections: .text, .rdata
+    write_u16(&mut buf, coff + 2, 3); // NumberOfSections: .text, .rdata, .bss
     write_u16(&mut buf, coff + 16, opt_size); // SizeOfOptionalHeader
     write_u16(&mut buf, coff + 18, 0x0022); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
 
@@ -147,6 +160,18 @@ pub fn emit_pe64(code: &[u8], entry_offset: usize) -> Vec<u8> {
         rdata_raw_size,
         rdata_raw_ptr,
         0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+    );
+
+    let sh2 = sh1 + 40;
+    write_section_header(
+        &mut buf,
+        sh2,
+        b".bss\0\0\0\0",
+        bss_vsize,
+        bss_rva,
+        0,
+        0,
+        0xC000_0080, // CNT_UNINITIALIZED_DATA | MEM_READ | MEM_WRITE
     );
 
     // 6. Section payloads

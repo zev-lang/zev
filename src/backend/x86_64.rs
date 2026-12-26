@@ -46,6 +46,7 @@ enum FixupTarget {
     Trap,
     StrAddr(StrId),
     PeIat(usize),
+    PeBss,
 }
 
 struct Fixup {
@@ -119,11 +120,24 @@ pub fn compile_module_for_target(
     let mut enc = Encoder::new();
     let mut diags = Vec::new();
 
+    // Detect if Windows binary uses argc/argv so we only emit GetCommandLineA parser when needed.
+    let needs_win_args = target == Target::WindowsX86_64
+        && module.funcs.iter().any(|f| {
+            f.blocks.iter().any(|bb| {
+                bb.insts
+                    .iter()
+                    .any(|i| matches!(i, Inst::Argc { .. } | Inst::ArgAt { .. }))
+            })
+        });
+
     // _start stub at offset 0
     let entry_offset = enc.len();
     if target == Target::WindowsX86_64 {
         // Win64 entry: rsp is 16-byte aligned + 8 (return addr) on entry -> sub rsp, 0x28
         enc.emit_sub_rsp_imm32(0x28);
+        if needs_win_args {
+            enc.emit_call_fixup(FixupTarget::Func("__zev_win_init_args".to_string()));
+        }
         enc.emit_call_fixup(FixupTarget::Func("main".to_string()));
         enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
         enc.emit_mov_rax_iat_fixup(pe::IAT_EXIT_PROCESS);
@@ -195,6 +209,10 @@ pub fn compile_module_for_target(
         func_offsets.insert("__zev_str_eq".to_string(), enc.len());
         emit_str_eq_helper(&mut enc);
     }
+    if needs_win_args {
+        func_offsets.insert("__zev_win_init_args".to_string(), enc.len());
+        emit_win_init_args_helper(&mut enc);
+    }
 
     // Append .rodata string literals right after .text inside the same PT_LOAD segment
     let mut str_offsets: Vec<usize> = Vec::with_capacity(module.strings.len());
@@ -212,6 +230,7 @@ pub fn compile_module_for_target(
                     VADDR_BASE + CODE_OFFSET + str_offsets[sid as usize] as u64
                 }
                 FixupTarget::PeIat(import_idx) => pe::pe_iat_vaddr(total_text_len, import_idx),
+                FixupTarget::PeBss => pe::pe_bss_vaddr(total_text_len),
                 _ => unreachable!(),
             };
             enc.code[fx.patch_offset..fx.patch_offset + 8].copy_from_slice(&vaddr.to_le_bytes());
@@ -220,7 +239,9 @@ pub fn compile_module_for_target(
                 FixupTarget::Func(name) => *func_offsets.get(&name).unwrap_or(&trap_offset),
                 FixupTarget::Block(fi, bi) => *block_offsets.get(&(fi, bi)).unwrap_or(&trap_offset),
                 FixupTarget::Trap => trap_offset,
-                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) => unreachable!(),
+                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
+                    unreachable!()
+                }
             };
             let next_ip = fx.patch_offset + 4;
             let rel = (target_addr as i64) - (next_ip as i64);
@@ -1214,7 +1235,11 @@ fn compile_func(
                     enc.emit_store_rbp_rdx(vreg_disp(*dst_val));
                 }
                 Inst::Argc { dst } => {
-                    enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
+                    if abi.target == Target::WindowsX86_64 {
+                        enc.emit_mov_reg_pe_bss_fixup(Reg::Rcx);
+                    } else {
+                        enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
+                    }
                     enc.emit(&[0x48, 0x8B, 0x01]); // mov rax, [rcx]
                     store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
@@ -1224,7 +1249,11 @@ fn compile_func(
                     idx,
                 } => {
                     load_into(enc, Reg::Rsi, resolve(&val_cache, *idx));
-                    enc.emit_mov_r_imm64(Reg::Rdx, BSS_VADDR as i64);
+                    if abi.target == Target::WindowsX86_64 {
+                        enc.emit_mov_reg_pe_bss_fixup(Reg::Rdx);
+                    } else {
+                        enc.emit_mov_r_imm64(Reg::Rdx, BSS_VADDR as i64);
+                    }
                     enc.emit(&[0x48, 0x8B, 0x0A]); // mov rcx, [rdx] (argc)
                     enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                     enc.emit_jae_fixup(FixupTarget::Trap); // bounds check: 0 <= idx < argc
@@ -2176,6 +2205,18 @@ impl Encoder {
         });
     }
 
+    fn emit_mov_reg_pe_bss_fixup(&mut self, dst: Reg) {
+        let rex = if dst.hi() { 0x49 } else { 0x48 };
+        self.emit(&[rex, 0xB8 + dst.low()]);
+        let patch_offset = self.len();
+        self.emit_i64(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: true,
+            target: FixupTarget::PeBss,
+        });
+    }
+
     fn emit_lea_rax_rbp(&mut self, disp: i32) {
         if let Ok(d8) = i8::try_from(disp) {
             self.emit(&[0x48, 0x8D, 0x45, d8 as u8]);
@@ -2838,6 +2879,152 @@ fn emit_str_eq_helper(enc: &mut Encoder) {
     enc.code[jne_scalar_false2] = (false_lbl - (jne_scalar_false2 + 1)) as u8;
     enc.emit(&[0x31, 0xC0]); // xor eax, eax
     enc.emit(&[0xC3]); // ret
+}
+
+/// Emit `__zev_win_init_args()` for Windows PE32+ executables.
+/// Calls `kernel32!GetCommandLineA`, splits unquoted spaces/tabs (supporting `"..."`),
+/// and writes `(argc, argv)` into the PE `.bss` page using the same layout as Linux/macOS.
+fn emit_win_init_args_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_push_reg(Reg::Rbx); // src cursor
+    enc.emit_push_reg(Reg::R12); // bss base
+    enc.emit_push_reg(Reg::R13); // argv write ptr
+    enc.emit_push_reg(Reg::R14); // str write ptr
+    enc.emit_push_reg(Reg::R15); // argc
+    // ret(8) + rbp(8) + 5 regs(40) = 56 -> sub rsp, 0x28 gives 96 (16-byte aligned) + shadow space
+    enc.emit_sub_rsp_imm32(0x28);
+
+    // GetCommandLineA() -> rax
+    enc.emit_mov_rax_iat_fixup(pe::IAT_GET_COMMAND_LINE_A);
+    enc.emit(&[0xFF, 0x10]); // call [rax]
+    enc.emit_mov_rr(Reg::Rbx, Reg::Rax);
+
+    enc.emit_mov_reg_pe_bss_fixup(Reg::R12);
+    enc.emit(&[0x4D, 0x8D, 0x6C, 0x24, 0x10]); // lea r13, [r12 + 0x10] (argv)
+    enc.emit(&[0x4D, 0x8D, 0xB4, 0x24, 0x10, 0x04, 0x00, 0x00]); // lea r14, [r12 + 0x410] (str buf)
+    enc.emit_mov_r_imm64(Reg::R15, 0); // argc = 0
+
+    // .outer: skip leading spaces / tabs
+    let outer = enc.len();
+    enc.emit(&[0x0F, 0xB6, 0x03]); // movzx eax, byte ptr [rbx]
+    enc.emit(&[0x84, 0xC0]); // test al, al
+    let jz_done1 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .done
+    enc.emit(&[0x3C, b' ']); // cmp al, ' '
+    let je_skip1 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .skip_ws
+    enc.emit(&[0x3C, b'\t']); // cmp al, '\t'
+    let je_skip2 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]); // je .skip_ws
+    let jmp_tok = enc.len() + 1;
+    enc.emit(&[0xEB, 0x00]); // jmp .token
+
+    // .skip_ws:
+    let skip_ws = enc.len();
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx
+    let back_outer = (outer as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, back_outer as u8]);
+
+    // .token: stop if argc >= 127
+    let token = enc.len();
+    enc.emit(&[0x49, 0x83, 0xFF, 127]); // cmp r15, 127
+    let jge_done = enc.len() + 1;
+    enc.emit(&[0x7D, 0x00]); // jge .done
+
+    // Check optional opening quote -> ecx = quote_mode (0 or 1)
+    enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+    enc.emit(&[0x3C, b'"']); // cmp al, '"'
+    let jne_noquote = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]);
+    enc.emit(&[0xB9, 0x01, 0x00, 0x00, 0x00]); // mov ecx, 1
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx (skip opening '"')
+    let noquote = enc.len();
+
+    // Record argv[argc] = r14; argc++
+    enc.emit(&[0x4D, 0x89, 0x75, 0x00]); // mov [r13], r14
+    enc.emit(&[0x49, 0x83, 0xC5, 0x08]); // add r13, 8
+    enc.emit(&[0x49, 0xFF, 0xC7]); // inc r15
+
+    // .copy:
+    let copy_loop = enc.len();
+    enc.emit(&[0x0F, 0xB6, 0x03]); // movzx eax, byte ptr [rbx]
+    enc.emit(&[0x84, 0xC0]); // test al, al
+    let jz_end_tok1 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+    enc.emit(&[0x85, 0xC9]); // test ecx, ecx
+    let jz_unquoted = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+    // Quoted mode: stop on '"'
+    enc.emit(&[0x3C, b'"']);
+    let jne_store1 = enc.len() + 1;
+    enc.emit(&[0x75, 0x00]);
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx (consume closing '"')
+    let jmp_end_tok = enc.len() + 1;
+    enc.emit(&[0xEB, 0x00]);
+
+    // .unquoted: stop on space/tab
+    let unquoted = enc.len();
+    enc.emit(&[0x3C, b' ']);
+    let je_end_tok2 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+    enc.emit(&[0x3C, b'\t']);
+    let je_end_tok3 = enc.len() + 1;
+    enc.emit(&[0x74, 0x00]);
+
+    // .store_byte: write byte if r14 < r12 + 0xFF0
+    let store_byte = enc.len();
+    enc.emit(&[0x49, 0x8D, 0x94, 0x24, 0xF0, 0x0F, 0x00, 0x00]); // lea rdx, [r12 + 0xFF0]
+    enc.emit_cmp_rr(Reg::R14, Reg::Rdx);
+    let jae_skip_write = enc.len() + 1;
+    enc.emit(&[0x73, 0x00]);
+    enc.emit(&[0x41, 0x88, 0x06]); // mov byte ptr [r14], al
+    enc.emit(&[0x49, 0xFF, 0xC6]); // inc r14
+    let skip_write = enc.len();
+    enc.emit(&[0x48, 0xFF, 0xC3]); // inc rbx
+    let back_copy = (copy_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, back_copy as u8]);
+
+    // .end_tok: NUL-terminate current token and loop back to .outer
+    let end_tok = enc.len();
+    enc.emit(&[0x41, 0xC6, 0x06, 0x00]); // mov byte ptr [r14], 0
+    enc.emit(&[0x49, 0xFF, 0xC6]); // inc r14
+    let back_outer2 = (outer as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, back_outer2 as u8]);
+
+    // .done: store argc at [r12] and argv (= r12+0x10) at [r12+8]
+    let done = enc.len();
+    enc.emit(&[0x4D, 0x89, 0x3C, 0x24]); // mov [r12], r15
+    enc.emit(&[0x49, 0x8D, 0x44, 0x24, 0x10]); // lea rax, [r12 + 0x10]
+    enc.emit(&[0x49, 0x89, 0x44, 0x24, 0x08]); // mov [r12 + 8], rax
+
+    enc.emit_lea_rsp_rbp(-40);
+    enc.emit_pop_reg(Reg::R15);
+    enc.emit_pop_reg(Reg::R14);
+    enc.emit_pop_reg(Reg::R13);
+    enc.emit_pop_reg(Reg::R12);
+    enc.emit_pop_reg(Reg::Rbx);
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    // Patch all rel8 jumps
+    let patch = |enc: &mut Encoder, pos: usize, target: usize| {
+        let rel = (target as isize) - ((pos + 1) as isize);
+        enc.code[pos] = i8::try_from(rel).expect("win_init_args jump out of rel8 range") as u8;
+    };
+    patch(enc, jz_done1, done);
+    patch(enc, je_skip1, skip_ws);
+    patch(enc, je_skip2, skip_ws);
+    patch(enc, jmp_tok, token);
+    patch(enc, jge_done, done);
+    patch(enc, jne_noquote, noquote);
+    patch(enc, jz_end_tok1, end_tok);
+    patch(enc, jz_unquoted, unquoted);
+    patch(enc, jne_store1, store_byte);
+    patch(enc, jmp_end_tok, end_tok);
+    patch(enc, je_end_tok2, end_tok);
+    patch(enc, je_end_tok3, end_tok);
+    patch(enc, jae_skip_write, skip_write);
 }
 
 #[cfg(test)]
