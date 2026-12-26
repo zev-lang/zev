@@ -251,8 +251,28 @@ pub fn compile_module_for_target(
             enc.code[fx.patch_offset..fx.patch_offset + 8].copy_from_slice(&vaddr.to_le_bytes());
         } else {
             let target_addr = match fx.target {
-                FixupTarget::Func(name) => *func_offsets.get(&name).unwrap_or(&trap_offset),
-                FixupTarget::Block(fi, bi) => *block_offsets.get(&(fi, bi)).unwrap_or(&trap_offset),
+                FixupTarget::Func(name) => match func_offsets.get(&name) {
+                    Some(&off) => off,
+                    None => {
+                        diags.push(Diagnostic::new(
+                            "Z3003",
+                            format!("unresolved function symbol '{}'", name),
+                            crate::diag::Span::new(0, 0),
+                        ));
+                        continue;
+                    }
+                },
+                FixupTarget::Block(fi, bi) => match block_offsets.get(&(fi, bi)) {
+                    Some(&off) => off,
+                    None => {
+                        diags.push(Diagnostic::new(
+                            "Z3003",
+                            format!("unresolved basic block target ({}, {:?})", fi, bi),
+                            crate::diag::Span::new(0, 0),
+                        ));
+                        continue;
+                    }
+                },
                 FixupTarget::Trap => trap_offset,
                 FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
                     unreachable!()

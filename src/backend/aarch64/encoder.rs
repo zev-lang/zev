@@ -224,7 +224,6 @@ impl Encoder {
 }
 
 #[cfg(test)]
-
 mod tests {
     use super::{Encoder, super::X0};
 

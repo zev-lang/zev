@@ -133,6 +133,17 @@ pub(super) fn compile_func(
         if let Some(d) = fused_cmp_dst {
             cached_only.insert(d);
         }
+        // Precompute last use index of each VReg in this block in O(B) instead of O(B^2).
+        let mut last_use_in_bb: HashMap<VReg, usize> = HashMap::new();
+        for (j, later) in bb.insts.iter().enumerate() {
+            later.for_each_use(|u| {
+                last_use_in_bb.insert(u, j);
+            });
+        }
+        bb.term.for_each_use(|u| {
+            last_use_in_bb.insert(u, bb.insts.len());
+        });
+
         for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
             let is_reg_forwarded = |d: VReg| -> bool {
                 is_used_only_next(d, bb, inst_idx, inst_count, &vreg_uses, &cross_block_vregs)
@@ -145,27 +156,7 @@ pub(super) fn compile_func(
                     if slot_regs.contains_key(slot) && {
                         // Safe to keep in `val_cache` unless a `StoreSlot` to the same slot
                         // occurs strictly before `dst`'s last use in this block.
-                        let mut last_use = inst_idx;
-                        for (j, later) in bb.insts.iter().enumerate().skip(inst_idx + 1) {
-                            let mut used = false;
-                            later.for_each_use(|u| {
-                                if u == *dst {
-                                    used = true;
-                                }
-                            });
-                            if used {
-                                last_use = j;
-                            }
-                        }
-                        let mut used_in_term = false;
-                        bb.term.for_each_use(|u| {
-                            if u == *dst {
-                                used_in_term = true;
-                            }
-                        });
-                        if used_in_term {
-                            last_use = bb.insts.len();
-                        }
+                        let last_use = last_use_in_bb.get(dst).copied().unwrap_or(inst_idx);
                         !bb.insts[inst_idx + 1..last_use.min(bb.insts.len())]
                             .iter()
                             .any(|i| matches!(i, Inst::StoreSlot { slot: s, .. } if s == slot))

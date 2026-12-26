@@ -113,18 +113,19 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
                 args,
             },
         ) = (&bb.term, &bb.insts[len - 1], &bb.insts[len - 2])
+            && ret_v == add_dst
+            && callee == &self_name
+            && args.len() == param_slots.len()
         {
-            if ret_v == add_dst && callee == &self_name && args.len() == param_slots.len() {
-                let other = if lhs == call_dst && rhs != call_dst {
-                    Some(*rhs)
-                } else if rhs == call_dst && lhs != call_dst {
-                    Some(*lhs)
-                } else {
-                    None
-                };
-                if let Some(other_v) = other {
-                    matches_idx.push((bi, other_v));
-                }
+            let other = if lhs == call_dst && rhs != call_dst {
+                Some(*rhs)
+            } else if rhs == call_dst && lhs != call_dst {
+                Some(*lhs)
+            } else {
+                None
+            };
+            if let Some(other_v) = other {
+                matches_idx.push((bi, other_v));
             }
         }
     }

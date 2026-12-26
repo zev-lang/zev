@@ -19,6 +19,9 @@ jobs:
       - name: Build release compiler
         run: cargo build --release
 
+      - name: Check Clippy lints
+        run: cargo clippy --all-targets -- -W clippy::all
+
       - name: Run Rust tests (full ELF64 E2E on Linux x86-64; cross-platform suite on all OSes)
         run: cargo test
 

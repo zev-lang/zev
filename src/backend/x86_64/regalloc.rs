@@ -145,6 +145,10 @@ pub(super) fn linear_scan_vregs(
                 | Inst::Sub { dst, .. }
                 | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
+                | Inst::Neg { dst, .. }
+                | Inst::Not { dst, .. }
+                | Inst::Cast { dst, .. }
+                | Inst::FNeg { dst, .. }
                 | Inst::FAdd { dst, .. }
                 | Inst::FSub { dst, .. }
                 | Inst::FMul { dst, .. }

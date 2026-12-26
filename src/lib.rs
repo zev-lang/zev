@@ -90,7 +90,7 @@ pub fn compile_program(
             Span::new(0, 0),
         )
         .with_help(
-            "currently supported native backends: linux-x86_64, macos-x86_64, windows-x86_64",
+            "currently supported native backends: linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64, windows-x86_64",
         )]);
     }
     let (asm, elf_bytes) = match opts.target {

@@ -29,18 +29,24 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     | Inst::LoadSlot { .. }
                     | Inst::StoreSlot { .. }
                     | Inst::Neg { .. }
+                    | Inst::FNeg { .. }
                     | Inst::Not { .. }
                     | Inst::Add { .. }
                     | Inst::Sub { .. }
                     | Inst::Mul { .. }
                     | Inst::Div { .. }
                     | Inst::Rem { .. }
+                    | Inst::FAdd { .. }
+                    | Inst::FSub { .. }
+                    | Inst::FMul { .. }
+                    | Inst::FDiv { .. }
                     | Inst::BitAnd { .. }
                     | Inst::BitOr { .. }
                     | Inst::BitXor { .. }
                     | Inst::Shl { .. }
                     | Inst::Shr { .. }
                     | Inst::Cmp { .. }
+                    | Inst::FCmp { .. }
             )
         });
         if pure {

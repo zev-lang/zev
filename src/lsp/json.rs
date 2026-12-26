@@ -218,7 +218,6 @@ impl<'a> JsonParser<'a> {
 }
 
 #[cfg(test)]
-
 mod tests {
     use super::{parse_json, Json};
     use super::super::handlers::{handle_definition, handle_hover};
