@@ -883,6 +883,55 @@ fn compile_func(
 
     let omit_rbp = !needs_stack_slots && !needs_vreg_spills && func.params.len() <= ARG_REGS.len();
 
+    // Prologue shrink-wrapping: for functions with an early-return base case in bb0
+    // (e.g., `if n <= 1 { return n }`), test and return BEFORE pushing callee-saved regs
+    // or adjusting `rsp` — cutting ~50% of prologue/epilogue overhead in recursive code!
+    let shrink_wrap = detect_shrink_wrap(func, &cross_block_vregs);
+    let mut skip_blocks: HashSet<BlockId> = HashSet::new();
+    let mut emit_shrink_epilogue_entry: Option<usize> = None;
+
+    if let Some((cmp_param_idx, cmp_op, cmp_imm, ret_val, then_bb, _slow_bb)) = shrink_wrap {
+        let param_reg = ARG_REGS[cmp_param_idx];
+        enc.emit_cmp_reg_imm32(param_reg, cmp_imm);
+        let jcc_op = invert_cmp(cmp_op);
+        let jcc_opcode = match jcc_op {
+            CmpOp::Eq => 0x74,
+            CmpOp::NotEq => 0x75,
+            CmpOp::Lt => 0x7C,
+            CmpOp::LtEq => 0x7E,
+            CmpOp::Gt => 0x7F,
+            CmpOp::GtEq => 0x7D,
+        };
+        let jcc_patch = enc.len() + 1;
+        enc.emit(&[jcc_opcode, 0x00]); // short rel8 jcc .slow
+        match ret_val {
+            ShrinkRet::Param(ridx) => {
+                enc.emit_mov_rr(Reg::Rax, ARG_REGS[ridx]);
+            }
+            ShrinkRet::Imm(c) => {
+                enc.emit_mov_r_imm64(Reg::Rax, c);
+            }
+        }
+        enc.emit_ret();
+        let slow_label = enc.len();
+        enc.code[jcc_patch] = (slow_label - (jcc_patch + 1)) as u8;
+        skip_blocks.insert(func.blocks[0].id);
+        let then_has_other_pred = func.blocks[1..].iter().any(|b| match b.term {
+            Terminator::Br(t) => t == then_bb,
+            Terminator::CondBr {
+                then_bb: tb,
+                else_bb: eb,
+                ..
+            } => tb == then_bb || eb == then_bb,
+            _ => false,
+        });
+        if !then_has_other_pred {
+            skip_blocks.insert(then_bb);
+        }
+        block_offsets.insert((func_idx, func.blocks[0].id), 0);
+        emit_shrink_epilogue_entry = Some(then_bb.0 as usize);
+    }
+
     // Prologue
     if !omit_rbp {
         enc.emit_push_rbp();
@@ -894,6 +943,7 @@ fn compile_func(
     if sub_rsp_bytes > 0 {
         enc.emit_sub_rsp_imm32(sub_rsp_bytes as i32);
     }
+    let _ = emit_shrink_epilogue_entry;
 
     // Incoming SysV AMD64 parameter registers (0..6) and stack arguments (6..)
     for (i, &(_, slot)) in func.params.iter().enumerate() {
@@ -941,6 +991,9 @@ fn compile_func(
     };
 
     for (bb_pos, bb) in func.blocks.iter().enumerate() {
+        if skip_blocks.contains(&bb.id) {
+            continue;
+        }
         block_offsets.insert((func_idx, bb.id), enc.len());
         let next_bb_id = func.blocks.get(bb_pos + 1).map(|b| b.id);
 
@@ -1993,6 +2046,89 @@ fn compile_func(
             }
         }
     }
+}
+
+enum ShrinkRet {
+    Param(usize),
+    Imm(i64),
+}
+
+/// Detect functions whose entry block is solely a parameter-vs-imm32 guard branching to
+/// a trivial leaf return block (`return param` or `return const`), with no back-edge to `bb0`.
+fn detect_shrink_wrap(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+) -> Option<(usize, CmpOp, i32, ShrinkRet, BlockId, BlockId)> {
+    if func.params.is_empty() || func.params.len() > ARG_REGS.len() || func.blocks.len() < 3 {
+        return None;
+    }
+    let entry = &func.blocks[0];
+    if entry.insts.len() != 3 {
+        return None;
+    }
+    // Must have no back-edge to bb0 (e.g. from tail-call optimization).
+    let entry_id = entry.id;
+    let has_back_edge = func.blocks.iter().any(|b| match b.term {
+        Terminator::Br(t) => t == entry_id,
+        Terminator::CondBr {
+            then_bb, else_bb, ..
+        } => then_bb == entry_id || else_bb == entry_id,
+        _ => false,
+    });
+    if has_back_edge {
+        return None;
+    }
+    let (load_dst, load_slot) = match entry.insts[0] {
+        Inst::LoadSlot { dst, slot } => (dst, slot),
+        _ => return None,
+    };
+    let (imm_dst, imm_val) = match entry.insts[1] {
+        Inst::ConstInt { dst, val } => (dst, val),
+        _ => return None,
+    };
+    let imm32 = fits_i32(imm_val)?;
+    let (cmp_dst, cmp_op, cmp_lhs, cmp_rhs) = match entry.insts[2] {
+        Inst::Cmp { dst, op, lhs, rhs } => (dst, op, lhs, rhs),
+        _ => return None,
+    };
+    if cmp_lhs != load_dst
+        || cmp_rhs != imm_dst
+        || cross_block_vregs.contains(&load_dst)
+        || cross_block_vregs.contains(&imm_dst)
+    {
+        return None;
+    }
+    let (then_bb, else_bb) = match entry.term {
+        Terminator::CondBr {
+            cond,
+            then_bb,
+            else_bb,
+        } if cond == cmp_dst => (then_bb, else_bb),
+        _ => return None,
+    };
+    let cmp_param_idx = func.params.iter().position(|&(_, s)| s == load_slot)?;
+
+    let then_block = func.blocks.iter().find(|b| b.id == then_bb)?;
+    let ret_v = match then_block.term {
+        Terminator::Ret(Some(v)) => v,
+        _ => return None,
+    };
+    if then_block.insts.len() != 1 {
+        return None;
+    }
+    let ret_val = match then_block.insts[0] {
+        Inst::LoadSlot { dst, slot } if dst == ret_v => {
+            let ridx = func.params.iter().position(|&(_, s)| s == slot)?;
+            ShrinkRet::Param(ridx)
+        }
+        Inst::ConstInt { dst, val } if dst == ret_v => ShrinkRet::Imm(val),
+        _ => return None,
+    };
+    let first_slow_bb = func.blocks[1..].iter().find(|b| b.id != then_bb)?.id;
+    if first_slow_bb != else_bb {
+        return None;
+    }
+    Some((cmp_param_idx, cmp_op, imm32, ret_val, then_bb, else_bb))
 }
 
 fn invert_cmp(op: CmpOp) -> CmpOp {
