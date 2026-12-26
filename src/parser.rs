@@ -176,6 +176,7 @@ impl Parser {
                     "f64" => Ok(Type::F64),
                     "bool" => Ok(Type::Bool),
                     "str" => Ok(Type::Str),
+                    "StrBuf" => Ok(Type::StrBuf),
                     "Vec" => {
                         self.expect(&TokenKind::LBracket, "'['")?;
                         let elem = self.parse_type()?;

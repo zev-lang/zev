@@ -136,6 +136,34 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "str_slice".to_string(),
+        FuncSig {
+            params: vec![Type::Str, Type::I64, Type::I64],
+            ret_ty: Type::Str,
+        },
+    );
+    checker.funcs.insert(
+        "sbuf_push_str".to_string(),
+        FuncSig {
+            params: vec![Type::Mut(Box::new(Type::StrBuf)), Type::Str],
+            ret_ty: Type::Unit,
+        },
+    );
+    checker.funcs.insert(
+        "sbuf_push_byte".to_string(),
+        FuncSig {
+            params: vec![Type::Mut(Box::new(Type::StrBuf)), Type::I64],
+            ret_ty: Type::Unit,
+        },
+    );
+    checker.funcs.insert(
+        "sbuf_as_str".to_string(),
+        FuncSig {
+            params: vec![Type::Ref(Box::new(Type::StrBuf))],
+            ret_ty: Type::Str,
+        },
+    );
+    checker.funcs.insert(
         "argc".to_string(),
         FuncSig {
             params: Vec::new(),
@@ -185,9 +213,10 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
 
-    // 1. Register struct declarations and reject borrow fields (second-class borrows!)
+    // 1. Register raw struct declarations & reject duplicate names / borrow fields.
+    let mut struct_decls: HashMap<String, &StructDecl> = HashMap::new();
     for s in &program.structs {
-        if checker.structs.contains_key(&s.name) {
+        if struct_decls.contains_key(&s.name) {
             checker.diags.push(Diagnostic::new(
                 "Z1001",
                 format!("duplicate struct '{}'", s.name),
@@ -195,8 +224,6 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             ));
             continue;
         }
-        let mut fields = Vec::new();
-        let mut offset = 0usize;
         let mut seen = HashSet::new();
         for f in &s.fields {
             if !seen.insert(&f.name) {
@@ -221,53 +248,94 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
                     )
                     .with_help("references are second-class in Zev; store an owned value instead"),
                 );
+            }
+        }
+        struct_decls.insert(s.name.clone(), s);
+    }
+
+    // 2. Compute deterministic layouts recursively (supports nested structs, rejects cycles).
+    fn compute_layout(
+        name: &str,
+        struct_decls: &HashMap<String, &StructDecl>,
+        enums: &HashMap<String, EnumLayout>,
+        visiting: &mut HashSet<String>,
+        layouts: &mut HashMap<String, StructLayout>,
+        diags: &mut Vec<Diagnostic>,
+    ) -> usize {
+        if let Some(existing) = layouts.get(name) {
+            return existing.size;
+        }
+        let Some(decl) = struct_decls.get(name).copied() else {
+            return 8;
+        };
+        if !visiting.insert(name.to_string()) {
+            diags.push(
+                Diagnostic::new(
+                    "Z1009",
+                    format!("recursive struct '{}' has infinite size", name),
+                    decl.span,
+                )
+                .with_help("use a region-allocated handle instead of embedding a struct inside itself"),
+            );
+            return 8;
+        }
+        let mut fields = Vec::new();
+        let mut offset = 0usize;
+        let mut seen = HashSet::new();
+        for f in &decl.fields {
+            if !seen.insert(&f.name) || f.ty.is_borrow() {
                 continue;
             }
-            // All scalar/str fields are 8-byte aligned slots in v0.1
-            let fsize = match &f.ty {
+            let norm_ty = match &f.ty {
+                Type::Struct(n) if enums.contains_key(n) => Type::Enum(n.clone()),
+                other => other.clone(),
+            };
+            let fsize = match &norm_ty {
                 Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 | Type::Bool => 8,
                 Type::Str | Type::OptionI64 | Type::ResultI64 | Type::Enum(_) => 16,
-                Type::Vec(_) => 24,
+                Type::Vec(_) | Type::StrBuf => 24,
                 Type::Unit => 0,
-                Type::Struct(_) => 8, // validated in pass 2
+                Type::Struct(sub) => {
+                    if !struct_decls.contains_key(sub) {
+                        diags.push(Diagnostic::new(
+                            "Z1003",
+                            format!("unknown struct type '{}'", sub),
+                            f.span,
+                        ));
+                        8
+                    } else {
+                        compute_layout(sub, struct_decls, enums, visiting, layouts, diags)
+                    }
+                }
                 Type::TypeParam(_) => 8,
                 Type::Ref(_) | Type::Mut(_) => unreachable!(),
             };
-            fields.push((f.name.clone(), f.ty.clone(), offset));
+            fields.push((f.name.clone(), norm_ty, offset));
             offset += fsize;
         }
-        checker.structs.insert(
-            s.name.clone(),
+        visiting.remove(name);
+        let size = offset.max(8);
+        layouts.insert(
+            name.to_string(),
             StructLayout {
-                name: s.name.clone(),
+                name: name.to_string(),
                 fields,
-                size: offset.max(8),
+                size,
             },
         );
+        size
     }
 
-    // 2. Validate struct field types exist (and nested struct sizes if any)
+    let mut visiting = HashSet::new();
     for s in &program.structs {
-        for f in &s.fields {
-            if let Type::Struct(ref target) = f.ty {
-                if !checker.structs.contains_key(target) {
-                    checker.diags.push(Diagnostic::new(
-                        "Z1003",
-                        format!("unknown struct type '{}'", target),
-                        f.span,
-                    ));
-                } else {
-                    checker.diags.push(Diagnostic::new(
-                        "Z1009",
-                        format!(
-                            "nested struct field '{}.{}' is not yet supported in v0.1",
-                            s.name, f.name
-                        ),
-                        f.span,
-                    ));
-                }
-            }
-        }
+        compute_layout(
+            &s.name,
+            &struct_decls,
+            &checker.enums,
+            &mut visiting,
+            &mut checker.structs,
+            &mut checker.diags,
+        );
     }
 
     // 3. Register function signatures and reject returning borrows
@@ -387,7 +455,8 @@ impl Checker {
         match &expr.kind {
             ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
             ExprKind::Borrow { name, .. } => self.lookup_var(name).and_then(|v| v.region_depth),
-            ExprKind::Call { callee, args, .. } if callee == "arena_new" || callee == "vec_new" => {
+            ExprKind::Call { callee, args, .. }
+                if callee == "arena_new" || callee == "vec_new" || callee == "sbuf_new" => {
                 if let Some(Expr {
                     kind: ExprKind::Ident(rname),
                     ..
@@ -1279,6 +1348,44 @@ impl Checker {
                         self.diags.push(Diagnostic::new("Z1005", format!("'{}' expects '{}'", callee, expected.name()), args[0].span));
                     }
                     return Some(Type::Bool);
+                }
+
+                // Built-in region StrBuf allocation: sbuf_new(region_name, cap: i64) -> StrBuf
+                if callee == "sbuf_new" {
+                    if args.len() != 2 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("'sbuf_new' expects 2 arguments (region, cap), found {}", args.len()),
+                            expr.span,
+                        ));
+                        return Some(Type::StrBuf);
+                    }
+                    match &args[0].kind {
+                        ExprKind::Ident(rname) => {
+                            if self.lookup_region(rname).is_none() {
+                                self.diags.push(Diagnostic::new(
+                                    "Z2006",
+                                    format!("unknown or out-of-scope region '{}'", rname),
+                                    args[0].span,
+                                ));
+                            }
+                        }
+                        _ => self.diags.push(Diagnostic::new(
+                            "Z2006",
+                            "first argument to 'sbuf_new' must be a region name",
+                            args[0].span,
+                        )),
+                    }
+                    if let Some(ct) = self.check_expr(&args[1]) {
+                        if ct != Type::I64 {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!("'sbuf_new' capacity must be 'i64', found '{}'", ct.name()),
+                                args[1].span,
+                            ));
+                        }
+                    }
+                    return Some(Type::StrBuf);
                 }
 
                 // Built-in region Vec allocation: vec_new[T](region_name, cap: i64) -> Vec[T]

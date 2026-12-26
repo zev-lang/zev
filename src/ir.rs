@@ -166,6 +166,38 @@ pub enum Inst {
         len: VReg,
         idx: VReg,
     },
+    /// Zero-copy bounds-checked substring slice (0 <= start <= end <= len) -> (ptr, len).
+    StrSlice {
+        dst_ptr: VReg,
+        dst_len: VReg,
+        ptr: VReg,
+        len: VReg,
+        start: VReg,
+        end: VReg,
+    },
+    /// Allocates a StrBuf header (24 bytes: { data_ptr, len, cap }) + byte buffer (cap bytes) in region.
+    SBufNew {
+        dst: VReg,
+        state_slot: SlotId,
+        cap: VReg,
+    },
+    /// Appends a str fat pointer into StrBuf (traps on overflow).
+    SBufPushStr {
+        buf_ptr: VReg,
+        str_ptr: VReg,
+        str_len: VReg,
+    },
+    /// Appends a single byte into StrBuf (traps on overflow).
+    SBufPushByte {
+        buf_ptr: VReg,
+        byte: VReg,
+    },
+    /// Zero-copy view of StrBuf as (ptr, len) str fat pointer.
+    SBufAsStr {
+        dst_ptr: VReg,
+        dst_len: VReg,
+        buf_ptr: VReg,
+    },
     /// Allocates a 64 KiB anonymous mmap arena and stores base/cursor in `state_slot` (2 words).
     RegionEnter {
         state_slot: SlotId,

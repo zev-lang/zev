@@ -187,7 +187,8 @@ fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>, Vec<Reg
                 Inst::RegionEnter { state_slot }
                 | Inst::RegionAlloc { state_slot, .. }
                 | Inst::RegionExit { state_slot }
-                | Inst::VecNew { state_slot, .. } => {
+                | Inst::VecNew { state_slot, .. }
+                | Inst::SBufNew { state_slot, .. } => {
                     pinned.insert(*state_slot);
                 }
                 Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
@@ -496,6 +497,33 @@ fn compile_func(
                     record_use(*len, bb.id);
                     record_use(*idx, bb.id);
                 }
+                Inst::StrSlice {
+                    ptr,
+                    len,
+                    start,
+                    end,
+                    ..
+                } => {
+                    record_use(*ptr, bb.id);
+                    record_use(*len, bb.id);
+                    record_use(*start, bb.id);
+                    record_use(*end, bb.id);
+                }
+                Inst::SBufNew { cap, .. } => record_use(*cap, bb.id),
+                Inst::SBufPushStr {
+                    buf_ptr,
+                    str_ptr,
+                    str_len,
+                } => {
+                    record_use(*buf_ptr, bb.id);
+                    record_use(*str_ptr, bb.id);
+                    record_use(*str_len, bb.id);
+                }
+                Inst::SBufPushByte { buf_ptr, byte } => {
+                    record_use(*buf_ptr, bb.id);
+                    record_use(*byte, bb.id);
+                }
+                Inst::SBufAsStr { buf_ptr, .. } => record_use(*buf_ptr, bb.id),
                 Inst::Add { lhs, rhs, .. }
                 | Inst::Sub { lhs, rhs, .. }
                 | Inst::Mul { lhs, rhs, .. }
@@ -592,6 +620,7 @@ fn compile_func(
                 | Inst::SysClose { dst, .. }
                 | Inst::RegionAlloc { dst, .. }
                 | Inst::VecNew { dst, .. }
+                | Inst::SBufNew { dst, .. }
                 | Inst::VecGet { dst, .. }
                 | Inst::VecLen { dst, .. }
                 | Inst::Cmp { dst, .. }
@@ -612,6 +641,12 @@ fn compile_func(
                     always_spill.insert(*dst_val);
                 }
                 Inst::ArgAt {
+                    dst_ptr, dst_len, ..
+                }
+                | Inst::StrSlice {
+                    dst_ptr, dst_len, ..
+                }
+                | Inst::SBufAsStr {
                     dst_ptr, dst_len, ..
                 } => {
                     always_spill.insert(*dst_ptr);
@@ -974,6 +1009,104 @@ fn compile_func(
                     enc.emit_jae_fixup(FixupTarget::Trap); // unsigned(idx) >= unsigned(len) => trap
                     enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
                     store_rax_if_needed(enc, &mut val_cache, *dst);
+                }
+                Inst::StrSlice {
+                    dst_ptr,
+                    dst_len,
+                    ptr,
+                    len,
+                    start,
+                    end,
+                } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *ptr));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *len));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *start));
+                    load_into(enc, Reg::Rdx, resolve(&val_cache, *end));
+                    // Bounds check: unsigned(end) <= unsigned(len) && unsigned(start) <= unsigned(end)
+                    enc.emit_cmp_rr(Reg::Rdx, Reg::Rcx);
+                    enc.emit_ja_fixup(FixupTarget::Trap);
+                    enc.emit_cmp_rr(Reg::Rsi, Reg::Rdx);
+                    enc.emit_ja_fixup(FixupTarget::Trap);
+                    enc.emit_add_rr(Reg::Rax, Reg::Rsi); // slice_ptr = ptr + start
+                    enc.emit_sub_rr(Reg::Rdx, Reg::Rsi); // slice_len = end - start
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_ptr));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_len));
+                }
+                Inst::SBufNew {
+                    dst,
+                    state_slot,
+                    cap,
+                } => {
+                    let base_disp = slot_disp(*state_slot);
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *cap));
+                    // Guard negative or > 65504 bytes in 64 KiB arena
+                    enc.emit_cmp_reg_imm32(Reg::Rcx, 65504);
+                    enc.emit_ja_fixup(FixupTarget::Trap);
+                    // Align total allocation size up to 8 bytes: (cap + 24 + 7) & !7
+                    enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
+                    enc.emit_add_reg_imm32(Reg::Rsi, 31);
+                    enc.emit(&[0x48, 0x83, 0xE6, 0xF8]); // and rsi, -8
+                    enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8); // cursor
+                    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    enc.emit_add_rr(Reg::Rdx, Reg::Rsi); // next_cursor
+                    enc.emit_load_reg_rbp(Reg::Rsi, base_disp); // base
+                    enc.emit_add_reg_imm32(Reg::Rsi, 65536); // end
+                    enc.emit_cmp_rr(Reg::Rdx, Reg::Rsi);
+                    enc.emit_ja_fixup(FixupTarget::Trap);
+                    enc.emit(&[0x48, 0x89, 0x95]); // mov [rbp+base+8], rdx
+                    enc.emit_i32(base_disp + 8);
+                    // Init header: data_ptr = rax+24, len = 0, cap = rcx
+                    enc.emit(&[0x48, 0x8D, 0x50, 24]); // lea rdx, [rax + 24]
+                    enc.emit(&[0x48, 0x89, 0x10]); // mov [rax], rdx
+                    enc.emit(&[0x48, 0xC7, 0x40, 8, 0, 0, 0, 0]); // mov qword [rax + 8], 0
+                    enc.emit(&[0x48, 0x89, 0x48, 16]); // mov [rax + 16], rcx
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::SBufPushStr {
+                    buf_ptr,
+                    str_ptr,
+                    str_len,
+                } => {
+                    load_into(enc, Reg::R8, resolve(&val_cache, *buf_ptr));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *str_ptr));
+                    load_into(enc, Reg::Rcx, resolve(&val_cache, *str_len));
+                    // len = [r8+8], cap = [r8+16]; check len + str_len <= cap
+                    enc.emit(&[0x49, 0x8B, 0x40, 0x08]); // mov rax, [r8 + 8]
+                    enc.emit(&[0x49, 0x8B, 0x50, 0x10]); // mov rdx, [r8 + 16]
+                    enc.emit_mov_rr(Reg::R9, Reg::Rax);
+                    enc.emit_add_rr(Reg::R9, Reg::Rcx); // new_len
+                    enc.emit_jc_fixup(FixupTarget::Trap); // overflow guard
+                    enc.emit_cmp_rr(Reg::R9, Reg::Rdx);
+                    enc.emit_ja_fixup(FixupTarget::Trap); // new_len > cap => trap
+                    // Copy bytes: rdi = [r8] + len, rsi = str_ptr, rcx = str_len
+                    enc.emit(&[0x49, 0x8B, 0x38]); // mov rdi, [r8]
+                    enc.emit_add_rr(Reg::Rdi, Reg::Rax);
+                    enc.emit(&[0xFC]); // cld
+                    enc.emit(&[0xF3, 0xA4]); // rep movsb
+                    enc.emit(&[0x4D, 0x89, 0x48, 0x08]); // mov [r8 + 8], r9
+                }
+                Inst::SBufPushByte { buf_ptr, byte } => {
+                    load_into(enc, Reg::R8, resolve(&val_cache, *buf_ptr));
+                    load_into(enc, Reg::Rsi, resolve(&val_cache, *byte));
+                    enc.emit(&[0x49, 0x8B, 0x40, 0x08]); // mov rax, [r8 + 8] (len)
+                    enc.emit(&[0x49, 0x8B, 0x50, 0x10]); // mov rdx, [r8 + 16] (cap)
+                    enc.emit_cmp_rr(Reg::Rax, Reg::Rdx);
+                    enc.emit_jae_fixup(FixupTarget::Trap);
+                    enc.emit(&[0x49, 0x8B, 0x08]); // mov rcx, [r8] (data_ptr)
+                    enc.emit(&[0x40, 0x88, 0x34, 0x01]); // mov byte ptr [rcx + rax], sil
+                    enc.emit_add_reg_imm32(Reg::Rax, 1);
+                    enc.emit(&[0x49, 0x89, 0x40, 0x08]); // mov [r8 + 8], rax
+                }
+                Inst::SBufAsStr {
+                    dst_ptr,
+                    dst_len,
+                    buf_ptr,
+                } => {
+                    load_into(enc, Reg::R8, resolve(&val_cache, *buf_ptr));
+                    enc.emit(&[0x49, 0x8B, 0x00]); // mov rax, [r8] (data_ptr)
+                    enc.emit(&[0x49, 0x8B, 0x50, 0x08]); // mov rdx, [r8 + 8] (len)
+                    enc.emit_store_rbp_rax(vreg_disp(*dst_ptr));
+                    enc.emit_store_rbp_rdx(vreg_disp(*dst_len));
                 }
                 Inst::Cast { dst, kind, src } => {
                     load_into(enc, Reg::Rax, resolve(&val_cache, *src));
@@ -1861,6 +1994,17 @@ impl Encoder {
 
     fn emit_ja_fixup(&mut self, target: FixupTarget) {
         self.emit(&[0x0F, 0x87]);
+        let patch_offset = self.len();
+        self.emit_i32(0);
+        self.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target,
+        });
+    }
+
+    fn emit_jc_fixup(&mut self, target: FixupTarget) {
+        self.emit(&[0x0F, 0x82]);
         let patch_offset = self.len();
         self.emit_i32(0);
         self.fixups.push(Fixup {

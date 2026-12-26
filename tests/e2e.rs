@@ -1315,6 +1315,120 @@ fn negative_implicit_width_mixing_rejected() {
     assert_eq!(err[0].code, "Z1005");
 }
 
+#[test]
+fn e2e_nested_structs_and_chained_field_access() {
+    let src = r#"
+    struct Point {
+        x: i64
+        y: i64
+    }
+
+    struct Rect {
+        origin: Point
+        size: Point
+    }
+
+    fn area(r: ref Rect) -> i64 {
+        return r.size.x * r.size.y
+    }
+
+    fn main() -> i64 {
+        let r = Rect {
+            origin: Point { x: 3, y: 4 },
+            size: Point { x: 5, y: 6 }
+        }
+        // 3 + 4 + (5 * 6) = 37
+        return r.origin.x + r.origin.y + area(ref r)
+    }
+    "#;
+    assert_eq!(run_zev(src), 37);
+}
+
+#[test]
+fn negative_recursive_struct_cycle_rejected() {
+    let src = r#"
+    struct Node {
+        val: i64
+        next: Node
+    }
+    fn main() -> i64 { return 0 }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert!(err.iter().any(|d| d.code == "Z1009"), "expected Z1009, got {:?}", err);
+}
+
+#[test]
+fn e2e_str_slice_zero_copy() {
+    let src = r#"
+    fn main() -> i64 {
+        let s = "hello zev lang!"
+        let mid = str_slice(s, 6, 9)
+        write_str(mid)
+        write_str("\n")
+        return str_len(mid)
+    }
+    "#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(stdout, "zev\n");
+    assert_eq!(code, 3);
+}
+
+#[test]
+fn negative_str_slice_oob_traps() {
+    let src = r#"
+    fn main() -> i64 {
+        let s = "abc"
+        let bad = str_slice(s, 2, 5)
+        return str_len(bad)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_slcoob_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected str_slice OOB trap (SIGILL)");
+}
+
+#[test]
+fn e2e_region_strbuf_dynamic_string_builder() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var sb = sbuf_new(arena, 64)
+            sbuf_push_str(mut sb, "hello ")
+            sbuf_push_str(mut sb, "zev")
+            sbuf_push_byte(mut sb, 33)
+            sbuf_push_byte(mut sb, 10)
+            let built = sbuf_as_str(ref sb)
+            write_str(built)
+            return str_len(built)
+        }
+        return 0
+    }
+    "#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(stdout, "hello zev!\n");
+    assert_eq!(code, 11);
+}
+
+#[test]
+fn negative_strbuf_escape_region_rejected() {
+    let src = r#"
+    fn main() -> i64 {
+        region arena {
+            var sb = sbuf_new(arena, 16)
+            return sb
+        }
+        return 0
+    }
+    "#;
+    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+}
+
+
 
 
 

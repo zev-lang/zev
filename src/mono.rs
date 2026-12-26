@@ -95,6 +95,7 @@ fn mangle_ty(ty: &Type) -> String {
         Type::Str => "str".to_string(),
         Type::Unit => "unit".to_string(),
         Type::Vec(elem) => format!("Vec_{}", mangle_ty(elem)),
+        Type::StrBuf => "StrBuf".to_string(),
         Type::OptionI64 => "Option_i64".to_string(),
         Type::ResultI64 => "Result_i64_i64".to_string(),
         Type::Struct(n) | Type::Enum(n) | Type::TypeParam(n) => n.clone(),

@@ -138,7 +138,7 @@ fn lower_type(ty: &Type) -> IrType {
         Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         Type::OptionI64 | Type::ResultI64 | Type::Enum(_) | Type::Str => IrType::Pair,
-        Type::Struct(_) | Type::Vec(_) | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
+        Type::Struct(_) | Type::Vec(_) | Type::StrBuf | Type::Ref(_) | Type::Mut(_) => IrType::Ptr,
         Type::Unit => IrType::Void,
         Type::TypeParam(n) => panic!("unmonomorphized type param '{}'", n),
     }
@@ -348,7 +348,9 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => self.infer_expr_type(lhs),
                 _ => Type::Bool,
             },
-            ExprKind::Call { callee, .. } if callee == "arg_at" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "arg_at" || callee == "str_slice" || callee == "sbuf_as_str" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
+            ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
             ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
                 Type::ResultI64
@@ -409,15 +411,7 @@ impl<'a> FuncLowerer<'a> {
                     let slot = self.new_slot(words as u32);
                     let ptr = self.new_vreg();
                     self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                    for (fname, fexpr) in fields {
-                        let off = layout.field(fname).expect("sema validated").1;
-                        let val = self.lower_expr(fexpr);
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: off as i32,
-                            src: val,
-                        });
-                    }
+                    self.lower_struct_fields_into(ptr, 0, sname, fields);
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
                 } else if matches!(
                     init.kind,
@@ -451,6 +445,11 @@ impl<'a> FuncLowerer<'a> {
                         let ptr = self.lower_expr(init);
                         let slot = self.new_slot(1);
                         self.define_var_ext(name.clone(), slot, Type::Struct(sname), true);
+                        self.emit(Inst::StoreSlot { slot, src: ptr });
+                    } else if callee == "sbuf_new" {
+                        let ptr = self.lower_expr(init);
+                        let slot = self.new_slot(1);
+                        self.define_var_ext(name.clone(), slot, Type::StrBuf, true);
                         self.emit(Inst::StoreSlot { slot, src: ptr });
                     } else if callee == "vec_new" {
                         let ptr = self.lower_expr(init);
@@ -932,51 +931,13 @@ impl<'a> FuncLowerer<'a> {
                 }
                 ptr
             }
-            ExprKind::Field { base, field } => {
-                let (ptr, sname) = match &base.kind {
-                    ExprKind::Ident(name) => {
-                        let (slot, bty, is_indirect) = self.lookup_var_ext(name);
-                        match bty {
-                            Type::Struct(s) => {
-                                let p = self.new_vreg();
-                                if is_indirect {
-                                    self.emit(Inst::LoadSlot { dst: p, slot });
-                                } else {
-                                    self.emit(Inst::AddrOfSlot { dst: p, slot });
-                                }
-                                (p, s)
-                            }
-                            Type::Ref(inner) | Type::Mut(inner) => match *inner {
-                                Type::Struct(s) => {
-                                    let p = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: p, slot });
-                                    (p, s)
-                                }
-                                _ => unreachable!(),
-                            },
-                            _ => unreachable!(),
-                        }
-                    }
-                    _ => {
-                        let bt = self.infer_expr_type(base);
-                        let sname = match bt {
-                            Type::Struct(s) => s,
-                            Type::Ref(inner) | Type::Mut(inner) => match *inner {
-                                Type::Struct(s) => s,
-                                _ => unreachable!(),
-                            },
-                            _ => unreachable!(),
-                        };
-                        let p = self.lower_expr(base);
-                        (p, sname)
-                    }
-                };
-                let off = self.struct_offset(&sname, field);
+            ExprKind::Field { .. } => {
+                let (ptr, off, _fty) = self.lower_field_addr(expr);
                 let dst = self.new_vreg();
                 self.emit(Inst::LoadMem {
                     dst,
                     ptr,
-                    offset: off as i32,
+                    offset: off,
                 });
                 dst
             }
@@ -1260,6 +1221,42 @@ impl<'a> FuncLowerer<'a> {
                     return tag;
                 }
 
+                if callee == "sbuf_new" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let cap = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SBufNew {
+                        dst,
+                        state_slot,
+                        cap,
+                    });
+                    return dst;
+                }
+                if callee == "sbuf_push_str" {
+                    let buf_ptr = self.lower_expr(&args[0]);
+                    let (str_ptr, str_len) = self.lower_pair_expr(&args[1]);
+                    self.emit(Inst::SBufPushStr {
+                        buf_ptr,
+                        str_ptr,
+                        str_len,
+                    });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "sbuf_push_byte" {
+                    let buf_ptr = self.lower_expr(&args[0]);
+                    let byte = self.lower_expr(&args[1]);
+                    self.emit(Inst::SBufPushByte { buf_ptr, byte });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+
                 if callee == "vec_new" {
                     let rname = match &args[0].kind {
                         ExprKind::Ident(n) => n.clone(),
@@ -1425,7 +1422,9 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => Type::OptionI64,
             ExprKind::Ident(name) => self.lookup_var(name).1,
-            ExprKind::Call { callee, .. } if callee == "arg_at" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "arg_at" || callee == "str_slice" || callee == "sbuf_as_str" => Type::Str,
+            ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
+            ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
             ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
             ExprKind::Call { callee, .. } if callee == "sys_open_read" || callee == "sys_read_echo" => {
                 Type::ResultI64
@@ -1517,6 +1516,33 @@ impl<'a> FuncLowerer<'a> {
                 let val = self.lower_expr(&args[0]);
                 (tag, val)
             }
+            ExprKind::Call { callee, args, .. } if callee == "str_slice" => {
+                let (ptr, len) = self.lower_pair_expr(&args[0]);
+                let start = self.lower_expr(&args[1]);
+                let end = self.lower_expr(&args[2]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::StrSlice {
+                    dst_ptr,
+                    dst_len,
+                    ptr,
+                    len,
+                    start,
+                    end,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sbuf_as_str" => {
+                let buf_ptr = self.lower_expr(&args[0]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::SBufAsStr {
+                    dst_ptr,
+                    dst_len,
+                    buf_ptr,
+                });
+                (dst_ptr, dst_len)
+            }
             ExprKind::Call { callee, args, .. } if callee == "arg_at" => {
                 let idx = self.lower_expr(&args[0]);
                 let dst_ptr = self.new_vreg();
@@ -1566,8 +1592,7 @@ impl<'a> FuncLowerer<'a> {
                         arg_regs.push(self.lower_expr(a));
                     }
                 }
-                let dst_tag = self.new_vreg();
-                let dst_val = self.new_vreg();
+                let (dst_tag, dst_val) = (self.new_vreg(), self.new_vreg());
                 self.emit(Inst::Call2 {
                     dst_tag,
                     dst_val,
@@ -1577,6 +1602,85 @@ impl<'a> FuncLowerer<'a> {
                 (dst_tag, dst_val)
             }
             other => panic!("unexpected pair expression: {:?}", other),
+        }
+    }
+
+    fn lower_struct_fields_into(
+        &mut self,
+        ptr: VReg,
+        base_off: i32,
+        sname: &str,
+        fields: &[(String, Expr)],
+    ) {
+        let layout = self.structs.get(sname).expect("sema validated").clone();
+        for (fname, fexpr) in fields {
+            let (fty, off) = layout.field(fname).expect("sema validated");
+            let total_off = base_off + off as i32;
+            if let ExprKind::StructInit {
+                name: sub_name,
+                fields: sub_fields,
+                ..
+            } = &fexpr.kind
+            {
+                self.lower_struct_fields_into(ptr, total_off, sub_name, sub_fields);
+            } else if matches!(fty, Type::Str | Type::OptionI64 | Type::ResultI64 | Type::Enum(_)) {
+                let (w0, w1) = self.lower_pair_expr(fexpr);
+                self.emit(Inst::StoreMem {
+                    ptr,
+                    offset: total_off,
+                    src: w0,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr,
+                    offset: total_off + 8,
+                    src: w1,
+                });
+            } else {
+                let val = self.lower_expr(fexpr);
+                self.emit(Inst::StoreMem {
+                    ptr,
+                    offset: total_off,
+                    src: val,
+                });
+            }
+        }
+    }
+
+    /// Resolve a potentially chained field access (`r.origin.x`) into `(base_ptr, byte_offset, field_ty)`.
+    fn lower_field_addr(&mut self, expr: &Expr) -> (VReg, i32, Type) {
+        match &expr.kind {
+            ExprKind::Field { base, field } => {
+                let (ptr, base_off, base_ty) = self.lower_field_addr(base);
+                let sname = match base_ty {
+                    Type::Struct(s) => s,
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Struct(s) => s,
+                        _ => unreachable!(),
+                    },
+                    _ => unreachable!(),
+                };
+                let layout = self.structs.get(&sname).expect("sema validated");
+                let (fty, foff) = layout.field(field).expect("sema validated");
+                (ptr, base_off + foff as i32, fty.clone())
+            }
+            ExprKind::Ident(name) => {
+                let (slot, bty, is_indirect) = self.lookup_var_ext(name);
+                let ptr = self.new_vreg();
+                match &bty {
+                    Type::Struct(_) if !is_indirect => {
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    }
+                    _ => {
+                        self.emit(Inst::LoadSlot { dst: ptr, slot });
+                    }
+                }
+                (ptr, 0, bty)
+            }
+            _ => {
+                let bty = self.infer_expr_type(expr);
+                let ptr = self.lower_expr(expr);
+                (ptr, 0, bty)
+            }
         }
     }
 }
