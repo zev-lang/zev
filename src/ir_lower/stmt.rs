@@ -209,7 +209,14 @@ impl<'a> FuncLowerer<'a> {
                         Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),
                         other => other,
                     };
-                    if pty.is_triple_ty() {
+                    if pty.is_sret_ty() {
+                        let words = self.option_result_words(&pty);
+                        let slot = self.new_slot(words);
+                        let ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.lower_sret_into(ptr, init, &pty);
+                        self.define_var_ext(name.clone(), slot, pty, false);
+                    } else if pty.is_triple_ty() {
                         let (tag, w1, w2) = self.lower_triple_expr(init);
                         let slot = self.new_slot(3);
                         let ptr = self.new_vreg();
@@ -474,8 +481,27 @@ impl<'a> FuncLowerer<'a> {
                     .iter()
                     .any(|a| matches!(a.pattern, Pattern::Variant { .. }));
                 let match_ty = self.infer_pair_type(expr);
+                let is_sret_match = is_variant_match && match_ty.is_sret_ty();
                 let is_triple_match = is_variant_match && match_ty.is_triple_ty();
-                let (scrut_tag, scrut_payload, scrut_len) = if is_triple_match {
+                let sret_match_ptr: Option<VReg> = if is_sret_match {
+                    let words = self.option_result_words(&match_ty);
+                    let slot = self.new_slot(words);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    self.lower_sret_into(ptr, expr, &match_ty);
+                    Some(ptr)
+                } else {
+                    None
+                };
+                let (scrut_tag, scrut_payload, scrut_len) = if let Some(sptr) = sret_match_ptr {
+                    let t = self.new_vreg();
+                    self.emit(Inst::LoadMem {
+                        dst: t,
+                        ptr: sptr,
+                        offset: 0,
+                    });
+                    (t, None, None)
+                } else if is_triple_match {
                     let (t, w1, w2) = self.lower_triple_expr(expr);
                     (t, Some(w1), Some(w2))
                 } else if is_variant_match {
@@ -552,38 +578,119 @@ impl<'a> FuncLowerer<'a> {
                             });
                             self.cur_bb = arm_bb;
                             self.push_scope();
-                            if let (Some(bname), Some(pv)) = (binding, scrut_payload) {
+                            if let Some(bname) = binding {
                                 let effective_pty = match (&match_ty, variant.as_str()) {
                                     (Type::Option(inner), "Some") => inner.as_ref().clone(),
                                     (Type::Result(ok, _), "Ok") => ok.as_ref().clone(),
                                     (Type::Result(_, err), "Err") => err.as_ref().clone(),
                                     _ => payload_ty.clone(),
                                 };
-                                if effective_pty == Type::Str && let Some(lv) = scrut_len {
-                                    let bslot = self.new_slot(2);
-                                    let ptr = self.new_vreg();
-                                    self.emit(Inst::AddrOfSlot {
-                                        dst: ptr,
-                                        slot: bslot,
-                                    });
-                                    self.emit(Inst::StoreMem {
-                                        ptr,
-                                        offset: 0,
-                                        src: pv,
-                                    });
-                                    self.emit(Inst::StoreMem {
-                                        ptr,
-                                        offset: 8,
-                                        src: lv,
-                                    });
-                                    self.define_var(bname.clone(), bslot, Type::Str);
-                                } else {
-                                    let bslot = self.new_slot(1);
-                                    self.emit(Inst::StoreSlot {
-                                        slot: bslot,
-                                        src: pv,
-                                    });
-                                    self.define_var(bname.clone(), bslot, effective_pty);
+                                if let Some(sptr) = sret_match_ptr {
+                                    match effective_pty {
+                                        Type::Struct(sname) => {
+                                            let words = self
+                                                .structs
+                                                .get(&sname)
+                                                .map(|l| (l.size as u32).div_ceil(8).max(1))
+                                                .unwrap_or(1);
+                                            let bslot = self.new_slot(words);
+                                            let dptr = self.new_vreg();
+                                            self.emit(Inst::AddrOfSlot {
+                                                dst: dptr,
+                                                slot: bslot,
+                                            });
+                                            for w in 0..words {
+                                                let tmp = self.new_vreg();
+                                                self.emit(Inst::LoadMem {
+                                                    dst: tmp,
+                                                    ptr: sptr,
+                                                    offset: 8 + (w * 8) as i32,
+                                                });
+                                                self.emit(Inst::StoreMem {
+                                                    ptr: dptr,
+                                                    offset: (w * 8) as i32,
+                                                    src: tmp,
+                                                });
+                                            }
+                                            self.define_var(
+                                                bname.clone(),
+                                                bslot,
+                                                Type::Struct(sname),
+                                            );
+                                        }
+                                        Type::Str => {
+                                            let p = self.new_vreg();
+                                            let l = self.new_vreg();
+                                            self.emit(Inst::LoadMem {
+                                                dst: p,
+                                                ptr: sptr,
+                                                offset: 8,
+                                            });
+                                            self.emit(Inst::LoadMem {
+                                                dst: l,
+                                                ptr: sptr,
+                                                offset: 16,
+                                            });
+                                            let bslot = self.new_slot(2);
+                                            let dptr = self.new_vreg();
+                                            self.emit(Inst::AddrOfSlot {
+                                                dst: dptr,
+                                                slot: bslot,
+                                            });
+                                            self.emit(Inst::StoreMem {
+                                                ptr: dptr,
+                                                offset: 0,
+                                                src: p,
+                                            });
+                                            self.emit(Inst::StoreMem {
+                                                ptr: dptr,
+                                                offset: 8,
+                                                src: l,
+                                            });
+                                            self.define_var(bname.clone(), bslot, Type::Str);
+                                        }
+                                        other => {
+                                            let v = self.new_vreg();
+                                            self.emit(Inst::LoadMem {
+                                                dst: v,
+                                                ptr: sptr,
+                                                offset: 8,
+                                            });
+                                            let bslot = self.new_slot(1);
+                                            self.emit(Inst::StoreSlot {
+                                                slot: bslot,
+                                                src: v,
+                                            });
+                                            self.define_var(bname.clone(), bslot, other);
+                                        }
+                                    }
+                                } else if let Some(pv) = scrut_payload {
+                                    if effective_pty == Type::Str && let Some(lv) = scrut_len {
+                                        let bslot = self.new_slot(2);
+                                        let ptr = self.new_vreg();
+                                        self.emit(Inst::AddrOfSlot {
+                                            dst: ptr,
+                                            slot: bslot,
+                                        });
+                                        self.emit(Inst::StoreMem {
+                                            ptr,
+                                            offset: 0,
+                                            src: pv,
+                                        });
+                                        self.emit(Inst::StoreMem {
+                                            ptr,
+                                            offset: 8,
+                                            src: lv,
+                                        });
+                                        self.define_var(bname.clone(), bslot, Type::Str);
+                                    } else {
+                                        let bslot = self.new_slot(1);
+                                        self.emit(Inst::StoreSlot {
+                                            slot: bslot,
+                                            src: pv,
+                                        });
+                                        self.define_var(bname.clone(), bslot, effective_pty);
+                                    }
                                 }
                             }
                             self.lower_block(&arm.body);
@@ -662,6 +769,24 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Return { value, .. } => {
+                if self.ret_ty.is_sret_ty() {
+                    let expr = value.as_ref().expect("sema checked return value");
+                    let sret_slot = self.sret_slot.expect("sret hidden param");
+                    let dst_ptr = self.new_vreg();
+                    self.emit(Inst::LoadSlot {
+                        dst: dst_ptr,
+                        slot: sret_slot,
+                    });
+                    let rt = self.ret_ty.clone();
+                    self.lower_sret_into(dst_ptr, expr, &rt);
+                    let active: Vec<SlotId> =
+                        self.regions.iter().rev().map(|r| r.state_slot).collect();
+                    for state_slot in active {
+                        self.emit(Inst::RegionExit { state_slot });
+                    }
+                    self.set_term(Terminator::Ret(None));
+                    return;
+                }
                 if self.ret_ty.is_triple_ty() {
                     let expr = value.as_ref().expect("sema checked return value");
                     let (tag, w1, w2) = self.lower_triple_expr(expr);

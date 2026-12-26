@@ -89,6 +89,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
                 other => other.clone(),
             },
+            sret_slot: None,
             check_overflow,
             func_ret_tys: &func_ret_tys,
             func_ast_ret_tys: &func_ast_ret_tys,
@@ -99,6 +100,12 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
         };
         let entry = lb.new_block();
         lb.cur_bb = entry;
+
+        if lb.ret_ty.is_sret_ty() {
+            let sret_slot = lb.new_slot(1);
+            lb.func.params.push((IrType::Ptr, sret_slot));
+            lb.sret_slot = Some(sret_slot);
+        }
 
         for p in &f.params {
             let pty = match &p.ty {
@@ -218,6 +225,7 @@ pub(super) fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
+        t if t.is_sret_ty() => IrType::Void,
         t if t.is_triple_ty() => IrType::Triple,
         Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str => IrType::Pair,
         Type::Struct(_)
@@ -257,6 +265,7 @@ pub(super) struct FuncLowerer<'a> {
     pub(super) regions: Vec<ActiveRegion>,
     pub(super) ensures: Vec<Expr>,
     pub(super) ret_ty: Type,
+    pub(super) sret_slot: Option<SlotId>,
     pub(super) check_overflow: bool,
     pub(super) func_ret_tys: &'a HashMap<String, IrType>,
     pub(super) func_ast_ret_tys: &'a HashMap<String, Type>,

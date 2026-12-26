@@ -378,6 +378,20 @@ impl<'a> FuncLowerer<'a> {
                 }
                 if callee == "is_ok" || callee == "is_some" {
                     let arg_ty = self.infer_pair_type(&args[0]);
+                    if arg_ty.is_sret_ty() {
+                        let words = self.option_result_words(&arg_ty);
+                        let slot = self.new_slot(words);
+                        let ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.lower_sret_into(ptr, &args[0], &arg_ty);
+                        let tag = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: tag,
+                            ptr,
+                            offset: 0,
+                        });
+                        return tag;
+                    }
                     if arg_ty.is_triple_ty() {
                         let (tag, _, _) = self.lower_triple_expr(&args[0]);
                         return tag;

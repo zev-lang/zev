@@ -1172,3 +1172,80 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn option_struct_sret_e2e() {
+    let src = r#"
+struct Point { x: i64, y: i64 }
+
+fn make_point(flag: bool) -> Option[Point] {
+    if flag {
+        let p = Point { x: 18, y: 24 }
+        return Some(p)
+    }
+    return None
+}
+
+fn main() -> i64 {
+    let a = make_point(true)
+    let b = make_point(false)
+    if is_some(b) {
+        return 1
+    }
+    if !is_some(a) {
+        return 2
+    }
+    match a {
+        Option.Some(p) => {
+            return p.x + p.y
+        }
+        Option.None => {
+            return 3
+        }
+    }
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn result_struct_sret_e2e() {
+    let src = r#"
+struct Pair { a: i64, b: i64 }
+
+fn compute(flag: bool) -> Result[Pair, str] {
+    if flag {
+        let p = Pair { a: 19, b: 13 }
+        return Ok(p)
+    }
+    return Err("failed")
+}
+
+fn main() -> i64 {
+    var total = 0
+    let r1 = compute(true)
+    match r1 {
+        Result.Ok(p) => {
+            total = total + p.a + p.b
+        }
+        Result.Err(msg) => {
+            total = total + str_len(msg)
+        }
+    }
+    let r2 = compute(false)
+    match r2 {
+        Result.Ok(p) => {
+            total = total + p.a + p.b
+        }
+        Result.Err(msg) => {
+            if str_eq(msg, "failed") {
+                total = total + 10
+            }
+        }
+    }
+    // 19 + 13 + 10 = 42
+    return total
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}

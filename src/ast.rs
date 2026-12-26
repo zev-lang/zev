@@ -70,14 +70,27 @@ impl Type {
     }
 
     pub fn is_option_result_payload(&self) -> bool {
-        self.is_word_scalar() || matches!(self, Type::Str)
+        self.is_word_scalar() || matches!(self, Type::Str | Type::Struct(_))
     }
 
     pub fn is_triple_ty(&self) -> bool {
+        if self.is_sret_ty() {
+            return false;
+        }
         match self {
             Type::Option(inner) => matches!(inner.as_ref(), Type::Str),
             Type::Result(ok, err) => {
                 matches!(ok.as_ref(), Type::Str) || matches!(err.as_ref(), Type::Str)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn is_sret_ty(&self) -> bool {
+        match self {
+            Type::Option(inner) => matches!(inner.as_ref(), Type::Struct(_)),
+            Type::Result(ok, err) => {
+                matches!(ok.as_ref(), Type::Struct(_)) || matches!(err.as_ref(), Type::Struct(_))
             }
             _ => false,
         }
