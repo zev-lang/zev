@@ -772,22 +772,218 @@ pub(super) fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
-                Inst::SysEpollCreate {
-                    dst_tag, dst_val, ..
+                Inst::SysEpollCreate { dst_tag, dst_val } => {
+                    if abi.is_macos {
+                        enc.emit_mov_imm64(abi.sys_reg, 362); // SYS_kqueue
+                    } else {
+                        enc.emit_mov_imm64(X0, 0); // flags = 0
+                        enc.emit_mov_imm64(abi.sys_reg, 20); // SYS_epoll_create1
+                    }
+                    enc.emit_svc(abi.svc_imm);
+                    if abi.is_macos {
+                        enc.emit_bcond_imm(COND_CS, 4);
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 1);
+                        enc.emit_b_imm(3);
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        enc.emit_cmp_reg_imm0(X0);
+                        enc.emit_bcond_imm(COND_GE, 4);
+                        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        enc.emit_mov_imm64(X0, 0);
+                        enc.emit_b_imm(3);
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 1);
+                    }
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
-                | Inst::SysEpollCtl {
-                    dst_tag, dst_val, ..
+                Inst::SysEpollCtl {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    op,
+                    fd,
+                } => {
+                    enc.emit_load_fp(X9, vreg_disp(*epfd));
+                    enc.emit_load_fp(X10, vreg_disp(*op));
+                    enc.emit_load_fp(X11, vreg_disp(*fd));
+                    if abi.is_macos {
+                        // 32-byte macOS struct kevent at [sp+0]
+                        enc.emit_sub_sp(32);
+                        enc.emit_str_uimm(X11, SP, 0); // ident = fd
+                        enc.emit_str_uimm(XZR, SP, 1);
+                        enc.emit_str_uimm(XZR, SP, 2);
+                        enc.emit_str_uimm(XZR, SP, 3);
+                        // filter = EVFILT_READ (-1 = 0xFFFF), flags = (op==2 ? 2 : 5)
+                        enc.emit_mov_imm64(X12, 0xFFFF);
+                        enc.emit_mov_imm64(X13, 5); // EV_ADD | EV_ENABLE
+                        enc.emit_mov_imm64(X0, 2);
+                        enc.emit_cmp_rr(X10, X0);
+                        enc.emit_bcond_imm(COND_NE, 2);
+                        enc.emit_mov_imm64(X13, 2); // EV_DELETE
+                        enc.emit_u32(0xD370_BC00 | (X13 << 5) | X0); // lsl x0, x13, #16 (UBFM X0, X13, #48, #47)
+                        enc.emit_orr(X12, X12, X0);
+                        enc.emit_u32(0xB900_0BE0 | X12); // str w12, [sp, #8]
+                        // kevent(kq=x9, changelist=sp, nchanges=1, eventlist=0, nevents=0, timeout=0)
+                        enc.emit_mov_rr(X0, X9);
+                        enc.emit_add_imm12(X1, SP, 0);
+                        enc.emit_mov_imm64(X2, 1);
+                        enc.emit_mov_imm64(X3, 0);
+                        enc.emit_mov_imm64(X4, 0);
+                        enc.emit_mov_imm64(X5, 0);
+                        enc.emit_mov_imm64(abi.sys_reg, 363); // SYS_kevent
+                        enc.emit_svc(abi.svc_imm);
+                        enc.emit_add_sp(32);
+                        enc.emit_bcond_imm(COND_CS, 4);
+                        enc.emit_mov_imm64(X1, 0);
+                        enc.emit_mov_imm64(X0, 1);
+                        enc.emit_b_imm(3);
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        // Linux ARM64 struct epoll_event is 16-byte aligned: events@0, data@8
+                        enc.emit_sub_sp(16);
+                        enc.emit_mov_imm64(X12, 1); // EPOLLIN = 1
+                        enc.emit_u32(0xB900_03E0 | X12); // str w12, [sp, #0]
+                        enc.emit_str_uimm(X11, SP, 1); // str x11, [sp, #8] (data.u64 = fd)
+                        enc.emit_mov_rr(X0, X9); // epfd
+                        enc.emit_mov_rr(X1, X10); // op
+                        enc.emit_mov_rr(X2, X11); // fd
+                        enc.emit_add_imm12(X3, SP, 0); // &event
+                        enc.emit_mov_imm64(abi.sys_reg, 21); // SYS_epoll_ctl
+                        enc.emit_svc(abi.svc_imm);
+                        enc.emit_add_sp(16);
+                        enc.emit_cmp_reg_imm0(X0);
+                        enc.emit_bcond_imm(COND_GE, 4);
+                        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        enc.emit_mov_imm64(X0, 0);
+                        enc.emit_b_imm(3);
+                        enc.emit_mov_imm64(X1, 0);
+                        enc.emit_mov_imm64(X0, 1);
+                    }
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
-                | Inst::SysEpollWaitOne {
-                    dst_tag, dst_val, ..
+                Inst::SysEpollWaitOne {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    timeout_ms,
+                } => {
+                    enc.emit_load_fp(X9, vreg_disp(*epfd));
+                    enc.emit_load_fp(X10, vreg_disp(*timeout_ms));
+                    if abi.is_macos {
+                        // [sp+0..32]=kevent, [sp+32..48]=timespec
+                        enc.emit_sub_sp(48);
+                        enc.emit_mov_imm64(X11, 1000);
+                        enc.emit_sdiv(X12, X10, X11); // tv_sec
+                        enc.emit_msub(X13, X12, X11, X10); // rem ms
+                        enc.emit_mov_imm64(X11, 1_000_000);
+                        enc.emit_mul(X13, X13, X11); // tv_nsec
+                        enc.emit_str_uimm(X12, SP, 4); // [sp+32] = tv_sec
+                        enc.emit_str_uimm(X13, SP, 5); // [sp+40] = tv_nsec
+                        enc.emit_mov_rr(X0, X9);
+                        enc.emit_mov_imm64(X1, 0);
+                        enc.emit_mov_imm64(X2, 0);
+                        enc.emit_add_imm12(X3, SP, 0); // eventlist
+                        enc.emit_mov_imm64(X4, 1); // nevents = 1
+                        enc.emit_add_imm12(X5, SP, 32); // timeout
+                        enc.emit_mov_imm64(abi.sys_reg, 363); // SYS_kevent
+                        enc.emit_svc(abi.svc_imm);
+                        let b_err = enc.word_len();
+                        enc.emit_bcond_imm(COND_CS, 0);
+                        enc.emit_cmp_reg_imm0(X0);
+                        let b_ready = enc.word_len();
+                        enc.emit_bcond_imm(COND_NE, 0);
+                        // timeout -> Ok(-1)
+                        enc.emit_mov_imm64(X1, -1);
+                        enc.emit_mov_imm64(X0, 1);
+                        let b_done1 = enc.word_len();
+                        enc.emit_b_imm(0);
+                        // ready -> Ok(kevent.ident)
+                        let ready_lbl = enc.word_len();
+                        enc.emit_ldr_uimm(X1, SP, 0);
+                        enc.emit_mov_imm64(X0, 1);
+                        let b_done2 = enc.word_len();
+                        enc.emit_b_imm(0);
+                        let err_lbl = enc.word_len();
+                        enc.emit_mov_rr(X1, X0);
+                        enc.emit_mov_imm64(X0, 0);
+                        let done_lbl = enc.word_len();
+                        enc.emit_add_sp(48);
+                        let pc = |enc: &mut Encoder, pos: usize, cond: u32, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | cond;
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        let pb = |enc: &mut Encoder, pos: usize, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x1400_0000u32 | ((rel as u32) & 0x03FF_FFFF);
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        pc(enc, b_err, COND_CS, err_lbl);
+                        pc(enc, b_ready, COND_NE, ready_lbl);
+                        pb(enc, b_done1, done_lbl);
+                        pb(enc, b_done2, done_lbl);
+                    } else {
+                        // Linux ARM64 epoll_pwait(epfd, &ev, 1, timeout_ms, NULL, 8)
+                        enc.emit_sub_sp(16);
+                        enc.emit_mov_rr(X0, X9);
+                        enc.emit_add_imm12(X1, SP, 0);
+                        enc.emit_mov_imm64(X2, 1);
+                        enc.emit_mov_rr(X3, X10);
+                        enc.emit_mov_imm64(X4, 0);
+                        enc.emit_mov_imm64(X5, 8);
+                        enc.emit_mov_imm64(abi.sys_reg, 22); // SYS_epoll_pwait
+                        enc.emit_svc(abi.svc_imm);
+                        enc.emit_cmp_reg_imm0(X0);
+                        let b_err = enc.word_len();
+                        enc.emit_bcond_imm(COND_LT, 0);
+                        let b_ready = enc.word_len();
+                        enc.emit_bcond_imm(COND_NE, 0);
+                        // timeout -> Ok(-1)
+                        enc.emit_mov_imm64(X1, -1);
+                        enc.emit_mov_imm64(X0, 1);
+                        let b_done1 = enc.word_len();
+                        enc.emit_b_imm(0);
+                        // ready -> Ok(ev.data at [sp+8])
+                        let ready_lbl = enc.word_len();
+                        enc.emit_ldr_uimm(X1, SP, 1);
+                        enc.emit_mov_imm64(X0, 1);
+                        let b_done2 = enc.word_len();
+                        enc.emit_b_imm(0);
+                        let err_lbl = enc.word_len();
+                        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        enc.emit_mov_imm64(X0, 0);
+                        let done_lbl = enc.word_len();
+                        enc.emit_add_sp(16);
+                        let pc = |enc: &mut Encoder, pos: usize, cond: u32, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | cond;
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        let pb = |enc: &mut Encoder, pos: usize, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x1400_0000u32 | ((rel as u32) & 0x03FF_FFFF);
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        pc(enc, b_err, COND_LT, err_lbl);
+                        pc(enc, b_ready, COND_NE, ready_lbl);
+                        pb(enc, b_done1, done_lbl);
+                        pb(enc, b_done2, done_lbl);
+                    }
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
-                | Inst::SysUnlink {
+                Inst::SysUnlink {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysMkdir {
                     dst_tag, dst_val, ..
                 } => {
-                    // Linux x86-64 epoll only; return Err(ENOSYS=38) on AArch64 targets.
+                    // Unlink/mkdir path helpers remain x86-64 POSIX for now.
                     enc.emit_mov_imm64(X0, 0);
                     enc.emit_mov_imm64(X1, 38);
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
