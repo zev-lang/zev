@@ -87,3 +87,95 @@ fn test_std_map() -> i64 {
     }
     return 7
 }
+
+// Open-addressing linear-probing str -> i64 hash map (FNV-1a hashing).
+// Power-of-two capacity required (`cap & (cap - 1) == 0`).
+
+fn str_hash(key: str, cap: i64) -> i64 {
+    var h = 2166136261
+    let n = str_len(key)
+    for i in 0..n {
+        let b = str_byte_at(key, i) as i64
+        h = (h ^ b) * 16777619
+        h = h & 2147483647
+    }
+    return h & (cap - 1)
+}
+
+fn str_map_init(keys: mut Vec[str], vals: mut Vec[i64], states: mut Vec[i64], cap: i64)
+    requires cap > 0
+{
+    for i in 0..cap {
+        vec_push(keys, "")
+        vec_push(vals, 0)
+        vec_push(states, 0)
+    }
+}
+
+fn str_map_put(keys: mut Vec[str], vals: mut Vec[i64], states: mut Vec[i64], key: str, val: i64) -> bool {
+    let cap = vec_len(ref states)
+    var idx = str_hash(key, cap)
+    for step in 0..cap {
+        let st = vec_get(ref states, idx)
+        if st == 0 {
+            vec_set(keys, idx, key)
+            vec_set(vals, idx, val)
+            vec_set(states, idx, 1)
+            return true
+        }
+        if str_eq(vec_get(ref keys, idx), key) {
+            vec_set(vals, idx, val)
+            return true
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+fn str_map_get(keys: ref Vec[str], vals: ref Vec[i64], states: ref Vec[i64], key: str) -> Option[i64] {
+    let cap = vec_len(states)
+    var idx = str_hash(key, cap)
+    for step in 0..cap {
+        let st = vec_get(states, idx)
+        if st == 0 {
+            return None
+        }
+        if str_eq(vec_get(keys, idx), key) {
+            return Some(vec_get(vals, idx))
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return None
+}
+
+@test
+fn test_std_str_map() -> i64 {
+    region arena {
+        let cap = 16
+        var keys = vec_new[str](arena, 16)
+        var vals = vec_new[i64](arena, 16)
+        var states = vec_new[i64](arena, 16)
+        str_map_init(mut keys, mut vals, mut states, cap)
+
+        if !str_map_put(mut keys, mut vals, mut states, "port", 3000) {
+            return 1
+        }
+        if !str_map_put(mut keys, mut vals, mut states, "workers", 8) {
+            return 2
+        }
+        if !str_map_put(mut keys, mut vals, mut states, "port", 8080) {
+            return 3
+        }
+        if unwrap_or(str_map_get(ref keys, ref vals, ref states, "port"), -1) != 8080 {
+            return 4
+        }
+        if unwrap_or(str_map_get(ref keys, ref vals, ref states, "workers"), -1) != 8 {
+            return 5
+        }
+        if is_some(str_map_get(ref keys, ref vals, ref states, "missing")) {
+            return 6
+        }
+        return 0
+    }
+    return 7
+}

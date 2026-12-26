@@ -713,6 +713,8 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::RegionExit { .. }
                     | Inst::RegionAlloc { .. }
                     | Inst::SBufNew { .. }
+                    | Inst::SBufPushStr { .. }
+                    | Inst::SBufPushByte { .. }
                     | Inst::VecNew { .. }
                     | Inst::VecPush { .. }
             )

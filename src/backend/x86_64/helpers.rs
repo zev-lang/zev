@@ -841,3 +841,50 @@ pub(super) fn emit_vec_grow_helper(enc: &mut Encoder) {
     enc.emit_ret();
 }
 
+/// Emit `__zev_sbuf_grow(rdi: buf_ptr, rsi: min_need_len)` — grows StrBuf capacity
+/// (`max(max(old_cap * 2, 64), min_need_len)`) inside its owning region, copies existing
+/// bytes, and updates `data_ptr` and `cap` in place.
+pub(super) fn emit_sbuf_grow_helper(enc: &mut Encoder) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // [rbp - 8] = buf_ptr
+
+    // new_cap = old_cap * 2; if new_cap < 64 { new_cap = 64 }; if new_cap < min_need_len { new_cap = min_need_len }
+    enc.emit(&[0x48, 0x8B, 0x4F, 0x10]); // mov rcx, [rdi + 16] (old_cap)
+    enc.emit(&[0x48, 0xD1, 0xE1]); // shl rcx, 1
+    enc.emit_cmp_reg_imm32(Reg::Rcx, 64);
+    enc.emit(&[0x73, 0x05]); // jae +5
+    enc.emit(&[0xB9, 64, 0, 0, 0]); // mov ecx, 64
+    enc.emit_cmp_rr(Reg::Rcx, Reg::Rsi);
+    enc.emit(&[0x73, 0x03]); // jae +3
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi); // mov rcx, rsi
+    enc.emit(&[0x48, 0x89, 0x4D, 0xF0]); // [rbp - 16] = new_cap
+
+    // need_bytes = (new_cap + 7) & !7; call __zev_region_grow(buf.region_state_ptr, need_bytes)
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
+    enc.emit_add_reg_imm32(Reg::Rsi, 7);
+    enc.emit(&[0x48, 0x83, 0xE6, 0xF8]); // and rsi, -8
+    enc.emit(&[0x48, 0x8B, 0x7F, 0x18]); // mov rdi, [rdi + 24] (region_state_ptr)
+    enc.emit_call_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+    enc.emit(&[0x48, 0x89, 0x45, 0xE8]); // [rbp - 24] = new_data_ptr
+
+    // Copy old_len bytes from old_data_ptr -> new_data_ptr
+    enc.emit(&[0x4C, 0x8B, 0x45, 0xF8]); // mov r8, [rbp - 8] (buf_ptr)
+    enc.emit(&[0x49, 0x8B, 0x30]); // mov rsi, [r8 + 0] (old_data_ptr)
+    enc.emit(&[0x49, 0x8B, 0x48, 0x08]); // mov rcx, [r8 + 8] (old_len)
+    enc.emit_mov_rr(Reg::Rdi, Reg::Rax); // rdi = new_data_ptr
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+
+    // Update header: data_ptr, cap
+    enc.emit(&[0x48, 0x8B, 0x45, 0xE8]); // mov rax, [rbp - 24]
+    enc.emit(&[0x49, 0x89, 0x00]); // mov [r8 + 0], rax
+    enc.emit(&[0x48, 0x8B, 0x4D, 0xF0]); // mov rcx, [rbp - 16]
+    enc.emit(&[0x49, 0x89, 0x48, 0x10]); // mov [r8 + 16], rcx
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+

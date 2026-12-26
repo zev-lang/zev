@@ -796,3 +796,29 @@ fn e2e_for_in_vec_iteration() {
     "#;
     assert_eq!(run_zev(src), 47);
 }
+
+#[test]
+fn sbuf_auto_grows_past_initial_cap() {
+    let src = r#"
+fn main() -> i64 {
+    region r {
+        var b = sbuf_new(r, 4)
+        sbuf_push_str(mut b, "hello ")
+        sbuf_push_str(mut b, "world! ")
+        for i in 0..100 {
+            sbuf_push_byte(mut b, 65)
+        }
+        let s = sbuf_as_str(ref b)
+        if str_len(s) != 113 {
+            return 1
+        }
+        if str_byte_at(s, 0) != 104 || str_byte_at(s, 12) != 32 || str_byte_at(s, 112) != 65 {
+            return 2
+        }
+        return 0
+    }
+    return 9
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}

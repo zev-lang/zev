@@ -22,6 +22,20 @@ fn main() {
         }
         return;
     }
+    if cmd == "new" {
+        let Some(name) = args.get(1) else {
+            eprintln!("error: missing project directory after 'new'");
+            print_usage();
+            process::exit(2);
+        };
+        if let Err(e) = scaffold_project(Path::new(name)) {
+            eprintln!("error: failed to create project '{}': {}", name, e);
+            process::exit(1);
+        }
+        println!("created Zev project '{}'", name);
+        println!("  cd {} && zev run src/main.zev", name);
+        return;
+    }
     let mut file: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut dump_ir = false;
@@ -290,8 +304,39 @@ fn default_out_path(input: &str) -> PathBuf {
     )
 }
 
+fn scaffold_project(dir: &Path) -> std::io::Result<()> {
+    let name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("zev-app");
+    fs::create_dir_all(dir.join("src"))?;
+    let manifest = format!(
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nentry = \"src/main.zev\"\n",
+        name
+    );
+    let main_zev = r#"fn greet() -> i64 {
+    write_str("Hello from Zev!\n")
+    return 0
+}
+
+fn main() -> i64 {
+    return greet()
+}
+
+@test
+fn test_greet() -> i64 {
+    return greet()
+}
+"#;
+    fs::write(dir.join("zev.toml"), manifest)?;
+    fs::write(dir.join("src/main.zev"), main_zev)?;
+    fs::write(dir.join(".gitignore"), "target/\n*.out\n")?;
+    Ok(())
+}
+
 fn print_usage() {
     eprintln!("usage:");
+    eprintln!("  zev new   <dir>");
     eprintln!("  zev build <file.zev> [-o <out>] [--target <triple>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
     eprintln!("  zev run   <file.zev> [--target <triple>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
