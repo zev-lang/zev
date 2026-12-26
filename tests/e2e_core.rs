@@ -682,3 +682,49 @@ fn e2e_first_class_function_pointers() {
     // a = 20, b = 21, c = 42
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn e2e_vec_pop_clear_cap() {
+    let src = r#"
+    fn main() -> i64 {
+        region r {
+            var v = vec_new[i64](r, 8)
+            let c = vec_cap(ref v)
+            vec_push(mut v, 10)
+            vec_push(mut v, 20)
+            vec_push(mut v, 30)
+            let a = vec_pop(mut v)
+            let b = vec_pop(mut v)
+            let len_after_pop = vec_len(ref v)
+            vec_clear(mut v)
+            let len_after_clear = vec_len(ref v)
+            vec_push(mut v, 7)
+            let d = vec_pop(mut v)
+            return c + a + b + len_after_pop + len_after_clear + d
+        }
+        return 0
+    }
+    "#;
+    // 8 + 30 + 20 + 1 + 0 + 7 = 66
+    assert_eq!(run_zev(src), 66);
+}
+
+#[test]
+fn negative_vec_pop_empty_traps() {
+    let src = r#"
+    fn main() -> i64 {
+        region r {
+            var v = vec_new[i64](r, 4)
+            return vec_pop(mut v)
+        }
+        return 0
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_vec_pop_trap_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.elf_bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert!(!out.status.success(), "expected trap on empty vec_pop");
+}

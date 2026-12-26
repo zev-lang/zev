@@ -1134,6 +1134,26 @@ pub(super) fn compile_func(
                     enc.emit_load_rax_mem(8);
                     enc.emit_store_rbp_rax(vreg_disp(*dst));
                 }
+                Inst::VecCap { dst, vec_ptr } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit_load_rax_mem(16);
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
+                Inst::VecClear { vec_ptr } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit(&[0x48, 0xC7, 0x40, 0x08, 0, 0, 0, 0]); // mov qword [rax + 8], 0
+                }
+                Inst::VecPop { dst, vec_ptr } => {
+                    load_into(enc, Reg::Rax, resolve(&val_cache, *vec_ptr));
+                    enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
+                    enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                    enc.emit_je_fixup(FixupTarget::Trap); // empty vec => trap
+                    enc.emit_sub_reg_imm32(Reg::Rcx, 1); // new_len = len - 1
+                    enc.emit_store_mem_rcx(8); // [rax + 8] = new_len
+                    enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
+                    enc.emit(&[0x48, 0x8B, 0x04, 0xCA]); // mov rax, [rdx + rcx*8]
+                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                }
                 Inst::Neg { dst, src } => {
                     load_into(enc, Reg::Rax, resolve(&val_cache, *src));
                     enc.emit_neg_rax();

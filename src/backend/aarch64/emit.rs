@@ -453,6 +453,26 @@ pub(super) fn compile_func(
                     enc.emit_ldr_uimm(X9, X9, 1);
                     enc.emit_store_fp(X9, vreg_disp(*dst));
                 }
+                Inst::VecCap { dst, vec_ptr } => {
+                    enc.emit_load_fp(X9, vreg_disp(*vec_ptr));
+                    enc.emit_ldr_uimm(X9, X9, 2);
+                    enc.emit_store_fp(X9, vreg_disp(*dst));
+                }
+                Inst::VecClear { vec_ptr } => {
+                    enc.emit_load_fp(X9, vreg_disp(*vec_ptr));
+                    enc.emit_str_uimm(XZR, X9, 1);
+                }
+                Inst::VecPop { dst, vec_ptr } => {
+                    enc.emit_load_fp(X9, vreg_disp(*vec_ptr));
+                    enc.emit_ldr_uimm(X10, X9, 1); // len
+                    enc.emit_cmp_reg_imm0(X10);
+                    enc.emit_bcond_fixup(COND_EQ, FixupTarget::Trap);
+                    enc.emit_sub_imm12(X10, X10, 1);
+                    enc.emit_str_uimm(X10, X9, 1);
+                    enc.emit_ldr_uimm(X11, X9, 0); // data_ptr
+                    enc.emit_u32(0xF860_7800 | (X10 << 16) | (X11 << 5) | X9); // ldr x9, [x11, x10, lsl #3]
+                    enc.emit_store_fp(X9, vreg_disp(*dst));
+                }
                 Inst::Call { dst, callee, args } => {
                     emit_call_args(enc, args, &vreg_disp);
                     enc.emit_bl_fixup(FixupTarget::Func(callee.clone()));

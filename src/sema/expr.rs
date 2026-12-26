@@ -608,6 +608,49 @@ impl Checker {
                     }
                     return Some(Type::I64);
                 }
+                if callee == "vec_cap" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_cap' expects (ref v)", expr.span));
+                        return Some(Type::I64);
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_))) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_cap' requires 'ref Vec[T]' or 'mut Vec[T]'", args[0].span));
+                    }
+                    return Some(Type::I64);
+                }
+                if callee == "vec_clear" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_clear' expects (mut v)", expr.span));
+                        return Some(Type::Unit);
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    if !matches!(vt, Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_))) {
+                        self.diags.push(Diagnostic::new("Z1005", "'vec_clear' requires 'mut Vec[T]'", args[0].span));
+                    }
+                    return Some(Type::Unit);
+                }
+                if callee == "vec_pop" {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new("Z1006", "'vec_pop' expects (mut v)", expr.span));
+                        return None;
+                    }
+                    let vt = self.check_expr(&args[0]);
+                    let elem = match vt {
+                        Some(Type::Mut(ref inner)) => match inner.as_ref() {
+                            Type::Vec(e) => (**e).clone(),
+                            _ => {
+                                self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
+                                return None;
+                            }
+                        },
+                        _ => {
+                            self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
+                            return None;
+                        }
+                    };
+                    return Some(elem);
+                }
 
                 // Built-in region bump allocation: arena_new(region_name, Struct { ... })
                 if callee == "arena_new" {

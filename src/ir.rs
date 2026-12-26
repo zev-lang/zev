@@ -276,6 +276,17 @@ pub enum Inst {
         dst: VReg,
         vec_ptr: VReg,
     },
+    VecCap {
+        dst: VReg,
+        vec_ptr: VReg,
+    },
+    VecClear {
+        vec_ptr: VReg,
+    },
+    VecPop {
+        dst: VReg,
+        vec_ptr: VReg,
+    },
     Neg {
         dst: VReg,
         src: VReg,
@@ -478,6 +489,8 @@ impl Inst {
             | Inst::VecNew { dst, .. }
             | Inst::VecGet { dst, .. }
             | Inst::VecLen { dst, .. }
+            | Inst::VecCap { dst, .. }
+            | Inst::VecPop { dst, .. }
             | Inst::Neg { dst, .. }
             | Inst::Not { dst, .. }
             | Inst::Add { dst, .. }
@@ -550,6 +563,7 @@ impl Inst {
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
             | Inst::VecSet { .. }
+            | Inst::VecClear { .. }
             | Inst::Call { dst: None, .. }
             | Inst::CallIndirect { dst: None, .. } => {}
         }
@@ -575,6 +589,8 @@ impl Inst {
             | Inst::VecNew { dst, .. }
             | Inst::VecGet { dst, .. }
             | Inst::VecLen { dst, .. }
+            | Inst::VecCap { dst, .. }
+            | Inst::VecPop { dst, .. }
             | Inst::Neg { dst, .. }
             | Inst::Not { dst, .. }
             | Inst::Add { dst, .. }
@@ -647,6 +663,7 @@ impl Inst {
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
             | Inst::VecSet { .. }
+            | Inst::VecClear { .. }
             | Inst::Call { dst: None, .. }
             | Inst::CallIndirect { dst: None, .. } => {}
         }
@@ -784,7 +801,10 @@ impl Inst {
                 f(*idx);
                 f(*val);
             }
-            Inst::VecLen { vec_ptr, .. } => f(*vec_ptr),
+            Inst::VecLen { vec_ptr, .. }
+            | Inst::VecCap { vec_ptr, .. }
+            | Inst::VecClear { vec_ptr }
+            | Inst::VecPop { vec_ptr, .. } => f(*vec_ptr),
             Inst::ConstInt { .. }
             | Inst::ConstBool { .. }
             | Inst::ConstStrPtr { .. }
@@ -930,7 +950,10 @@ impl Inst {
                 f(idx);
                 f(val);
             }
-            Inst::VecLen { vec_ptr, .. } => f(vec_ptr),
+            Inst::VecLen { vec_ptr, .. }
+            | Inst::VecCap { vec_ptr, .. }
+            | Inst::VecClear { vec_ptr }
+            | Inst::VecPop { vec_ptr, .. } => f(vec_ptr),
             Inst::ConstInt { .. }
             | Inst::ConstBool { .. }
             | Inst::ConstStrPtr { .. }

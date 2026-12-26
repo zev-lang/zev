@@ -127,7 +127,7 @@ impl<'a> FuncLowerer<'a> {
                 let elem = type_args.first().cloned().unwrap_or(Type::I64);
                 Type::Vec(Box::new(elem))
             }
-            ExprKind::Call { callee, args, .. } if callee == "vec_get" => {
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" || callee == "vec_pop" => {
                 match self.infer_expr_type(&args[0]) {
                     Type::Ref(inner) | Type::Mut(inner) => match *inner {
                         Type::Vec(elem) => *elem,

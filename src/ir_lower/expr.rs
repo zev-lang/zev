@@ -447,6 +447,25 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::VecLen { dst, vec_ptr });
                     return dst;
                 }
+                if callee == "vec_cap" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecCap { dst, vec_ptr });
+                    return dst;
+                }
+                if callee == "vec_clear" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    self.emit(Inst::VecClear { vec_ptr });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
+                if callee == "vec_pop" {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecPop { dst, vec_ptr });
+                    return dst;
+                }
 
                 // Built-in region bump allocation: arena_new(region, Struct { ... })
                 if callee == "arena_new" {
