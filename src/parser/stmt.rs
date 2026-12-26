@@ -146,17 +146,77 @@ impl Parser {
 
     fn parse_for(&mut self) -> Result<Stmt, ()> {
         let kw = self.expect(&TokenKind::For, "'for'")?;
-        let (var, _) = self.expect_ident("loop variable name")?;
+        let (var, var_span) = self.expect_ident("loop variable name")?;
         self.expect(&TokenKind::In, "'in'")?;
         let start = self.parse_expr(0)?;
-        self.expect(&TokenKind::DotDot, "'..'")?;
-        let end = self.parse_expr(0)?;
-        let body = self.parse_block()?;
+        if matches!(self.peek_kind(), TokenKind::DotDot) {
+            self.advance();
+            let end = self.parse_expr(0)?;
+            let body = self.parse_block()?;
+            let span = kw.span.merge(body.span);
+            return Ok(Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                span,
+            });
+        }
+
+        // Desugar `for x in v { body }` into:
+        //   for __zev_idx in 0..vec_len(ref v) { let x = vec_get(ref v, __zev_idx); body... }
+        let iter_expr = match &start.kind {
+            ExprKind::Ident(name) => Expr {
+                kind: ExprKind::Borrow {
+                    mutable: false,
+                    name: name.clone(),
+                },
+                span: start.span,
+            },
+            _ => start,
+        };
+        let mut body = self.parse_block()?;
         let span = kw.span.merge(body.span);
+        let idx_name = "__zev_for_idx".to_string();
+        let len_call = Expr {
+            kind: ExprKind::Call {
+                callee: "vec_len".to_string(),
+                type_args: Vec::new(),
+                args: vec![iter_expr.clone()],
+            },
+            span: iter_expr.span,
+        };
+        let get_call = Expr {
+            kind: ExprKind::Call {
+                callee: "vec_get".to_string(),
+                type_args: Vec::new(),
+                args: vec![
+                    iter_expr,
+                    Expr {
+                        kind: ExprKind::Ident(idx_name.clone()),
+                        span: var_span,
+                    },
+                ],
+            },
+            span: var_span,
+        };
+        body.stmts.insert(
+            0,
+            Stmt::Let {
+                name: var,
+                mutable: false,
+                ty: None,
+                init: get_call,
+                span: var_span,
+            },
+        );
         Ok(Stmt::ForRange {
-            var,
-            start,
-            end,
+            var: idx_name,
+            start: Expr {
+                kind: ExprKind::Int(0),
+                span: kw.span,
+            },
+            end: len_call,
             body,
             span,
         })

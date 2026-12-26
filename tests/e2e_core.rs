@@ -759,3 +759,40 @@ fn e2e_vec_auto_grow() {
     "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn e2e_for_in_vec_iteration() {
+    let src = r#"
+    fn main() -> i64 {
+        region r {
+            var nums = vec_new[i64](r, 4)
+            vec_push(mut nums, 10)
+            vec_push(mut nums, 20)
+            vec_push(mut nums, 30)
+            vec_push(mut nums, 40)
+            var sum = 0
+            for x in nums {
+                if x == 20 {
+                    continue
+                }
+                if x == 40 {
+                    break
+                }
+                sum = sum + x
+            }
+
+            var words = vec_new[str](r, 2)
+            vec_push(mut words, "zev")
+            vec_push(mut words, "fast")
+            var total_chars = 0
+            for w in ref words {
+                total_chars = total_chars + str_len(w)
+            }
+            // sum = 10 + 30 = 40; total_chars = 3 + 4 = 7 => 47
+            return sum + total_chars
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 47);
+}
