@@ -36,9 +36,9 @@ call_targets: mut Vec[i64],
         bs_u8(code, 0xF0)
         bs_u8(code, 0x01) // xor rax, 1
     } else if k == 60 {
-        // Parenthesized expression: `(expr)`
+        // Parenthesized expression: `(bool_expr)`
         vec_set(st, 0, pos + 1)
-        bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+        bs_emit_bool_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
         if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
             vec_set(st, 0, vec_get(st, 0) + 1) // skip `)`
         }
@@ -745,8 +745,8 @@ call_targets: mut Vec[i64],
     }
 }
 
-// Emit short-circuit `cond` (`&&` / `||` over comparisons), then `test rax, rax; jz rel32`.
-fn bs_emit_bool_expr(
+// Emit short-circuit `&&` over comparisons.
+fn bs_emit_bool_and(
 src: str,
 kinds: ref Vec[i64],
 starts: ref Vec[i64],
@@ -761,18 +761,43 @@ call_targets: mut Vec[i64],
     bs_emit_cmp_bool(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
     while vec_get(st, 0) < n {
         let lop = vec_get(kinds, vec_get(st, 0))
-        if lop == 47 || lop == 48 {
+        if lop == 47 {
             vec_set(st, 0, vec_get(st, 0) + 1)
             bs_u8(code, 0x48)
             bs_u8(code, 0x85)
             bs_u8(code, 0xC0) // test rax, rax
-            // && (47): short-circuit if false (je); || (48): short-circuit if true (jne)
-            var sc_cc = 0x85
-            if lop == 47 {
-                sc_cc = 0x84
-            }
-            let sc_patch = bs_emit_jcc_rel32_placeholder(code, sc_cc)
+            let sc_patch = bs_emit_jcc_rel32_placeholder(code, 0x84) // je false
             bs_emit_cmp_bool(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            bs_patch_rel32(code, sc_patch, vec_len(code))
+        } else {
+            break
+        }
+    }
+}
+
+// Emit short-circuit `cond` (`||` over `&&` over comparisons).
+fn bs_emit_bool_expr(
+src: str,
+kinds: ref Vec[i64],
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+st: mut Vec[i64],
+code: mut Vec[i64],
+call_patches: mut Vec[i64],
+call_targets: mut Vec[i64],
+) {
+    let n = vec_len(kinds)
+    bs_emit_bool_and(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+    while vec_get(st, 0) < n {
+        let lop = vec_get(kinds, vec_get(st, 0))
+        if lop == 48 {
+            vec_set(st, 0, vec_get(st, 0) + 1)
+            bs_u8(code, 0x48)
+            bs_u8(code, 0x85)
+            bs_u8(code, 0xC0) // test rax, rax
+            let sc_patch = bs_emit_jcc_rel32_placeholder(code, 0x85) // jne true
+            bs_emit_bool_and(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
             bs_patch_rel32(code, sc_patch, vec_len(code))
         } else {
             break

@@ -1541,6 +1541,7 @@ fn selfhost_bootstrap_compiles_itself_to_stage2() {
     let stage1_path = env::temp_dir().join(format!("zev_full_s1_{}_{}", pid, id));
     let combined_src = env::temp_dir().join(format!("zev_full_src_{}_{}.zev", pid, id));
     let stage2_path = env::temp_dir().join(format!("zev_full_s2_{}_{}", pid, id));
+    let stage2b_path = env::temp_dir().join(format!("zev_full_s2b_{}_{}", pid, id));
     let hi_src = env::temp_dir().join(format!("zev_full_hi_{}_{}.zev", pid, id));
     let stage3_path = env::temp_dir().join(format!("zev_full_s3_{}_{}", pid, id));
 
@@ -1607,13 +1608,38 @@ fn selfhost_bootstrap_compiles_itself_to_stage2() {
         fs::set_permissions(&stage2_path, perms).unwrap();
     }
 
-    // Stage-2 compiles a Zev program into Stage-3, which must run and exit 42.
+    // Stage-2 compiles all of bootstrap.zev into Stage-2b and must match byte-for-byte.
+    let s2_self_out = Command::new(&stage2_path)
+        .arg(&combined_src)
+        .arg(&stage2b_path)
+        .output()
+        .expect("failed to run stage2 self-compile");
+    assert_eq!(s2_self_out.status.code(), Some(0));
+
+    let s2_bytes = fs::read(&stage2_path).unwrap();
+    let s2b_bytes = fs::read(&stage2b_path).unwrap();
+    assert_eq!(
+        s2_bytes, s2b_bytes,
+        "self-hosting fixed point violated: stage2 ({}B) != stage2b ({}B)",
+        s2_bytes.len(),
+        s2b_bytes.len()
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2b_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2b_path, perms).unwrap();
+    }
+
+    // Stage-2b compiles a Zev program into Stage-3, which must run and exit 42.
     fs::write(&hi_src, "fn main() -> i64 {\n    return 42\n}\n").unwrap();
-    let s2_out = Command::new(&stage2_path)
+    let s2_out = Command::new(&stage2b_path)
         .arg(&hi_src)
         .arg(&stage3_path)
         .output()
-        .expect("failed to run stage2 compiler");
+        .expect("failed to run stage2b compiler");
     assert_eq!(s2_out.status.code(), Some(0));
 
     #[cfg(unix)]
@@ -1628,6 +1654,7 @@ fn selfhost_bootstrap_compiles_itself_to_stage2() {
     let _ = fs::remove_file(&stage1_path);
     let _ = fs::remove_file(&combined_src);
     let _ = fs::remove_file(&stage2_path);
+    let _ = fs::remove_file(&stage2b_path);
     let _ = fs::remove_file(&hi_src);
     let _ = fs::remove_file(&stage3_path);
 

@@ -280,7 +280,8 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         vec_set(mut sym_toks, base_slot + 1, -1)
                         vec_set(mut sym_toks, 256 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
-                        let roff = str_len(sbuf_as_str(ref rodata))
+                        let cur_ro = sbuf_as_str(ref rodata)
+                        let roff = str_len(cur_ro)
                         let slen = bs_append_str_rodata(src, vec_get(ref starts, rhs_pos), vec_get(ref ends, rhs_pos), mut rodata)
                         let spatch = bs_emit_lea_rodata_rax(mut code)
                         vec_push(mut str_patches, spatch)
@@ -460,6 +461,20 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         bs_u8(mut code, 0x89)
                         bs_u8(mut code, 0xD0) // mov rax, rdx
                         bs_emit_store_slot(mut code, base_slot + 1) // len / val (rdx)
+                    } else if vec_get(ref kinds, rhs_pos) == 1 && bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), rhs_name) >= 0 && vec_get(ref sym_toks, 256 + bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), rhs_name)) == -3 && (rhs_pos + 1 >= n || vec_get(ref kinds, rhs_pos + 1) != 60) {
+                        // String local alias: `let|var a = b` -> copy 2 slots (ptr, len)
+                        let rslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), rhs_name)
+                        let base_slot = vec_get(ref st, 1)
+                        vec_set(mut sym_toks, base_slot, name_tok)
+                        vec_set(mut sym_toks, 256 + base_slot, -3)
+                        vec_set(mut sym_toks, base_slot + 1, -1)
+                        vec_set(mut sym_toks, 256 + base_slot + 1, -1)
+                        vec_set(mut st, 1, base_slot + 2)
+                        bs_emit_load_slot(mut code, rslot)
+                        bs_emit_store_slot(mut code, base_slot)
+                        bs_emit_load_slot(mut code, rslot + 1)
+                        bs_emit_store_slot(mut code, base_slot + 1)
+                        vec_set(mut st, 0, rhs_pos + 1)
                     } else {
                         bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                         let name = bs_tok_text(src, ref starts, ref ends, name_tok)
@@ -561,7 +576,8 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                             bs_emit_write_str_slot(mut code, sslot)
                         }
                     } else {
-                        let roff = str_len(sbuf_as_str(ref rodata))
+                        let cur_ro = sbuf_as_str(ref rodata)
+                        let roff = str_len(cur_ro)
                         let slen = bs_append_str_rodata(src, vec_get(ref starts, stok), vec_get(ref ends, stok), mut rodata)
                         let spatch = bs_emit_write_rodata_str(mut code, slen)
                         vec_push(mut str_patches, spatch)
