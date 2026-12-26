@@ -1000,10 +1000,66 @@ pub(super) fn compile_func(
                 }
                 | Inst::SysMkdir {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysStat {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReaddir {
+                    dst_tag, dst_val, ..
                 } => {
-                    // Unlink/mkdir path helpers remain x86-64 POSIX for now.
+                    // Unlink/mkdir/stat/readdir path helpers remain x86-64 POSIX for now.
                     enc.emit_mov_imm64(X0, 0);
                     enc.emit_mov_imm64(X1, 38);
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
+                Inst::SysReadByte {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                } => {
+                    enc.emit_sub_sp(16);
+                    enc.emit_load_fp(X0, vreg_disp(*fd));
+                    enc.emit_add_imm12(X1, SP, 0); // mov x1, sp
+                    enc.emit_mov_imm64(X2, 1);
+                    enc.emit_mov_imm64(abi.sys_reg, abi.sys_read as i64);
+                    enc.emit_svc(abi.svc_imm);
+                    enc.emit_subs(XZR, X0, XZR);
+                    let b_err = enc.code.len();
+                    enc.emit_bcond_imm(COND_LT, 0);
+                    let b_eof = enc.code.len();
+                    enc.emit_bcond_imm(COND_EQ, 0);
+                    // .byte: ldrb w1, [sp]; mov x0, #1
+                    enc.emit_u32(0x3940_03E0 | X1);
+                    enc.emit_mov_imm64(X0, 1);
+                    let b_done1 = enc.code.len();
+                    enc.emit_b_imm(0);
+                    // .eof: Ok(-1)
+                    let eof_lbl = enc.code.len();
+                    enc.emit_mov_imm64(X1, -1);
+                    enc.emit_mov_imm64(X0, 1);
+                    let b_done2 = enc.code.len();
+                    enc.emit_b_imm(0);
+                    // .err: Err(-x0)
+                    let err_lbl = enc.code.len();
+                    enc.emit_sub(X1, XZR, X0);
+                    enc.emit_mov_imm64(X0, 0);
+                    let done_lbl = enc.code.len();
+                    let pc = |enc: &mut Encoder, pos: usize, cond: u32, target: usize| {
+                        let off = (((target as isize) - (pos as isize)) / 4) as i32;
+                        enc.code[pos..pos + 4]
+                            .copy_from_slice(&(0x5400_0000u32 | (((off & 0x7FFFF) as u32) << 5) | cond).to_le_bytes());
+                    };
+                    let pb = |enc: &mut Encoder, pos: usize, target: usize| {
+                        let off = (((target as isize) - (pos as isize)) / 4) as i32;
+                        enc.code[pos..pos + 4]
+                            .copy_from_slice(&(0x1400_0000u32 | ((off & 0x03FF_FFFF) as u32)).to_le_bytes());
+                    };
+                    pc(enc, b_err, COND_LT, err_lbl);
+                    pc(enc, b_eof, COND_EQ, eof_lbl);
+                    pb(enc, b_done1, done_lbl);
+                    pb(enc, b_done2, done_lbl);
+                    enc.emit_add_sp(16);
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }

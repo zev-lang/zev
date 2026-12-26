@@ -218,6 +218,28 @@ pub enum Inst {
         path_ptr: VReg,
         path_len: VReg,
     },
+    /// Call `stat(path)` -> `(tag, st_size_or_is_dir_or_errno)`.
+    SysStat {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+        path_len: VReg,
+        is_dir: bool,
+    },
+    /// Read directory entries (newline-separated, skipping `.` and `..`) into `buf_ptr` -> `(tag, count_or_errno)`.
+    SysReaddir {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+        path_len: VReg,
+        buf_ptr: VReg,
+    },
+    /// Read a single byte from `fd` -> `(tag, byte_or_neg1_eof_or_errno)`.
+    SysReadByte {
+        dst_tag: VReg,
+        dst_val: VReg,
+        fd: VReg,
+    },
     /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
     SysTcpConnect {
         dst_tag: VReg,
@@ -607,6 +629,15 @@ impl Inst {
             | Inst::SysMkdir {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysStat {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReaddir {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReadByte {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -738,6 +769,15 @@ impl Inst {
             | Inst::SysMkdir {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysStat {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReaddir {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysReadByte {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -843,10 +883,24 @@ impl Inst {
             }
             | Inst::SysMkdir {
                 path_ptr, path_len, ..
+            }
+            | Inst::SysStat {
+                path_ptr, path_len, ..
             } => {
                 f(*path_ptr);
                 f(*path_len);
             }
+            Inst::SysReaddir {
+                path_ptr,
+                path_len,
+                buf_ptr,
+                ..
+            } => {
+                f(*path_ptr);
+                f(*path_len);
+                f(*buf_ptr);
+            }
+            Inst::SysReadByte { fd, .. } => f(*fd),
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(*fd);
                 f(*buf_ptr);
@@ -1018,10 +1072,24 @@ impl Inst {
             }
             | Inst::SysMkdir {
                 path_ptr, path_len, ..
+            }
+            | Inst::SysStat {
+                path_ptr, path_len, ..
             } => {
                 f(path_ptr);
                 f(path_len);
             }
+            Inst::SysReaddir {
+                path_ptr,
+                path_len,
+                buf_ptr,
+                ..
+            } => {
+                f(path_ptr);
+                f(path_len);
+                f(buf_ptr);
+            }
+            Inst::SysReadByte { fd, .. } => f(fd),
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(fd);
                 f(buf_ptr);

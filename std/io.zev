@@ -15,3 +15,78 @@ fn eprintln(s: str) -> i64 {
     let n2 = eprint_str("\n")
     return n1 + n2
 }
+
+// Read one line (excluding trailing '\n') from `fd` into `buf`.
+// Returns Ok(bytes_read) (> 0 if data or newline seen), Ok(0) on immediate EOF, or Err(errno).
+fn read_line_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64] {
+    var count = 0
+    while true {
+        let rb = sys_read_byte(fd)
+        if !is_ok(rb) {
+            return rb
+        }
+        let b = unwrap_or(rb, -1)
+        if b < 0 {
+            return Ok(count)
+        }
+        count = count + 1
+        if b == 10 {
+            return Ok(count)
+        }
+        if b != 13 {
+            sbuf_push_byte(buf, b)
+        }
+    }
+    return Ok(count)
+}
+
+fn read_stdin_line(buf: mut StrBuf) -> Result[i64, i64] {
+    return read_line_fd(0, buf)
+}
+
+@test
+fn test_std_io_read_line_fd() -> i64 {
+    let path = "/tmp/zev_std_io_lines_test.txt"
+    let wr = sys_open_write(path)
+    if !is_ok(wr) {
+        return 10
+    }
+    let wfd = unwrap_or(wr, -1)
+    let _w = sys_write_fd(wfd, "alpha\nbeta\ngamma")
+    sys_close(wfd)
+
+    let rr = sys_open_read(path)
+    if !is_ok(rr) {
+        return 11
+    }
+    let rfd = unwrap_or(rr, -1)
+    region r {
+        var b1 = sbuf_new(r, 64)
+        let n1 = unwrap_or(read_line_fd(rfd, mut b1), -1)
+        if n1 != 6 || !str_eq(sbuf_as_str(ref b1), "alpha") {
+            sys_close(rfd)
+            return 1
+        }
+        var b2 = sbuf_new(r, 64)
+        let n2 = unwrap_or(read_line_fd(rfd, mut b2), -1)
+        if n2 != 5 || !str_eq(sbuf_as_str(ref b2), "beta") {
+            sys_close(rfd)
+            return 2
+        }
+        var b3 = sbuf_new(r, 64)
+        let n3 = unwrap_or(read_line_fd(rfd, mut b3), -1)
+        if n3 != 5 || !str_eq(sbuf_as_str(ref b3), "gamma") {
+            sys_close(rfd)
+            return 3
+        }
+        var b4 = sbuf_new(r, 64)
+        let n4 = unwrap_or(read_line_fd(rfd, mut b4), -1)
+        if n4 != 0 {
+            sys_close(rfd)
+            return 4
+        }
+    }
+    sys_close(rfd)
+    let _rm = sys_unlink(path)
+    return 0
+}

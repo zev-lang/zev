@@ -34,7 +34,11 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_ev_ctl"
                     || callee == "sys_ev_wait_one"
                     || callee == "sys_unlink"
-                    || callee == "sys_mkdir" =>
+                    || callee == "sys_mkdir"
+                    || callee == "sys_stat_size"
+                    || callee == "sys_stat_is_dir"
+                    || callee == "sys_readdir"
+                    || callee == "sys_read_byte" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -576,6 +580,46 @@ impl<'a> FuncLowerer<'a> {
                     dst_val,
                     path_ptr,
                     path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_stat_size" || callee == "sys_stat_is_dir" =>
+            {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysStat {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                    is_dir: callee == "sys_stat_is_dir",
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_readdir" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let buf_ptr = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReaddir {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                    buf_ptr,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_byte" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadByte {
+                    dst_tag,
+                    dst_val,
+                    fd,
                 });
                 (dst_tag, dst_val)
             }

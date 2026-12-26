@@ -29,6 +29,22 @@ fn create_dir(path: str) -> Result[i64, i64] {
     return sys_mkdir(path)
 }
 
+fn file_size(path: str) -> Result[i64, i64] {
+    return sys_stat_size(path)
+}
+
+fn is_dir(path: str) -> bool {
+    let res = sys_stat_is_dir(path)
+    if !is_ok(res) {
+        return false
+    }
+    return unwrap_or(res, 0) == 1
+}
+
+fn read_dir(path: str, buf: mut StrBuf) -> Result[i64, i64] {
+    return sys_readdir(path, buf)
+}
+
 fn cat_file(path: str) -> Result[i64, i64] {
     let fd = sys_open_read(path)?
     let res = sys_read_echo(fd)
@@ -44,6 +60,13 @@ fn test_std_fs_write_file() -> i64 {
     }
     if unwrap_or(res, 0) != 19 {
         return 2
+    }
+    let sz = file_size("/tmp/zev_std_fs_test.txt")
+    if !is_ok(sz) || unwrap_or(sz, -1) != 19 {
+        return 12
+    }
+    if is_dir("/tmp/zev_std_fs_test.txt") {
+        return 13
     }
     region r {
         var buf = sbuf_new(r, 128)
@@ -78,6 +101,20 @@ fn test_std_fs_write_file() -> i64 {
     let _mk = create_dir(dir_path)
     if !file_exists(dir_path) {
         return 11
+    }
+    if !is_dir(dir_path) {
+        return 14
+    }
+    let _wf = write_file("/tmp/zev_std_fs_test_dir_99/item.txt", "ok")
+    region dr {
+        var dbuf = sbuf_new(dr, 256)
+        let cnt = read_dir(dir_path, mut dbuf)
+        if !is_ok(cnt) || unwrap_or(cnt, 0) < 1 {
+            return 15
+        }
+        if !str_eq(sbuf_as_str(ref dbuf), "item.txt\n") {
+            return 16
+        }
     }
     return 0
 }

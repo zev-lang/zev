@@ -548,6 +548,92 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_mkdir".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysStat {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+                is_dir,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_mov_r_imm64(Reg::Rdx, if *is_dir { 1 } else { 0 });
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_stat".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysReaddir {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+                buf_ptr,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                let b_loc = self.resolve(*buf_ptr);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.load_into(Reg::Rdx, b_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_readdir".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysReadByte {
+                dst_tag,
+                dst_val,
+                fd,
+            } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]);
+                } else {
+                    let fd_loc = self.resolve(*fd);
+                    self.load_into(Reg::Rdi, fd_loc);
+                    self.enc.emit_sub_rsp_imm32(16);
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit(&[0xBA, 1, 0, 0, 0]); // mov edx, 1
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_read);
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    // jl .err
+                    let jl_err = self.enc.len();
+                    self.enc.emit(&[0x7C, 0x00]);
+                    // je .eof
+                    let je_eof = self.enc.len();
+                    self.enc.emit(&[0x74, 0x00]);
+                    // .byte: Ok(u8)
+                    self.enc.emit(&[0x0F, 0xB6, 0x14, 0x24]); // movzx edx, byte [rsp]
+                    self.enc.emit_mov_eax_imm32(1);
+                    let jmp_done1 = self.enc.len();
+                    self.enc.emit(&[0xEB, 0x00]);
+                    // .eof: Ok(-1)
+                    let eof_lbl = self.enc.len();
+                    self.enc.emit(&[0x48, 0xC7, 0xC2, 0xFF, 0xFF, 0xFF, 0xFF]); // mov rdx, -1
+                    self.enc.emit_mov_eax_imm32(1);
+                    let jmp_done2 = self.enc.len();
+                    self.enc.emit(&[0xEB, 0x00]);
+                    // .err: Err(-rax)
+                    let err_lbl = self.enc.len();
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jl_err + 1] =
+                        ((err_lbl as isize) - ((jl_err + 2) as isize)) as u8;
+                    self.enc.code[je_eof + 1] =
+                        ((eof_lbl as isize) - ((je_eof + 2) as isize)) as u8;
+                    self.enc.code[jmp_done1 + 1] =
+                        ((done_lbl as isize) - ((jmp_done1 + 2) as isize)) as u8;
+                    self.enc.code[jmp_done2 + 1] =
+                        ((done_lbl as isize) - ((jmp_done2 + 2) as isize)) as u8;
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysReadFd {
                 dst_tag,
                 dst_val,

@@ -318,6 +318,34 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         },
     );
     checker.funcs.insert(
+        "sys_stat_size".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_stat_is_dir".to_string(),
+        FuncSig {
+            params: vec![Type::Str],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_readdir".to_string(),
+        FuncSig {
+            params: vec![Type::Str, Type::Mut(Box::new(Type::StrBuf))],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
+        "sys_read_byte".to_string(),
+        FuncSig {
+            params: vec![Type::I64],
+            ret_ty: res_i64_i64.clone(),
+        },
+    );
+    checker.funcs.insert(
         "sys_read_echo".to_string(),
         FuncSig {
             params: vec![Type::I64],

@@ -420,6 +420,9 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysEpollWaitOne { .. }
             | Inst::SysUnlink { .. }
             | Inst::SysMkdir { .. }
+            | Inst::SysStat { .. }
+            | Inst::SysReaddir { .. }
+            | Inst::SysReadByte { .. }
             | Inst::SysReadFd { .. }
             | Inst::Argc { .. }
             | Inst::ArgAt { .. }
@@ -703,6 +706,15 @@ fn compute_vreg_spills(
                 | Inst::SysMkdir {
                     dst_tag, dst_val, ..
                 }
+                | Inst::SysStat {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReaddir {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReadByte {
+                    dst_tag, dst_val, ..
+                }
                 | Inst::SysTcpConnect {
                     dst_tag, dst_val, ..
                 } => {
@@ -761,6 +773,8 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysOpenWrite { .. }
                     | Inst::SysUnlink { .. }
                     | Inst::SysMkdir { .. }
+                    | Inst::SysStat { .. }
+                    | Inst::SysReaddir { .. }
                     | Inst::StrEq { .. }
                     | Inst::SysTcpListen { .. }
                     | Inst::SysTcpConnect { .. }
