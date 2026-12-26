@@ -93,12 +93,15 @@ fn emit_macho64_arch(
     // 0: LC_SEGMENT_64 __PAGEZERO (72 bytes)
     // 1: LC_SEGMENT_64 __TEXT (72 bytes) + 1 section_64 __text (80 bytes) = 152 bytes
     // 2: LC_SEGMENT_64 __DATA (72 bytes)
-    // 3: LC_UNIXTHREAD (16 bytes header + thread_count * 4)
+    // 3: LC_SEGMENT_64 __LINKEDIT (72 bytes) — required for macOS codesign / LC_CODE_SIGNATURE
+    // 4: LC_UNIXTHREAD (16 bytes header + thread_count * 4)
     let pagezero_cmd_sz: u32 = 72;
     let text_cmd_sz: u32 = 72 + 80;
     let data_cmd_sz: u32 = 72;
+    let linkedit_cmd_sz: u32 = 72;
     let thread_cmd_sz: u32 = 16 + thread_count * 4;
-    let sizeofcmds: u32 = pagezero_cmd_sz + text_cmd_sz + data_cmd_sz + thread_cmd_sz;
+    let sizeofcmds: u32 =
+        pagezero_cmd_sz + text_cmd_sz + data_cmd_sz + linkedit_cmd_sz + thread_cmd_sz;
 
     let mut buf = vec![0u8; code_offset as usize];
 
@@ -107,7 +110,7 @@ fn emit_macho64_arch(
     write_u32(&mut buf, 4, cpu_type);
     write_u32(&mut buf, 8, cpu_subtype);
     write_u32(&mut buf, 12, MH_EXECUTE);
-    write_u32(&mut buf, 16, 4); // ncmds
+    write_u32(&mut buf, 16, 5); // ncmds
     write_u32(&mut buf, 20, sizeofcmds);
     write_u32(&mut buf, 24, MH_NOUNDEFS);
     write_u32(&mut buf, 28, 0); // reserved
@@ -173,6 +176,22 @@ fn emit_macho64_arch(
         0,
     );
     off += data_cmd_sz as usize;
+
+    // LC_SEGMENT_64: __LINKEDIT (trailing segment required by macOS codesign)
+    let linkedit_vmaddr = bss_vaddr + page_align;
+    write_segment_64(
+        &mut buf,
+        off,
+        b"__LINKEDIT\0\0\0\0\0\0",
+        linkedit_vmaddr,
+        page_align,
+        text_file_size,
+        0,
+        VM_PROT_READ,
+        VM_PROT_READ,
+        0,
+    );
+    off += linkedit_cmd_sz as usize;
 
     // LC_UNIXTHREAD
     write_u32(&mut buf, off, LC_UNIXTHREAD);
@@ -244,7 +263,7 @@ mod tests {
             u32::from_le_bytes(m[12..16].try_into().unwrap()),
             MH_EXECUTE
         );
-        assert_eq!(u32::from_le_bytes(m[16..20].try_into().unwrap()), 4);
+        assert_eq!(u32::from_le_bytes(m[16..20].try_into().unwrap()), 5);
         assert_eq!(m[MACHO_CODE_OFFSET as usize], 0xC3);
     }
 }
