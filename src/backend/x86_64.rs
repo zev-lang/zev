@@ -618,12 +618,78 @@ fn compile_func(
     let mut always_spill: HashSet<VReg> = HashSet::new();
     let mut cached_only: HashSet<VReg> = HashSet::new();
     for bb in &func.blocks {
-        for inst in &bb.insts {
+        let fused_cmp_dst: Option<VReg> = match (&bb.term, bb.insts.last()) {
+            (Terminator::CondBr { cond, .. }, Some(Inst::Cmp { dst, .. }))
+                if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
+            {
+                Some(*dst)
+            }
+            _ => None,
+        };
+        let inst_count = if fused_cmp_dst.is_some() {
+            bb.insts.len() - 1
+        } else {
+            bb.insts.len()
+        };
+        if let Some(d) = fused_cmp_dst {
+            cached_only.insert(d);
+        }
+        for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
+            let is_reg_forwarded = |d: VReg| -> bool {
+                if vreg_uses.get(&d).copied().unwrap_or(0) != 1 || cross_block_vregs.contains(&d) {
+                    return false;
+                }
+                if inst_idx + 1 == inst_count {
+                    return matches!(&bb.term, Terminator::Ret(Some(v)) if *v == d)
+                        || matches!(&bb.term, Terminator::CondBr { cond, .. } if *cond == d);
+                }
+                let next = &bb.insts[inst_idx + 1];
+                match next {
+                    Inst::StoreSlot { src, .. }
+                    | Inst::Neg { src, .. }
+                    | Inst::Not { src, .. } => *src == d,
+                    Inst::Call { args, .. } => args.len() == 1 && args[0] == d,
+                    Inst::Add { lhs, rhs, .. }
+                    | Inst::Sub { lhs, rhs, .. }
+                    | Inst::Mul { lhs, rhs, .. }
+                    | Inst::Cmp { lhs, rhs, .. }
+                    | Inst::FAdd { lhs, rhs, .. }
+                    | Inst::FSub { lhs, rhs, .. }
+                    | Inst::FMul { lhs, rhs, .. }
+                    | Inst::FDiv { lhs, rhs, .. }
+                    | Inst::FCmp { lhs, rhs, .. } => {
+                        (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d)
+                    }
+                    _ => false,
+                }
+            };
             match inst {
                 Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. } => {
                     cached_only.insert(*dst);
                 }
                 Inst::LoadSlot { dst, slot } if slot_regs.contains_key(slot) => {
+                    cached_only.insert(*dst);
+                }
+                Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Div { dst, .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. }
+                | Inst::FNeg { dst, .. }
+                | Inst::FAdd { dst, .. }
+                | Inst::FSub { dst, .. }
+                | Inst::FMul { dst, .. }
+                | Inst::FDiv { dst, .. }
+                | Inst::Cast { dst, .. }
+                | Inst::Call { dst: Some(dst), .. }
+                | Inst::Argc { dst }
+                | Inst::StrEq { dst, .. }
+                | Inst::StrByteAt { dst, .. }
+                    if is_reg_forwarded(*dst) =>
+                {
                     cached_only.insert(*dst);
                 }
                 Inst::ConstStrPtr { dst, .. }
