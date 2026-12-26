@@ -68,8 +68,17 @@ impl Loader {
             )]
         })?;
 
-        let tokens = lexer::lex(&source)?;
-        let prog = parser::parse(tokens)?;
+        let file_label = path.display().to_string();
+        let tokens = lexer::lex(&source).map_err(|ds| {
+            ds.into_iter()
+                .map(|d| d.with_file(file_label.clone()))
+                .collect::<Vec<_>>()
+        })?;
+        let prog = parser::parse(tokens).map_err(|ds| {
+            ds.into_iter()
+                .map(|d| d.with_file(file_label.clone()))
+                .collect::<Vec<_>>()
+        })?;
 
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
         for imp in &prog.imports {

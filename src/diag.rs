@@ -34,6 +34,7 @@ pub struct Diagnostic {
     pub message: String,
     pub span: Span,
     pub help: Option<String>,
+    pub file: Option<String>,
 }
 
 impl Diagnostic {
@@ -43,11 +44,17 @@ impl Diagnostic {
             message: message.into(),
             span,
             help: None,
+            file: None,
         }
     }
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
+        self
+    }
+
+    pub fn with_file(mut self, file: impl Into<String>) -> Self {
+        self.file = Some(file.into());
         self
     }
 
@@ -67,9 +74,21 @@ impl Diagnostic {
     }
 
     pub fn format_human(&self, file: &str, source: &str) -> String {
-        let (line, col) = self.line_col(source);
-        let line_text = source.lines().nth(line.saturating_sub(1)).unwrap_or("");
-        let mut out = format!("error[{}]: {}\n  --> {}:{}:{}\n", self.code, self.message, file, line, col);
+        let owned_src;
+        let (eff_file, eff_source) = match &self.file {
+            Some(f) if f != file => {
+                if let Ok(txt) = std::fs::read_to_string(f) {
+                    owned_src = txt;
+                    (f.as_str(), owned_src.as_str())
+                } else {
+                    (f.as_str(), source)
+                }
+            }
+            _ => (file, source),
+        };
+        let (line, col) = self.line_col(eff_source);
+        let line_text = eff_source.lines().nth(line.saturating_sub(1)).unwrap_or("");
+        let mut out = format!("error[{}]: {}\n  --> {}:{}:{}\n", self.code, self.message, eff_file, line, col);
         out.push_str(&format!("{:>4} | {}\n", line, line_text));
         let caret_pos = col.saturating_sub(1);
         let span_len = (self.span.end.saturating_sub(self.span.start) as usize).max(1);
@@ -82,11 +101,24 @@ impl Diagnostic {
     }
 
     pub fn format_json(&self, file: &str, source: &str) -> String {
-        let (line, col) = self.line_col(source);
+        let owned_src;
+        let (eff_file, eff_source) = match &self.file {
+            Some(f) if f != file => {
+                if let Ok(txt) = std::fs::read_to_string(f) {
+                    owned_src = txt;
+                    (f.as_str(), owned_src.as_str())
+                } else {
+                    (f.as_str(), source)
+                }
+            }
+            _ => (file, source),
+        };
+        let (line, col) = self.line_col(eff_source);
         let help_json = match &self.help {
             Some(h) => format!("\"{}\"", escape_json(h)),
             None => "null".to_string(),
         };
+        let file = eff_file;
         format!(
             "{{\"code\":\"{}\",\"file\":\"{}\",\"line\":{},\"col\":{},\"span\":{{\"start\":{},\"end\":{}}},\"message\":\"{}\",\"help\":{}}}",
             escape_json(self.code),
