@@ -485,3 +485,112 @@ fn bs_emit_vec_len(code: mut Vec[i64], vec_slot: i64) {
     bs_u8(code, 0x41)
     bs_u8(code, 0x08) // mov rax, [rcx + 8] (len)
 }
+
+// --- str fat-pointer (ptr, len) helpers ---
+
+fn bs_emit_lea_rodata_rax(code: mut Vec[i64]) -> i64 {
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8D)
+    bs_u8(code, 0x05) // lea rax, [rip + rel32]
+    let patch_pos = vec_len(code)
+    bs_u32_le(code, 0)
+    return patch_pos
+}
+
+fn bs_emit_write_str_slot(code: mut Vec[i64], ptr_slot: i64) {
+    let pdisp = 0 - (ptr_slot + 1) * 8
+    let ldisp = 0 - (ptr_slot + 2) * 8
+    bs_u8(code, 0xBF)
+    bs_u32_le(code, 1) // mov edi, 1 (stdout)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xB5)
+    bs_u32_le(code, pdisp) // mov rsi, [rbp + pdisp32]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x95)
+    bs_u32_le(code, ldisp) // mov rdx, [rbp + ldisp32]
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1) // mov eax, 1 (SYS_write)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+}
+
+// Expects `idx` in `rax`; returns unsigned byte (0..255) in `rax`.
+fn bs_emit_str_byte_at(code: mut Vec[i64], ptr_slot: i64) {
+    let pdisp = 0 - (ptr_slot + 1) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, pdisp) // mov rcx, [rbp + pdisp32]
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0xB6)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x01) // movzx eax, byte ptr [rcx + rax]
+}
+
+// Compares two str fat-pointer locals at `a_slot` and `b_slot`; returns 1/0 in `rax`.
+fn bs_emit_str_eq(code: mut Vec[i64], a_slot: i64, b_slot: i64) {
+    let ap = 0 - (a_slot + 1) * 8
+    let al = 0 - (a_slot + 2) * 8
+    let bp = 0 - (b_slot + 1) * 8
+    let bl = 0 - (b_slot + 2) * 8
+    // Load len_a (r8), len_b (r9)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x85)
+    bs_u32_le(code, al) // mov r8, [rbp + al]
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, bl) // mov r9, [rbp + bl]
+    bs_u8(code, 0x4D)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xC8) // cmp r8, r9
+    let jne_len = bs_emit_jcc_rel32_placeholder(code, 0x85) // jne false
+    // Load ptr_a (rsi), ptr_b (rdi), idx (rcx = 0)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xB5)
+    bs_u32_le(code, ap) // mov rsi, [rbp + ap]
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xBD)
+    bs_u32_le(code, bp) // mov rdi, [rbp + bp]
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC9) // xor ecx, ecx
+    let loop_hdr = vec_len(code)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xC1) // cmp rcx, r8
+    let je_true = bs_emit_jcc_rel32_placeholder(code, 0x84) // je true
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0xB6)
+    bs_u8(code, 0x04)
+    bs_u8(code, 0x0E) // movzx eax, byte ptr [rsi + rcx]
+    bs_u8(code, 0x44)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0xB6)
+    bs_u8(code, 0x14)
+    bs_u8(code, 0x0F) // movzx r10d, byte ptr [rdi + rcx]
+    bs_u8(code, 0x44)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xD0) // cmp eax, r10d
+    let jne_byte = bs_emit_jcc_rel32_placeholder(code, 0x85) // jne false
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xC1) // inc rcx
+    let jmp_back = bs_emit_jmp_rel32_placeholder(code)
+    bs_patch_rel32(code, jmp_back, loop_hdr)
+    // true: rax = 1
+    let true_lbl = vec_len(code)
+    bs_patch_rel32(code, je_true, true_lbl)
+    bs_emit_mov_rax_imm64(code, 1)
+    let jmp_end = bs_emit_jmp_rel32_placeholder(code)
+    // false: rax = 0
+    let false_lbl = vec_len(code)
+    bs_patch_rel32(code, jne_len, false_lbl)
+    bs_patch_rel32(code, jne_byte, false_lbl)
+    bs_emit_mov_rax_imm64(code, 0)
+    bs_patch_rel32(code, jmp_end, vec_len(code))
+}

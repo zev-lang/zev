@@ -684,3 +684,72 @@ fn selfhost_bootstrap_region_and_vec() {
     assert_eq!(String::from_utf8_lossy(&run_out.stdout), "3\n");
     assert_eq!(run_out.status.code(), Some(65));
 }
+
+#[test]
+fn selfhost_bootstrap_str_fat_pointers() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let compiler_path = env::temp_dir().join(format!("zev_selfhost_str_{}_{}", pid, id));
+    let input_path = env::temp_dir().join(format!("zev_selfhost_str_in_{}_{}.zev", pid, id));
+    let output_path = env::temp_dir().join(format!("zev_selfhost_str_out_{}_{}", pid, id));
+
+    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    fs::write(
+        &input_path,
+        "fn main() -> i64 {\n\
+             let s = \"hello world\"\n\
+             let sub = str_slice(s, 6, 11)\n\
+             let target = \"world\"\n\
+             let other = \"rust\"\n\
+             write_str(sub)\n\
+             write_str(\"\\n\")\n\
+             let eq1 = str_eq(sub, target)\n\
+             let eq2 = str_eq(sub, other)\n\
+             let b = str_byte_at(sub, 0)\n\
+             let n = str_len(s)\n\
+             if eq1 == 1 && eq2 == 0 {\n\
+                 return n + b - 119\n\
+             }\n\
+             return 99\n\
+         }\n",
+    )
+    .unwrap();
+
+    let compile_out = (0..50)
+        .find_map(|_| match Command::new(&compiler_path)
+            .arg(&input_path)
+            .arg(&output_path)
+            .output()
+        {
+            Ok(out) => Some(out),
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                None
+            }
+            Err(e) => panic!("failed to run selfhost compiler: {}", e),
+        })
+        .expect("selfhost compiler remained busy (ETXTBSY)");
+    assert_eq!(compile_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&output_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&output_path, perms).unwrap();
+    }
+
+    let run_out = exec_with_retry(&output_path);
+    let _ = fs::remove_file(&compiler_path);
+    let _ = fs::remove_file(&input_path);
+    let _ = fs::remove_file(&output_path);
+
+    // sub = "world", 'w' = 119, len("hello world") = 11 => 11 + 119 - 119 = 11
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "world\n");
+    assert_eq!(run_out.status.code(), Some(11));
+}
