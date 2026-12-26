@@ -1,0 +1,139 @@
+// Sorting and binary search routines over Vec[i64] in pure Zev.
+// Includes comparator-driven sorting powered by first-class `fn(i64, i64) -> bool` pointers.
+
+fn sort_swap(v: mut Vec[i64], i: i64, j: i64) {
+    let tmp = vec_get(v, i)
+    vec_set(v, i, vec_get(v, j))
+    vec_set(v, j, tmp)
+}
+
+fn sort_lt_asc(a: i64, b: i64) -> bool {
+    return a < b
+}
+
+fn sort_gt_desc(a: i64, b: i64) -> bool {
+    return a > b
+}
+
+// Insertion sort over `[lo..=hi]` using a custom comparator `less(a, b)`.
+fn insertion_sort_range_by(v: mut Vec[i64], lo: i64, hi: i64, less: fn(i64, i64) -> bool) {
+    var i = lo + 1
+    while i <= hi {
+        let key = vec_get(v, i)
+        var j = i - 1
+        while j >= lo && less(key, vec_get(v, j)) {
+            vec_set(v, j + 1, vec_get(v, j))
+            j = j - 1
+        }
+        vec_set(v, j + 1, key)
+        i = i + 1
+    }
+}
+
+fn quicksort_range_by(v: mut Vec[i64], lo: i64, hi: i64, less: fn(i64, i64) -> bool) {
+    if hi - lo < 16 {
+        insertion_sort_range_by(v, lo, hi, less)
+        return
+    }
+    let mid = lo + (hi - lo) / 2
+    let pivot = vec_get(v, mid)
+    sort_swap(v, mid, hi)
+    var store = lo
+    var i = lo
+    while i < hi {
+        if less(vec_get(v, i), pivot) {
+            sort_swap(v, store, i)
+            store = store + 1
+        }
+        i = i + 1
+    }
+    sort_swap(v, store, hi)
+    if store > lo {
+        quicksort_range_by(v, lo, store - 1, less)
+    }
+    if store + 1 < hi {
+        quicksort_range_by(v, store + 1, hi, less)
+    }
+}
+
+// Sorts `v` in place using `less(a, b)` (true when `a` must precede `b`).
+fn sort_by(v: mut Vec[i64], less: fn(i64, i64) -> bool) {
+    let n = vec_len(v)
+    if n <= 1 {
+        return
+    }
+    quicksort_range_by(v, 0, n - 1, less)
+}
+
+// Sorts `v` in place in ascending order.
+fn sort_i64(v: mut Vec[i64]) {
+    sort_by(v, sort_lt_asc)
+}
+
+// Sorts `v` in place in descending order.
+fn sort_i64_desc(v: mut Vec[i64]) {
+    sort_by(v, sort_gt_desc)
+}
+
+// Returns true when `v` is non-decreasing.
+fn is_sorted_i64(v: ref Vec[i64]) -> bool {
+    let n = vec_len(v)
+    var i = 1
+    while i < n {
+        if vec_get(v, i) < vec_get(v, i - 1) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Returns index of `target` in an ascending-sorted `Vec[i64]`, or -1 if absent.
+fn binary_search_i64(v: ref Vec[i64], target: i64) -> i64 {
+    var lo = 0
+    var hi = vec_len(v) - 1
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        let val = vec_get(v, mid)
+        if val == target {
+            return mid
+        } else if val < target {
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return -1
+}
+
+@test
+fn test_std_sort() -> i64 {
+    region arena {
+        // Test insertion + quicksort (24 elements triggers quicksort path)
+        var v = vec_new[i64](arena, 4)
+        var k = 24
+        while k > 0 {
+            vec_push(mut v, (k * 37) % 100)
+            k = k - 1
+        }
+        sort_i64(mut v)
+        if !is_sorted_i64(ref v) {
+            return 1
+        }
+        let first = vec_get(ref v, 0)
+        if binary_search_i64(ref v, first) != 0 {
+            return 2
+        }
+        if binary_search_i64(ref v, 9999) != -1 {
+            return 3
+        }
+
+        // Test comparator-driven descending sort via function pointer
+        sort_i64_desc(mut v)
+        if vec_get(ref v, 0) < vec_get(ref v, vec_len(ref v) - 1) {
+            return 4
+        }
+        return 0
+    }
+    return 5
+}

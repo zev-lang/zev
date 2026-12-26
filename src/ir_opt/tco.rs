@@ -139,7 +139,7 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
     let init_id = BlockId(func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1);
     let zero_v = VReg(func.next_vreg);
     func.next_vreg += 1;
-    let init_bb = BasicBlock {
+    let mut init_bb = BasicBlock {
         id: init_id,
         insts: vec![
             Inst::ConstInt {
@@ -181,24 +181,32 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
             src: new_acc,
         });
 
-        let mut temp_slots = Vec::with_capacity(args.len());
-        for arg in args {
-            let tmp = SlotId(func.slot_words.len() as u32);
-            func.slot_words.push(1);
+        if args.len() == 1 {
+            // Single-parameter tail recursion: write directly without temp slot (avoids extra reg/movs).
             bb.insts.push(Inst::StoreSlot {
-                slot: tmp,
-                src: arg,
+                slot: param_slots[0],
+                src: args[0],
             });
-            temp_slots.push(tmp);
-        }
-        for (tmp, param_slot) in temp_slots.into_iter().zip(param_slots.iter().copied()) {
-            let v = VReg(func.next_vreg);
-            func.next_vreg += 1;
-            bb.insts.push(Inst::LoadSlot { dst: v, slot: tmp });
-            bb.insts.push(Inst::StoreSlot {
-                slot: param_slot,
-                src: v,
-            });
+        } else {
+            let mut temp_slots = Vec::with_capacity(args.len());
+            for arg in args {
+                let tmp = SlotId(func.slot_words.len() as u32);
+                func.slot_words.push(1);
+                bb.insts.push(Inst::StoreSlot {
+                    slot: tmp,
+                    src: arg,
+                });
+                temp_slots.push(tmp);
+            }
+            for (tmp, param_slot) in temp_slots.into_iter().zip(param_slots.iter().copied()) {
+                let v = VReg(func.next_vreg);
+                func.next_vreg += 1;
+                bb.insts.push(Inst::LoadSlot { dst: v, slot: tmp });
+                bb.insts.push(Inst::StoreSlot {
+                    slot: param_slot,
+                    src: v,
+                });
+            }
         }
         bb.term = Terminator::Br(loop_entry);
     }
@@ -224,5 +232,106 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
         }
     }
 
-    func.blocks.insert(0, init_bb);
+    // Peel a shrink-wrappable base-case fast path before `init_bb` when the original entry
+    // block is `if param <= imm { return param|const } else { ... }`.
+    // Eliminates ALL callee-saved push/pop traffic on millions of base-case calls (e.g. fib(0)/fib(1)).
+    let peeled_fast: Option<(BasicBlock, BasicBlock, BlockId)> = (|| {
+        let entry = &func.blocks[0];
+        if entry.insts.len() != 3 {
+            return None;
+        }
+        let (load_dst, load_slot) = match entry.insts[0] {
+            Inst::LoadSlot { dst, slot } => (dst, slot),
+            _ => return None,
+        };
+        if !param_slots.contains(&load_slot) {
+            return None;
+        }
+        let (imm_dst, imm_val) = match entry.insts[1] {
+            Inst::ConstInt { dst, val } => (dst, val),
+            _ => return None,
+        };
+        let (cmp_dst, cmp_op, cmp_lhs, cmp_rhs) = match entry.insts[2] {
+            Inst::Cmp { dst, op, lhs, rhs } => (dst, op, lhs, rhs),
+            _ => return None,
+        };
+        if cmp_lhs != load_dst || cmp_rhs != imm_dst {
+            return None;
+        }
+        let (then_bb, else_bb) = match entry.term {
+            Terminator::CondBr {
+                cond,
+                then_bb,
+                else_bb,
+            } if cond == cmp_dst => (then_bb, else_bb),
+            _ => return None,
+        };
+        let then_block = func.blocks.iter().find(|b| b.id == then_bb)?;
+        // After rewriting above, base block has `[orig_ret_inst, LoadSlot(acc), Add(acc, orig)]`
+        if then_block.insts.len() != 3 {
+            return None;
+        }
+        let fast_ret_inst = match then_block.insts[0] {
+            Inst::LoadSlot { slot, .. } if param_slots.contains(&slot) => {
+                let d = VReg(func.next_vreg);
+                func.next_vreg += 1;
+                (Inst::LoadSlot { dst: d, slot }, d)
+            }
+            Inst::ConstInt { val, .. } => {
+                let d = VReg(func.next_vreg);
+                func.next_vreg += 1;
+                (Inst::ConstInt { dst: d, val }, d)
+            }
+            _ => return None,
+        };
+        let fast_entry_id = BlockId(init_id.0 + 1);
+        let fast_ret_id = BlockId(init_id.0 + 2);
+        let p_v = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let i_v = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let c_v = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let fast_entry = BasicBlock {
+            id: fast_entry_id,
+            insts: vec![
+                Inst::LoadSlot {
+                    dst: p_v,
+                    slot: load_slot,
+                },
+                Inst::ConstInt {
+                    dst: i_v,
+                    val: imm_val,
+                },
+                Inst::Cmp {
+                    dst: c_v,
+                    op: cmp_op,
+                    lhs: p_v,
+                    rhs: i_v,
+                },
+            ],
+            term: Terminator::CondBr {
+                cond: c_v,
+                then_bb: fast_ret_id,
+                else_bb: init_id,
+            },
+        };
+        let fast_ret = BasicBlock {
+            id: fast_ret_id,
+            insts: vec![fast_ret_inst.0],
+            term: Terminator::Ret(Some(fast_ret_inst.1)),
+        };
+        Some((fast_entry, fast_ret, else_bb))
+    })();
+
+    if let Some((fast_entry, fast_ret, else_bb)) = peeled_fast {
+        // Skip the redundant base-case compare on the first iteration since `fast_entry`
+        // already proved the condition is false.
+        init_bb.term = Terminator::Br(else_bb);
+        func.blocks.insert(0, init_bb);
+        func.blocks.insert(0, fast_ret);
+        func.blocks.insert(0, fast_entry);
+    } else {
+        func.blocks.insert(0, init_bb);
+    }
 }

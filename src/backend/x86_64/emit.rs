@@ -141,7 +141,36 @@ pub(super) fn compile_func(
                 Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. } => {
                     cached_only.insert(*dst);
                 }
-                Inst::LoadSlot { dst, slot } if slot_regs.contains_key(slot) => {
+                Inst::LoadSlot { dst, slot }
+                    if slot_regs.contains_key(slot) && {
+                        // Safe to keep in `val_cache` unless a `StoreSlot` to the same slot
+                        // occurs strictly before `dst`'s last use in this block.
+                        let mut last_use = inst_idx;
+                        for (j, later) in bb.insts.iter().enumerate().skip(inst_idx + 1) {
+                            let mut used = false;
+                            later.for_each_use(|u| {
+                                if u == *dst {
+                                    used = true;
+                                }
+                            });
+                            if used {
+                                last_use = j;
+                            }
+                        }
+                        let mut used_in_term = false;
+                        bb.term.for_each_use(|u| {
+                            if u == *dst {
+                                used_in_term = true;
+                            }
+                        });
+                        if used_in_term {
+                            last_use = bb.insts.len();
+                        }
+                        !bb.insts[inst_idx + 1..last_use.min(bb.insts.len())]
+                            .iter()
+                            .any(|i| matches!(i, Inst::StoreSlot { slot: s, .. } if s == slot))
+                    } =>
+                {
                     cached_only.insert(*dst);
                 }
                 Inst::Add { dst, .. }
@@ -160,7 +189,6 @@ pub(super) fn compile_func(
                 | Inst::Cast { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::CallIndirect { dst: Some(dst), .. }
-                | Inst::FuncAddr { dst, .. }
                 | Inst::Argc { dst }
                 | Inst::StrEq { dst, .. }
                 | Inst::StrByteAt { dst, .. }
@@ -169,6 +197,7 @@ pub(super) fn compile_func(
                     cached_only.insert(*dst);
                 }
                 Inst::ConstStrPtr { dst, .. }
+                | Inst::FuncAddr { dst, .. }
                 | Inst::AddrOfSlot { dst, .. }
                 | Inst::LoadMem { dst, .. }
                 | Inst::WriteStr { dst, .. }
@@ -179,6 +208,8 @@ pub(super) fn compile_func(
                 | Inst::SBufNew { dst, .. }
                 | Inst::VecGet { dst, .. }
                 | Inst::VecLen { dst, .. }
+                | Inst::VecCap { dst, .. }
+                | Inst::VecPop { dst, .. }
                 | Inst::Cmp { dst, .. }
                 | Inst::FCmp { dst, .. }
                 | Inst::Rem { dst, .. } => {
@@ -500,7 +531,7 @@ pub(super) fn compile_func(
                 }
                 Inst::LoadSlot { dst, slot } => {
                     if let Some(&reg) = slot_regs.get(slot) {
-                        if cross_block_vregs.contains(dst) {
+                        if cross_block_vregs.contains(dst) || vreg_disps.contains_key(dst) {
                             enc.emit_mov_rr(Reg::Rax, reg);
                             enc.emit_store_rbp_rax(vreg_disp(*dst));
                         } else {
@@ -1320,7 +1351,7 @@ pub(super) fn compile_func(
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
-                    enc.emit_store_rbp_rax(vreg_disp(*dst));
+                    store_rax_if_needed(enc, &mut val_cache, *dst);
                 }
                 Inst::Div { dst, lhs, rhs } => {
                     load_into(enc, Reg::Rax, resolve(&val_cache, *lhs));
