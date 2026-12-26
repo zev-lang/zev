@@ -720,26 +720,48 @@ pub(super) fn compile_func(
                 } => {
                     let base_disp = slot_disp(*state_slot);
                     enc.emit_load_fp(X10, vreg_disp(*cap));
-                    enc.emit_mov_imm64(X11, SBUF_MAX_CAP);
-                    enc.emit_cmp_rr(X10, X11);
-                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
-                    // aligned = (cap + 31) & !7
-                    enc.emit_add_imm12(X11, X10, 31);
+                    enc.emit_cmp_reg_imm0(X10);
+                    enc.emit_bcond_fixup(COND_LT, FixupTarget::Trap);
+                    // aligned = (cap + 39) & !7 (32-byte header + 8-byte alignment)
+                    enc.emit_add_imm12(X11, X10, 39);
                     enc.emit_mov_imm64(X12, -8);
                     enc.emit_and(X11, X11, X12);
                     enc.emit_load_fp(X9, base_disp + 8); // cursor
                     enc.emit_add(X12, X9, X11); // next cursor
                     enc.emit_load_fp(X11, base_disp); // base
-                    enc.emit_mov_imm64(X13, REGION_BYTES);
-                    enc.emit_add(X11, X11, X13);
+                    enc.emit_ldr_uimm(X13, X11, 1); // chunk_size
+                    enc.emit_add(X11, X11, X13); // chunk_end
                     enc.emit_cmp_rr(X12, X11);
-                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
+                    let b_grow = enc.word_len();
+                    enc.emit_bcond_imm(COND_HI, 0);
                     enc.emit_store_fp(X12, base_disp + 8);
-                    // header: [x9+0]=x9+24, [x9+8]=0, [x9+16]=cap
-                    enc.emit_add_imm12(X12, X9, 24);
+                    let b_hdr = enc.word_len();
+                    enc.emit_b_imm(0);
+                    let grow_lbl = enc.word_len();
+                    enc.emit_addr_fp(X0, base_disp);
+                    enc.emit_sub_sp(16);
+                    enc.emit_str_uimm(X10, SP, 0); // save cap
+                    enc.emit_add_imm12(X1, X10, 39);
+                    enc.emit_mov_imm64(X12, -8);
+                    enc.emit_and(X1, X1, X12);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+                    enc.emit_mov_rr(X9, X0);
+                    enc.emit_ldr_uimm(X10, SP, 0); // restore cap
+                    enc.emit_add_sp(16);
+                    let hdr_lbl = enc.word_len();
+                    let rel_grow = (grow_lbl as i32) - (b_grow as i32);
+                    let grow_insn = 0x5400_0000u32 | (((rel_grow as u32) & 0x7FFFF) << 5) | COND_HI;
+                    enc.code[b_grow * 4..b_grow * 4 + 4].copy_from_slice(&grow_insn.to_le_bytes());
+                    let rel_hdr = (hdr_lbl as i32) - (b_hdr as i32);
+                    let hdr_insn = 0x1400_0000u32 | ((rel_hdr as u32) & 0x03FF_FFFF);
+                    enc.code[b_hdr * 4..b_hdr * 4 + 4].copy_from_slice(&hdr_insn.to_le_bytes());
+                    // 32-byte header: [x9+0]=x9+32, [x9+8]=0, [x9+16]=cap, [x9+24]=&state_slot
+                    enc.emit_add_imm12(X12, X9, 32);
                     enc.emit_str_uimm(X12, X9, 0);
                     enc.emit_str_uimm(XZR, X9, 1);
                     enc.emit_str_uimm(X10, X9, 2);
+                    enc.emit_addr_fp(X12, base_disp);
+                    enc.emit_str_uimm(X12, X9, 3);
                     enc.emit_store_fp(X9, vreg_disp(*dst));
                 }
                 Inst::SBufPushStr {
@@ -755,7 +777,31 @@ pub(super) fn compile_func(
                     enc.emit_adds(X12, X12, X11); // new_len
                     enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap); // unsigned overflow
                     enc.emit_cmp_rr(X12, X13);
-                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
+                    let b_grow = enc.word_len();
+                    enc.emit_bcond_imm(COND_HI, 0);
+                    let b_copy = enc.word_len();
+                    enc.emit_b_imm(0);
+                    let grow_lbl = enc.word_len();
+                    enc.emit_sub_sp(32);
+                    enc.emit_str_uimm(X9, SP, 0);
+                    enc.emit_str_uimm(X10, SP, 1);
+                    enc.emit_str_uimm(X11, SP, 2);
+                    enc.emit_str_uimm(X12, SP, 3);
+                    enc.emit_mov_rr(X0, X9);
+                    enc.emit_mov_rr(X1, X12);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_sbuf_grow".to_string()));
+                    enc.emit_ldr_uimm(X9, SP, 0);
+                    enc.emit_ldr_uimm(X10, SP, 1);
+                    enc.emit_ldr_uimm(X11, SP, 2);
+                    enc.emit_ldr_uimm(X12, SP, 3);
+                    enc.emit_add_sp(32);
+                    let copy_lbl = enc.word_len();
+                    let rel_grow = (grow_lbl as i32) - (b_grow as i32);
+                    let grow_insn = 0x5400_0000u32 | (((rel_grow as u32) & 0x7FFFF) << 5) | COND_HI;
+                    enc.code[b_grow * 4..b_grow * 4 + 4].copy_from_slice(&grow_insn.to_le_bytes());
+                    let rel_copy = (copy_lbl as i32) - (b_copy as i32);
+                    let copy_insn = 0x1400_0000u32 | ((rel_copy as u32) & 0x03FF_FFFF);
+                    enc.code[b_copy * 4..b_copy * 4 + 4].copy_from_slice(&copy_insn.to_le_bytes());
                     // dst_byte = data_ptr + old_len
                     enc.emit_ldr_uimm(X13, X9, 0); // data_ptr
                     enc.emit_ldr_uimm(X0, X9, 1); // old_len
@@ -779,7 +825,29 @@ pub(super) fn compile_func(
                     enc.emit_ldr_uimm(X11, X9, 1); // len
                     enc.emit_ldr_uimm(X12, X9, 2); // cap
                     enc.emit_cmp_rr(X11, X12);
-                    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    let b_grow = enc.word_len();
+                    enc.emit_bcond_imm(COND_CS, 0);
+                    let b_write = enc.word_len();
+                    enc.emit_b_imm(0);
+                    let grow_lbl = enc.word_len();
+                    enc.emit_sub_sp(32);
+                    enc.emit_str_uimm(X9, SP, 0);
+                    enc.emit_str_uimm(X10, SP, 1);
+                    enc.emit_str_uimm(X11, SP, 2);
+                    enc.emit_mov_rr(X0, X9);
+                    enc.emit_add_imm12(X1, X11, 1);
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_sbuf_grow".to_string()));
+                    enc.emit_ldr_uimm(X9, SP, 0);
+                    enc.emit_ldr_uimm(X10, SP, 1);
+                    enc.emit_ldr_uimm(X11, SP, 2);
+                    enc.emit_add_sp(32);
+                    let write_lbl = enc.word_len();
+                    let rel_grow = (grow_lbl as i32) - (b_grow as i32);
+                    let grow_insn = 0x5400_0000u32 | (((rel_grow as u32) & 0x7FFFF) << 5) | COND_CS;
+                    enc.code[b_grow * 4..b_grow * 4 + 4].copy_from_slice(&grow_insn.to_le_bytes());
+                    let rel_write = (write_lbl as i32) - (b_write as i32);
+                    let write_insn = 0x1400_0000u32 | ((rel_write as u32) & 0x03FF_FFFF);
+                    enc.code[b_write * 4..b_write * 4 + 4].copy_from_slice(&write_insn.to_le_bytes());
                     enc.emit_ldr_uimm(X12, X9, 0); // data_ptr
                     enc.emit_u32(0x3820_6800 | (X11 << 16) | (X12 << 5) | X10); // strb w10, [x12, x11]
                     enc.emit_add_imm12(X11, X11, 1);

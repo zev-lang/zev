@@ -524,6 +524,62 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_u32(0xD65F_03C0); // ret
 }
 
+/// Emit `__zev_sbuf_grow(x0: buf_ptr, x1: min_need_len)` — grows StrBuf capacity
+/// (`max(max(old_cap * 2, 64), min_need_len)`) inside its owning region and copies existing bytes.
+pub(super) fn emit_sbuf_grow_helper(enc: &mut Encoder) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(32);
+
+    enc.emit_store_fp(X0, -8); // buf_ptr
+    enc.emit_ldr_uimm(X10, X0, 2); // old_cap
+    enc.emit_u32(0xD37F_F800 | (X10 << 5) | X10); // lsl x10, x10, #1
+    enc.emit_mov_imm64(X11, 64);
+    enc.emit_cmp_rr(X10, X11);
+    enc.emit_bcond_imm(COND_CS, 2); // if >= 64, keep x10
+    enc.emit_mov_rr(X10, X11);
+    enc.emit_cmp_rr(X10, X1);
+    enc.emit_bcond_imm(COND_CS, 2); // if >= min_need_len, keep x10
+    enc.emit_mov_rr(X10, X1);
+    enc.emit_store_fp(X10, -16); // new_cap
+
+    // need_bytes = (new_cap + 7) & !7
+    enc.emit_add_imm12(X1, X10, 7);
+    enc.emit_mov_imm64(X11, -8);
+    enc.emit_and(X1, X1, X11);
+    enc.emit_ldr_uimm(X0, X0, 3); // region_state_ptr
+    enc.emit_bl_fixup(FixupTarget::Func("__zev_region_grow".to_string()));
+    enc.emit_store_fp(X0, -24); // new_data_ptr
+
+    // Copy old_len bytes from old_data_ptr (x10) -> new_data_ptr (x0)
+    enc.emit_load_fp(X9, -8); // buf_ptr
+    enc.emit_ldr_uimm(X10, X9, 0); // old_data_ptr
+    enc.emit_ldr_uimm(X11, X9, 1); // old_len
+    let cp_loop = enc.word_len();
+    enc.emit_cmp_reg_imm0(X11);
+    let cbz_cp = enc.word_len();
+    enc.emit_bcond_imm(COND_EQ, 0);
+    enc.emit_u32(0x3940_0000 | (X10 << 5) | X12); // ldrb w12, [x10]
+    enc.emit_u32(0x3900_0000 | (X0 << 5) | X12); // strb w12, [x0]
+    enc.emit_add_imm12(X10, X10, 1);
+    enc.emit_add_imm12(X0, X0, 1);
+    enc.emit_sub_imm12(X11, X11, 1);
+    let rel_back = (cp_loop as i32) - (enc.word_len() as i32);
+    enc.emit_b_imm(rel_back);
+    let cp_done = enc.word_len();
+    patch_bcond(enc, cbz_cp, COND_EQ, cp_done);
+
+    // Update header: data_ptr, cap
+    enc.emit_load_fp(X10, -24); // new_data_ptr
+    enc.emit_str_uimm(X10, X9, 0);
+    enc.emit_load_fp(X10, -16); // new_cap
+    enc.emit_str_uimm(X10, X9, 2);
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}
+
 fn emit_sys_err_branch(enc: &mut Encoder, abi: SysAbi) -> (usize, u32) {
     let cond = if abi.is_macos {
         COND_CS

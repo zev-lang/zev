@@ -20,13 +20,12 @@ use emit::compile_func;
 use encoder::Encoder;
 use helpers::{
     emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_region_free_helper,
-    emit_region_grow_helper, emit_str_eq_helper, emit_tcp_connect_helper, emit_tcp_listen_helper,
-    emit_vec_grow_helper,
+    emit_region_grow_helper, emit_sbuf_grow_helper, emit_str_eq_helper, emit_tcp_connect_helper,
+    emit_tcp_listen_helper, emit_vec_grow_helper,
 };
 
 /// Hardware AArch64 general-purpose registers (0..=31).
 pub(super) const REGION_BYTES: i64 = 1024 * 1024; // 1 MiB lexical bump arena
-pub(super) const SBUF_MAX_CAP: i64 = REGION_BYTES - 32;
 
 pub(super) const X0: u32 = 0;
 pub(super) const X1: u32 = 1;
@@ -248,6 +247,8 @@ pub fn compile_module_for_target(
         emit_region_free_helper(&mut enc, abi);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.byte_len());
         emit_vec_grow_helper(&mut enc);
+        func_offsets.insert("__zev_sbuf_grow".to_string(), enc.byte_len());
+        emit_sbuf_grow_helper(&mut enc);
     }
     if needs_tcp_listen {
         func_offsets.insert("__zev_tcp_listen".to_string(), enc.byte_len());
