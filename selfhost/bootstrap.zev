@@ -524,6 +524,101 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     vec_set(mut st, 0, pos + 1)
                     bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                     bs_emit_epilogue(mut code)
+                } else if str_eq(txt, "match") {
+                    // `match expr { pat => stmt, ... }` (int, negative int, bool, `_` wildcard)
+                    vec_set(mut st, 0, pos + 1)
+                    bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                    let m_slot = vec_get(ref st, 1)
+                    vec_set(mut sym_toks, m_slot, -1) // anonymous scrutinee slot
+                    vec_set(mut sym_toks, 32 + m_slot, -1)
+                    vec_set(mut st, 1, m_slot + 1)
+                    bs_emit_store_slot(mut code, m_slot)
+                    if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 62 {
+                        vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `{`
+                    }
+                    let match_id = 1000 + pos
+                    while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 63 {
+                        let p = vec_get(ref st, 0)
+                        let pk = vec_get(ref kinds, p)
+                        let ptxt = bs_tok_text(src, ref starts, ref ends, p)
+                        var jne_patch = -1
+                        if str_eq(ptxt, "_") {
+                            vec_set(mut st, 0, p + 1)
+                        } else {
+                            var pval = 0
+                            if pk == 76 && p + 1 < n && vec_get(ref kinds, p + 1) == 2 {
+                                pval = 0 - bs_parse_i64(src, vec_get(ref starts, p + 1), vec_get(ref ends, p + 1))
+                                vec_set(mut st, 0, p + 2)
+                            } else if str_eq(ptxt, "true") {
+                                pval = 1
+                                vec_set(mut st, 0, p + 1)
+                            } else if str_eq(ptxt, "false") {
+                                pval = 0
+                                vec_set(mut st, 0, p + 1)
+                            } else {
+                                pval = bs_parse_i64(src, vec_get(ref starts, p), vec_get(ref ends, p))
+                                vec_set(mut st, 0, p + 1)
+                            }
+                            bs_emit_load_slot(mut code, m_slot)
+                            bs_emit_push_rax(mut code)
+                            bs_emit_mov_rax_imm64(mut code, pval)
+                            bs_u8(mut code, 0x59) // pop rcx (scrutinee)
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x39)
+                            bs_u8(mut code, 0xC1) // cmp rcx, rax
+                            jne_patch = bs_emit_jcc_rel32_placeholder(mut code, 0x85) // jne next_arm
+                        }
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 41 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `=>`
+                        }
+                        let ap = vec_get(ref st, 0)
+                        let ak = vec_get(ref kinds, ap)
+                        let atxt = bs_tok_text(src, ref starts, ref ends, ap)
+                        if str_eq(atxt, "return") {
+                            vec_set(mut st, 0, ap + 1)
+                            bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                            bs_emit_epilogue(mut code)
+                        } else if str_eq(atxt, "print_i64") {
+                            vec_set(mut st, 0, ap + 2)
+                            bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                            if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 61 {
+                                vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                            }
+                            bs_emit_print_rax(mut code)
+                        } else if ak == 1 && ap + 1 < n && vec_get(ref kinds, ap + 1) == 72 {
+                            let aname = atxt
+                            vec_set(mut st, 0, ap + 2)
+                            bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                            let aslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), aname)
+                            if aslot >= 0 {
+                                bs_emit_store_slot(mut code, aslot)
+                            }
+                        } else {
+                            bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        }
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 67 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip optional `,`
+                        }
+                        let jmp_end = bs_emit_jmp_rel32_placeholder(mut code)
+                        vec_push(mut if_end_patches, jmp_end)
+                        vec_push(mut if_end_blks, match_id)
+                        if jne_patch >= 0 {
+                            bs_patch_rel32(mut code, jne_patch, vec_len(ref code))
+                        }
+                    }
+                    if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 63 {
+                        vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
+                    }
+                    let match_end = vec_len(ref code)
+                    var mpi = 0
+                    let nmp = vec_len(ref if_end_patches)
+                    while mpi < nmp {
+                        if vec_get(ref if_end_blks, mpi) == match_id {
+                            bs_patch_rel32(mut code, vec_get(ref if_end_patches, mpi), match_end)
+                            vec_set(mut if_end_blks, mpi, -1)
+                        }
+                        mpi = mpi + 1
+                    }
                 } else if str_eq(txt, "if") {
                     vec_set(mut st, 0, pos + 1)
                     let jcc_patch = bs_emit_cond_branch_false(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
@@ -786,6 +881,12 @@ fn test_selfhost_structs() -> i64 {
 fn test_selfhost_vec_ops() -> i64 {
     let prog = "fn main() -> i64 { region r { var v = vec_new[i64](r, 8) vec_push(mut v, 10) vec_push(mut v, 20) vec_push(mut v, 30) let last = vec_pop(mut v) let c = vec_cap(ref v) let l1 = vec_len(ref v) vec_clear(mut v) let l2 = vec_len(ref v) return last + c + l1 + l2 } return 1 }"
     return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_vec_ops_out")
+}
+
+@test
+fn test_selfhost_match() -> i64 {
+    let prog = "fn classify(x: i64) -> i64 { match x { -1 => return 1, 0 => return 2, 42 => return 40, _ => return 9, } } fn main() -> i64 { var acc = 0 match 2 { 1 => acc = 10, 2 => acc = 20, _ => acc = 30, } return classify(-1) + classify(0) + classify(42) + classify(7) + acc }"
+    return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_match_out")
 }
 
 fn main() -> i64 {
