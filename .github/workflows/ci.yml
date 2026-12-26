@@ -52,6 +52,11 @@ jobs:
           ./target/release/zev run examples/cat.zev -- examples/hello.zev
           ./target/release/zev run selfhost/lexer.zev --release
           ./target/release/zev run selfhost/parser.zev --release
+          ./target/release/zev run selfhost/bootstrap.zev --release
+          chmod +x /tmp/zev_selfhost_out
+          rc=0; /tmp/zev_selfhost_out || rc=$?
+          test "$rc" -eq 42
+          rm -f /tmp/zev_selfhost_out
 
       - name: Smoke-test native PE32+ executable (Windows x86-64)
         if: runner.os == 'Windows' && runner.arch == 'X64'

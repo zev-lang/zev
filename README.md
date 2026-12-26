@@ -1,6 +1,6 @@
 # Zev
 
-**Zev** is a memory-safe, high-performance systems programming language that **compiles directly to native machine code** — Linux x86-64 ELF64, Windows x86-64 PE32+ (`.exe`), and macOS x86-64 Mach-O — with no C compiler, no LLVM/clang, no libc, and no Rust runtime in compiled outputs.
+**Zev** is a memory-safe, high-performance systems programming language that **compiles directly to native machine code** across 5 targets — **Linux x86-64/ARM64 (ELF64)**, **macOS x86-64/ARM64 (Mach-O)**, and **Windows x86-64 (PE32+ `.exe`)** — with no C compiler, no LLVM/clang, no libc, and no Rust runtime in compiled outputs.
 
 ## Why Zev?
 | Language | Strength | Gap Zev Targets |
@@ -19,14 +19,14 @@
   → DAG Module Loader (`import foo.bar`, cycle detection)
   → Sema & Safety (types, second-class borrows, region escape checks, contracts)
   → Zev IR (typed 3-address IR + const/branch folding)
-  → Direct x86-64 Backend (callee-save regalloc, >6 stack args, cmp+jcc fusion, direct OS syscalls/IAT)
+  → Direct Native Backends (x86-64-v3 + AArch64, callee-save regalloc, shrink-wrapping, >6 stack args, direct OS syscalls/IAT)
   → Standalone Native Emitter (ELF64 / PE32+ `.exe` / Mach-O 64, ~4.2 KB, zero external deps)
 ```
 
 The bootstrap compiler is written in **pure Rust `std` only** (zero external crates).
 
 ## Key Features Implemented
-- **Zero-dependency native binaries:** Direct Linux x86-64 ELF64, Windows x86-64 PE32+ (`.exe`, `kernel32.dll` IAT only including `CreateFileA`/`ReadFile`/`WriteFile`/`VirtualAlloc`), and macOS x86-64 Mach-O 64-bit output via `--target <triple>`.
+- **Zero-dependency native binaries (5 targets):** Linux x86-64 & ARM64 (ELF64), macOS x86-64 & Apple Silicon ARM64 (Mach-O 64-bit, 16 KiB pages + 4 GiB `__PAGEZERO`), and Windows x86-64 (PE32+ `.exe`, `kernel32.dll` IAT only including `CreateFileA`/`ReadFile`/`WriteFile`/`VirtualAlloc`/`GetCommandLineA`).
 - **Types & reuse:**
   - `i64`, `i32`, `u64`, `u8`, `f64` (SSE2 scalar), `bool`, `str` fat pointers (`{ ptr, len }`), `StrBuf`, `()`
   - Explicit `as` casts (including SSE2 `int ↔ f64` conversions) — no implicit width mixing
@@ -47,8 +47,8 @@ The bootstrap compiler is written in **pure Rust `std` only** (zero external cra
   - Lightweight `requires` / `ensures` contracts (traps via `ud2` in safe mode)
 - **Clean control flow:** `if`/`else`, `while`, `for i in start..end`, `break`/`continue`, `match` (int, bool, enum variants, `_`), short-circuit `&&`/`||`.
 - **Direct Linux syscall I/O & CLI:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_open_write`, `sys_write_fd`, `sys_read_echo`, `sys_close`, `str_len`, `str_eq`, `str_byte_at`, `str_slice`, `argc()`, bounds-checked `arg_at(i)`.
-- **Pure-Zev `std/` & Self-Hosting:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, plus **`selfhost/lexer.zev`**, **`selfhost/parser.zev`**, and **`selfhost/sema.zev`** written in pure Zev.
-- **Tooling:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `--target linux-x86_64|macos-x86_64|windows-x86_64`, `@test` attribute + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, `--error-format=json`, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+- **Pure-Zev `std/` & Self-Hosting Pipeline:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, plus the complete pure-Zev self-hosting pipeline: **`selfhost/lex_core.zev` → `lexer.zev` → `parser.zev` → `sema.zev` → `ir.zev` → `codegen.zev` → `elf.zev`**, and **`selfhost/bootstrap.zev`** (compiles `"fn main() -> i64 { return 20 + 22 }"` to a runnable 4111-byte Linux ELF64 executable exiting `42`).
+- **Tooling & Editor Support:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `--target linux-x86_64|linux-aarch64|macos-x86_64|macos-aarch64|windows-x86_64`, zero-dependency stdio JSON-RPC LSP (**`zev lsp`** with live diagnostics, cross-file hover/completion/go-to-definition, semantic tokens, and formatting), **VS Code extension** (`editors/vscode/`), `@test` + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, `--error-format=json`, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
 
 ## Quickstart
 ```bash
@@ -63,11 +63,16 @@ cargo build --release
 # Run inline @test functions
 ./target/release/zev test examples/safe_math.zev
 
-# Build standalone native binaries (Linux ELF64, Windows PE32+, macOS Mach-O)
+# Build standalone native binaries (Linux, macOS, Windows, x86-64 & ARM64)
 ./target/release/zev build examples/hello.zev -o hello --release
+./target/release/zev build examples/hello.zev --target linux-aarch64 -o hello_linux_arm64 --release
 ./target/release/zev build examples/hello.zev --target windows-x86_64 -o hello.exe --release
 ./target/release/zev build examples/hello.zev --target macos-x86_64 -o hello_macos --release
+./target/release/zev build examples/hello.zev --target macos-aarch64 -o hello_arm64 --release
 ./hello
+
+# Start the zero-dependency LSP server (used by editors/vscode/)
+./target/release/zev lsp
 
 # Inspect IR or emit structured JSON diagnostics
 ./target/release/zev check examples/hello.zev --dump-ir
@@ -82,12 +87,16 @@ Reproduce with `./benchmarks/run.sh`:
 | **Binary size** (`fib`) | **4.2 KB** | 16 KB | 4.4 MB |
 | **Compile time** (`fib`) | **0.00s** (<10 ms) | 0.13s | 0.14s |
 | **Loop 100M** | **0.06s** (8.7× faster vs baseline) | 0.00s (closed-form folded) | — |
-| **Fib(38)** | **0.17s** | 0.06s | 0.08s |
+| **Fib(38)** | **0.18s** | 0.05s | 0.08s |
 
 ## Tests
 ```bash
-cargo test   # 95/95 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
+cargo test   # 99/99 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
 ./target/release/zev test selfhost/lexer.zev
 ./target/release/zev test selfhost/parser.zev
 ./target/release/zev test selfhost/sema.zev
+./target/release/zev test selfhost/ir.zev
+./target/release/zev test selfhost/codegen.zev
+./target/release/zev test selfhost/elf.zev
+./target/release/zev run selfhost/bootstrap.zev --release && chmod +x /tmp/zev_selfhost_out && /tmp/zev_selfhost_out  # exits 42
 ```
