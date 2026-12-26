@@ -181,17 +181,23 @@ call_targets: mut Vec[i64],
         if p < n && vec_get(kinds, p) == 67 {
             p = p + 1
         }
-        let bname = bs_tok_text(src, starts, ends, p)
-        let bslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), bname)
+        let b_pos = p
+        let b_kind = vec_get(kinds, b_pos)
+        let bname = bs_tok_text(src, starts, ends, b_pos)
         p = p + 1
         if p < n && vec_get(kinds, p) == 61 {
             p = p + 1
         }
         vec_set(st, 0, p)
-        if aslot >= 0 && bslot >= 0 {
-            bs_emit_str_eq(code, aslot, bslot)
+        if aslot >= 0 && b_kind == 3 {
+            bs_emit_str_eq_lit(code, aslot, src, vec_get(starts, b_pos), vec_get(ends, b_pos))
         } else {
-            bs_emit_mov_rax_imm64(code, 0)
+            let bslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), bname)
+            if aslot >= 0 && bslot >= 0 {
+                bs_emit_str_eq(code, aslot, bslot)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
         }
     } else if k == 1 && pos + 1 < n && str_eq(bs_tok_text(src, starts, ends, pos), "vec_new") && (vec_get(kinds, pos + 1) == 60 || vec_get(kinds, pos + 1) == 64) {
         // `vec_new[T](r, cap)` or `vec_new(r, cap)`
@@ -299,6 +305,49 @@ call_targets: mut Vec[i64],
         } else {
             bs_emit_mov_rax_imm64(code, 0)
         }
+    } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && (str_eq(bs_tok_text(src, starts, ends, pos), "is_some") || str_eq(bs_tok_text(src, starts, ends, pos), "is_ok")) {
+        // `is_some(opt)` / `is_ok(res)` -> tag slot (1 or 0)
+        let vname = bs_tok_text(src, starts, ends, pos + 2)
+        let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
+        var p = pos + 3
+        if p < n && vec_get(kinds, p) == 61 {
+            p = p + 1 // skip `)`
+        }
+        vec_set(st, 0, p)
+        if vslot >= 0 {
+            bs_emit_load_slot(code, vslot)
+        } else {
+            bs_emit_mov_rax_imm64(code, 0)
+        }
+    } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && str_eq(bs_tok_text(src, starts, ends, pos), "unwrap_or") {
+        // `unwrap_or(opt_or_res, fallback)` -> payload if tag != 0 else fallback
+        let vname = bs_tok_text(src, starts, ends, pos + 2)
+        let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
+        var p = pos + 3
+        if p < n && vec_get(kinds, p) == 67 {
+            p = p + 1 // skip `,`
+        }
+        vec_set(st, 0, p)
+        bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+        if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
+            vec_set(st, 0, vec_get(st, 0) + 1) // skip `)`
+        }
+        if vslot >= 0 {
+            let tdisp = 0 - (vslot + 1) * 8
+            let vdisp = 0 - (vslot + 2) * 8
+            bs_u8(code, 0x48)
+            bs_u8(code, 0x8B)
+            bs_u8(code, 0x8D)
+            bs_u32_le(code, tdisp) // mov rcx, [rbp + tag_disp]
+            bs_u8(code, 0x48)
+            bs_u8(code, 0x85)
+            bs_u8(code, 0xC9) // test rcx, rcx
+            bs_u8(code, 0x48)
+            bs_u8(code, 0x0F)
+            bs_u8(code, 0x45)
+            bs_u8(code, 0x85)
+            bs_u32_le(code, vdisp) // cmovne rax, [rbp + val_disp]
+        }
     } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 {
         // Function call: `name(arg0, arg1, ...)`
         let target_tok = pos
@@ -322,11 +371,31 @@ call_targets: mut Vec[i64],
                     bs_emit_mov_rax_imm64(code, 0)
                 }
                 vec_set(st, 0, ap + 2)
+                bs_emit_push_rax(code)
+                nargs = nargs + 1
             } else {
-                bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+                var is_str_arg = false
+                var str_slot = -1
+                if vec_get(kinds, ap) == 1 && (ap + 1 >= n || vec_get(kinds, ap + 1) == 67 || vec_get(kinds, ap + 1) == 61) {
+                    str_slot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), atxt)
+                    if str_slot >= 0 && vec_get(sym_toks, 32 + str_slot) == -3 {
+                        is_str_arg = true
+                    }
+                }
+                if is_str_arg {
+                    // Pass `str` fat pointer as two register args `(ptr, len)`.
+                    bs_emit_load_slot(code, str_slot)
+                    bs_emit_push_rax(code)
+                    bs_emit_load_slot(code, str_slot + 1)
+                    bs_emit_push_rax(code)
+                    nargs = nargs + 2
+                    vec_set(st, 0, ap + 1)
+                } else {
+                    bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+                    bs_emit_push_rax(code)
+                    nargs = nargs + 1
+                }
             }
-            bs_emit_push_rax(code)
-            nargs = nargs + 1
             if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 67 {
                 vec_set(st, 0, vec_get(st, 0) + 1) // skip `,`
             }
@@ -557,7 +626,7 @@ call_targets: mut Vec[i64],
 }
 
 // Emit short-circuit `cond` (`&&` / `||` over comparisons), then `test rax, rax; jz rel32`.
-fn bs_emit_cond_branch_false(
+fn bs_emit_bool_expr(
 src: str,
 kinds: ref Vec[i64],
 starts: ref Vec[i64],
@@ -567,7 +636,7 @@ st: mut Vec[i64],
 code: mut Vec[i64],
 call_patches: mut Vec[i64],
 call_targets: mut Vec[i64],
-) -> i64 {
+) {
     let n = vec_len(kinds)
     bs_emit_cmp_bool(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
     while vec_get(st, 0) < n {
@@ -589,6 +658,20 @@ call_targets: mut Vec[i64],
             break
         }
     }
+}
+
+fn bs_emit_cond_branch_false(
+src: str,
+kinds: ref Vec[i64],
+starts: ref Vec[i64],
+ends: ref Vec[i64],
+sym_toks: ref Vec[i64],
+st: mut Vec[i64],
+code: mut Vec[i64],
+call_patches: mut Vec[i64],
+call_targets: mut Vec[i64],
+) -> i64 {
+    bs_emit_bool_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
     bs_u8(code, 0x48)
     bs_u8(code, 0x85)
     bs_u8(code, 0xC0) // test rax, rax

@@ -415,13 +415,99 @@ fn bs_emit_vec_new(code: mut Vec[i64], cur_slot: i64) {
     bs_u8(code, 0xC8) // mov rax, rcx
 }
 
-// Expects `val` in `rax`.
+// Expects `val` in `rax`; automatically doubles capacity via `SYS_mmap` when `len >= cap`.
 fn bs_emit_vec_push(code: mut Vec[i64], vec_slot: i64) {
     let vdisp = 0 - (vec_slot + 1) * 8
     bs_u8(code, 0x48)
     bs_u8(code, 0x8B)
     bs_u8(code, 0x8D)
     bs_u32_le(code, vdisp) // mov rcx, [rbp + vdisp32] (hdr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x08) // mov r8, [rcx + 8] (len)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x49)
+    bs_u8(code, 0x10) // mov r9, [rcx + 16] (cap)
+    bs_u8(code, 0x4D)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xC8) // cmp r8, r9
+    let jb_fast = bs_emit_jcc_rel32_placeholder(code, 0x82) // jb fast_store
+
+    // Slow path: allocate 2x capacity via anonymous mmap and copy `len` qwords.
+    bs_u8(code, 0x50) // push rax (val)
+    bs_u8(code, 0x51) // push rcx (hdr)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC8) // mov rax, r9 (cap)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x85)
+    bs_u8(code, 0xC0) // test rax, rax
+    bs_u8(code, 0x75)
+    bs_u8(code, 0x05) // jne +5
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 8) // mov eax, 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xD1)
+    bs_u8(code, 0xE0) // shl rax, 1 (new_cap)
+    bs_u8(code, 0x50) // push rax (new_cap)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xC1)
+    bs_u8(code, 0xE0)
+    bs_u8(code, 0x03) // shl rax, 3 (new_bytes)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC6) // mov rsi, rax
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xFF) // xor edi, edi
+    bs_u8(code, 0xBA)
+    bs_u32_le(code, 3) // mov edx, PROT_READ|PROT_WRITE
+    bs_u8(code, 0x41)
+    bs_u8(code, 0xBA)
+    bs_u32_le(code, 0x22) // mov r10d, MAP_PRIVATE|MAP_ANONYMOUS
+    bs_u8(code, 0x49)
+    bs_u8(code, 0xC7)
+    bs_u8(code, 0xC0)
+    bs_u32_le(code, -1) // mov r8, -1
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC9) // xor r9d, r9d
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 9) // mov eax, SYS_mmap
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall -> rax = new_data
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x5B) // pop r11 (new_cap)
+    bs_u8(code, 0x41)
+    bs_u8(code, 0x59) // pop r9 (hdr)
+    bs_u8(code, 0x49)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x31) // mov rsi, [r9] (old_data)
+    bs_u8(code, 0x49)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x49)
+    bs_u8(code, 0x08) // mov rcx, [r9 + 8] (old_len)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC7) // mov rdi, rax (new_data)
+    bs_u8(code, 0xF3)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0xA5) // rep movsq
+    bs_u8(code, 0x49)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x01) // mov [r9], rax (hdr.data_ptr)
+    bs_u8(code, 0x4D)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0x59)
+    bs_u8(code, 0x10) // mov [r9 + 16], r11 (hdr.cap)
+    bs_u8(code, 0x4C)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC9) // mov rcx, r9 (hdr)
+    bs_u8(code, 0x58) // pop rax (val)
+
+    // Fast store path
+    bs_patch_rel32(code, jb_fast, vec_len(code))
     bs_u8(code, 0x48)
     bs_u8(code, 0x8B)
     bs_u8(code, 0x11) // mov rdx, [rcx] (data_ptr)
@@ -484,6 +570,60 @@ fn bs_emit_vec_len(code: mut Vec[i64], vec_slot: i64) {
     bs_u8(code, 0x8B)
     bs_u8(code, 0x41)
     bs_u8(code, 0x08) // mov rax, [rcx + 8] (len)
+}
+
+// Compares string variable at `sslot` `(ptr, len)` against literal token bytes `src[start+1..end-1]`.
+// Returns 1 if equal, 0 otherwise in `rax`. Zero `.rodata` or patch-array overhead.
+fn bs_emit_str_eq_lit(code: mut Vec[i64], sslot: i64, src: str, start: i64, end: i64) {
+    let pdisp = 0 - (sslot + 1) * 8
+    let ldisp = 0 - (sslot + 2) * 8
+    let llen = end - start - 2
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, pdisp) // mov rcx, [rbp + pdisp32] (ptr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x95)
+    bs_u32_le(code, ldisp) // mov rdx, [rbp + ldisp32] (len)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x81)
+    bs_u8(code, 0xFA)
+    bs_u32_le(code, llen) // cmp rdx, llen
+    let jne_false = bs_emit_jcc_rel32_placeholder(code, 0x85)
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor r8d, r8d (mismatch = 0)
+    var i = 0
+    while i < llen {
+        let b = str_byte_at(src, start + 1 + i) as i64
+        bs_u8(code, 0x80)
+        bs_u8(code, 0xB9)
+        bs_u32_le(code, i)
+        bs_u8(code, b) // cmp byte [rcx + i], b
+        bs_u8(code, 0x41)
+        bs_u8(code, 0x0F)
+        bs_u8(code, 0x95)
+        bs_u8(code, 0xC1) // setne r9b
+        bs_u8(code, 0x45)
+        bs_u8(code, 0x08)
+        bs_u8(code, 0xC8) // or r8b, r9b
+        i = i + 1
+    }
+    bs_u8(code, 0x45)
+    bs_u8(code, 0x84)
+    bs_u8(code, 0xC0) // test r8b, r8b
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x94)
+    bs_u8(code, 0xC0) // sete al
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0xB6)
+    bs_u8(code, 0xC0) // movzx eax, al
+    bs_u8(code, 0xEB)
+    bs_u8(code, 0x02) // jmp +2 (skip xor eax, eax)
+    bs_patch_rel32(code, jne_false, vec_len(code))
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor eax, eax
 }
 
 fn bs_emit_vec_cap(code: mut Vec[i64], vec_slot: i64) {

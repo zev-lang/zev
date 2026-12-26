@@ -984,3 +984,81 @@ fn selfhost_stage2_cli_compiler_e2e() {
 
     assert_eq!(final_out.status.code(), Some(42));
 }
+
+#[test]
+fn selfhost_stage2_compiles_lex_core() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let char_full = fs::read_to_string(manifest_dir.join("std/char.zev")).unwrap();
+    let char_src = char_full.split("fn parse_i64").next().unwrap();
+    let lex_full = fs::read_to_string(manifest_dir.join("selfhost/lex_core.zev")).unwrap();
+    let lex_src: String = lex_full
+        .lines()
+        .filter(|l| !l.starts_with("import "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let driver = r#"
+fn main() -> i64 {
+    region r {
+        var kinds = vec_new[i64](r, 4)
+        var starts = vec_new[i64](r, 4)
+        var ends = vec_new[i64](r, 4)
+        let src = "fn main() -> i64 { return 42 }"
+        let n = lex_into(src, mut kinds, mut starts, mut ends)
+        if n != 11 { return 1 }
+        if vec_get(ref kinds, 0) != 10 { return 2 }
+        if vec_get(ref kinds, 4) != 40 { return 3 }
+        if vec_get(ref kinds, 7) != 21 { return 4 }
+        if vec_get(ref kinds, 8) != 2 { return 5 }
+        if vec_get(ref kinds, 10) != 0 { return 6 }
+        return 0
+    }
+    return 7
+}
+"#;
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_lex_stage1_{}_{}", pid, id));
+    let combined_src = env::temp_dir().join(format!("zev_lex_src_{}_{}.zev", pid, id));
+    let stage2_bin = env::temp_dir().join(format!("zev_lex_bin_{}_{}", pid, id));
+
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    fs::write(&combined_src, format!("{}\n{}\n{}", char_src, lex_src, driver)).unwrap();
+
+    let s1_out = (0..50)
+        .find_map(|_| {
+            match Command::new(&stage1_path)
+                .arg(&combined_src)
+                .arg(&stage2_bin)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage1 compiler: {}", e),
+            }
+        })
+        .expect("stage1 compiler remained busy (ETXTBSY)");
+    assert_eq!(s1_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2_bin, perms).unwrap();
+    }
+
+    let final_out = exec_with_retry(&stage2_bin);
+    let _ = fs::remove_file(&stage1_path);
+    let _ = fs::remove_file(&combined_src);
+    let _ = fs::remove_file(&stage2_bin);
+
+    assert_eq!(final_out.status.code(), Some(0));
+}
