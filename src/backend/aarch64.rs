@@ -26,6 +26,9 @@ const X11: u32 = 11; // scratch
 const X12: u32 = 12; // scratch
 const X13: u32 = 13; // scratch
 const X16: u32 = 16; // macOS AArch64 syscall number register
+const X19: u32 = 19; // callee-saved helper reg
+const X27: u32 = 27; // reserved process argc (saved at _start)
+const X28: u32 = 28; // reserved process argv (saved at _start)
 const X29: u32 = 29; // FP
 const SP: u32 = 31;
 const XZR: u32 = 31;
@@ -45,39 +48,51 @@ const COND_LE: u32 = 0xD;
 
 #[derive(Clone, Copy)]
 struct SysAbi {
+    is_macos: bool,
     sys_reg: u32,
     svc_imm: u32,
+    sys_read: u64,
     sys_write: u64,
+    sys_open: u64,
     sys_close: u64,
     sys_exit: u64,
     sys_mmap: u64,
     sys_munmap: u64,
     mmap_flags: u64,
+    o_wronly_creat_trunc: u64,
 }
 
 impl SysAbi {
     fn for_target(target: Target) -> Self {
         match target {
             Target::MacosAarch64 => Self {
+                is_macos: true,
                 sys_reg: X16,
                 svc_imm: 0x80,
+                sys_read: 3,
                 sys_write: 4,
+                sys_open: 5,
                 sys_close: 6,
                 sys_exit: 1,
                 sys_mmap: 197,
                 sys_munmap: 73,
                 mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
+                o_wronly_creat_trunc: 0x0601,
             },
             _ => Self {
                 // Linux AArch64
+                is_macos: false,
                 sys_reg: X8,
                 svc_imm: 0,
+                sys_read: 63,
                 sys_write: 64,
+                sys_open: 56, // SYS_openat(AT_FDCWD, path, flags, mode)
                 sys_close: 57,
                 sys_exit: 93,
                 sys_mmap: 222,
                 sys_munmap: 215,
                 mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
+                o_wronly_creat_trunc: 0x241,
             },
         }
     }
@@ -110,8 +125,10 @@ pub fn compile_module_for_target(
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
 
-    // _start stub at offset 0: call main, sys_exit(x0)
+    // _start stub at offset 0: save argc/argv in x27/x28, call main, sys_exit(x0)
     let entry_offset = enc.byte_len();
+    enc.emit_ldr_uimm(X27, SP, 0); // ldr x27, [sp] (argc)
+    enc.emit_add_imm12(X28, SP, 8); // add x28, sp, #8 (argv)
     enc.emit_bl_fixup(FixupTarget::Func("main".to_string()));
     enc.emit_mov_imm64(abi.sys_reg, abi.sys_exit as i64);
     enc.emit_svc(abi.svc_imm);
@@ -132,12 +149,18 @@ pub fn compile_module_for_target(
     // Dead-strip runtime helpers
     let mut needs_print_i64 = false;
     let mut needs_str_eq = false;
+    let mut needs_read_echo = false;
+    let mut needs_open_read = false;
+    let mut needs_open_write = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
                 match inst {
                     Inst::PrintI64 { .. } => needs_print_i64 = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
+                    Inst::SysReadEcho { .. } => needs_read_echo = true,
+                    Inst::SysOpenRead { .. } => needs_open_read = true,
+                    Inst::SysOpenWrite { .. } => needs_open_write = true,
                     _ => {}
                 }
             }
@@ -151,6 +174,18 @@ pub fn compile_module_for_target(
     if needs_str_eq {
         func_offsets.insert("__zev_str_eq".to_string(), enc.byte_len());
         emit_str_eq_helper(&mut enc);
+    }
+    if needs_read_echo {
+        func_offsets.insert("__zev_read_echo".to_string(), enc.byte_len());
+        emit_read_echo_helper(&mut enc, abi);
+    }
+    if needs_open_read {
+        func_offsets.insert("__zev_open_read".to_string(), enc.byte_len());
+        emit_open_helper(&mut enc, abi, 0, 0);
+    }
+    if needs_open_write {
+        func_offsets.insert("__zev_open_write".to_string(), enc.byte_len());
+        emit_open_helper(&mut enc, abi, abi.o_wronly_creat_trunc, 0o644);
     }
 
     // Append .rodata string literals (4-byte aligned)
@@ -670,45 +705,146 @@ fn compile_func(
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
-                // Stubbed runtime ops (return Err(1) / 0 safely until wired)
                 Inst::SysOpenRead {
-                    dst_tag, dst_val, ..
-                }
-                | Inst::SysOpenWrite {
-                    dst_tag, dst_val, ..
-                }
-                | Inst::SysReadEcho {
-                    dst_tag, dst_val, ..
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
                 } => {
-                    enc.emit_mov_imm64(X0, 0);
-                    enc.emit_mov_imm64(X1, 1);
+                    enc.emit_load_fp(X0, vreg_disp(*path_ptr));
+                    enc.emit_load_fp(X1, vreg_disp(*path_len));
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_open_read".to_string()));
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
+                Inst::SysOpenWrite {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                } => {
+                    enc.emit_load_fp(X0, vreg_disp(*path_ptr));
+                    enc.emit_load_fp(X1, vreg_disp(*path_len));
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_open_write".to_string()));
+                    enc.emit_store_fp(X0, vreg_disp(*dst_tag));
+                    enc.emit_store_fp(X1, vreg_disp(*dst_val));
+                }
+                Inst::SysReadEcho {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                } => {
+                    enc.emit_load_fp(X0, vreg_disp(*fd));
+                    enc.emit_bl_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
                     enc.emit_store_fp(X0, vreg_disp(*dst_tag));
                     enc.emit_store_fp(X1, vreg_disp(*dst_val));
                 }
                 Inst::Argc { dst } => {
-                    enc.emit_mov_imm64(X9, 0);
-                    enc.emit_store_fp(X9, vreg_disp(*dst));
+                    enc.emit_store_fp(X27, vreg_disp(*dst));
                 }
                 Inst::ArgAt {
-                    dst_ptr, dst_len, ..
+                    dst_ptr,
+                    dst_len,
+                    idx,
                 } => {
-                    enc.emit_brk0();
-                    enc.emit_store_fp(XZR, vreg_disp(*dst_ptr));
-                    enc.emit_store_fp(XZR, vreg_disp(*dst_len));
+                    enc.emit_load_fp(X10, vreg_disp(*idx));
+                    enc.emit_cmp_rr(X10, X27);
+                    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap); // unsigned idx >= argc
+                    enc.emit_u32(0xF860_7800 | (X10 << 16) | (X28 << 5) | X9); // ldr x9, [x28, x10, lsl #3]
+                    // Inline strlen: x10 = len
+                    enc.emit_mov_imm64(X10, 0);
+                    let len_loop = enc.word_len();
+                    enc.emit_u32(0x3860_6800 | (X10 << 16) | (X9 << 5) | X11); // ldrb w11, [x9, x10]
+                    enc.emit_cmp_reg_imm0(X11);
+                    enc.emit_bcond_imm(COND_EQ, 3); // skip add + b
+                    enc.emit_add_imm12(X10, X10, 1);
+                    let back = (len_loop as i32) - (enc.word_len() as i32);
+                    enc.emit_b_imm(back);
+                    enc.emit_store_fp(X9, vreg_disp(*dst_ptr));
+                    enc.emit_store_fp(X10, vreg_disp(*dst_len));
                 }
-                Inst::SBufNew { dst, .. } => {
-                    enc.emit_brk0();
-                    enc.emit_store_fp(XZR, vreg_disp(*dst));
+                Inst::SBufNew {
+                    dst,
+                    state_slot,
+                    cap,
+                } => {
+                    let base_disp = slot_disp(*state_slot);
+                    enc.emit_load_fp(X10, vreg_disp(*cap));
+                    enc.emit_mov_imm64(X11, 65504);
+                    enc.emit_cmp_rr(X10, X11);
+                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
+                    // aligned = (cap + 31) & !7
+                    enc.emit_add_imm12(X11, X10, 31);
+                    enc.emit_mov_imm64(X12, -8);
+                    enc.emit_and(X11, X11, X12);
+                    enc.emit_load_fp(X9, base_disp + 8); // cursor
+                    enc.emit_add(X12, X9, X11); // next cursor
+                    enc.emit_load_fp(X11, base_disp); // base
+                    enc.emit_mov_imm64(X13, 65536);
+                    enc.emit_add(X11, X11, X13);
+                    enc.emit_cmp_rr(X12, X11);
+                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
+                    enc.emit_store_fp(X12, base_disp + 8);
+                    // header: [x9+0]=x9+24, [x9+8]=0, [x9+16]=cap
+                    enc.emit_add_imm12(X12, X9, 24);
+                    enc.emit_str_uimm(X12, X9, 0);
+                    enc.emit_str_uimm(XZR, X9, 1);
+                    enc.emit_str_uimm(X10, X9, 2);
+                    enc.emit_store_fp(X9, vreg_disp(*dst));
                 }
-                Inst::SBufPushStr { .. } | Inst::SBufPushByte { .. } => {
-                    enc.emit_brk0();
+                Inst::SBufPushStr {
+                    buf_ptr,
+                    str_ptr,
+                    str_len,
+                } => {
+                    enc.emit_load_fp(X9, vreg_disp(*buf_ptr));
+                    enc.emit_load_fp(X10, vreg_disp(*str_ptr));
+                    enc.emit_load_fp(X11, vreg_disp(*str_len));
+                    enc.emit_ldr_uimm(X12, X9, 1); // len
+                    enc.emit_ldr_uimm(X13, X9, 2); // cap
+                    enc.emit_adds(X12, X12, X11); // new_len
+                    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap); // unsigned overflow
+                    enc.emit_cmp_rr(X12, X13);
+                    enc.emit_bcond_fixup(COND_HI, FixupTarget::Trap);
+                    // dst_byte = data_ptr + old_len
+                    enc.emit_ldr_uimm(X13, X9, 0); // data_ptr
+                    enc.emit_ldr_uimm(X0, X9, 1); // old_len
+                    enc.emit_add(X13, X13, X0);
+                    // copy x11 bytes from x10 to x13
+                    let cp_loop = enc.word_len();
+                    enc.emit_cmp_reg_imm0(X11);
+                    enc.emit_bcond_imm(COND_EQ, 6); // skip 5 insns
+                    enc.emit_u32(0x3940_0000 | (X10 << 5) | X0); // ldrb w0, [x10]
+                    enc.emit_u32(0x3900_0000 | (X13 << 5) | X0); // strb w0, [x13]
+                    enc.emit_add_imm12(X10, X10, 1);
+                    enc.emit_add_imm12(X13, X13, 1);
+                    enc.emit_sub_imm12(X11, X11, 1);
+                    let cp_back = (cp_loop as i32) - (enc.word_len() as i32);
+                    enc.emit_b_imm(cp_back);
+                    enc.emit_str_uimm(X12, X9, 1); // store new_len
+                }
+                Inst::SBufPushByte { buf_ptr, byte } => {
+                    enc.emit_load_fp(X9, vreg_disp(*buf_ptr));
+                    enc.emit_load_fp(X10, vreg_disp(*byte));
+                    enc.emit_ldr_uimm(X11, X9, 1); // len
+                    enc.emit_ldr_uimm(X12, X9, 2); // cap
+                    enc.emit_cmp_rr(X11, X12);
+                    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    enc.emit_ldr_uimm(X12, X9, 0); // data_ptr
+                    enc.emit_u32(0x3820_6800 | (X11 << 16) | (X12 << 5) | X10); // strb w10, [x12, x11]
+                    enc.emit_add_imm12(X11, X11, 1);
+                    enc.emit_str_uimm(X11, X9, 1);
                 }
                 Inst::SBufAsStr {
-                    dst_ptr, dst_len, ..
+                    dst_ptr,
+                    dst_len,
+                    buf_ptr,
                 } => {
-                    enc.emit_brk0();
-                    enc.emit_store_fp(XZR, vreg_disp(*dst_ptr));
-                    enc.emit_store_fp(XZR, vreg_disp(*dst_len));
+                    enc.emit_load_fp(X9, vreg_disp(*buf_ptr));
+                    enc.emit_ldr_uimm(X10, X9, 0);
+                    enc.emit_ldr_uimm(X11, X9, 1);
+                    enc.emit_store_fp(X10, vreg_disp(*dst_ptr));
+                    enc.emit_store_fp(X11, vreg_disp(*dst_len));
                 }
             }
         }
@@ -886,6 +1022,130 @@ fn emit_str_eq_helper(enc: &mut Encoder) {
     patch_bcond(enc, ne_len_patch, false_idx, COND_NE);
     patch_bcond(enc, eq_true_patch, true_idx, COND_EQ);
     patch_bcond(enc, ne_byte_patch, false_idx, COND_NE);
+}
+
+/// Emit `__zev_read_echo(x0: fd) -> (x0: tag, x1: total_or_errno)`.
+/// Reads 4096-byte stack chunks via SYS_read and echoes each chunk to stdout via SYS_write.
+fn emit_read_echo_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    // Save callee-saved x19 (total) & x20 (fd) -> 16 bytes
+    enc.emit_u32(0xA9BF_53F3); // stp x19, x20, [sp, #-16]!
+    enc.emit_sub_sp(4096); // buf at [sp .. sp+4096]
+
+    enc.emit_mov_rr(X19, XZR); // total = 0
+    enc.emit_mov_rr(20, X0); // fd = x0
+
+    // .loop:
+    let loop_idx = enc.word_len();
+    enc.emit_mov_rr(X0, 20);
+    enc.emit_add_imm12(X1, SP, 0);
+    enc.emit_mov_imm64(X2, 4096);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_read as i64);
+    enc.emit_svc(abi.svc_imm);
+
+    enc.emit_cmp_reg_imm0(X0);
+    let eof_patch = enc.word_len();
+    enc.emit_u32(0); // b.eq .eof
+    let err_patch = enc.word_len();
+    enc.emit_u32(0); // b.lt .err
+
+    // total += x0; SYS_write(1, sp, x0)
+    enc.emit_add(X19, X19, X0);
+    enc.emit_mov_rr(X2, X0);
+    enc.emit_add_imm12(X1, SP, 0);
+    enc.emit_mov_imm64(X0, 1);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_write as i64);
+    enc.emit_svc(abi.svc_imm);
+    let back_rel = (loop_idx as i32) - (enc.word_len() as i32);
+    enc.emit_b_imm(back_rel);
+
+    // .eof: return (1, x19)
+    let eof_idx = enc.word_len();
+    enc.emit_mov_imm64(X0, 1);
+    enc.emit_mov_rr(X1, X19);
+    let done_patch = enc.word_len();
+    enc.emit_u32(0); // b .done
+
+    // .err: return (0, -x0)
+    let err_idx = enc.word_len();
+    enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+    enc.emit_mov_imm64(X0, 0);
+
+    // .done:
+    let done_idx = enc.word_len();
+    enc.emit_add_sp(4096);
+    enc.emit_u32(0xA8C1_53F3); // ldp x19, x20, [sp], #16
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+
+    let patch_bcond = |enc: &mut Encoder, from: usize, to: usize, cond: u32| {
+        let rel = (to as i32) - (from as i32);
+        let insn = 0x5400_0000 | (((rel as u32) & 0x7_FFFF) << 5) | cond;
+        enc.code[from * 4..from * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+    };
+    patch_bcond(enc, eof_patch, eof_idx, COND_EQ);
+    patch_bcond(enc, err_patch, err_idx, COND_LT);
+    let done_rel = (done_idx as i32) - (done_patch as i32);
+    let done_insn = 0x1400_0000 | ((done_rel as u32) & 0x03FF_FFFF);
+    enc.code[done_patch * 4..done_patch * 4 + 4].copy_from_slice(&done_insn.to_le_bytes());
+}
+
+/// Emit `__zev_open_*(x0: path_ptr, x1: path_len) -> (x0: tag, x1: fd_or_errno)`.
+/// Copies up to 4095 bytes into a NUL-terminated stack buffer and calls `open` / `openat`.
+fn emit_open_helper(enc: &mut Encoder, abi: SysAbi, flags: u64, mode: u64) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(4096); // buf at [sp .. sp+4096]
+
+    // Trap if path_len >= 4096
+    enc.emit_mov_imm64(X9, 4096);
+    enc.emit_cmp_rr(X1, X9);
+    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+
+    // Copy x1 bytes from x0 to sp, NUL-terminate
+    enc.emit_add_imm12(X9, SP, 0); // dst
+    enc.emit_mov_rr(X10, X0); // src
+    enc.emit_mov_rr(X11, X1); // remaining
+    let cp_loop = enc.word_len();
+    enc.emit_cmp_reg_imm0(X11);
+    enc.emit_bcond_imm(COND_EQ, 6);
+    enc.emit_u32(0x3940_0000 | (X10 << 5) | X12); // ldrb w12, [x10]
+    enc.emit_u32(0x3900_0000 | (X9 << 5) | X12); // strb w12, [x9]
+    enc.emit_add_imm12(X10, X10, 1);
+    enc.emit_add_imm12(X9, X9, 1);
+    enc.emit_sub_imm12(X11, X11, 1);
+    let back = (cp_loop as i32) - (enc.word_len() as i32);
+    enc.emit_b_imm(back);
+    enc.emit_u32(0x3900_0000 | (X9 << 5) | XZR); // strb wzr, [x9]
+
+    if abi.is_macos {
+        // open(path, flags, mode)
+        enc.emit_add_imm12(X0, SP, 0);
+        enc.emit_mov_imm64(X1, flags as i64);
+        enc.emit_mov_imm64(X2, mode as i64);
+    } else {
+        // openat(AT_FDCWD = -100, path, flags, mode)
+        enc.emit_mov_imm64(X0, -100);
+        enc.emit_add_imm12(X1, SP, 0);
+        enc.emit_mov_imm64(X2, flags as i64);
+        enc.emit_mov_imm64(X3, mode as i64);
+    }
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_open as i64);
+    enc.emit_svc(abi.svc_imm);
+
+    // x0 >= 0 => (1, x0); x0 < 0 => (0, -x0)
+    enc.emit_cmp_reg_imm0(X0);
+    enc.emit_bcond_imm(COND_GE, 4); // skip err block (3 insns)
+    enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+    enc.emit_mov_imm64(X0, 0);
+    enc.emit_b_imm(3); // skip ok block (2 insns)
+    enc.emit_mov_rr(X1, X0);
+    enc.emit_mov_imm64(X0, 1);
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
 }
 
 struct Encoder {
