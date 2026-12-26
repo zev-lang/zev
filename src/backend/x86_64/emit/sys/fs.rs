@@ -1,0 +1,392 @@
+use crate::format::pe;
+use crate::ir::*;
+use crate::Target;
+
+use super::super::super::encoder::Reg;
+use super::super::super::{BSS_VADDR, FixupTarget};
+use super::super::EmitCtx;
+
+impl<'a> EmitCtx<'a> {
+    pub(super) fn emit_sys_fs(
+        &mut self,
+        inst: &Inst,
+        bb: &BasicBlock,
+        inst_idx: usize,
+        inst_count: usize,
+    ) -> bool {
+        match inst {
+            Inst::WriteStr { dst, fd, ptr, len } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit_sub_rsp_imm32(0x40);
+                    let ptr_loc = self.resolve(*ptr);
+                    self.load_into(Reg::Rax, ptr_loc);
+                    self.enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x30]); // [rsp+0x30] = ptr
+                    let len_loc = self.resolve(*len);
+                    self.load_into(Reg::Rax, len_loc);
+                    self.enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x38]); // [rsp+0x38] = len
+                    let std_handle = if *fd == 2 { -12i64 } else { -11i64 };
+                    self.enc.emit_mov_r_imm64(Reg::Rcx, std_handle);
+                    self.enc.emit_mov_rax_iat_fixup(pe::IAT_GET_STD_HANDLE);
+                    self.enc.emit(&[0xFF, 0x10]); // call [rax] -> rax = HANDLE
+                    self.enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                    self.enc.emit(&[0x48, 0x8B, 0x54, 0x24, 0x30]); // rdx = ptr
+                    self.enc.emit(&[0x44, 0x8B, 0x44, 0x24, 0x38]); // r8d = len
+                    self.enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // r9 = &written
+                    self.enc
+                        .emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
+                    self.enc.emit_mov_rax_iat_fixup(pe::IAT_WRITE_FILE);
+                    self.enc.emit(&[0xFF, 0x10]);
+                    self.enc.emit(&[0x8B, 0x44, 0x24, 0x28]); // eax = written
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 0x40);
+                } else {
+                    let ptr_loc = self.resolve(*ptr);
+                    let len_loc = self.resolve(*len);
+                    self.load_into(Reg::Rsi, ptr_loc);
+                    self.load_into(Reg::Rdx, len_loc);
+                    self.enc.emit_mov_edi_imm32(*fd as u32);
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_write);
+                    self.enc.emit_syscall();
+                }
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::PrintI64 { dst, val } => {
+                let loc = self.resolve(*val);
+                self.load_into(Reg::Rdi, loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_print_i64".to_string()));
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::Exit { code } => {
+                let loc = self.resolve(*code);
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.load_into(Reg::Rcx, loc);
+                    self.enc.emit_sub_rsp_imm32(0x28);
+                    self.enc.emit_mov_rax_iat_fixup(pe::IAT_EXIT_PROCESS);
+                    self.enc.emit(&[0xFF, 0x10]);
+                    self.enc.emit_ud2();
+                } else {
+                    self.load_into(Reg::Rdi, loc);
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_exit);
+                    self.enc.emit_syscall();
+                }
+            }
+            Inst::SysClose { dst, fd } => {
+                let loc = self.resolve(*fd);
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.load_into(Reg::Rcx, loc);
+                    self.enc.emit_sub_rsp_imm32(0x28);
+                    self.enc.emit_mov_rax_iat_fixup(pe::IAT_CLOSE_HANDLE);
+                    self.enc.emit(&[0xFF, 0x10]);
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 0x28);
+                } else {
+                    self.load_into(Reg::Rdi, loc);
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_close);
+                    self.enc.emit_syscall();
+                }
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::SysOpenRead {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_open_read".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysOpenWrite {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_open_write".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysWriteFd {
+                dst_tag,
+                dst_val,
+                fd,
+                ptr,
+                len,
+            } => {
+                let fd_loc = self.resolve(*fd);
+                let ptr_loc = self.resolve(*ptr);
+                let len_loc = self.resolve(*len);
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit_sub_rsp_imm32(0x40);
+                    self.load_into(Reg::Rcx, fd_loc);
+                    self.load_into(Reg::Rdx, ptr_loc);
+                    self.load_into(Reg::R8, len_loc);
+                    self.enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // lea r9, [rsp+0x28]
+                    self.enc
+                        .emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
+                    self.enc.emit_mov_rax_iat_fixup(pe::IAT_WRITE_FILE);
+                    self.enc.emit(&[0xFF, 0x10]);
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x74, 0x0B]); // jz .err
+                    self.enc.emit(&[0x8B, 0x54, 0x24, 0x28]); // mov edx, [rsp+0x28]
+                    self.enc.emit_mov_eax_imm32(1);
+                    self.enc.emit(&[0xEB, 0x07]); // jmp .done
+                    self.enc.emit(&[0xBA, 0x01, 0x00, 0x00, 0x00]); // .err
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 0x40);
+                } else {
+                    self.load_into(Reg::Rdi, fd_loc);
+                    self.load_into(Reg::Rsi, ptr_loc);
+                    self.load_into(Reg::Rdx, len_loc);
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_write);
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x0A]); // jns +10
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x08]);
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit_mov_eax_imm32(1);
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysReadEcho {
+                dst_tag,
+                dst_val,
+                fd,
+            } => {
+                let loc = self.resolve(*fd);
+                self.load_into(Reg::Rdi, loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysUnlink {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_unlink".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysMkdir {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_mkdir".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysStat {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+                is_dir,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_mov_r_imm64(Reg::Rdx, if *is_dir { 1 } else { 0 });
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_stat".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysReaddir {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+                buf_ptr,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                let b_loc = self.resolve(*buf_ptr);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.load_into(Reg::Rdx, b_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_readdir".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysReadByte {
+                dst_tag,
+                dst_val,
+                fd,
+            } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]);
+                } else {
+                    let fd_loc = self.resolve(*fd);
+                    self.load_into(Reg::Rdi, fd_loc);
+                    self.enc.emit_sub_rsp_imm32(16);
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit(&[0xBA, 1, 0, 0, 0]); // mov edx, 1
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_read);
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    // jl .err
+                    let jl_err = self.enc.len();
+                    self.enc.emit(&[0x7C, 0x00]);
+                    // je .eof
+                    let je_eof = self.enc.len();
+                    self.enc.emit(&[0x74, 0x00]);
+                    // .byte: Ok(u8)
+                    self.enc.emit(&[0x0F, 0xB6, 0x14, 0x24]); // movzx edx, byte [rsp]
+                    self.enc.emit_mov_eax_imm32(1);
+                    let jmp_done1 = self.enc.len();
+                    self.enc.emit(&[0xEB, 0x00]);
+                    // .eof: Ok(-1)
+                    let eof_lbl = self.enc.len();
+                    self.enc.emit(&[0x48, 0xC7, 0xC2, 0xFF, 0xFF, 0xFF, 0xFF]); // mov rdx, -1
+                    self.enc.emit_mov_eax_imm32(1);
+                    let jmp_done2 = self.enc.len();
+                    self.enc.emit(&[0xEB, 0x00]);
+                    // .err: Err(-rax)
+                    let err_lbl = self.enc.len();
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    let done_lbl = self.enc.len();
+                    self.enc.code[jl_err + 1] =
+                        ((err_lbl as isize) - ((jl_err + 2) as isize)) as u8;
+                    self.enc.code[je_eof + 1] =
+                        ((eof_lbl as isize) - ((je_eof + 2) as isize)) as u8;
+                    self.enc.code[jmp_done1 + 1] =
+                        ((done_lbl as isize) - ((jmp_done1 + 2) as isize)) as u8;
+                    self.enc.code[jmp_done2 + 1] =
+                        ((done_lbl as isize) - ((jmp_done2 + 2) as isize)) as u8;
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysSpawn {
+                dst_tag,
+                dst_val,
+                cmd_ptr,
+                cmd_len,
+            } => {
+                let p_loc = self.resolve(*cmd_ptr);
+                let l_loc = self.resolve(*cmd_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_spawn".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysEnvGet {
+                dst_tag,
+                dst_ptr,
+                dst_len,
+                key_ptr,
+                key_len,
+            } => {
+                let p_loc = self.resolve(*key_ptr);
+                let l_loc = self.resolve(*key_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_env_get".to_string()));
+                let tag_disp = self.vreg_disp(*dst_tag);
+                let ptr_disp = self.vreg_disp(*dst_ptr);
+                let len_disp = self.vreg_disp(*dst_len);
+                self.enc.emit_store_rbp_rax(tag_disp);
+                self.enc.emit_store_rbp_rdx(ptr_disp);
+                self.enc.emit_store_rbp_rcx(len_disp);
+            }
+            Inst::SysReadFd {
+                dst_tag,
+                dst_val,
+                fd,
+                buf_ptr,
+            } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xBA, 0x01, 0x00, 0x00, 0x00]);
+                } else {
+                    let fd_loc = self.resolve(*fd);
+                    let buf_loc = self.resolve(*buf_ptr);
+                    self.load_into(Reg::Rdi, fd_loc);
+                    self.load_into(Reg::R8, buf_loc);
+                    self.enc.emit(&[0x49, 0x8B, 0x30]); // mov rsi, [r8]
+                    self.enc.emit(&[0x49, 0x8B, 0x48, 0x08]); // mov rcx, [r8 + 8]
+                    self.enc.emit(&[0x49, 0x8B, 0x50, 0x10]); // mov rdx, [r8 + 16]
+                    self.enc.emit(&[0x48, 0x01, 0xCE]); // add rsi, rcx
+                    self.enc.emit(&[0x48, 0x29, 0xCA]); // sub rdx, rcx
+                    self.enc.emit(&[0x41, 0x50]); // push r8
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_read);
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x41, 0x58]); // pop r8
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x0A]); // jns .ok
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x0C]); // jmp .done
+                    self.enc.emit(&[0x49, 0x01, 0x40, 0x08]); // add [r8 + 8], rax
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit_mov_eax_imm32(1);
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::Argc { dst } => {
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rcx);
+                } else {
+                    self.enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
+                }
+                self.enc.emit(&[0x48, 0x8B, 0x01]); // mov rax, [rcx]
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::ArgAt {
+                dst_ptr,
+                dst_len,
+                idx,
+            } => {
+                let idx_loc = self.resolve(*idx);
+                self.load_into(Reg::Rsi, idx_loc);
+                if self.abi.target == Target::WindowsX86_64 {
+                    self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rdx);
+                } else {
+                    self.enc.emit_mov_r_imm64(Reg::Rdx, BSS_VADDR as i64);
+                }
+                self.enc.emit(&[0x48, 0x8B, 0x0A]); // mov rcx, [rdx] (argc)
+                self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                self.enc.emit_jae_fixup(FixupTarget::Trap);
+                self.enc.emit(&[0x48, 0x8B, 0x52, 0x08]); // mov rdx, [rdx + 8] (argv)
+                self.enc.emit(&[0x48, 0x8B, 0x04, 0xF2]); // mov rax, [rdx + rsi*8]
+                self.enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+                self.enc.emit(&[0x80, 0x3C, 0x08, 0x00]); // cmp byte [rax + rcx], 0
+                self.enc.emit(&[0x74, 0x06]); // je +6
+                self.enc.emit(&[0x48, 0x83, 0xC1, 0x01]); // add rcx, 1
+                self.enc.emit(&[0xEB, 0xF4]); // jmp -12
+                self.emit_store_pair(*dst_ptr, *dst_len, true);
+            }
+            _ => return false,
+        }
+        true
+    }
+}

@@ -1,0 +1,326 @@
+use crate::ast::*;
+use crate::ir::*;
+
+use super::FuncLowerer;
+
+impl<'a> FuncLowerer<'a> {
+    pub(super) fn lower_pair_builtin(&mut self, expr: &Expr) -> Option<(VReg, VReg)> {
+        let pair = match &expr.kind {
+            ExprKind::Call { callee, args, .. } if callee == "str_slice" => {
+                let (ptr, len) = self.lower_pair_expr(&args[0]);
+                let start = self.lower_expr(&args[1]);
+                let end = self.lower_expr(&args[2]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::StrSlice {
+                    dst_ptr,
+                    dst_len,
+                    ptr,
+                    len,
+                    start,
+                    end,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sbuf_as_str" => {
+                let buf_ptr = self.lower_expr(&args[0]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::SBufAsStr {
+                    dst_ptr,
+                    dst_len,
+                    buf_ptr,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "arg_at" => {
+                let idx = self.lower_expr(&args[0]);
+                let dst_ptr = self.new_vreg();
+                let dst_len = self.new_vreg();
+                self.emit(Inst::ArgAt {
+                    dst_ptr,
+                    dst_len,
+                    idx,
+                });
+                (dst_ptr, dst_len)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_open_write" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysOpenWrite {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_write_fd" => {
+                let fd = self.lower_expr(&args[0]);
+                let (ptr, len) = self.lower_pair_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysWriteFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    ptr,
+                    len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_open_read" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysOpenRead {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_echo" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadEcho {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_fd" => {
+                let fd = self.lower_expr(&args[0]);
+                let buf_ptr = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    buf_ptr,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" => {
+                let vec_ptr = self.lower_expr(&args[0]);
+                let idx = self.lower_expr(&args[1]);
+                let one = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: one, val: 1 });
+                let idx0 = self.new_vreg();
+                self.emit(Inst::Shl {
+                    dst: idx0,
+                    lhs: idx,
+                    rhs: one,
+                });
+                let idx1 = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: idx1,
+                    lhs: idx0,
+                    rhs: one,
+                    check_overflow: false,
+                });
+                let a = self.new_vreg();
+                let b = self.new_vreg();
+                self.emit(Inst::VecGet {
+                    dst: a,
+                    vec_ptr,
+                    idx: idx0,
+                });
+                self.emit(Inst::VecGet {
+                    dst: b,
+                    vec_ptr,
+                    idx: idx1,
+                });
+                (a, b)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "vec_pop" => {
+                let vec_ptr = self.lower_expr(&args[0]);
+                let b = self.new_vreg();
+                let a = self.new_vreg();
+                self.emit(Inst::VecPop { dst: b, vec_ptr });
+                self.emit(Inst::VecPop { dst: a, vec_ptr });
+                (a, b)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_listen" => {
+                let port = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpListen {
+                    dst_tag,
+                    dst_val,
+                    port,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_accept" => {
+                let listen_fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpAccept {
+                    dst_tag,
+                    dst_val,
+                    listen_fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_set_nonblock" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysSetNonblock {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_poll_read" => {
+                let fd = self.lower_expr(&args[0]);
+                let timeout_ms = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysPollRead {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    timeout_ms,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, .. }
+                if callee == "sys_epoll_create" || callee == "sys_ev_create" =>
+            {
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollCreate { dst_tag, dst_val });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_epoll_ctl" || callee == "sys_ev_ctl" =>
+            {
+                let epfd = self.lower_expr(&args[0]);
+                let op = self.lower_expr(&args[1]);
+                let fd = self.lower_expr(&args[2]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollCtl {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    op,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_epoll_wait_one" || callee == "sys_ev_wait_one" =>
+            {
+                let epfd = self.lower_expr(&args[0]);
+                let timeout_ms = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollWaitOne {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    timeout_ms,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_unlink" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysUnlink {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_mkdir" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysMkdir {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_stat_size" || callee == "sys_stat_is_dir" =>
+            {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysStat {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                    is_dir: callee == "sys_stat_is_dir",
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_readdir" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let buf_ptr = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReaddir {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                    buf_ptr,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_read_byte" => {
+                let fd = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysReadByte {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_spawn" => {
+                let (cmd_ptr, cmd_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysSpawn {
+                    dst_tag,
+                    dst_val,
+                    cmd_ptr,
+                    cmd_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_connect" => {
+                let port = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpConnect {
+                    dst_tag,
+                    dst_val,
+                    port,
+                });
+                (dst_tag, dst_val)
+            }
+            _ => return None,
+        };
+        Some(pair)
+    }
+}

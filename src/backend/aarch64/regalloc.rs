@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
@@ -7,10 +7,20 @@ use crate::ir::*;
 /// `X29`/`X30` are FP/LR.)
 pub(super) const CALLEE_SAVED: [u32; 7] = [20, 21, 22, 23, 24, 25, 26];
 
-/// Promote up to 7 hot non-address-taken 1-word slots into callee-saved registers (`X20..=X26`).
-pub(super) fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, u32>, Vec<u32>) {
-    let (map, used, _free) = crate::backend::regalloc::allocate_slot_regs(func, &CALLEE_SAVED);
-    (map, used)
+/// Promote up to 7 hot non-address-taken 1-word slots into callee-saved registers (`X20..=X26`),
+/// returning `(slot_regs, used_regs, free_regs)`.
+pub(super) fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, u32>, Vec<u32>, Vec<u32>) {
+    crate::backend::regalloc::allocate_slot_regs(func, &CALLEE_SAVED)
+}
+
+/// Linear-scan register allocator for single-block scalar VRegs using remaining callee-saved regs.
+pub(super) fn linear_scan_vregs(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    available_regs: &[u32],
+) -> (HashMap<VReg, u32>, Vec<u32>) {
+    crate::backend::regalloc::linear_scan_vregs(func, cross_block_vregs, vreg_uses, available_regs)
 }
 
 #[cfg(test)]
@@ -57,11 +67,12 @@ mod tests {
             }],
         };
 
-        let (map, used) = allocate_slot_regs(&func);
+        let (map, used, free) = allocate_slot_regs(&func);
         assert_eq!(map.get(&SlotId(0)), None);
         assert_eq!(map.get(&SlotId(2)), None);
         assert_eq!(map.get(&SlotId(3)), Some(&20));
         assert_eq!(map.get(&SlotId(1)), Some(&21));
         assert_eq!(used, vec![20, 21]);
+        assert_eq!(free, vec![22, 23, 24, 25, 26]);
     }
 }

@@ -175,30 +175,7 @@ pub(super) fn compile_func(
     let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
 
     // Count global vreg uses and detect cross-block vregs (must be spilled to stack slot).
-    let mut vreg_def_bb: HashMap<VReg, BlockId> = HashMap::new();
-    let mut vreg_uses: HashMap<VReg, usize> = HashMap::new();
-    let mut cross_block_vregs: HashSet<VReg> = HashSet::new();
-    for bb in &func.blocks {
-        for inst in &bb.insts {
-            inst.for_each_def(|d| {
-                vreg_def_bb.insert(d, bb.id);
-            });
-        }
-    }
-    let mut record_use = |v: VReg, bb_id: BlockId| {
-        *vreg_uses.entry(v).or_insert(0) += 1;
-        if let Some(&def_bb) = vreg_def_bb.get(&v)
-            && def_bb != bb_id
-        {
-            cross_block_vregs.insert(v);
-        }
-    };
-    for bb in &func.blocks {
-        for inst in &bb.insts {
-            inst.for_each_use(|v| record_use(v, bb.id));
-        }
-        bb.term.for_each_use(|v| record_use(v, bb.id));
-    }
+    let (vreg_uses, cross_block_vregs) = crate::backend::regalloc::compute_vreg_liveness(func);
 
     // Run linear-scan VReg allocation on remaining callee-saved registers.
     let (vreg_regs, vreg_callee_used) =

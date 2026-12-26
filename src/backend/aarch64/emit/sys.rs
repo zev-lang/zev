@@ -1,0 +1,606 @@
+use crate::ir::*;
+
+use super::super::*;
+use super::EmitCtx;
+
+impl<'a> EmitCtx<'a> {
+    pub(super) fn emit_sys(&mut self, inst: &Inst) -> bool {
+        match inst {
+                Inst::WriteStr { dst, fd, ptr, len } => {
+                    self.enc.emit_mov_imm64(X0, *fd as i64);
+                    self.load_vreg( X1, *ptr);
+                    self.load_vreg( X2, *len);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_write as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.store_vreg( X0, *dst);
+                }
+                Inst::PrintI64 { dst, val } => {
+                    self.load_vreg( X0, *val);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_print_i64".to_string()));
+                    self.store_vreg( X0, *dst);
+                }
+                Inst::Exit { code } => {
+                    self.load_vreg( X0, *code);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_exit as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.enc.emit_brk0();
+                }
+                Inst::SysClose { dst, fd } => {
+                    self.load_vreg( X0, *fd);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_close as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.store_vreg( X0, *dst);
+                }
+                Inst::SysWriteFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    ptr,
+                    len,
+                } => {
+                    self.load_vreg( X0, *fd);
+                    self.load_vreg( X1, *ptr);
+                    self.load_vreg( X2, *len);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_write as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.enc.emit_cmp_reg_imm0(X0);
+                    self.enc.emit_bcond_imm(COND_GE, 4); // skip err block (3 insns)
+                    self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.enc.emit_b_imm(3); // skip ok block (2 insns)
+                    self.enc.emit_mov_rr(X1, X0);
+                    self.enc.emit_mov_imm64(X0, 1);
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysOpenRead {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                } => {
+                    self.load_vreg( X0, *path_ptr);
+                    self.load_vreg( X1, *path_len);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_open_read".to_string()));
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysOpenWrite {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                } => {
+                    self.load_vreg( X0, *path_ptr);
+                    self.load_vreg( X1, *path_len);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_open_write".to_string()));
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysReadEcho {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                } => {
+                    self.load_vreg( X0, *fd);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_read_echo".to_string()));
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysTcpListen {
+                    dst_tag,
+                    dst_val,
+                    port,
+                } => {
+                    self.load_vreg( X0, *port);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_tcp_listen".to_string()));
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysTcpConnect {
+                    dst_tag,
+                    dst_val,
+                    port,
+                } => {
+                    self.load_vreg( X0, *port);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_tcp_connect".to_string()));
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysTcpAccept {
+                    dst_tag,
+                    dst_val,
+                    listen_fd,
+                } => {
+                    self.load_vreg( X0, *listen_fd);
+                    self.enc.emit_mov_imm64(X1, 0);
+                    self.enc.emit_mov_imm64(X2, 0);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_accept as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    if self.abi.is_macos {
+                        self.enc.emit_bcond_imm(COND_CS, 4); // carry set => errno in x0
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_GE, 4);
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                    }
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysSetNonblock {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                } => {
+                    // fcntl(fd, F_GETFL=3, 0) -> flags; fcntl(fd, F_SETFL=4, flags | o_nonblock)
+                    self.load_vreg( X0, *fd);
+                    self.enc.emit_sub_sp(16);
+                    self.enc.emit_str_uimm(X0, SP, 0); // save fd
+                    self.enc.emit_mov_imm64(X1, 3); // F_GETFL
+                    self.enc.emit_mov_imm64(X2, 0);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_fcntl as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    if self.abi.is_macos {
+                        self.enc.emit_bcond_imm(COND_CS, 0);
+                    } else {
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_LT, 0);
+                    }
+                    let err1_pos = self.enc.word_len() - 1;
+                    self.enc.emit_mov_imm64(X9, self.abi.o_nonblock as i64);
+                    self.enc.emit_orr(X2, X0, X9); // flags | O_NONBLOCK
+                    self.enc.emit_ldr_uimm(X0, SP, 0); // restore fd
+                    self.enc.emit_mov_imm64(X1, 4); // F_SETFL
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_fcntl as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    if self.abi.is_macos {
+                        self.enc.emit_bcond_imm(COND_CS, 0);
+                    } else {
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_LT, 0);
+                    }
+                    let err2_pos = self.enc.word_len() - 1;
+                    // Ok(0)
+                    self.enc.emit_mov_imm64(X0, 1);
+                    self.enc.emit_mov_imm64(X1, 0);
+                    let ok_done = self.enc.word_len();
+                    self.enc.emit_b_imm(0);
+                    // Err(errno)
+                    let err_lbl = self.enc.word_len();
+                    if self.abi.is_macos {
+                        self.enc.emit_mov_rr(X1, X0);
+                    } else {
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+                    }
+                    self.enc.emit_mov_imm64(X0, 0);
+                    let done_lbl = self.enc.word_len();
+                    self.enc.emit_add_sp(16);
+                    let err_cond = if self.abi.is_macos { COND_CS } else { COND_LT };
+                    let patch_cond = |enc: &mut Encoder, pos: usize, target: usize| {
+                        let rel = (target as i32) - (pos as i32);
+                        let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | err_cond;
+                        enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                    };
+                    patch_cond(self.enc, err1_pos, err_lbl);
+                    patch_cond(self.enc, err2_pos, err_lbl);
+                    let rel_ok = (done_lbl as i32) - (ok_done as i32);
+                    let ok_insn = 0x1400_0000u32 | ((rel_ok as u32) & 0x03FF_FFFF);
+                    self.enc.code[ok_done * 4..ok_done * 4 + 4].copy_from_slice(&ok_insn.to_le_bytes());
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysPollRead {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    timeout_ms,
+                } => {
+                    self.load_vreg( X9, *fd);
+                    self.load_vreg( X10, *timeout_ms);
+                    // [sp+0]: struct pollfd { i32 fd; i16 events=1; i16 revents=0; }
+                    // [sp+16]: struct timespec { i64 tv_sec; i64 tv_nsec; } (Linux ppoll)
+                    self.enc.emit_sub_sp(32);
+                    self.enc.emit_u32(0xB900_03E0 | X9); // str w9, [sp, #0]
+                    self.enc.emit_mov_imm64(X11, 1); // POLLIN = 1, revents = 0
+                    self.enc.emit_u32(0xB900_07E0 | X11); // str w11, [sp, #4]
+                    if self.abi.is_macos {
+                        self.enc.emit_add_imm12(X0, SP, 0);
+                        self.enc.emit_mov_imm64(X1, 1); // nfds = 1
+                        self.enc.emit_mov_rr(X2, X10); // timeout_ms
+                    } else {
+                        // tv_sec = timeout_ms / 1000, tv_nsec = (timeout_ms % 1000) * 1_000_000
+                        self.enc.emit_mov_imm64(X11, 1000);
+                        self.enc.emit_sdiv(X12, X10, X11); // tv_sec
+                        self.enc.emit_msub(X13, X12, X11, X10); // rem ms
+                        self.enc.emit_mov_imm64(X11, 1_000_000);
+                        self.enc.emit_mul(X13, X13, X11); // tv_nsec
+                        self.enc.emit_str_uimm(X12, SP, 2); // [sp+16] = tv_sec
+                        self.enc.emit_str_uimm(X13, SP, 3); // [sp+24] = tv_nsec
+                        self.enc.emit_add_imm12(X0, SP, 0); // fds
+                        self.enc.emit_mov_imm64(X1, 1); // nfds = 1
+                        self.enc.emit_add_imm12(X2, SP, 16); // tmo_p
+                        self.enc.emit_mov_imm64(X3, 0); // sigmask = NULL
+                        self.enc.emit_mov_imm64(X4, 8); // sigsetsize = 8
+                    }
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_poll as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.enc.emit_add_sp(32);
+                    if self.abi.is_macos {
+                        self.enc.emit_bcond_imm(COND_CS, 4);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_GE, 4);
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                    }
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysEpollCreate { dst_tag, dst_val } => {
+                    if self.abi.is_macos {
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 362); // SYS_kqueue
+                    } else {
+                        self.enc.emit_mov_imm64(X0, 0); // flags = 0
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 20); // SYS_epoll_create1
+                    }
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    if self.abi.is_macos {
+                        self.enc.emit_bcond_imm(COND_CS, 4);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_GE, 4);
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                    }
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysEpollCtl {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    op,
+                    fd,
+                } => {
+                    self.load_vreg( X9, *epfd);
+                    self.load_vreg( X10, *op);
+                    self.load_vreg( X11, *fd);
+                    if self.abi.is_macos {
+                        // 32-byte macOS struct kevent at [sp+0]
+                        self.enc.emit_sub_sp(32);
+                        self.enc.emit_str_uimm(X11, SP, 0); // ident = fd
+                        self.enc.emit_str_uimm(XZR, SP, 1);
+                        self.enc.emit_str_uimm(XZR, SP, 2);
+                        self.enc.emit_str_uimm(XZR, SP, 3);
+                        // filter = EVFILT_READ (-1 = 0xFFFF), flags = (op==2 ? 2 : 5)
+                        self.enc.emit_mov_imm64(X12, 0xFFFF);
+                        self.enc.emit_mov_imm64(X13, 5); // EV_ADD | EV_ENABLE
+                        self.enc.emit_mov_imm64(X0, 2);
+                        self.enc.emit_cmp_rr(X10, X0);
+                        self.enc.emit_bcond_imm(COND_NE, 2);
+                        self.enc.emit_mov_imm64(X13, 2); // EV_DELETE
+                        self.enc.emit_u32(0xD370_BC00 | (X13 << 5) | X0); // lsl x0, x13, #16 (UBFM X0, X13, #48, #47)
+                        self.enc.emit_orr(X12, X12, X0);
+                        self.enc.emit_u32(0xB900_0BE0 | X12); // str w12, [sp, #8]
+                        // kevent(kq=x9, changelist=sp, nchanges=1, eventlist=0, nevents=0, timeout=0)
+                        self.enc.emit_mov_rr(X0, X9);
+                        self.enc.emit_add_imm12(X1, SP, 0);
+                        self.enc.emit_mov_imm64(X2, 1);
+                        self.enc.emit_mov_imm64(X3, 0);
+                        self.enc.emit_mov_imm64(X4, 0);
+                        self.enc.emit_mov_imm64(X5, 0);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 363); // SYS_kevent
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_add_sp(32);
+                        self.enc.emit_bcond_imm(COND_CS, 4);
+                        self.enc.emit_mov_imm64(X1, 0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 0);
+                    } else {
+                        // Linux ARM64 struct epoll_event is 16-byte aligned: events@0, data@8
+                        self.enc.emit_sub_sp(16);
+                        self.enc.emit_mov_imm64(X12, 1); // EPOLLIN = 1
+                        self.enc.emit_u32(0xB900_03E0 | X12); // str w12, [sp, #0]
+                        self.enc.emit_str_uimm(X11, SP, 1); // str x11, [sp, #8] (data.u64 = fd)
+                        self.enc.emit_mov_rr(X0, X9); // epfd
+                        self.enc.emit_mov_rr(X1, X10); // op
+                        self.enc.emit_mov_rr(X2, X11); // fd
+                        self.enc.emit_add_imm12(X3, SP, 0); // &event
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 21); // SYS_epoll_ctl
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_add_sp(16);
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_GE, 4);
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_b_imm(3);
+                        self.enc.emit_mov_imm64(X1, 0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                    }
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysEpollWaitOne {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    timeout_ms,
+                } => {
+                    self.load_vreg( X9, *epfd);
+                    self.load_vreg( X10, *timeout_ms);
+                    if self.abi.is_macos {
+                        // [sp+0..32]=kevent, [sp+32..48]=timespec
+                        self.enc.emit_sub_sp(48);
+                        self.enc.emit_mov_imm64(X11, 1000);
+                        self.enc.emit_sdiv(X12, X10, X11); // tv_sec
+                        self.enc.emit_msub(X13, X12, X11, X10); // rem ms
+                        self.enc.emit_mov_imm64(X11, 1_000_000);
+                        self.enc.emit_mul(X13, X13, X11); // tv_nsec
+                        self.enc.emit_str_uimm(X12, SP, 4); // [sp+32] = tv_sec
+                        self.enc.emit_str_uimm(X13, SP, 5); // [sp+40] = tv_nsec
+                        self.enc.emit_mov_rr(X0, X9);
+                        self.enc.emit_mov_imm64(X1, 0);
+                        self.enc.emit_mov_imm64(X2, 0);
+                        self.enc.emit_add_imm12(X3, SP, 0); // eventlist
+                        self.enc.emit_mov_imm64(X4, 1); // nevents = 1
+                        self.enc.emit_add_imm12(X5, SP, 32); // timeout
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 363); // SYS_kevent
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        let b_err = self.enc.word_len();
+                        self.enc.emit_bcond_imm(COND_CS, 0);
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        let b_ready = self.enc.word_len();
+                        self.enc.emit_bcond_imm(COND_NE, 0);
+                        // timeout -> Ok(-1)
+                        self.enc.emit_mov_imm64(X1, -1);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        let b_done1 = self.enc.word_len();
+                        self.enc.emit_b_imm(0);
+                        // ready -> Ok(kevent.ident)
+                        let ready_lbl = self.enc.word_len();
+                        self.enc.emit_ldr_uimm(X1, SP, 0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        let b_done2 = self.enc.word_len();
+                        self.enc.emit_b_imm(0);
+                        let err_lbl = self.enc.word_len();
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 0);
+                        let done_lbl = self.enc.word_len();
+                        self.enc.emit_add_sp(48);
+                        let pc = |enc: &mut Encoder, pos: usize, cond: u32, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | cond;
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        let pb = |enc: &mut Encoder, pos: usize, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x1400_0000u32 | ((rel as u32) & 0x03FF_FFFF);
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        pc(self.enc, b_err, COND_CS, err_lbl);
+                        pc(self.enc, b_ready, COND_NE, ready_lbl);
+                        pb(self.enc, b_done1, done_lbl);
+                        pb(self.enc, b_done2, done_lbl);
+                    } else {
+                        // Linux ARM64 epoll_pwait(epfd, &ev, 1, timeout_ms, NULL, 8)
+                        self.enc.emit_sub_sp(16);
+                        self.enc.emit_mov_rr(X0, X9);
+                        self.enc.emit_add_imm12(X1, SP, 0);
+                        self.enc.emit_mov_imm64(X2, 1);
+                        self.enc.emit_mov_rr(X3, X10);
+                        self.enc.emit_mov_imm64(X4, 0);
+                        self.enc.emit_mov_imm64(X5, 8);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 22); // SYS_epoll_pwait
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        let b_err = self.enc.word_len();
+                        self.enc.emit_bcond_imm(COND_LT, 0);
+                        let b_ready = self.enc.word_len();
+                        self.enc.emit_bcond_imm(COND_NE, 0);
+                        // timeout -> Ok(-1)
+                        self.enc.emit_mov_imm64(X1, -1);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        let b_done1 = self.enc.word_len();
+                        self.enc.emit_b_imm(0);
+                        // ready -> Ok(ev.data at [sp+8])
+                        let ready_lbl = self.enc.word_len();
+                        self.enc.emit_ldr_uimm(X1, SP, 1);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        let b_done2 = self.enc.word_len();
+                        self.enc.emit_b_imm(0);
+                        let err_lbl = self.enc.word_len();
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1);
+                        self.enc.emit_mov_imm64(X0, 0);
+                        let done_lbl = self.enc.word_len();
+                        self.enc.emit_add_sp(16);
+                        let pc = |enc: &mut Encoder, pos: usize, cond: u32, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | cond;
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        let pb = |enc: &mut Encoder, pos: usize, tgt: usize| {
+                            let rel = (tgt as i32) - (pos as i32);
+                            let insn = 0x1400_0000u32 | ((rel as u32) & 0x03FF_FFFF);
+                            enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                        };
+                        pc(self.enc, b_err, COND_LT, err_lbl);
+                        pc(self.enc, b_ready, COND_NE, ready_lbl);
+                        pb(self.enc, b_done1, done_lbl);
+                        pb(self.enc, b_done2, done_lbl);
+                    }
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysUnlink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysMkdir {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysStat {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysReaddir {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysSpawn {
+                    dst_tag, dst_val, ..
+                } => {
+                    // Unlink/mkdir/stat/readdir path helpers remain x86-64 POSIX for now.
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.enc.emit_mov_imm64(X1, 38);
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysEnvGet {
+                    dst_tag,
+                    dst_ptr,
+                    dst_len,
+                    ..
+                } => {
+                    // Env lookup stub returns None on AArch64 for now.
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X0, *dst_ptr);
+                    self.store_vreg( X0, *dst_len);
+                }
+                Inst::SysReadByte {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                } => {
+                    self.enc.emit_sub_sp(16);
+                    self.load_vreg( X0, *fd);
+                    self.enc.emit_add_imm12(X1, SP, 0); // mov x1, sp
+                    self.enc.emit_mov_imm64(X2, 1);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_read as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.enc.emit_subs(XZR, X0, XZR);
+                    let b_err = self.enc.code.len();
+                    self.enc.emit_bcond_imm(COND_LT, 0);
+                    let b_eof = self.enc.code.len();
+                    self.enc.emit_bcond_imm(COND_EQ, 0);
+                    // .byte: ldrb w1, [sp]; mov x0, #1
+                    self.enc.emit_u32(0x3940_03E0 | X1);
+                    self.enc.emit_mov_imm64(X0, 1);
+                    let b_done1 = self.enc.code.len();
+                    self.enc.emit_b_imm(0);
+                    // .eof: Ok(-1)
+                    let eof_lbl = self.enc.code.len();
+                    self.enc.emit_mov_imm64(X1, -1);
+                    self.enc.emit_mov_imm64(X0, 1);
+                    let b_done2 = self.enc.code.len();
+                    self.enc.emit_b_imm(0);
+                    // .err: Err(-x0)
+                    let err_lbl = self.enc.code.len();
+                    self.enc.emit_sub(X1, XZR, X0);
+                    self.enc.emit_mov_imm64(X0, 0);
+                    let done_lbl = self.enc.code.len();
+                    let pc = |enc: &mut Encoder, pos: usize, cond: u32, target: usize| {
+                        let off = (((target as isize) - (pos as isize)) / 4) as i32;
+                        enc.code[pos..pos + 4]
+                            .copy_from_slice(&(0x5400_0000u32 | (((off & 0x7FFFF) as u32) << 5) | cond).to_le_bytes());
+                    };
+                    let pb = |enc: &mut Encoder, pos: usize, target: usize| {
+                        let off = (((target as isize) - (pos as isize)) / 4) as i32;
+                        enc.code[pos..pos + 4]
+                            .copy_from_slice(&(0x1400_0000u32 | ((off & 0x03FF_FFFF) as u32)).to_le_bytes());
+                    };
+                    pc(self.enc, b_err, COND_LT, err_lbl);
+                    pc(self.enc, b_eof, COND_EQ, eof_lbl);
+                    pb(self.enc, b_done1, done_lbl);
+                    pb(self.enc, b_done2, done_lbl);
+                    self.enc.emit_add_sp(16);
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysReadFd {
+                    dst_tag,
+                    dst_val,
+                    fd,
+                    buf_ptr,
+                } => {
+                    // x0 = fd, x9 = buf_ptr, x1 = data_ptr + len, x2 = cap - len
+                    self.load_vreg( X0, *fd);
+                    self.load_vreg( X9, *buf_ptr);
+                    self.enc.emit_ldr_uimm(X1, X9, 0);
+                    self.enc.emit_ldr_uimm(X10, X9, 1);
+                    self.enc.emit_ldr_uimm(X2, X9, 2);
+                    self.enc.emit_add(X1, X1, X10);
+                    self.enc.emit_sub(X2, X2, X10);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, self.abi.sys_read as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    // cmp x0, xzr
+                    self.enc.emit_subs(XZR, X0, XZR);
+                    // b.ge .ok (+4 words: sub, movz, b)
+                    self.enc.emit_bcond_imm(COND_GE, 4);
+                    self.enc.emit_sub(X1, XZR, X0); // val = -errno
+                    self.enc.emit_mov_imm64(X0, 0); // tag = 0 (Err)
+                    self.enc.emit_b_imm(6); // b .done (+6 words: ldr_fp, ldr, add, str, mov, movz)
+                    // .ok:
+                    self.load_vreg( X9, *buf_ptr);
+                    self.enc.emit_ldr_uimm(X10, X9, 1);
+                    self.enc.emit_add(X10, X10, X0);
+                    self.enc.emit_str_uimm(X10, X9, 1);
+                    self.enc.emit_mov_rr(X1, X0); // val = n
+                    self.enc.emit_mov_imm64(X0, 1); // tag = 1 (Ok)
+                    // .done:
+                    self.store_vreg( X0, *dst_tag);
+                    self.store_vreg( X1, *dst_val);
+                }
+                Inst::Argc { dst } => {
+                    self.store_vreg( X27, *dst);
+                }
+                Inst::ArgAt {
+                    dst_ptr,
+                    dst_len,
+                    idx,
+                } => {
+                    self.load_vreg( X10, *idx);
+                    self.enc.emit_cmp_rr(X10, X27);
+                    self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap); // unsigned idx >= argc
+                    self.enc.emit_u32(0xF860_7800 | (X10 << 16) | (X28 << 5) | X9); // ldr x9, [x28, x10, lsl #3]
+                    // Inline strlen: x10 = len
+                    self.enc.emit_mov_imm64(X10, 0);
+                    let len_loop = self.enc.word_len();
+                    self.enc.emit_u32(0x3860_6800 | (X10 << 16) | (X9 << 5) | X11); // ldrb w11, [x9, x10]
+                    self.enc.emit_cmp_reg_imm0(X11);
+                    self.enc.emit_bcond_imm(COND_EQ, 3); // skip add + b
+                    self.enc.emit_add_imm12(X10, X10, 1);
+                    let back = (len_loop as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_b_imm(back);
+                    self.store_vreg( X9, *dst_ptr);
+                    self.store_vreg( X10, *dst_len);
+                }
+            _ => return false,
+        }
+        true
+    }
+}
