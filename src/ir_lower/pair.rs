@@ -29,7 +29,9 @@ impl<'a> FuncLowerer<'a> {
                     || callee == "sys_poll_read"
                     || callee == "sys_epoll_create"
                     || callee == "sys_epoll_ctl"
-                    || callee == "sys_epoll_wait_one" =>
+                    || callee == "sys_epoll_wait_one"
+                    || callee == "sys_unlink"
+                    || callee == "sys_mkdir" =>
             {
                 Type::Result(Box::new(Type::I64), Box::new(Type::I64))
             }
@@ -366,6 +368,30 @@ impl<'a> FuncLowerer<'a> {
                     dst_val,
                     epfd,
                     timeout_ms,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_unlink" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysUnlink {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_mkdir" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysMkdir {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
                 });
                 (dst_tag, dst_val)
             }

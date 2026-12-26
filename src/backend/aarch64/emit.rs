@@ -780,6 +780,12 @@ pub(super) fn compile_func(
                 }
                 | Inst::SysEpollWaitOne {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysUnlink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysMkdir {
+                    dst_tag, dst_val, ..
                 } => {
                     // Linux x86-64 epoll only; return Err(ENOSYS=38) on AArch64 targets.
                     enc.emit_mov_imm64(X0, 0);

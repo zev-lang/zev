@@ -13,9 +13,10 @@ use crate::Target;
 use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
-    emit_open_helper, emit_print_i64_helper, emit_read_echo_helper, emit_region_free_helper,
-    emit_region_grow_helper, emit_sbuf_grow_helper, emit_str_eq_helper, emit_tcp_connect_helper,
-    emit_tcp_listen_helper, emit_vec_grow_helper, emit_win_init_args_helper,
+    emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper, emit_read_echo_helper,
+    emit_region_free_helper, emit_region_grow_helper, emit_sbuf_grow_helper, emit_str_eq_helper,
+    emit_tcp_connect_helper, emit_tcp_listen_helper, emit_vec_grow_helper,
+    emit_win_init_args_helper,
 };
 
 const VADDR_BASE: u64 = 0x0040_0000;
@@ -64,6 +65,8 @@ pub(super) struct SysAbi {
     pub(super) sys_setsockopt: u32,
     pub(super) sys_fcntl: u32,
     pub(super) sys_poll: u32,
+    pub(super) sys_unlink: u32,
+    pub(super) sys_mkdir: u32,
     pub(super) o_nonblock: u32,
     pub(super) sol_socket: u32,
     pub(super) so_reuseaddr: u32,
@@ -92,6 +95,8 @@ impl SysAbi {
                 sys_setsockopt: 0x200_0069,
                 sys_fcntl: 0x200_005C,
                 sys_poll: 0x200_00E6,
+                sys_unlink: 0x200_000A,
+                sys_mkdir: 0x200_0088,
                 o_nonblock: 0x0004,
                 sol_socket: 0xFFFF,
                 so_reuseaddr: 0x0004,
@@ -119,6 +124,8 @@ impl SysAbi {
                 sys_setsockopt: 54,
                 sys_fcntl: 72,
                 sys_poll: 7,
+                sys_unlink: 87,
+                sys_mkdir: 83,
                 o_nonblock: 0x0800,
                 sol_socket: 1,
                 so_reuseaddr: 2,
@@ -201,6 +208,8 @@ pub fn compile_module_for_target(
     let mut needs_read_echo = false;
     let mut needs_open_read = false;
     let mut needs_open_write = false;
+    let mut needs_unlink = false;
+    let mut needs_mkdir = false;
     let mut needs_str_eq = false;
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
@@ -213,6 +222,8 @@ pub fn compile_module_for_target(
                     Inst::SysReadEcho { .. } => needs_read_echo = true,
                     Inst::SysOpenRead { .. } => needs_open_read = true,
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
+                    Inst::SysUnlink { .. } => needs_unlink = true,
+                    Inst::SysMkdir { .. } => needs_mkdir = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
@@ -238,6 +249,14 @@ pub fn compile_module_for_target(
     if needs_open_write {
         func_offsets.insert("__zev_open_write".to_string(), enc.len());
         emit_open_helper(&mut enc, abi, abi.o_wronly_creat_trunc, 0o644);
+    }
+    if needs_unlink {
+        func_offsets.insert("__zev_unlink".to_string(), enc.len());
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_unlink, 0);
+    }
+    if needs_mkdir {
+        func_offsets.insert("__zev_mkdir".to_string(), enc.len());
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_mkdir, 0o755);
     }
     if needs_str_eq {
         func_offsets.insert("__zev_str_eq".to_string(), enc.len());

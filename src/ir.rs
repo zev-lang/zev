@@ -203,6 +203,18 @@ pub enum Inst {
         epfd: VReg,
         timeout_ms: VReg,
     },
+    SysUnlink {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+        path_len: VReg,
+    },
+    SysMkdir {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+        path_len: VReg,
+    },
     /// Connects to loopback 127.0.0.1:port over TCP -> (tag, fd_or_errno).
     SysTcpConnect {
         dst_tag: VReg,
@@ -576,6 +588,12 @@ impl Inst {
             | Inst::SysEpollWaitOne {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysUnlink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysMkdir {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -691,6 +709,12 @@ impl Inst {
             | Inst::SysEpollWaitOne {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysUnlink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysMkdir {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
@@ -780,6 +804,15 @@ impl Inst {
             } => {
                 f(*epfd);
                 f(*timeout_ms);
+            }
+            Inst::SysUnlink {
+                path_ptr, path_len, ..
+            }
+            | Inst::SysMkdir {
+                path_ptr, path_len, ..
+            } => {
+                f(*path_ptr);
+                f(*path_len);
             }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(*fd);
@@ -946,6 +979,15 @@ impl Inst {
             } => {
                 f(epfd);
                 f(timeout_ms);
+            }
+            Inst::SysUnlink {
+                path_ptr, path_len, ..
+            }
+            | Inst::SysMkdir {
+                path_ptr, path_len, ..
+            } => {
+                f(path_ptr);
+                f(path_len);
             }
             Inst::SysReadFd { fd, buf_ptr, .. } => {
                 f(fd);

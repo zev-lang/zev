@@ -179,3 +179,76 @@ fn test_std_str_map() -> i64 {
     }
     return 7
 }
+
+// Resize an `i64 -> i64` map into freshly initialized double-capacity destination vectors.
+fn map_rehash(
+old_keys: ref Vec[i64],
+old_vals: ref Vec[i64],
+old_states: ref Vec[i64],
+new_keys: mut Vec[i64],
+new_vals: mut Vec[i64],
+new_states: mut Vec[i64],
+) {
+    let n = vec_len(old_states)
+    for i in 0..n {
+        if vec_get(old_states, i) == 1 {
+            map_put(new_keys, new_vals, new_states, vec_get(old_keys, i), vec_get(old_vals, i))
+        }
+    }
+}
+
+// Resize a `str -> i64` map into freshly initialized double-capacity destination vectors.
+fn str_map_rehash(
+old_keys: ref Vec[str],
+old_vals: ref Vec[i64],
+old_states: ref Vec[i64],
+new_keys: mut Vec[str],
+new_vals: mut Vec[i64],
+new_states: mut Vec[i64],
+) {
+    let n = vec_len(old_states)
+    for i in 0..n {
+        if vec_get(old_states, i) == 1 {
+            str_map_put(new_keys, new_vals, new_states, vec_get(old_keys, i), vec_get(old_vals, i))
+        }
+    }
+}
+
+@test
+fn test_std_map_rehash() -> i64 {
+    region arena {
+        var k1 = vec_new[i64](arena, 4)
+        var v1 = vec_new[i64](arena, 4)
+        var s1 = vec_new[i64](arena, 4)
+        map_init(mut k1, mut v1, mut s1, 4)
+        map_put(mut k1, mut v1, mut s1, 1, 11)
+        map_put(mut k1, mut v1, mut s1, 5, 55)
+        map_put(mut k1, mut v1, mut s1, 9, 99)
+
+        var k2 = vec_new[i64](arena, 8)
+        var v2 = vec_new[i64](arena, 8)
+        var s2 = vec_new[i64](arena, 8)
+        map_init(mut k2, mut v2, mut s2, 8)
+        map_rehash(ref k1, ref v1, ref s1, mut k2, mut v2, mut s2)
+        if unwrap_or(map_get(ref k2, ref v2, ref s2, 1), -1) != 11 { return 1 }
+        if unwrap_or(map_get(ref k2, ref v2, ref s2, 5), -1) != 55 { return 2 }
+        if unwrap_or(map_get(ref k2, ref v2, ref s2, 9), -1) != 99 { return 3 }
+
+        var sk1 = vec_new[str](arena, 4)
+        var sv1 = vec_new[i64](arena, 4)
+        var ss1 = vec_new[i64](arena, 4)
+        str_map_init(mut sk1, mut sv1, mut ss1, 4)
+        str_map_put(mut sk1, mut sv1, mut ss1, "a", 1)
+        str_map_put(mut sk1, mut sv1, mut ss1, "b", 2)
+
+        var sk2 = vec_new[str](arena, 8)
+        var sv2 = vec_new[i64](arena, 8)
+        var ss2 = vec_new[i64](arena, 8)
+        str_map_init(mut sk2, mut sv2, mut ss2, 8)
+        str_map_rehash(ref sk1, ref sv1, ref ss1, mut sk2, mut sv2, mut ss2)
+        if unwrap_or(str_map_get(ref sk2, ref sv2, ref ss2, "a"), -1) != 1 { return 4 }
+        if unwrap_or(str_map_get(ref sk2, ref sv2, ref ss2, "b"), -1) != 2 { return 5 }
+        return 0
+    }
+    return 6
+}

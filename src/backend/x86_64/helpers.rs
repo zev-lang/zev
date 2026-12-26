@@ -888,3 +888,46 @@ pub(super) fn emit_sbuf_grow_helper(enc: &mut Encoder) {
     enc.emit_ret();
 }
 
+
+/// Emit a NUL-terminated stack path syscall helper `(rdi: path_ptr, rsi: path_len) -> (rax: tag, rdx: val_or_errno)`.
+/// Used for `sys_unlink` and `sys_mkdir` on POSIX x86-64.
+pub(super) fn emit_path_syscall_helper(enc: &mut Encoder, abi: SysAbi, sysno: u32, mode: u32) {
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+        enc.emit(&[0xBA, 38, 0, 0, 0]);
+        enc.emit_ret();
+        return;
+    }
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(4096);
+
+    enc.emit_cmp_reg_imm32(Reg::Rsi, 4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi);
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdi);
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // NUL terminator
+
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp (path)
+    if mode != 0 {
+        enc.emit_mov_esi_imm32(mode);
+    }
+    enc.emit_mov_eax_imm32(sysno);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x79, 0x0A]); // jns .ok
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+    enc.emit(&[0xEB, 0x07]); // jmp .done (+7: 2+5)
+    enc.emit(&[0x31, 0xD2]); // xor edx, edx (val = 0)
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}

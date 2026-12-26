@@ -21,6 +21,14 @@ fn file_exists(path: str) -> bool {
     return true
 }
 
+fn remove_file(path: str) -> Result[i64, i64] {
+    return sys_unlink(path)
+}
+
+fn create_dir(path: str) -> Result[i64, i64] {
+    return sys_mkdir(path)
+}
+
 fn cat_file(path: str) -> Result[i64, i64] {
     let fd = sys_open_read(path)?
     let res = sys_read_echo(fd)
@@ -59,6 +67,17 @@ fn test_std_fs_write_file() -> i64 {
     }
     if file_exists("/tmp/zev_std_fs_definitely_missing_999") {
         return 8
+    }
+    if !is_ok(remove_file("/tmp/zev_std_fs_test.txt")) {
+        return 9
+    }
+    if file_exists("/tmp/zev_std_fs_test.txt") {
+        return 10
+    }
+    let dir_path = "/tmp/zev_std_fs_test_dir_99"
+    let _mk = create_dir(dir_path)
+    if !file_exists(dir_path) {
+        return 11
     }
     return 0
 }
