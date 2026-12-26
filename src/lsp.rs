@@ -102,15 +102,14 @@ pub fn run_stdio() -> io::Result<()> {
                 break;
             }
             "textDocument/didOpen" => {
-                if let Some(td) = params.and_then(|p| p.get("textDocument")) {
-                    if let (Some(uri), Some(text)) = (
+                if let Some(td) = params.and_then(|p| p.get("textDocument"))
+                    && let (Some(uri), Some(text)) = (
                         td.get("uri").and_then(Json::as_str),
                         td.get("text").and_then(Json::as_str),
                     ) {
                         docs.insert(uri.to_string(), text.to_string());
                         publish_diagnostics(&mut writer, &docs, uri, text)?;
                     }
-                }
             }
             "textDocument/didChange" => {
                 if let Some(p) = params {
@@ -605,7 +604,7 @@ fn handle_definition(docs: &HashMap<String, String>, params: Option<&Json>) -> O
 fn find_call_context(source: &str, line: usize, ch: usize) -> Option<(String, usize)> {
     let line_str = source.lines().nth(line)?;
     let end = ch.min(line_str.len());
-    let prefix = line_str[..end].as_bytes();
+    let prefix = &line_str.as_bytes()[..end];
     let mut depth: usize = 0;
     let mut commas: usize = 0;
     let mut i = prefix.len();
@@ -945,13 +944,11 @@ impl<'a> JsonParser<'a> {
                     b't' => out.push('\t'),
                     b'u' => {
                         if self.pos + 4 <= self.bytes.len() {
-                            if let Ok(hex) = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4]) {
-                                if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                                    if let Some(ch) = char::from_u32(cp) {
+                            if let Ok(hex) = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+                                && let Ok(cp) = u32::from_str_radix(hex, 16)
+                                    && let Some(ch) = char::from_u32(cp) {
                                         out.push(ch);
                                     }
-                                }
-                            }
                             self.pos += 4;
                         }
                     }

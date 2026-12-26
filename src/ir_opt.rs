@@ -36,13 +36,11 @@ fn thread_empty_blocks(func: &mut IrFunc) {
     let entry_id = func.blocks[0].id;
     let mut forward: HashMap<BlockId, BlockId> = HashMap::new();
     for bb in &func.blocks {
-        if bb.id != entry_id && bb.insts.is_empty() {
-            if let Terminator::Br(target) = bb.term {
-                if target != bb.id {
+        if bb.id != entry_id && bb.insts.is_empty()
+            && let Terminator::Br(target) = bb.term
+                && target != bb.id {
                     forward.insert(bb.id, target);
                 }
-            }
-        }
     }
     if forward.is_empty() {
         return;
@@ -485,12 +483,11 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                     const_bools.insert(dst, val);
                 }
                 Inst::Neg { dst, src } => {
-                    if let Some(&v) = const_ints.get(&src) {
-                        if let Some(res) = v.checked_neg() {
+                    if let Some(&v) = const_ints.get(&src)
+                        && let Some(res) = v.checked_neg() {
                             *inst = Inst::ConstInt { dst, val: res };
                             const_ints.insert(dst, res);
                         }
-                    }
                 }
                 Inst::Not { dst, src } => {
                     if let Some(&v) = const_bools.get(&src) {
@@ -549,8 +546,8 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                             *inst = Inst::ConstInt { dst, val: 0 };
                             const_ints.insert(dst, 0);
                         } else if let Some(&b) = const_ints.get(&rhs) {
-                            if let Some(k) = exact_log2(b) {
-                                if k > 0 {
+                            if let Some(k) = exact_log2(b)
+                                && k > 0 {
                                     let shift_reg = VReg(next_temp);
                                     next_temp += 1;
                                     extra_insts.push((
@@ -566,10 +563,9 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                                         rhs: shift_reg,
                                     };
                                 }
-                            }
-                        } else if let Some(&a) = const_ints.get(&lhs) {
-                            if let Some(k) = exact_log2(a) {
-                                if k > 0 {
+                        } else if let Some(&a) = const_ints.get(&lhs)
+                            && let Some(k) = exact_log2(a)
+                                && k > 0 {
                                     let shift_reg = VReg(next_temp);
                                     next_temp += 1;
                                     extra_insts.push((
@@ -585,30 +581,26 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                                         rhs: shift_reg,
                                     };
                                 }
-                            }
-                        }
                     }
                 }
                 Inst::Div { dst, lhs, rhs } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
-                        if b != 0 {
-                            if let Some(res) = a.checked_div(b) {
+                        if b != 0
+                            && let Some(res) = a.checked_div(b) {
                                 *inst = Inst::ConstInt { dst, val: res };
                                 const_ints.insert(dst, res);
                             }
-                        }
                     } else if const_ints.get(&rhs) == Some(&1) {
                         copies.insert(dst, lhs);
                     }
                 }
                 Inst::Rem { dst, lhs, rhs } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
-                        if b != 0 {
-                            if let Some(res) = a.checked_rem(b) {
+                        if b != 0
+                            && let Some(res) = a.checked_rem(b) {
                                 *inst = Inst::ConstInt { dst, val: res };
                                 const_ints.insert(dst, res);
                             }
-                        }
                     } else if const_ints.get(&rhs) == Some(&1) {
                         *inst = Inst::ConstInt { dst, val: 0 };
                         const_ints.insert(dst, 0);
@@ -729,11 +721,9 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
             then_bb,
             else_bb,
         } = bb.term
-        {
-            if let Some(&b) = const_bools.get(&cond) {
+            && let Some(&b) = const_bools.get(&cond) {
                 bb.term = Terminator::Br(if b { then_bb } else { else_bb });
             }
-        }
     }
 }
 
@@ -873,10 +863,9 @@ fn inline_tiny_leaves(module: &mut IrModule) {
                     ref callee,
                     ref args,
                 } = inst
-                {
-                    if callee != &caller_name {
-                        if let Some(leaf) = leaves.get(callee) {
-                            if args.len() == leaf.params.len() {
+                    && callee != &caller_name
+                        && let Some(leaf) = leaves.get(callee)
+                            && args.len() == leaf.params.len() {
                                 // Remap callee's slots and vregs into caller's namespace.
                                 let slot_base = func.slot_words.len() as u32;
                                 func.slot_words.extend_from_slice(&leaf.slot_words);
@@ -906,9 +895,6 @@ fn inline_tiny_leaves(module: &mut IrModule) {
                                 }
                                 continue;
                             }
-                        }
-                    }
-                }
                 new_insts.push(inst);
             }
             bb.insts = new_insts;

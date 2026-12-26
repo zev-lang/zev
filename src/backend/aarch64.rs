@@ -1292,7 +1292,7 @@ impl Encoder {
     }
 
     fn emit_addr_fp(&mut self, dst: u32, disp: i32) {
-        if disp >= 0 && disp <= 4095 {
+        if (0..=4095).contains(&disp) {
             self.emit_add_imm12(dst, X29, disp as u32);
         } else if disp < 0 && -disp <= 4095 {
             self.emit_sub_imm12(dst, X29, (-disp) as u32);

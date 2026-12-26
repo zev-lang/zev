@@ -138,12 +138,11 @@ fn ensure_type_instantiated(ctx: &mut MonoCtx, ty: &Type, span: Span) {
                         let args: Vec<Type> = rest.split('_').map(parse_mangled_scalar).collect();
                         instantiate_enum(ctx, &etpl, &args, n.clone(), span);
                     }
-                } else if let Some(stpl) = ctx.struct_templates.get(base).cloned() {
-                    if !ctx.inst_structs.contains(n) {
+                } else if let Some(stpl) = ctx.struct_templates.get(base).cloned()
+                    && !ctx.inst_structs.contains(n) {
                         let args: Vec<Type> = rest.split('_').map(parse_mangled_scalar).collect();
                         instantiate_struct(ctx, &stpl, &args, n.clone(), span);
                     }
-                }
             }
         }
         Type::Ref(inner) | Type::Mut(inner) | Type::Vec(inner) => {

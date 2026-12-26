@@ -443,7 +443,7 @@ impl<'a> FuncLowerer<'a> {
                 } = &init.kind
                 {
                     let layout = self.structs.get(sname).expect("sema validated").clone();
-                    let words = (layout.size + 7) / 8;
+                    let words = layout.size.div_ceil(8);
                     let slot = self.new_slot(words as u32);
                     let ptr = self.new_vreg();
                     self.emit(Inst::AddrOfSlot { dst: ptr, slot });
@@ -966,7 +966,7 @@ impl<'a> FuncLowerer<'a> {
             }
             ExprKind::StructInit { name, fields, .. } => {
                 let layout = self.structs.get(name).expect("sema validated").clone();
-                let words = (layout.size + 7) / 8;
+                let words = layout.size.div_ceil(8);
                 let slot = self.new_slot(words as u32);
                 let ptr = self.new_vreg();
                 self.emit(Inst::AddrOfSlot { dst: ptr, slot });

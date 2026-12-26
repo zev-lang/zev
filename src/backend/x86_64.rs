@@ -303,7 +303,7 @@ fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>, Vec<Reg
         })
         .collect();
 
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     let mut map = HashMap::new();
     let mut used_regs = Vec::new();
@@ -412,23 +412,21 @@ fn linear_scan_vregs(
                 | Inst::Shr { dst, .. } => Some(*dst),
                 _ => None,
             };
-            if let Some(d) = def {
-                if !cross_block_vregs.contains(&d) && vreg_uses.get(&d).copied().unwrap_or(0) >= 1 {
+            if let Some(d) = def
+                && !cross_block_vregs.contains(&d) && vreg_uses.get(&d).copied().unwrap_or(0) >= 1 {
                     defs.insert(d, cur);
                 }
-            }
         }
 
         let term_idx = global_idx;
         global_idx += 1;
-        if let Terminator::Ret(Some(v)) = &bb.term {
-            if let Some(&d) = defs.get(v) {
+        if let Terminator::Ret(Some(v)) = &bb.term
+            && let Some(&d) = defs.get(v) {
                 last_use.insert(*v, term_idx);
                 if calls_seen.iter().any(|&c| c > d && c < term_idx) {
                     has_call_between.insert(*v);
                 }
             }
-        }
 
         for (v, d) in defs {
             if let Some(&u) = last_use.get(&v) {
@@ -535,11 +533,10 @@ fn compile_func(
     }
     let mut record_use = |v: VReg, bb_id: BlockId| {
         *vreg_uses.entry(v).or_insert(0) += 1;
-        if let Some(&def_bb) = vreg_def_bb.get(&v) {
-            if def_bb != bb_id {
+        if let Some(&def_bb) = vreg_def_bb.get(&v)
+            && def_bb != bb_id {
                 cross_block_vregs.insert(v);
             }
-        }
     };
     for bb in &func.blocks {
         for inst in &bb.insts {
@@ -1613,8 +1610,8 @@ fn compile_func(
                     };
                     // Fast path: non-overflow `reg + imm` -> single-uop `lea target, [reg + imm]`
                     if !*check_overflow {
-                        if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl) {
-                            if let Some(i32v) = fits_i32(imm) {
+                        if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl)
+                            && let Some(i32v) = fits_i32(imm) {
                                 enc.emit_lea_reg_base_disp(target_reg, r, i32v);
                                 if target_reg == Reg::Rdi {
                                     val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
@@ -1623,9 +1620,8 @@ fn compile_func(
                                 }
                                 continue;
                             }
-                        }
-                        if let (ValLoc::Imm(imm), ValLoc::Reg(r)) = (ll, rl) {
-                            if let Some(i32v) = fits_i32(imm) {
+                        if let (ValLoc::Imm(imm), ValLoc::Reg(r)) = (ll, rl)
+                            && let Some(i32v) = fits_i32(imm) {
                                 enc.emit_lea_reg_base_disp(target_reg, r, i32v);
                                 if target_reg == Reg::Rdi {
                                     val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
@@ -1634,7 +1630,6 @@ fn compile_func(
                                 }
                                 continue;
                             }
-                        }
                     }
                     // If `rhs` is already in `target_reg`, commute operands so we don't clobber it!
                     let (first, second) = if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
@@ -1676,9 +1671,9 @@ fn compile_func(
                         Reg::Rax
                     };
                     // Fast path: non-overflow `reg - imm` -> single-uop `lea target, [reg - imm]`
-                    if !*check_overflow {
-                        if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl) {
-                            if let Some(neg) = imm.checked_neg().and_then(fits_i32) {
+                    if !*check_overflow
+                        && let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl)
+                            && let Some(neg) = imm.checked_neg().and_then(fits_i32) {
                                 enc.emit_lea_reg_base_disp(target_reg, r, neg);
                                 if target_reg == Reg::Rdi {
                                     val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
@@ -1687,8 +1682,6 @@ fn compile_func(
                                 }
                                 continue;
                             }
-                        }
-                    }
                     if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
                         enc.emit_mov_rr(Reg::Rcx, target_reg);
                         load_into(enc, target_reg, ll);
