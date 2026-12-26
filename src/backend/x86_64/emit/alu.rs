@@ -57,6 +57,43 @@ impl<'a> EmitCtx<'a> {
                     Reg::Rax
                 };
                 if !*check_overflow {
+                    // Direct in-place `add slot_reg, other` when immediately stored back to the same slot.
+                    if inst_idx + 1 < inst_count
+                        && self.vreg_uses.get(dst).copied().unwrap_or(0) == 1
+                        && !self.cross_block_vregs.contains(dst)
+                        && let Inst::StoreSlot { slot, src } = &bb.insts[inst_idx + 1]
+                        && *src == *dst
+                        && let Some(&sr) = self.slot_regs.get(slot)
+                    {
+                        if matches!(ll, ValLoc::Reg(r) if r == sr) {
+                            match rl {
+                                ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                                    self.enc.emit_add_reg_imm32(sr, imm as i32);
+                                }
+                                ValLoc::Reg(r) => self.enc.emit_add_rr(sr, r),
+                                other => {
+                                    self.load_into(Reg::Rax, other);
+                                    self.enc.emit_add_rr(sr, Reg::Rax);
+                                }
+                            }
+                            self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                            return;
+                        }
+                        if matches!(rl, ValLoc::Reg(r) if r == sr) {
+                            match ll {
+                                ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                                    self.enc.emit_add_reg_imm32(sr, imm as i32);
+                                }
+                                ValLoc::Reg(r) => self.enc.emit_add_rr(sr, r),
+                                other => {
+                                    self.load_into(Reg::Rax, other);
+                                    self.enc.emit_add_rr(sr, Reg::Rax);
+                                }
+                            }
+                            self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                            return;
+                        }
+                    }
                     if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl)
                         && let Some(i32v) = fits_i32(imm)
                     {
@@ -106,6 +143,28 @@ impl<'a> EmitCtx<'a> {
                 } else {
                     Reg::Rax
                 };
+                if !*check_overflow
+                    && inst_idx + 1 < inst_count
+                    && self.vreg_uses.get(dst).copied().unwrap_or(0) == 1
+                    && !self.cross_block_vregs.contains(dst)
+                    && let Inst::StoreSlot { slot, src } = &bb.insts[inst_idx + 1]
+                    && *src == *dst
+                    && let Some(&sr) = self.slot_regs.get(slot)
+                    && matches!(ll, ValLoc::Reg(r) if r == sr)
+                {
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            self.enc.emit_sub_reg_imm32(sr, imm as i32);
+                        }
+                        ValLoc::Reg(r) => self.enc.emit_sub_rr(sr, r),
+                        other => {
+                            self.load_into(Reg::Rax, other);
+                            self.enc.emit_sub_rr(sr, Reg::Rax);
+                        }
+                    }
+                    self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                    return;
+                }
                 if !*check_overflow
                     && let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl)
                     && let Some(neg) = imm.checked_neg().and_then(fits_i32)

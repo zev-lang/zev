@@ -296,9 +296,51 @@ impl<'a> FuncLowerer<'a> {
             }
             Stmt::Assign { target, value, .. } => match target {
                 AssignTarget::Var(name) => {
-                    let val = self.lower_expr(value);
-                    let (slot, _) = self.lookup_var(name);
-                    self.emit(Inst::StoreSlot { slot, src: val });
+                    let (slot, vty) = self.lookup_var(name);
+                    if vty.is_sret_ty() {
+                        let ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.lower_sret_into(ptr, value, &vty);
+                    } else if vty.is_triple_ty() {
+                        let (t, w1, w2) = self.lower_triple_expr(value);
+                        let ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 0,
+                            src: t,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 8,
+                            src: w1,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 16,
+                            src: w2,
+                        });
+                    } else if matches!(
+                        vty,
+                        Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                    ) {
+                        let (a, b) = self.lower_pair_expr(value);
+                        let ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 0,
+                            src: a,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 8,
+                            src: b,
+                        });
+                    } else {
+                        let val = self.lower_expr(value);
+                        self.emit(Inst::StoreSlot { slot, src: val });
+                    }
                 }
                 AssignTarget::Field { base, field } => {
                     let val = self.lower_expr(value);

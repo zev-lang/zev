@@ -1289,3 +1289,32 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn str_reassign_in_branch_e2e() {
+    let src = r#"
+fn pick(flag: bool) -> str {
+    var s = "short"
+    if flag {
+        s = "much longer replacement"
+    }
+    return s
+}
+
+fn main() -> i64 {
+    let a = pick(true)
+    let b = pick(false)
+    if !str_eq(a, "much longer replacement") {
+        return 1
+    }
+    if str_len(a) != 23 {
+        return 2
+    }
+    if !str_eq(b, "short") {
+        return 3
+    }
+    return 42
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}
