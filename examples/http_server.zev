@@ -1,0 +1,69 @@
+// Minimal zero-dependency HTTP/1.1 JSON server written in pure Zev.
+// Uses lexical per-request `region` arenas (O(1) bulk cleanup on every response).
+// Build & run:
+//   zev run examples/http_server.zev --release
+//   curl http://127.0.0.1:3000/health
+
+import std.http
+import std.json
+
+fn handle_request(cfd: i64) {
+    region req_arena {
+        var req_buf = sbuf_new(req_arena, 4096)
+        let rn = sys_read_fd(cfd, mut req_buf)
+        if !is_ok(rn) {
+            return
+        }
+        let req = sbuf_as_str(ref req_buf)
+        let path = http_path(req)
+
+        var json = sbuf_new(req_arena, 256)
+        var resp = sbuf_new(req_arena, 512)
+
+        if str_eq(path, "/health") {
+            sbuf_push_byte(mut json, 123) // '{'
+            json_kv_str(mut json, "status", "ok", false)
+            json_kv_str(mut json, "runtime", "zev", true)
+            sbuf_push_byte(mut json, 125) // '}'
+            http_write_json(mut resp, 200, "OK", sbuf_as_str(ref json))
+        } else if str_eq(path, "/") {
+            sbuf_push_byte(mut json, 123)
+            json_kv_str(mut json, "message", "hello from zev", false)
+            json_kv_bool(mut json, "zero_deps", true, true)
+            sbuf_push_byte(mut json, 125)
+            http_write_json(mut resp, 200, "OK", sbuf_as_str(ref json))
+        } else {
+            sbuf_push_byte(mut json, 123)
+            json_kv_str(mut json, "error", "not found", false)
+            json_kv_str(mut json, "path", path, true)
+            sbuf_push_byte(mut json, 125)
+            http_write_json(mut resp, 404, "Not Found", sbuf_as_str(ref json))
+        }
+
+        let _ = sys_write_fd(cfd, sbuf_as_str(ref resp))
+    }
+}
+
+fn main() -> i64 {
+    let port = 3000
+    let lres = sys_tcp_listen(port)
+    if !is_ok(lres) {
+        let _ = eprint_str("error: failed to bind port 3000\n")
+        return 1
+    }
+    let lfd = unwrap_or(lres, -1)
+    let _ = write_str("zev http server listening on http://127.0.0.1:3000\n")
+
+    while true {
+        let cres = sys_tcp_accept(lfd)
+        if !is_ok(cres) {
+            continue
+        }
+        let cfd = unwrap_or(cres, -1)
+        handle_request(cfd)
+        let _ = sys_close(cfd)
+    }
+
+    let _ = sys_close(lfd)
+    return 0
+}
