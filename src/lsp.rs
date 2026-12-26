@@ -214,8 +214,10 @@ fn publish_diagnostics(writer: &mut impl Write, uri: &str, source: &str) -> io::
         Ok(_) => Vec::new(),
         Err(d) => d,
     };
+    let is_lib_path = uri.contains("/std/") || uri.ends_with("lex_core.zev");
     let items: Vec<String> = diags
         .iter()
+        .filter(|d| !(is_lib_path && d.code == "Z1002"))
         .map(|d| diagnostic_to_lsp(d, source))
         .collect();
     let notif = format!(
