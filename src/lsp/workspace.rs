@@ -54,7 +54,12 @@ pub(super) fn check_buffer_with_imports(
             }
             dep_structs.extend(dep_prog.structs);
             dep_enums.extend(dep_prog.enums);
-            dep_funcs.extend(dep_prog.functions);
+            for mut f in dep_prog.functions {
+                if f.file.is_none() {
+                    f.file = Some(dep_uri.clone());
+                }
+                dep_funcs.push(f);
+            }
         }
         dep_structs.extend(prog.structs);
         dep_enums.extend(prog.enums);
@@ -84,6 +89,7 @@ pub(super) fn publish_diagnostics(
     let items: Vec<String> = diags
         .iter()
         .filter(|d| !(is_lib_path && d.code == "Z1002"))
+        .filter(|d| d.file.as_deref().is_none_or(|f| f == uri))
         .map(|d| diagnostic_to_lsp(d, source))
         .collect();
     let notif = format!(

@@ -217,6 +217,67 @@ pub(super) fn emit_open_helper(enc: &mut Encoder, abi: SysAbi, flags: u64, mode:
     enc.emit_u32(0xD65F_03C0); // ret
 }
 
+/// Emit a NUL-terminated stack path syscall helper `(x0: path_ptr, x1: path_len) -> (x0: tag, x1: val_or_errno)`.
+/// Used for `sys_unlink` and `sys_mkdir` on Linux AArch64 (`*at(AT_FDCWD, ...)`) and macOS ARM64.
+pub(super) fn emit_path_syscall_helper(enc: &mut Encoder, abi: SysAbi, sysno: u64, mode: u64) {
+    enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    enc.emit_u32(0x9100_03FD); // mov x29, sp
+    enc.emit_sub_sp(4096);
+
+    enc.emit_mov_imm64(X9, 4096);
+    enc.emit_cmp_rr(X1, X9);
+    enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+
+    enc.emit_add_imm12(X9, SP, 0); // dst
+    enc.emit_mov_rr(X10, X0); // src
+    enc.emit_mov_rr(X11, X1); // remaining
+    let cp_loop = enc.word_len();
+    enc.emit_cmp_reg_imm0(X11);
+    enc.emit_bcond_imm(COND_EQ, 6);
+    enc.emit_u32(0x3940_0000 | (X10 << 5) | X12); // ldrb w12, [x10]
+    enc.emit_u32(0x3900_0000 | (X9 << 5) | X12); // strb w12, [x9]
+    enc.emit_add_imm12(X10, X10, 1);
+    enc.emit_add_imm12(X9, X9, 1);
+    enc.emit_sub_imm12(X11, X11, 1);
+    let back = (cp_loop as i32) - (enc.word_len() as i32);
+    enc.emit_b_imm(back);
+    enc.emit_u32(0x3900_0000 | (X9 << 5) | XZR); // strb wzr, [x9]
+
+    if abi.is_macos {
+        // unlink(path) or mkdir(path, mode)
+        enc.emit_add_imm12(X0, SP, 0);
+        enc.emit_mov_imm64(X1, mode as i64);
+    } else {
+        // unlinkat(AT_FDCWD, path, 0) or mkdirat(AT_FDCWD, path, mode)
+        enc.emit_mov_imm64(X0, -100);
+        enc.emit_add_imm12(X1, SP, 0);
+        enc.emit_mov_imm64(X2, mode as i64);
+    }
+    enc.emit_mov_imm64(abi.sys_reg, sysno as i64);
+    enc.emit_svc(abi.svc_imm);
+
+    if abi.is_macos {
+        enc.emit_bcond_imm(COND_CS, 4); // error: carry set, x0 = positive errno
+        enc.emit_mov_rr(X1, X0);
+        enc.emit_mov_imm64(X0, 1);
+        enc.emit_b_imm(3);
+        enc.emit_mov_rr(X1, X0);
+        enc.emit_mov_imm64(X0, 0);
+    } else {
+        enc.emit_cmp_reg_imm0(X0);
+        enc.emit_bcond_imm(COND_GE, 4);
+        enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+        enc.emit_mov_imm64(X0, 0);
+        enc.emit_b_imm(3);
+        enc.emit_mov_rr(X1, X0);
+        enc.emit_mov_imm64(X0, 1);
+    }
+
+    enc.emit_u32(0x9100_03BF); // mov sp, x29
+    enc.emit_u32(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    enc.emit_u32(0xD65F_03C0); // ret
+}
+
 /// Emit `__zev_region_grow(x0: state_ptr, x1: need_bytes) -> x0: alloc_ptr`.
 /// Allocates a new anonymous mmap chunk of size `max(REGION_BYTES, align_4k(need_bytes + 16))`,
 /// links `[new+0] = old_base`, `[new+8] = chunk_size`, updates `[state_ptr+0]` and `[state_ptr+8]`.

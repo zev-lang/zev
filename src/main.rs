@@ -38,6 +38,21 @@ fn parse_target_or_exit(raw: &str) -> Target {
     })
 }
 
+fn collect_zev_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            collect_zev_files(&p, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("zev") {
+            out.push(p);
+        }
+    }
+}
+
 fn read_manifest_entry(dir: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join("zev.toml")).ok()?;
     for line in text.lines() {
@@ -258,77 +273,90 @@ fn main() {
                 process::exit(1);
             }
         },
-        "test" => match compile_tests_file(path, opts) {
-            Ok(tests) => {
-                if tests.is_empty() {
-                    if error_format == ErrorFormat::Json {
-                        println!("{{\"passed\":0,\"failed\":0,\"tests\":[]}}");
-                    } else {
-                        println!("running 0 tests");
-                    }
-                    return;
-                }
-                if !opts.target.can_run_on_host() {
-                    eprintln!(
-                        "error: built '{}' test binaries cannot execute on host OS '{}'",
-                        opts.target,
-                        std::env::consts::OS
-                    );
-                    process::exit(1);
-                }
-                let mut passed = 0usize;
-                let mut failed = 0usize;
-                let mut json_items: Vec<String> = Vec::new();
-                if error_format == ErrorFormat::Human {
-                    println!("running {} test(s)", tests.len());
-                }
-                for (idx, t) in tests.iter().enumerate() {
-                    let tmp = TempFile::new(
-                        env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx)),
-                    );
-                    if let Err(e) = write_executable(tmp.path(), &t.bytes) {
-                        eprintln!("error: failed to write test binary: {}", e);
-                        drop(tmp);
-                        process::exit(1);
-                    }
-                    let status = Command::new(tmp.path()).args(&run_args).status();
-                    drop(tmp);
-                    let ok = matches!(status, Ok(st) if st.success());
-                    if ok {
-                        passed += 1;
-                    } else {
-                        failed += 1;
-                    }
-                    if error_format == ErrorFormat::Json {
-                        json_items.push(format!("{{\"name\":\"{}\",\"ok\":{}}}", t.name, ok));
-                    } else if ok {
-                        println!("  test {} ... ok", t.name);
-                    } else {
-                        println!("  test {} ... FAILED", t.name);
-                    }
-                }
-                if error_format == ErrorFormat::Json {
-                    println!(
-                        "{{\"passed\":{},\"failed\":{},\"tests\":[{}]}}",
-                        passed,
-                        failed,
-                        json_items.join(",")
-                    );
-                } else {
-                    println!("test result: {} passed; {} failed", passed, failed);
-                }
-                if failed > 0 {
-                    process::exit(1);
-                }
-            }
-            Err(diags) => {
+        "test" => {
+            let test_files: Vec<PathBuf> = if path.is_dir() {
+                let mut found = Vec::new();
+                collect_zev_files(path, &mut found);
+                found
+            } else {
+                vec![path.to_path_buf()]
+            };
+            if !opts.target.can_run_on_host() {
                 eprintln!(
-                    "{}",
-                    render_diagnostics(&diags, &file_path, &source, error_format)
+                    "error: built '{}' test binaries cannot execute on host OS '{}'",
+                    opts.target,
+                    std::env::consts::OS
                 );
                 process::exit(1);
             }
-        },
+            let mut passed = 0usize;
+            let mut failed = 0usize;
+            let mut json_items: Vec<String> = Vec::new();
+            let mut all_tests = Vec::new();
+            for tf in &test_files {
+                match compile_tests_file(tf, opts) {
+                    Ok(ts) => all_tests.extend(ts),
+                    Err(diags) => {
+                        let tf_str = tf.display().to_string();
+                        let tf_src = fs::read_to_string(tf).unwrap_or_default();
+                        eprintln!(
+                            "{}",
+                            render_diagnostics(&diags, &tf_str, &tf_src, error_format)
+                        );
+                        process::exit(1);
+                    }
+                }
+            }
+            if all_tests.is_empty() {
+                if error_format == ErrorFormat::Json {
+                    println!("{{\"passed\":0,\"failed\":0,\"tests\":[]}}");
+                } else {
+                    println!("running 0 tests");
+                }
+                return;
+            }
+            if error_format == ErrorFormat::Human {
+                println!("running {} test(s)", all_tests.len());
+            }
+            for (idx, t) in all_tests.iter().enumerate() {
+                let tmp = TempFile::new(
+                    env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx)),
+                );
+                if let Err(e) = write_executable(tmp.path(), &t.bytes) {
+                    eprintln!("error: failed to write test binary: {}", e);
+                    drop(tmp);
+                    process::exit(1);
+                }
+                let status = Command::new(tmp.path()).args(&run_args).status();
+                drop(tmp);
+                let ok = matches!(status, Ok(st) if st.success());
+                if ok {
+                    passed += 1;
+                } else {
+                    failed += 1;
+                }
+                if error_format == ErrorFormat::Json {
+                    json_items.push(format!("{{\"name\":\"{}\",\"ok\":{}}}", t.name, ok));
+                } else if ok {
+                    println!("  test {} ... ok", t.name);
+                } else {
+                    println!("  test {} ... FAILED", t.name);
+                }
+            }
+            if error_format == ErrorFormat::Json {
+                println!(
+                    "{{\"passed\":{},\"failed\":{},\"tests\":[{}]}}",
+                    passed,
+                    failed,
+                    json_items.join(",")
+                );
+            } else {
+                println!("test result: {} passed; {} failed", passed, failed);
+            }
+            if failed > 0 {
+                process::exit(1);
+            }
+        }
         "fmt" => {
             let formatted = zev::fmt::format_source(&source);
             let normalized = source.replace("\r\n", "\n");

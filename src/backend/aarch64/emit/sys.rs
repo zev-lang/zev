@@ -459,12 +459,30 @@ impl<'a> EmitCtx<'a> {
                     self.store_vreg( X1, *dst_val);
                 }
                 Inst::SysUnlink {
-                    dst_tag, dst_val, ..
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                } => {
+                    self.load_vreg(X0, *path_ptr);
+                    self.load_vreg(X1, *path_len);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_unlink".to_string()));
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
                 }
-                | Inst::SysMkdir {
-                    dst_tag, dst_val, ..
+                Inst::SysMkdir {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                } => {
+                    self.load_vreg(X0, *path_ptr);
+                    self.load_vreg(X1, *path_len);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_mkdir".to_string()));
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
                 }
-                | Inst::SysStat {
+                Inst::SysStat {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysReaddir {
@@ -473,7 +491,7 @@ impl<'a> EmitCtx<'a> {
                 | Inst::SysSpawn {
                     dst_tag, dst_val, ..
                 } => {
-                    // Unlink/mkdir/stat/readdir path helpers remain x86-64 POSIX for now.
+                    // stat/readdir/spawn helpers remain x86-64 POSIX for now.
                     self.enc.emit_mov_imm64(X0, 0);
                     self.enc.emit_mov_imm64(X1, 38);
                     self.store_vreg( X0, *dst_tag);

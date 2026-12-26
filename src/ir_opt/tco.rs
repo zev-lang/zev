@@ -389,7 +389,12 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
 
     if let Some((fast_entry, fast_ret, else_bb)) = peeled_fast {
         // Skip the redundant base-case compare on the first iteration since `fast_entry`
-        // already proved the condition is false.
+        // already proved the condition is false, and place `else_bb` immediately after
+        // `init_bb` so both entry and loop-exit become zero-overhead fallthroughs.
+        if let Some(pos) = func.blocks.iter().position(|b| b.id == else_bb) {
+            let loop_bb = func.blocks.remove(pos);
+            func.blocks.insert(0, loop_bb);
+        }
         init_bb.term = Terminator::Br(else_bb);
         func.blocks.insert(0, init_bb);
         func.blocks.insert(0, fast_ret);
