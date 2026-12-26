@@ -11,17 +11,20 @@ pub mod loader;
 pub mod mono;
 pub mod parser;
 pub mod sema;
+pub mod target;
 
 use std::path::Path;
 
 use ast::{Block, Expr, ExprKind, FuncDecl, Program, Stmt, Type};
 use diag::{Diagnostic, Span};
 use ir::IrModule;
+pub use target::Target;
 
 #[derive(Debug, Clone, Copy)]
 pub struct CompileOptions {
     pub check_overflow: bool,
     pub optimize: bool,
+    pub target: Target,
 }
 
 impl Default for CompileOptions {
@@ -29,6 +32,7 @@ impl Default for CompileOptions {
         Self {
             check_overflow: true,
             optimize: true,
+            target: Target::LinuxX86_64,
         }
     }
 }
@@ -72,6 +76,19 @@ pub fn compile_program(
     let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     if opts.optimize {
         ir_opt::optimize(&mut ir);
+    }
+    if !opts.target.supports_native_codegen() {
+        return Err(vec![Diagnostic::new(
+            "Z3002",
+            format!(
+                "native codegen for target '{}' is not implemented yet",
+                opts.target
+            ),
+            Span::new(0, 0),
+        )
+        .with_help(
+            "currently supported native backend: linux-x86_64 (use `zev check` on other hosts, or pass `--target linux-x86_64`)",
+        )]);
     }
     let asm = backend::x86_64::compile_module(&ir)?;
     let elf_bytes = elf::emit_elf64(&asm.code, asm.entry_offset);

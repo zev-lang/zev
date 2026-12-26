@@ -3,10 +3,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::ir::*;
 
 pub fn optimize(module: &mut IrModule) {
-    // Pass 1: constant folding, algebraic identities, strength reduction, branch folding.
+    // Pass 1: constant folding, algebraic identities, strength reduction, jump threading, DCE.
     for func in &mut module.funcs {
         fold_and_strength_reduce(func);
+        thread_empty_blocks(func);
         prune_unreachable_blocks(func);
+        dead_code_eliminate(func);
     }
 
     // Pass 2: inline tiny pure single-block leaf functions (e.g. abs_i64, bit_get, is_even).
@@ -17,10 +19,390 @@ pub fn optimize(module: &mut IrModule) {
         optimize_tail_calls(func);
     }
 
-    // Pass 4: clean up newly exposed constants and dead blocks after inlining/TCO.
+    // Pass 4: clean up newly exposed constants, copies, empty blocks, and dead insts.
     for func in &mut module.funcs {
         fold_and_strength_reduce(func);
+        thread_empty_blocks(func);
         prune_unreachable_blocks(func);
+        dead_code_eliminate(func);
+    }
+}
+
+/// Forward jumps targeting empty trampoline blocks (`bb: Br(target)`) directly to `target`.
+fn thread_empty_blocks(func: &mut IrFunc) {
+    if func.blocks.len() <= 1 {
+        return;
+    }
+    let entry_id = func.blocks[0].id;
+    let mut forward: HashMap<BlockId, BlockId> = HashMap::new();
+    for bb in &func.blocks {
+        if bb.id != entry_id && bb.insts.is_empty() {
+            if let Terminator::Br(target) = bb.term {
+                if target != bb.id {
+                    forward.insert(bb.id, target);
+                }
+            }
+        }
+    }
+    if forward.is_empty() {
+        return;
+    }
+    let resolve = |mut bid: BlockId| -> BlockId {
+        for _ in 0..forward.len() {
+            if let Some(&next) = forward.get(&bid) {
+                if next == bid {
+                    break;
+                }
+                bid = next;
+            } else {
+                break;
+            }
+        }
+        bid
+    };
+    for bb in &mut func.blocks {
+        match &mut bb.term {
+            Terminator::Br(target) => *target = resolve(*target),
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                *then_bb = resolve(*then_bb);
+                *else_bb = resolve(*else_bb);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Remove pure side-effect-free instructions whose destination VReg is never used.
+fn dead_code_eliminate(func: &mut IrFunc) {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut used: HashSet<VReg> = HashSet::new();
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                for_each_inst_use(inst, |v| {
+                    used.insert(v);
+                });
+            }
+            match &bb.term {
+                Terminator::Ret(Some(v)) => {
+                    used.insert(*v);
+                }
+                Terminator::Ret2(t, v) => {
+                    used.insert(*t);
+                    used.insert(*v);
+                }
+                Terminator::CondBr { cond, .. } => {
+                    used.insert(*cond);
+                }
+                _ => {}
+            }
+        }
+        for bb in &mut func.blocks {
+            let before = bb.insts.len();
+            bb.insts.retain(|inst| match is_pure_removable_def(inst) {
+                Some(dst) => used.contains(&dst),
+                None => true,
+            });
+            if bb.insts.len() < before {
+                changed = true;
+            }
+        }
+    }
+}
+
+fn is_pure_removable_def(inst: &Inst) -> Option<VReg> {
+    match inst {
+        Inst::ConstInt { dst, .. }
+        | Inst::ConstBool { dst, .. }
+        | Inst::LoadSlot { dst, .. }
+        | Inst::Neg { dst, .. }
+        | Inst::FNeg { dst, .. }
+        | Inst::Not { dst, .. }
+        | Inst::BitAnd { dst, .. }
+        | Inst::BitOr { dst, .. }
+        | Inst::BitXor { dst, .. }
+        | Inst::Shl { dst, .. }
+        | Inst::Shr { dst, .. }
+        | Inst::Cmp { dst, .. }
+        | Inst::FCmp { dst, .. }
+        | Inst::FAdd { dst, .. }
+        | Inst::FSub { dst, .. }
+        | Inst::FMul { dst, .. }
+        | Inst::FDiv { dst, .. } => Some(*dst),
+        Inst::Add {
+            dst,
+            check_overflow: false,
+            ..
+        }
+        | Inst::Sub {
+            dst,
+            check_overflow: false,
+            ..
+        }
+        | Inst::Mul {
+            dst,
+            check_overflow: false,
+            ..
+        } => Some(*dst),
+        _ => None,
+    }
+}
+
+fn for_each_inst_use(inst: &Inst, mut f: impl FnMut(VReg)) {
+    match inst {
+        Inst::StoreSlot { src, .. }
+        | Inst::Neg { src, .. }
+        | Inst::FNeg { src, .. }
+        | Inst::Not { src, .. }
+        | Inst::Cast { src, .. } => f(*src),
+        Inst::LoadMem { ptr, .. } => f(*ptr),
+        Inst::StoreMem { ptr, src, .. } => {
+            f(*ptr);
+            f(*src);
+        }
+        Inst::WriteStr { ptr, len, .. } => {
+            f(*ptr);
+            f(*len);
+        }
+        Inst::PrintI64 { val, .. } => f(*val),
+        Inst::Exit { code } => f(*code),
+        Inst::SysOpenRead {
+            path_ptr, path_len, ..
+        }
+        | Inst::SysOpenWrite {
+            path_ptr, path_len, ..
+        } => {
+            f(*path_ptr);
+            f(*path_len);
+        }
+        Inst::SysWriteFd { fd, ptr, len, .. } => {
+            f(*fd);
+            f(*ptr);
+            f(*len);
+        }
+        Inst::SysClose { fd, .. } => f(*fd),
+        Inst::SysReadEcho { fd, .. } => f(*fd),
+        Inst::ArgAt { idx, .. } => f(*idx),
+        Inst::StrEq {
+            a_ptr,
+            a_len,
+            b_ptr,
+            b_len,
+            ..
+        } => {
+            f(*a_ptr);
+            f(*a_len);
+            f(*b_ptr);
+            f(*b_len);
+        }
+        Inst::StrByteAt { ptr, len, idx, .. } => {
+            f(*ptr);
+            f(*len);
+            f(*idx);
+        }
+        Inst::StrSlice {
+            ptr,
+            len,
+            start,
+            end,
+            ..
+        } => {
+            f(*ptr);
+            f(*len);
+            f(*start);
+            f(*end);
+        }
+        Inst::SBufNew { cap, .. } => f(*cap),
+        Inst::SBufPushStr {
+            buf_ptr,
+            str_ptr,
+            str_len,
+        } => {
+            f(*buf_ptr);
+            f(*str_ptr);
+            f(*str_len);
+        }
+        Inst::SBufPushByte { buf_ptr, byte } => {
+            f(*buf_ptr);
+            f(*byte);
+        }
+        Inst::SBufAsStr { buf_ptr, .. } => f(*buf_ptr),
+        Inst::Add { lhs, rhs, .. }
+        | Inst::Sub { lhs, rhs, .. }
+        | Inst::Mul { lhs, rhs, .. }
+        | Inst::Div { lhs, rhs, .. }
+        | Inst::Rem { lhs, rhs, .. }
+        | Inst::BitAnd { lhs, rhs, .. }
+        | Inst::BitOr { lhs, rhs, .. }
+        | Inst::BitXor { lhs, rhs, .. }
+        | Inst::Shl { lhs, rhs, .. }
+        | Inst::Shr { lhs, rhs, .. }
+        | Inst::Cmp { lhs, rhs, .. }
+        | Inst::FAdd { lhs, rhs, .. }
+        | Inst::FSub { lhs, rhs, .. }
+        | Inst::FMul { lhs, rhs, .. }
+        | Inst::FDiv { lhs, rhs, .. }
+        | Inst::FCmp { lhs, rhs, .. } => {
+            f(*lhs);
+            f(*rhs);
+        }
+        Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+            for a in args {
+                f(*a);
+            }
+        }
+        Inst::VecNew { cap, .. } => f(*cap),
+        Inst::VecPush { vec_ptr, val } => {
+            f(*vec_ptr);
+            f(*val);
+        }
+        Inst::VecGet { vec_ptr, idx, .. } => {
+            f(*vec_ptr);
+            f(*idx);
+        }
+        Inst::VecSet { vec_ptr, idx, val } => {
+            f(*vec_ptr);
+            f(*idx);
+            f(*val);
+        }
+        Inst::VecLen { vec_ptr, .. } => f(*vec_ptr),
+        _ => {}
+    }
+}
+
+fn rewrite_inst_uses(inst: &mut Inst, map: &HashMap<VReg, VReg>) {
+    let rw = |v: &mut VReg| {
+        let mut cur = *v;
+        for _ in 0..map.len() {
+            if let Some(&next) = map.get(&cur) {
+                cur = next;
+            } else {
+                break;
+            }
+        }
+        *v = cur;
+    };
+    match inst {
+        Inst::StoreSlot { src, .. }
+        | Inst::Neg { src, .. }
+        | Inst::FNeg { src, .. }
+        | Inst::Not { src, .. }
+        | Inst::Cast { src, .. } => rw(src),
+        Inst::LoadMem { ptr, .. } => rw(ptr),
+        Inst::StoreMem { ptr, src, .. } => {
+            rw(ptr);
+            rw(src);
+        }
+        Inst::WriteStr { ptr, len, .. } => {
+            rw(ptr);
+            rw(len);
+        }
+        Inst::PrintI64 { val, .. } => rw(val),
+        Inst::Exit { code } => rw(code),
+        Inst::SysOpenRead {
+            path_ptr, path_len, ..
+        }
+        | Inst::SysOpenWrite {
+            path_ptr, path_len, ..
+        } => {
+            rw(path_ptr);
+            rw(path_len);
+        }
+        Inst::SysWriteFd { fd, ptr, len, .. } => {
+            rw(fd);
+            rw(ptr);
+            rw(len);
+        }
+        Inst::SysClose { fd, .. } => rw(fd),
+        Inst::SysReadEcho { fd, .. } => rw(fd),
+        Inst::ArgAt { idx, .. } => rw(idx),
+        Inst::StrEq {
+            a_ptr,
+            a_len,
+            b_ptr,
+            b_len,
+            ..
+        } => {
+            rw(a_ptr);
+            rw(a_len);
+            rw(b_ptr);
+            rw(b_len);
+        }
+        Inst::StrByteAt { ptr, len, idx, .. } => {
+            rw(ptr);
+            rw(len);
+            rw(idx);
+        }
+        Inst::StrSlice {
+            ptr,
+            len,
+            start,
+            end,
+            ..
+        } => {
+            rw(ptr);
+            rw(len);
+            rw(start);
+            rw(end);
+        }
+        Inst::SBufNew { cap, .. } => rw(cap),
+        Inst::SBufPushStr {
+            buf_ptr,
+            str_ptr,
+            str_len,
+        } => {
+            rw(buf_ptr);
+            rw(str_ptr);
+            rw(str_len);
+        }
+        Inst::SBufPushByte { buf_ptr, byte } => {
+            rw(buf_ptr);
+            rw(byte);
+        }
+        Inst::SBufAsStr { buf_ptr, .. } => rw(buf_ptr),
+        Inst::Add { lhs, rhs, .. }
+        | Inst::Sub { lhs, rhs, .. }
+        | Inst::Mul { lhs, rhs, .. }
+        | Inst::Div { lhs, rhs, .. }
+        | Inst::Rem { lhs, rhs, .. }
+        | Inst::BitAnd { lhs, rhs, .. }
+        | Inst::BitOr { lhs, rhs, .. }
+        | Inst::BitXor { lhs, rhs, .. }
+        | Inst::Shl { lhs, rhs, .. }
+        | Inst::Shr { lhs, rhs, .. }
+        | Inst::Cmp { lhs, rhs, .. }
+        | Inst::FAdd { lhs, rhs, .. }
+        | Inst::FSub { lhs, rhs, .. }
+        | Inst::FMul { lhs, rhs, .. }
+        | Inst::FDiv { lhs, rhs, .. }
+        | Inst::FCmp { lhs, rhs, .. } => {
+            rw(lhs);
+            rw(rhs);
+        }
+        Inst::Call { args, .. } | Inst::Call2 { args, .. } => {
+            for a in args {
+                rw(a);
+            }
+        }
+        Inst::VecNew { cap, .. } => rw(cap),
+        Inst::VecPush { vec_ptr, val } => {
+            rw(vec_ptr);
+            rw(val);
+        }
+        Inst::VecGet { vec_ptr, idx, .. } => {
+            rw(vec_ptr);
+            rw(idx);
+        }
+        Inst::VecSet { vec_ptr, idx, val } => {
+            rw(vec_ptr);
+            rw(idx);
+            rw(val);
+        }
+        Inst::VecLen { vec_ptr, .. } => rw(vec_ptr),
+        _ => {}
     }
 }
 
@@ -87,10 +469,14 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
     for bb in &mut func.blocks {
         let mut const_ints: HashMap<VReg, i64> = HashMap::new();
         let mut const_bools: HashMap<VReg, bool> = HashMap::new();
+        let mut copies: HashMap<VReg, VReg> = HashMap::new();
         let mut next_temp = func.next_vreg;
         let mut extra_insts: Vec<(usize, Inst)> = Vec::new();
 
         for (idx, inst) in bb.insts.iter_mut().enumerate() {
+            if !copies.is_empty() {
+                rewrite_inst_uses(inst, &copies);
+            }
             match inst.clone() {
                 Inst::ConstInt { dst, val } => {
                     const_ints.insert(dst, val);
@@ -118,14 +504,28 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                             *inst = Inst::ConstInt { dst, val: res };
                             const_ints.insert(dst, res);
                         }
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
+                    } else if const_ints.get(&lhs) == Some(&0) {
+                        copies.insert(dst, rhs);
                     }
                 }
-                Inst::Sub { dst, lhs, rhs, .. } => {
+                Inst::Sub {
+                    dst,
+                    lhs,
+                    rhs,
+                    check_overflow,
+                } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
                         if let Some(res) = a.checked_sub(b) {
                             *inst = Inst::ConstInt { dst, val: res };
                             const_ints.insert(dst, res);
                         }
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
+                    } else if lhs == rhs && !check_overflow {
+                        *inst = Inst::ConstInt { dst, val: 0 };
+                        const_ints.insert(dst, 0);
                     }
                 }
                 Inst::Mul {
@@ -139,8 +539,12 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                             *inst = Inst::ConstInt { dst, val: res };
                             const_ints.insert(dst, res);
                         }
+                    } else if const_ints.get(&rhs) == Some(&1) {
+                        copies.insert(dst, lhs);
+                    } else if const_ints.get(&lhs) == Some(&1) {
+                        copies.insert(dst, rhs);
                     } else if !check_overflow {
-                        // Strength reduction: `x * 2^k` -> `x << k`, `x * 0` -> `0`, `x * 1` -> `x`
+                        // Strength reduction: `x * 2^k` -> `x << k`, `x * 0` -> `0`
                         if const_ints.get(&rhs) == Some(&0) || const_ints.get(&lhs) == Some(&0) {
                             *inst = Inst::ConstInt { dst, val: 0 };
                             const_ints.insert(dst, 0);
@@ -193,6 +597,8 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                                 const_ints.insert(dst, res);
                             }
                         }
+                    } else if const_ints.get(&rhs) == Some(&1) {
+                        copies.insert(dst, lhs);
                     }
                 }
                 Inst::Rem { dst, lhs, rhs } => {
@@ -203,6 +609,9 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                                 const_ints.insert(dst, res);
                             }
                         }
+                    } else if const_ints.get(&rhs) == Some(&1) {
+                        *inst = Inst::ConstInt { dst, val: 0 };
+                        const_ints.insert(dst, 0);
                     }
                 }
                 Inst::BitAnd { dst, lhs, rhs } => {
@@ -210,6 +619,13 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                         let res = a & b;
                         *inst = Inst::ConstInt { dst, val: res };
                         const_ints.insert(dst, res);
+                    } else if const_ints.get(&rhs) == Some(&0) || const_ints.get(&lhs) == Some(&0) {
+                        *inst = Inst::ConstInt { dst, val: 0 };
+                        const_ints.insert(dst, 0);
+                    } else if const_ints.get(&rhs) == Some(&-1) {
+                        copies.insert(dst, lhs);
+                    } else if const_ints.get(&lhs) == Some(&-1) {
+                        copies.insert(dst, rhs);
                     }
                 }
                 Inst::BitOr { dst, lhs, rhs } => {
@@ -217,6 +633,14 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                         let res = a | b;
                         *inst = Inst::ConstInt { dst, val: res };
                         const_ints.insert(dst, res);
+                    } else if const_ints.get(&rhs) == Some(&-1) || const_ints.get(&lhs) == Some(&-1)
+                    {
+                        *inst = Inst::ConstInt { dst, val: -1 };
+                        const_ints.insert(dst, -1);
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
+                    } else if const_ints.get(&lhs) == Some(&0) {
+                        copies.insert(dst, rhs);
                     }
                 }
                 Inst::BitXor { dst, lhs, rhs } => {
@@ -224,6 +648,13 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                         let res = a ^ b;
                         *inst = Inst::ConstInt { dst, val: res };
                         const_ints.insert(dst, res);
+                    } else if lhs == rhs {
+                        *inst = Inst::ConstInt { dst, val: 0 };
+                        const_ints.insert(dst, 0);
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
+                    } else if const_ints.get(&lhs) == Some(&0) {
+                        copies.insert(dst, rhs);
                     }
                 }
                 Inst::Shl { dst, lhs, rhs } => {
@@ -231,6 +662,8 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                         let res = a.wrapping_shl(b as u32);
                         *inst = Inst::ConstInt { dst, val: res };
                         const_ints.insert(dst, res);
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
                     }
                 }
                 Inst::Shr { dst, lhs, rhs } => {
@@ -238,6 +671,8 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
                         let res = a.wrapping_shr(b as u32);
                         *inst = Inst::ConstInt { dst, val: res };
                         const_ints.insert(dst, res);
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
                     }
                 }
                 Inst::Cmp { dst, op, lhs, rhs } => {
@@ -264,6 +699,30 @@ fn fold_and_strength_reduce(func: &mut IrFunc) {
         }
         func.next_vreg = next_temp;
 
+        // Propagate copies into block terminators too.
+        if !copies.is_empty() {
+            let rw = |v: &mut VReg| {
+                let mut cur = *v;
+                for _ in 0..copies.len() {
+                    if let Some(&next) = copies.get(&cur) {
+                        cur = next;
+                    } else {
+                        break;
+                    }
+                }
+                *v = cur;
+            };
+            match &mut bb.term {
+                Terminator::Ret(Some(v)) => rw(v),
+                Terminator::Ret2(t, v) => {
+                    rw(t);
+                    rw(v);
+                }
+                Terminator::CondBr { cond, .. } => rw(cond),
+                _ => {}
+            }
+        }
+
         // Fold constant conditional branches into unconditional branches.
         if let Terminator::CondBr {
             cond,
@@ -286,7 +745,10 @@ fn optimize_tail_calls(func: &mut IrFunc) {
     }
     let self_name = func.name.clone();
     let param_slots: Vec<SlotId> = func.params.iter().map(|(_, s)| *s).collect();
-    if param_slots.iter().any(|s| func.slot_words[s.0 as usize] != 1) {
+    if param_slots
+        .iter()
+        .any(|s| func.slot_words[s.0 as usize] != 1)
+    {
         return;
     }
     // Skip functions whose address-taken slots or active regions require cleanup.
@@ -299,7 +761,6 @@ fn optimize_tail_calls(func: &mut IrFunc) {
     }
 
     let entry_id = func.blocks[0].id;
-    let mut needs_tco_header = false;
 
     for bb in &mut func.blocks {
         let is_tail_call = match (&bb.term, bb.insts.last()) {
@@ -311,12 +772,19 @@ fn optimize_tail_calls(func: &mut IrFunc) {
                     args,
                 }),
             ) => ret_v == call_dst && callee == &self_name && args.len() == param_slots.len(),
+            (
+                Terminator::Ret(None),
+                Some(Inst::Call {
+                    dst: None,
+                    callee,
+                    args,
+                }),
+            ) => callee == &self_name && args.len() == param_slots.len(),
             _ => false,
         };
         if !is_tail_call {
             continue;
         }
-        needs_tco_header = true;
         let args = match bb.insts.pop().unwrap() {
             Inst::Call { args, .. } => args,
             _ => unreachable!(),
@@ -343,8 +811,6 @@ fn optimize_tail_calls(func: &mut IrFunc) {
         }
         bb.term = Terminator::Br(entry_id);
     }
-
-    let _ = needs_tco_header;
 }
 
 /// Inline tiny pure single-block leaf functions (<= 10 instructions, scalar I64/Bool params/ret).
@@ -357,7 +823,10 @@ fn inline_tiny_leaves(module: &mut IrModule) {
         if !matches!(f.ret_ty, IrType::I64 | IrType::Bool) {
             continue;
         }
-        if f.params.iter().any(|(t, _)| !matches!(t, IrType::I64 | IrType::Bool)) {
+        if f.params
+            .iter()
+            .any(|(t, _)| !matches!(t, IrType::I64 | IrType::Bool))
+        {
             continue;
         }
         let bb = &f.blocks[0];
@@ -447,11 +916,7 @@ fn inline_tiny_leaves(module: &mut IrModule) {
     }
 }
 
-fn remap_inst(
-    inst: &Inst,
-    ms: &impl Fn(SlotId) -> SlotId,
-    mv: &impl Fn(VReg) -> VReg,
-) -> Inst {
+fn remap_inst(inst: &Inst, ms: &impl Fn(SlotId) -> SlotId, mv: &impl Fn(VReg) -> VReg) -> Inst {
     match inst.clone() {
         Inst::ConstInt { dst, val } => Inst::ConstInt { dst: mv(dst), val },
         Inst::ConstBool { dst, val } => Inst::ConstBool { dst: mv(dst), val },

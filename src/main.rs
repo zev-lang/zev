@@ -5,7 +5,7 @@ use std::process::{self, Command};
 
 use zev::diag::{render_diagnostics, ErrorFormat};
 use zev::elf::write_executable;
-use zev::{check_file, compile_file, compile_tests_file, CompileOptions};
+use zev::{check_file, compile_file, compile_tests_file, CompileOptions, Target};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -23,6 +23,7 @@ fn main() {
     let mut fmt_write = false;
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
+    let mut target = Target::LinuxX86_64;
     let mut run_args: Vec<String> = Vec::new();
 
     let mut i = 1;
@@ -47,6 +48,40 @@ fn main() {
             "--check" => fmt_check = true,
             "--error-format=json" => error_format = ErrorFormat::Json,
             "--error-format=human" => error_format = ErrorFormat::Human,
+            "--target" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing target triple after --target");
+                    process::exit(2);
+                }
+                match Target::parse(&args[i]) {
+                    Some(t) => target = t,
+                    None => {
+                        let valid: Vec<&str> = Target::all().iter().map(|t| t.name()).collect();
+                        eprintln!(
+                            "error: unknown target '{}' (supported: {})",
+                            args[i],
+                            valid.join(", ")
+                        );
+                        process::exit(2);
+                    }
+                }
+            }
+            flag if flag.starts_with("--target=") => {
+                let raw = &flag["--target=".len()..];
+                match Target::parse(raw) {
+                    Some(t) => target = t,
+                    None => {
+                        let valid: Vec<&str> = Target::all().iter().map(|t| t.name()).collect();
+                        eprintln!(
+                            "error: unknown target '{}' (supported: {})",
+                            raw,
+                            valid.join(", ")
+                        );
+                        process::exit(2);
+                    }
+                }
+            }
             flag if flag.starts_with('-') => {
                 eprintln!("error: unknown flag '{}'", flag);
                 process::exit(2);
@@ -74,6 +109,7 @@ fn main() {
     let opts = CompileOptions {
         check_overflow: !release,
         optimize: true,
+        target,
     };
 
     match cmd {
@@ -121,6 +157,14 @@ fn main() {
                 if dump_asm {
                     print_asm_dump(&bin.code, bin.entry_offset);
                 }
+                if !opts.target.can_run_on_host() {
+                    eprintln!(
+                        "error: built '{}' binary cannot execute on host OS '{}'",
+                        opts.target,
+                        std::env::consts::OS
+                    );
+                    process::exit(1);
+                }
                 let tmp = env::temp_dir().join(format!("zev_run_{}", process::id()));
                 if let Err(e) = write_executable(&tmp, &bin.elf_bytes) {
                     eprintln!("error: failed to write temp binary: {}", e);
@@ -149,6 +193,14 @@ fn main() {
                 if tests.is_empty() {
                     println!("running 0 tests");
                     return;
+                }
+                if !opts.target.can_run_on_host() {
+                    eprintln!(
+                        "error: built '{}' test binaries cannot execute on host OS '{}'",
+                        opts.target,
+                        std::env::consts::OS
+                    );
+                    process::exit(1);
                 }
                 let mut passed = 0usize;
                 let mut failed = 0usize;
@@ -232,9 +284,9 @@ fn default_out_path(input: &str) -> PathBuf {
 
 fn print_usage() {
     eprintln!("usage:");
-    eprintln!("  zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
-    eprintln!("  zev run   <file.zev> [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
+    eprintln!("  zev build <file.zev> [-o <out>] [--target <triple>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
+    eprintln!("  zev run   <file.zev> [--target <triple>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
-    eprintln!("  zev test  <file.zev> [--release] [--error-format=human|json]");
+    eprintln!("  zev test  <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
     eprintln!("  zev fmt   <file.zev> [-w|--write] [--check]");
 }

@@ -757,19 +757,6 @@ fn compile_func(
         }
     }
 
-    let emit_epilogue = |enc: &mut Encoder| {
-        if !used_callee_regs.is_empty() {
-            let save_base = -(used_callee_regs.len() as i32 * 8);
-            for (idx, &r) in used_callee_regs.iter().enumerate() {
-                enc.emit_load_reg_rbp(r, save_base + (idx as i32 * 8));
-            }
-            // Wait: push order is r0 at [rbp-8], r1 at [rbp-16], etc.
-            // Pop cleanly from rsp = rbp - K*8!
-            let _ = save_base;
-        }
-    };
-    let _ = emit_epilogue;
-
     let emit_restore_and_ret = |enc: &mut Encoder| {
         if !omit_rbp {
             if !used_callee_regs.is_empty() {
@@ -860,6 +847,15 @@ fn compile_func(
                     }
                     _ => false,
                 }
+            };
+            let next_single_arg_call = |d: VReg| -> bool {
+                if vreg_uses.get(&d).copied().unwrap_or(0) != 1 || cross_block_vregs.contains(&d) {
+                    return false;
+                }
+                if inst_idx + 1 == inst_count {
+                    return false;
+                }
+                matches!(&bb.insts[inst_idx + 1], Inst::Call { args, .. } if args.len() == 1 && args[0] == d)
             };
             let store_rax_if_needed = |enc: &mut Encoder,
                                        cache: &mut HashMap<VReg, ValLoc>,
@@ -1300,27 +1296,61 @@ fn compile_func(
                 } => {
                     let ll = resolve(&val_cache, *lhs);
                     let rl = resolve(&val_cache, *rhs);
-                    // If `rhs` is already in `rax`, commute operands so we don't clobber `rax`!
-                    let (first, second) = if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                    let target_reg = if next_single_arg_call(*dst) {
+                        Reg::Rdi
+                    } else {
+                        Reg::Rax
+                    };
+                    // Fast path: non-overflow `reg + imm` -> single-uop `lea target, [reg + imm]`
+                    if !*check_overflow {
+                        if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl) {
+                            if let Some(i32v) = fits_i32(imm) {
+                                enc.emit_lea_reg_base_disp(target_reg, r, i32v);
+                                if target_reg == Reg::Rdi {
+                                    val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                                } else {
+                                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                                }
+                                continue;
+                            }
+                        }
+                        if let (ValLoc::Imm(imm), ValLoc::Reg(r)) = (ll, rl) {
+                            if let Some(i32v) = fits_i32(imm) {
+                                enc.emit_lea_reg_base_disp(target_reg, r, i32v);
+                                if target_reg == Reg::Rdi {
+                                    val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                                } else {
+                                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    // If `rhs` is already in `target_reg`, commute operands so we don't clobber it!
+                    let (first, second) = if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
                         (rl, ll)
                     } else {
                         (ll, rl)
                     };
-                    load_into(enc, Reg::Rax, first);
+                    load_into(enc, target_reg, first);
                     match second {
                         ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
-                            enc.emit_add_reg_imm32(Reg::Rax, imm as i32);
+                            enc.emit_add_reg_imm32(target_reg, imm as i32);
                         }
-                        ValLoc::Reg(r) => enc.emit_add_rr(Reg::Rax, r),
+                        ValLoc::Reg(r) => enc.emit_add_rr(target_reg, r),
                         other => {
                             load_into(enc, Reg::Rcx, other);
-                            enc.emit_add_rr(Reg::Rax, Reg::Rcx);
+                            enc.emit_add_rr(target_reg, Reg::Rcx);
                         }
                     }
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
-                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                    if target_reg == Reg::Rdi {
+                        val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                    } else {
+                        store_rax_if_needed(enc, &mut val_cache, *dst);
+                    }
                 }
                 Inst::Sub {
                     dst,
@@ -1330,27 +1360,50 @@ fn compile_func(
                 } => {
                     let ll = resolve(&val_cache, *lhs);
                     let rl = resolve(&val_cache, *rhs);
-                    if matches!(rl, ValLoc::Reg(Reg::Rax)) {
-                        enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
-                        load_into(enc, Reg::Rax, ll);
-                        enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                    let target_reg = if next_single_arg_call(*dst) {
+                        Reg::Rdi
                     } else {
-                        load_into(enc, Reg::Rax, ll);
+                        Reg::Rax
+                    };
+                    // Fast path: non-overflow `reg - imm` -> single-uop `lea target, [reg - imm]`
+                    if !*check_overflow {
+                        if let (ValLoc::Reg(r), ValLoc::Imm(imm)) = (ll, rl) {
+                            if let Some(neg) = imm.checked_neg().and_then(fits_i32) {
+                                enc.emit_lea_reg_base_disp(target_reg, r, neg);
+                                if target_reg == Reg::Rdi {
+                                    val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                                } else {
+                                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
+                        enc.emit_mov_rr(Reg::Rcx, target_reg);
+                        load_into(enc, target_reg, ll);
+                        enc.emit_sub_rr(target_reg, Reg::Rcx);
+                    } else {
+                        load_into(enc, target_reg, ll);
                         match rl {
                             ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
-                                enc.emit_sub_reg_imm32(Reg::Rax, imm as i32);
+                                enc.emit_sub_reg_imm32(target_reg, imm as i32);
                             }
-                            ValLoc::Reg(r) => enc.emit_sub_rr(Reg::Rax, r),
+                            ValLoc::Reg(r) => enc.emit_sub_rr(target_reg, r),
                             other => {
                                 load_into(enc, Reg::Rcx, other);
-                                enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                                enc.emit_sub_rr(target_reg, Reg::Rcx);
                             }
                         }
                     }
                     if *check_overflow {
                         enc.emit_jo_fixup(FixupTarget::Trap);
                     }
-                    store_rax_if_needed(enc, &mut val_cache, *dst);
+                    if target_reg == Reg::Rdi {
+                        val_cache.insert(*dst, ValLoc::Reg(Reg::Rdi));
+                    } else {
+                        store_rax_if_needed(enc, &mut val_cache, *dst);
+                    }
                 }
                 Inst::Mul {
                     dst,
@@ -1765,13 +1818,39 @@ impl Encoder {
     }
 
     fn emit_lea_rsp_rbp(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8D, 0xA5]); // lea rsp, [rbp + disp32]
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x8D, 0x65, d8 as u8]); // lea rsp, [rbp + disp8]
+        } else {
+            self.emit(&[0x48, 0x8D, 0xA5]); // lea rsp, [rbp + disp32]
+            self.emit_i32(disp);
+        }
+    }
+
+    fn emit_lea_reg_base_disp(&mut self, dst: Reg, base: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 } | if base.hi() { 0x01 } else { 0 };
+        let needs_sib = base.low() == 4;
+        if disp == 0 && base.low() != 5 {
+            self.emit(&[rex, 0x8D, (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+        } else if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x8D, 0x40 | (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+            self.emit(&[d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x8D, 0x80 | (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_sub_rsp_imm32(&mut self, imm: i32) {
-        self.emit(&[0x48, 0x81, 0xEC]);
-        self.emit_i32(imm);
+        self.emit_sub_reg_imm32(Reg::Rsp, imm);
     }
 
     fn emit_mov_rr(&mut self, dst: Reg, src: Reg) {
@@ -1857,8 +1936,12 @@ impl Encoder {
     }
 
     fn emit_lea_rax_rbp(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x8D, 0x85]);
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x8D, 0x45, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x8D, 0x85]);
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_lea_rcx_rax(&mut self, disp: i32) {
@@ -1894,30 +1977,50 @@ impl Encoder {
     }
 
     fn emit_store_rbp_rax(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x89, 0x85]);
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x89, 0x45, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x89, 0x85]);
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_store_rbp_rcx(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x89, 0x8D]);
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x89, 0x4D, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x89, 0x8D]);
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_store_rbp_rdx(&mut self, disp: i32) {
-        self.emit(&[0x48, 0x89, 0x95]);
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[0x48, 0x89, 0x55, d8 as u8]);
+        } else {
+            self.emit(&[0x48, 0x89, 0x95]);
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_load_reg_rbp(&mut self, dst: Reg, disp: i32) {
         let rex = 0x48 | if dst.hi() { 0x04 } else { 0 };
-        self.emit(&[rex, 0x8B, 0x85 | (dst.low() << 3)]);
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x8B, 0x45 | (dst.low() << 3), d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x8B, 0x85 | (dst.low() << 3)]);
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_store_rbp_arg(&mut self, disp: i32, reg: Reg) {
         let rex = 0x48 | if reg.hi() { 0x04 } else { 0 };
-        self.emit(&[rex, 0x89, 0x85 | (reg.low() << 3)]);
-        self.emit_i32(disp);
+        if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x89, 0x45 | (reg.low() << 3), d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x89, 0x85 | (reg.low() << 3)]);
+            self.emit_i32(disp);
+        }
     }
 
     fn emit_add_rr(&mut self, dst: Reg, src: Reg) {
@@ -2421,6 +2524,24 @@ mod tests {
                 0xC5, 0xFD, 0x74, 0x06,       // vpcmpeqb ymm0, ymm0, [rsi]
                 0xC5, 0xFD, 0xD7, 0xC0,       // vpmovmskb eax, ymm0
                 0xC5, 0xF8, 0x77,             // vzeroupper
+            ]
+        );
+    }
+
+    #[test]
+    fn encoder_matches_compact_lea_and_disp8() {
+        let mut enc = Encoder::new();
+        enc.emit_lea_reg_base_disp(Reg::Rdi, Reg::Rbx, -1); // lea rdi, [rbx - 1]
+        enc.emit_lea_reg_base_disp(Reg::Rdi, Reg::R12, -2); // lea rdi, [r12 - 2] (SIB)
+        enc.emit_load_reg_rbp(Reg::Rax, -8); // mov rax, [rbp - 8]
+        enc.emit_store_rbp_rax(-16); // mov [rbp - 16], rax
+        assert_eq!(
+            enc.code,
+            vec![
+                0x48, 0x8D, 0x7B, 0xFF,       // lea rdi, [rbx - 1]
+                0x49, 0x8D, 0x7C, 0x24, 0xFE, // lea rdi, [r12 - 2]
+                0x48, 0x8B, 0x45, 0xF8,       // mov rax, [rbp - 8]
+                0x48, 0x89, 0x45, 0xF0,       // mov [rbp - 16], rax
             ]
         );
     }

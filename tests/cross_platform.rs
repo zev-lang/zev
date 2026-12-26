@@ -1,0 +1,110 @@
+use zev::diag::{render_diagnostics, ErrorFormat};
+use zev::ir::{IrModule, Terminator};
+use zev::{check_source, compile_source, CompileOptions, Target};
+
+#[test]
+fn cross_platform_compile_emits_valid_elf64_magic() {
+    let src = r#"
+    fn fib(n: i64) -> i64 {
+        if n <= 1 {
+            return n
+        }
+        return fib(n - 1) + fib(n - 2)
+    }
+
+    fn main() -> i64 {
+        return fib(10)
+    }
+    "#;
+    let bin = compile_source(src, CompileOptions::default()).expect("compile failed");
+    assert!(bin.elf_bytes.starts_with(b"\x7fELF"));
+    assert!(bin.elf_bytes.len() > 120);
+}
+
+#[test]
+fn cross_platform_ir_opt_threads_empty_blocks_and_folds_identities() {
+    let src = r#"
+    fn ident(x: i64) -> i64 {
+        let a = x + 0
+        let b = a * 1
+        let c = b - 0
+        let d = c | 0
+        let e = d ^ 0
+        let f = e << 0
+        let g = f >> 0
+        let _dead = x ^ x
+        if x <= 1 {
+            return x
+        }
+        return g
+    }
+
+    fn main() -> i64 {
+        return ident(42)
+    }
+    "#;
+    let opts = CompileOptions {
+        check_overflow: false,
+        optimize: true,
+        target: Target::LinuxX86_64,
+    };
+    let bin = compile_source(src, opts).expect("compile failed");
+    let ident_fn = bin
+        .ir
+        .funcs
+        .iter()
+        .find(|f| f.name == "ident")
+        .expect("missing ident");
+
+    // Empty trampoline blocks should have been jump-threaded and pruned.
+    let empty_trampolines = ident_fn
+        .blocks
+        .iter()
+        .skip(1)
+        .filter(|b| b.insts.is_empty() && matches!(b.term, Terminator::Br(_)))
+        .count();
+    assert_eq!(empty_trampolines, 0, "expected no empty trampoline blocks");
+}
+
+#[test]
+fn cross_platform_safety_rejects_dangling_borrow_with_json_diag() {
+    let src = r#"
+    fn bad() -> ref i64 {
+        let x = 10
+        return ref x
+    }
+    "#;
+    let err: Result<IrModule, _> = check_source(src);
+    let diags = err.expect_err("expected borrow safety error");
+    assert!(diags.iter().any(|d| d.code == "Z2002"));
+    let json = render_diagnostics(&diags, "bad.zev", src, ErrorFormat::Json);
+    assert!(json.contains("\"code\":\"Z2002\""));
+}
+
+#[test]
+fn cross_platform_unimplemented_targets_report_z3002() {
+    let src = "fn main() -> i64 { return 0 }";
+    for target in [
+        Target::MacosX86_64,
+        Target::MacosAarch64,
+        Target::WindowsX86_64,
+    ] {
+        let opts = CompileOptions {
+            check_overflow: true,
+            optimize: true,
+            target,
+        };
+        let err = compile_source(src, opts);
+        match err {
+            Ok(_) => panic!("expected Z3002 for target {}", target),
+            Err(diags) => {
+                assert!(
+                    diags.iter().any(|d| d.code == "Z3002"),
+                    "expected Z3002 for target {}, got {:?}",
+                    target,
+                    diags
+                );
+            }
+        }
+    }
+}

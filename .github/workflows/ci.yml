@@ -8,31 +8,41 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Build release compiler
         run: cargo build --release
 
-      - name: Run Rust unit & native ELF64 E2E tests
+      - name: Run Rust tests (full ELF64 E2E on Linux x86-64; cross-platform suite on all OSes)
         run: cargo test
 
       - name: Check formatting of std/, examples/, and selfhost/
+        shell: bash
         run: |
+          ZEV=./target/release/zev
+          if [ -f ./target/release/zev.exe ]; then
+            ZEV=./target/release/zev.exe
+          fi
           for f in std/*.zev examples/*.zev selfhost/*.zev; do
-            ./target/release/zev fmt --check "$f"
+            "$ZEV" fmt --check "$f"
           done
 
-      - name: Run native @test suites (std/ and selfhost/)
+      - name: Run native @test suites (Linux x86-64)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           for f in std/algo.zev std/bits.zev std/char.zev std/fs.zev std/map.zev std/math.zev std/str.zev selfhost/lexer.zev selfhost/parser.zev; do
-            ./target/release/zev fmt --check "$f"
             ./target/release/zev test "$f"
           done
           rm -f /tmp/zev_std_fs_test.txt
 
-      - name: Smoke-test examples
+      - name: Smoke-test examples (Linux x86-64)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           ./target/release/zev run examples/hello.zev
           ./target/release/zev run examples/prime_sieve.zev

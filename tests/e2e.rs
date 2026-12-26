@@ -1,11 +1,13 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
 use std::env;
 use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use zev::diag::{render_diagnostics, ErrorFormat};
+use zev::diag::{ErrorFormat, render_diagnostics};
 use zev::elf::write_executable;
-use zev::{compile_source, CompileOptions};
+use zev::{CompileOptions, compile_source};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -131,7 +133,9 @@ fn negative_immutable_assign_rejected_with_json() {
         return x
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z2001");
     let json = render_diagnostics(&err, "test.zev", src, ErrorFormat::Json);
     assert!(json.contains("\"code\":\"Z2001\""));
@@ -145,14 +149,11 @@ fn negative_type_mismatch_rejected() {
         return x
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
-
-
-
-
-
 
 #[test]
 fn negative_missing_return_rejected() {
@@ -161,7 +162,9 @@ fn negative_missing_return_rejected() {
         let x = 5
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1008");
 }
 
@@ -247,7 +250,9 @@ fn negative_return_borrow_rejected() {
     }
     fn main() -> i64 { return 0 }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z2002");
 }
 
@@ -258,7 +263,9 @@ fn negative_struct_storing_borrow_rejected() {
     struct Holder { p: ref Point }
     fn main() -> i64 { return 0 }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z2003");
 }
 
@@ -274,7 +281,9 @@ fn negative_conflicting_borrow_aliasing_rejected() {
         return clash(mut pt, ref pt)
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z2004");
 }
 
@@ -291,7 +300,9 @@ fn negative_mut_borrow_of_immutable_let_rejected() {
         return pt.x
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z2005");
 }
 
@@ -352,10 +363,15 @@ fn negative_region_escape_return_rejected() {
         return Box { val: 0 }
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
 }
-
 
 #[test]
 fn negative_region_escape_outer_assign_rejected() {
@@ -371,10 +387,15 @@ fn negative_region_escape_outer_assign_rejected() {
         return outer.val
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
 }
-
 
 #[test]
 fn e2e_vec_push_get_set_len_in_region() {
@@ -453,7 +474,10 @@ fn negative_vec_oob_traps() {
     write_executable(&path, &bin.elf_bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!out.status.success(), "expected out-of-bounds trap (SIGILL)");
+    assert!(
+        !out.status.success(),
+        "expected out-of-bounds trap (SIGILL)"
+    );
 }
 
 #[test]
@@ -467,10 +491,15 @@ fn negative_vec_escape_region_rejected() {
         return 0
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
 }
-
 
 #[test]
 fn e2e_for_range_with_continue_and_break() {
@@ -530,7 +559,9 @@ fn negative_for_loop_var_immutable() {
         return 0
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z2001");
 }
 
@@ -570,7 +601,10 @@ fn negative_requires_contract_traps() {
     write_executable(&path, &bin.elf_bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!out.status.success(), "expected requires contract trap (SIGILL)");
+    assert!(
+        !out.status.success(),
+        "expected requires contract trap (SIGILL)"
+    );
 }
 
 #[test]
@@ -592,7 +626,10 @@ fn negative_ensures_contract_traps() {
     write_executable(&path, &bin.elf_bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!out.status.success(), "expected ensures contract trap (SIGILL)");
+    assert!(
+        !out.status.success(),
+        "expected ensures contract trap (SIGILL)"
+    );
 }
 
 #[test]
@@ -605,14 +642,11 @@ fn negative_non_bool_contract_rejected() {
     }
     fn main() -> i64 { return bad(1) }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
-
-
-
-
-
 
 #[test]
 fn e2e_multifile_import_and_diamond_dedup() {
@@ -660,7 +694,9 @@ fn negative_circular_import_rejected() {
     fs::write(&a, "import b\nfn main() -> i64 { return 0 }\n").unwrap();
     fs::write(&b, "import a\nfn helper() -> i64 { return 1 }\n").unwrap();
 
-    let err = zev::compile_file(&a, CompileOptions::default()).err().unwrap();
+    let err = zev::compile_file(&a, CompileOptions::default())
+        .err()
+        .unwrap();
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(err[0].code, "Z1010");
 }
@@ -771,14 +807,11 @@ fn negative_try_in_wrong_return_type_rejected() {
         return x
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
-
-
-
-
-
 
 #[test]
 fn e2e_print_i64_zero_pos_neg_and_min() {
@@ -798,6 +831,7 @@ fn e2e_print_i64_zero_pos_neg_and_min() {
     let opts = CompileOptions {
         check_overflow: false,
         optimize: true,
+        ..Default::default()
     };
     let bin = compile_source(src, opts).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -973,11 +1007,11 @@ fn negative_enum_missing_payload_binding_rejected() {
         return 0
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
-
-
 
 #[test]
 fn e2e_str_fat_pointer_pass_return_and_len() {
@@ -1069,11 +1103,11 @@ fn negative_f64_mixed_with_i64_rejected() {
         return 0
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
-
-
 
 #[test]
 fn e2e_cli_argc_and_arg_at() {
@@ -1124,7 +1158,10 @@ fn negative_arg_at_oob_traps() {
     write_executable(&path, &bin.elf_bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!out.status.success(), "expected arg_at out-of-bounds trap (SIGILL)");
+    assert!(
+        !out.status.success(),
+        "expected arg_at out-of-bounds trap (SIGILL)"
+    );
 }
 
 #[test]
@@ -1159,7 +1196,10 @@ fn negative_str_byte_at_oob_traps() {
     write_executable(&path, &bin.elf_bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!out.status.success(), "expected str_byte_at OOB trap (SIGILL)");
+    assert!(
+        !out.status.success(),
+        "expected str_byte_at OOB trap (SIGILL)"
+    );
 }
 
 #[test]
@@ -1284,7 +1324,9 @@ fn negative_vec_generic_type_mismatch_rejected() {
         return 0
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
 
@@ -1314,7 +1356,9 @@ fn negative_implicit_width_mixing_rejected() {
         return b + x
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
     assert_eq!(err[0].code, "Z1005");
 }
 
@@ -1356,8 +1400,14 @@ fn negative_recursive_struct_cycle_rejected() {
     }
     fn main() -> i64 { return 0 }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert!(err.iter().any(|d| d.code == "Z1009"), "expected Z1009, got {:?}", err);
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z1009"),
+        "expected Z1009, got {:?}",
+        err
+    );
 }
 
 #[test]
@@ -1391,7 +1441,10 @@ fn negative_str_slice_oob_traps() {
     write_executable(&path, &bin.elf_bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
-    assert!(!out.status.success(), "expected str_slice OOB trap (SIGILL)");
+    assert!(
+        !out.status.success(),
+        "expected str_slice OOB trap (SIGILL)"
+    );
 }
 
 #[test]
@@ -1427,8 +1480,14 @@ fn negative_strbuf_escape_region_rejected() {
         return 0
     }
     "#;
-    let err = compile_source(src, CompileOptions::default()).err().unwrap();
-    assert!(err.iter().any(|d| d.code == "Z2006"), "expected Z2006, got {:?}", err);
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        err.iter().any(|d| d.code == "Z2006"),
+        "expected Z2006, got {:?}",
+        err
+    );
 }
 
 #[test]
@@ -1473,11 +1532,20 @@ fn e2e_leaf_inlining_and_strength_reduction_ir() {
     let opts = CompileOptions {
         check_overflow: false,
         optimize: true,
+        ..Default::default()
     };
     let bin = compile_source(src, opts).unwrap();
     let ir_text = format!("{}", bin.ir);
-    assert!(ir_text.contains("Shl"), "expected Mul * 8 to strength-reduce to Shl:\n{}", ir_text);
-    assert!(!ir_text.contains("callee: \"mul_eight\""), "expected mul_eight to be inlined:\n{}", ir_text);
+    assert!(
+        ir_text.contains("Shl"),
+        "expected Mul * 8 to strength-reduce to Shl:\n{}",
+        ir_text
+    );
+    assert!(
+        !ir_text.contains("callee: \"mul_eight\""),
+        "expected mul_eight to be inlined:\n{}",
+        ir_text
+    );
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_inl_{}_{}", std::process::id(), id));
@@ -1524,6 +1592,7 @@ fn e2e_generic_enum_maybe_i64_and_f64() {
     let opts = CompileOptions {
         check_overflow: true,
         optimize: true,
+        ..Default::default()
     };
     let bin = compile_source(src, opts).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1550,6 +1619,7 @@ fn negative_generic_enum_arity_mismatch_rejected() {
     let opts = CompileOptions {
         check_overflow: true,
         optimize: true,
+        ..Default::default()
     };
     let err = match compile_source(src, opts) {
         Ok(_) => panic!("expected Z1006 arity mismatch"),
@@ -1606,6 +1676,7 @@ fn e2e_generic_option_and_result_scalars() {
     let opts = CompileOptions {
         check_overflow: true,
         optimize: true,
+        ..Default::default()
     };
     let bin = compile_source(src, opts).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1628,12 +1699,17 @@ fn negative_option_multiword_str_rejected() {
     let opts = CompileOptions {
         check_overflow: true,
         optimize: true,
+        ..Default::default()
     };
     let err = match compile_source(src, opts) {
         Ok(_) => panic!("expected Z0103 for Option[str]"),
         Err(e) => e,
     };
-    assert!(err.iter().any(|d| d.code == "Z0103"), "expected Z0103, got: {:?}", err);
+    assert!(
+        err.iter().any(|d| d.code == "Z0103"),
+        "expected Z0103, got: {:?}",
+        err
+    );
 }
 
 #[test]
@@ -1651,6 +1727,7 @@ fn e2e_unreachable_block_pruning() {
         CompileOptions {
             check_overflow: true,
             optimize: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1661,7 +1738,11 @@ fn e2e_unreachable_block_pruning() {
         "expected unreachable branch with 99 to be pruned:\n{}",
         ir_text
     );
-    assert!(main_fn.blocks.len() <= 3, "expected dead blocks pruned, got {}", main_fn.blocks.len());
+    assert!(
+        main_fn.blocks.len() <= 3,
+        "expected dead blocks pruned, got {}",
+        main_fn.blocks.len()
+    );
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_prune_{}_{}", std::process::id(), id));
@@ -1702,6 +1783,7 @@ fn e2e_bmi2_variable_and_imm_shifts() {
         CompileOptions {
             check_overflow: false,
             optimize: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1748,6 +1830,7 @@ fn e2e_avx2_str_eq_all_lengths() {
         CompileOptions {
             check_overflow: true,
             optimize: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1759,22 +1842,3 @@ fn e2e_avx2_str_eq_all_lengths() {
     // 1+2+4+8+16+32+64+1+2+4 = 134
     assert_eq!(out.status.code(), Some(134));
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
