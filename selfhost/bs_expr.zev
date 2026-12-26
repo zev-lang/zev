@@ -27,6 +27,14 @@ call_targets: mut Vec[i64],
         vec_set(st, 0, pos + 1)
         bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
         bs_emit_neg_rax(code)
+    } else if k == 80 {
+        // Logical NOT: `!atom` -> `xor rax, 1`
+        vec_set(st, 0, pos + 1)
+        bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x83)
+        bs_u8(code, 0xF0)
+        bs_u8(code, 0x01) // xor rax, 1
     } else if k == 60 {
         // Parenthesized expression: `(expr)`
         vec_set(st, 0, pos + 1)
@@ -184,19 +192,33 @@ call_targets: mut Vec[i64],
         let b_pos = p
         let b_kind = vec_get(kinds, b_pos)
         let bname = bs_tok_text(src, starts, ends, b_pos)
-        p = p + 1
-        if p < n && vec_get(kinds, p) == 61 {
-            p = p + 1
-        }
-        vec_set(st, 0, p)
-        if aslot >= 0 && b_kind == 3 {
-            bs_emit_str_eq_lit(code, aslot, src, vec_get(starts, b_pos), vec_get(ends, b_pos))
-        } else {
-            let bslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), bname)
-            if aslot >= 0 && bslot >= 0 {
-                bs_emit_str_eq(code, aslot, bslot)
+        if b_kind == 1 && b_pos + 1 < n && vec_get(kinds, b_pos + 1) == 60 {
+            // `str_eq(a, call(...))` where call returns `(ptr=rax, len=rdx)`.
+            vec_set(st, 0, b_pos)
+            bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
+                vec_set(st, 0, vec_get(st, 0) + 1) // skip outer `)`
+            }
+            if aslot >= 0 {
+                bs_emit_str_eq_slot_vs_rax_rdx(code, aslot)
             } else {
                 bs_emit_mov_rax_imm64(code, 0)
+            }
+        } else {
+            p = p + 1
+            if p < n && vec_get(kinds, p) == 61 {
+                p = p + 1
+            }
+            vec_set(st, 0, p)
+            if aslot >= 0 && b_kind == 3 {
+                bs_emit_str_eq_lit(code, aslot, src, vec_get(starts, b_pos), vec_get(ends, b_pos))
+            } else {
+                let bslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), bname)
+                if aslot >= 0 && bslot >= 0 {
+                    bs_emit_str_eq(code, aslot, bslot)
+                } else {
+                    bs_emit_mov_rax_imm64(code, 0)
+                }
             }
         }
     } else if k == 1 && pos + 1 < n && str_eq(bs_tok_text(src, starts, ends, pos), "vec_new") && (vec_get(kinds, pos + 1) == 60 || vec_get(kinds, pos + 1) == 64) {
@@ -306,47 +328,80 @@ call_targets: mut Vec[i64],
             bs_emit_mov_rax_imm64(code, 0)
         }
     } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && (str_eq(bs_tok_text(src, starts, ends, pos), "is_some") || str_eq(bs_tok_text(src, starts, ends, pos), "is_ok")) {
-        // `is_some(opt)` / `is_ok(res)` -> tag slot (1 or 0)
-        let vname = bs_tok_text(src, starts, ends, pos + 2)
-        let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
-        var p = pos + 3
-        if p < n && vec_get(kinds, p) == 61 {
-            p = p + 1 // skip `)`
-        }
-        vec_set(st, 0, p)
-        if vslot >= 0 {
-            bs_emit_load_slot(code, vslot)
+        // `is_some(opt)` / `is_ok(res)` (variable OR call returning `tag` in `rax`)
+        let a_pos = pos + 2
+        if vec_get(kinds, a_pos) == 1 && a_pos + 1 < n && vec_get(kinds, a_pos + 1) == 60 {
+            vec_set(st, 0, a_pos)
+            bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
+                vec_set(st, 0, vec_get(st, 0) + 1) // skip outer `)`
+            }
         } else {
-            bs_emit_mov_rax_imm64(code, 0)
+            let vname = bs_tok_text(src, starts, ends, a_pos)
+            let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
+            var p = pos + 3
+            if p < n && vec_get(kinds, p) == 61 {
+                p = p + 1 // skip `)`
+            }
+            vec_set(st, 0, p)
+            if vslot >= 0 {
+                bs_emit_load_slot(code, vslot)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
         }
     } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 && str_eq(bs_tok_text(src, starts, ends, pos), "unwrap_or") {
         // `unwrap_or(opt_or_res, fallback)` -> payload if tag != 0 else fallback
-        let vname = bs_tok_text(src, starts, ends, pos + 2)
-        let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
-        var p = pos + 3
-        if p < n && vec_get(kinds, p) == 67 {
-            p = p + 1 // skip `,`
-        }
-        vec_set(st, 0, p)
-        bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
-        if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
-            vec_set(st, 0, vec_get(st, 0) + 1) // skip `)`
-        }
-        if vslot >= 0 {
-            let tdisp = 0 - (vslot + 1) * 8
-            let vdisp = 0 - (vslot + 2) * 8
-            bs_u8(code, 0x48)
-            bs_u8(code, 0x8B)
-            bs_u8(code, 0x8D)
-            bs_u32_le(code, tdisp) // mov rcx, [rbp + tag_disp]
+        let a_pos = pos + 2
+        if vec_get(kinds, a_pos) == 1 && a_pos + 1 < n && vec_get(kinds, a_pos + 1) == 60 {
+            vec_set(st, 0, a_pos)
+            bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            bs_u8(code, 0x52) // push rdx (val)
+            bs_u8(code, 0x50) // push rax (tag)
+            if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 67 {
+                vec_set(st, 0, vec_get(st, 0) + 1) // skip `,`
+            }
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
+                vec_set(st, 0, vec_get(st, 0) + 1) // skip `)`
+            }
+            bs_u8(code, 0x59) // pop rcx (tag)
+            bs_u8(code, 0x5A) // pop rdx (val)
             bs_u8(code, 0x48)
             bs_u8(code, 0x85)
             bs_u8(code, 0xC9) // test rcx, rcx
             bs_u8(code, 0x48)
             bs_u8(code, 0x0F)
             bs_u8(code, 0x45)
-            bs_u8(code, 0x85)
-            bs_u32_le(code, vdisp) // cmovne rax, [rbp + val_disp]
+            bs_u8(code, 0xC2) // cmovne rax, rdx
+        } else {
+            let vname = bs_tok_text(src, starts, ends, a_pos)
+            let vslot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), vname)
+            var p = pos + 3
+            if p < n && vec_get(kinds, p) == 67 {
+                p = p + 1 // skip `,`
+            }
+            vec_set(st, 0, p)
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
+                vec_set(st, 0, vec_get(st, 0) + 1) // skip `)`
+            }
+            if vslot >= 0 {
+                let tdisp = 0 - (vslot + 1) * 8
+                let vdisp = 0 - (vslot + 2) * 8
+                bs_u8(code, 0x48)
+                bs_u8(code, 0x8B)
+                bs_u8(code, 0x8D)
+                bs_u32_le(code, tdisp) // mov rcx, [rbp + tag_disp]
+                bs_u8(code, 0x48)
+                bs_u8(code, 0x85)
+                bs_u8(code, 0xC9) // test rcx, rcx
+                bs_u8(code, 0x48)
+                bs_u8(code, 0x0F)
+                bs_u8(code, 0x45)
+                bs_u8(code, 0x85)
+                bs_u32_le(code, vdisp) // cmovne rax, [rbp + val_disp]
+            }
         }
     } else if k == 1 && pos + 1 < n && vec_get(kinds, pos + 1) == 60 {
         // Function call: `name(arg0, arg1, ...)`
@@ -361,7 +416,7 @@ call_targets: mut Vec[i64],
                 let sym_count = vec_get(st, 1)
                 let bslot = bs_sym_find(src, starts, ends, sym_toks, sym_count, bname)
                 if bslot >= 0 {
-                    let bval = vec_get(sym_toks, 32 + bslot)
+                    let bval = vec_get(sym_toks, 64 + bslot)
                     if bval >= 100 || bval == -4 {
                         bs_emit_load_slot(code, bslot)
                     } else {
@@ -378,7 +433,7 @@ call_targets: mut Vec[i64],
                 var str_slot = -1
                 if vec_get(kinds, ap) == 1 && (ap + 1 >= n || vec_get(kinds, ap + 1) == 67 || vec_get(kinds, ap + 1) == 61) {
                     str_slot = bs_sym_find(src, starts, ends, sym_toks, vec_get(st, 1), atxt)
-                    if str_slot >= 0 && vec_get(sym_toks, 32 + str_slot) == -3 {
+                    if str_slot >= 0 && vec_get(sym_toks, 64 + str_slot) == -3 {
                         is_str_arg = true
                     }
                 }
@@ -403,14 +458,41 @@ call_targets: mut Vec[i64],
         if vec_get(st, 0) < n && vec_get(kinds, vec_get(st, 0)) == 61 {
             vec_set(st, 0, vec_get(st, 0) + 1) // skip `)`
         }
-        var ai = nargs - 1
-        while ai >= 0 {
-            bs_emit_pop_arg(code, ai)
-            ai = ai - 1
+        var patch = 0
+        if nargs <= 6 {
+            var ai = nargs - 1
+            while ai >= 0 {
+                bs_emit_pop_arg(code, ai)
+                ai = ai - 1
+            }
+            patch = bs_emit_call_rel32_placeholder(code)
+            vec_push(call_patches, patch)
+            vec_push(call_targets, target_tok)
+        } else {
+            // SysV ABI: push extra args (nargs-1 down to 6) from saved rsp in r11,
+            // load args 0..6 into rdi..r9, call, then reclaim pushed temp + stack args.
+            let extra = nargs - 6
+            bs_u8(code, 0x49)
+            bs_u8(code, 0x89)
+            bs_u8(code, 0xE3) // mov r11, rsp
+            var ki = nargs - 1
+            while ki >= 6 {
+                bs_emit_push_r11_off(code, (nargs - 1 - ki) * 8)
+                ki = ki - 1
+            }
+            var ri = 0
+            while ri < 6 {
+                bs_emit_load_arg_r11(code, ri, (nargs - 1 - ri) * 8)
+                ri = ri + 1
+            }
+            patch = bs_emit_call_rel32_placeholder(code)
+            vec_push(call_patches, patch)
+            vec_push(call_targets, target_tok)
+            bs_u8(code, 0x48)
+            bs_u8(code, 0x81)
+            bs_u8(code, 0xC4)
+            bs_u32_le(code, (nargs + extra) * 8) // add rsp, (nargs + extra) * 8
         }
-        let patch = bs_emit_call_rel32_placeholder(code)
-        vec_push(call_patches, patch)
-        vec_push(call_targets, target_tok)
     } else if k == 1 && pos + 2 < n && vec_get(kinds, pos + 1) == 68 && vec_get(kinds, pos + 2) == 1 {
         // Struct field read: `var.field`
         let vname = bs_tok_text(src, starts, ends, pos)
@@ -418,7 +500,7 @@ call_targets: mut Vec[i64],
         let sym_count = vec_get(st, 1)
         let base_slot = bs_sym_find(src, starts, ends, sym_toks, sym_count, vname)
         if base_slot >= 0 {
-            let s_val = vec_get(sym_toks, 32 + base_slot)
+            let s_val = vec_get(sym_toks, 64 + base_slot)
             if s_val >= 100 {
                 let f_idx = bs_field_find(src, starts, ends, sym_toks, s_val - 100, fname)
                 if f_idx >= 0 {
@@ -444,6 +526,12 @@ call_targets: mut Vec[i64],
             }
         }
         vec_set(st, 0, pos + 3)
+    } else if k == 31 {
+        bs_emit_mov_rax_imm64(code, 1)
+        vec_set(st, 0, pos + 1)
+    } else if k == 32 {
+        bs_emit_mov_rax_imm64(code, 0)
+        vec_set(st, 0, pos + 1)
     } else if k == 1 {
         let name = bs_tok_text(src, starts, ends, pos)
         let sym_count = vec_get(st, 1)

@@ -39,10 +39,10 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
         vec_push(mut st, 0)
         vec_push(mut st, 0)
 
-        var sym_toks = vec_new[i64](r, 512)
+        var sym_toks = vec_new[i64](r, 640)
         var si = 0
-        while si < 512 {
-            if si >= 32 && si < 64 {
+        while si < 640 {
+            if si >= 64 && si < 128 {
                 vec_push(mut sym_toks, -1)
             } else {
                 vec_push(mut sym_toks, 0)
@@ -52,6 +52,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
 
         var fn_toks = vec_new[i64](r, 32)
         var fn_offsets = vec_new[i64](r, 32)
+        var fn_ret_kinds = vec_new[i64](r, 32)
         var call_patches = vec_new[i64](r, 256)
         var call_targets = vec_new[i64](r, 256)
 
@@ -104,7 +105,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 63 {
                     let fp = vec_get(ref st, 0)
                     if vec_get(ref kinds, fp) == 1 && fp + 1 < n && vec_get(ref kinds, fp + 1) == 66 {
-                        vec_set(mut sym_toks, 160 + f_start + f_count, fp)
+                        vec_set(mut sym_toks, 224 + f_start + f_count, fp)
                         f_count = f_count + 1
                         vec_set(mut st, 0, fp + 2) // skip `field :`
                         while vec_get(ref st, 0) < n {
@@ -125,9 +126,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
                 }
                 if s_idx < 32 {
-                    vec_set(mut sym_toks, 64 + s_idx, s_name_tok)
-                    vec_set(mut sym_toks, 96 + s_idx, f_start)
-                    vec_set(mut sym_toks, 128 + s_idx, f_count)
+                    vec_set(mut sym_toks, 128 + s_idx, s_name_tok)
+                    vec_set(mut sym_toks, 160 + s_idx, f_start)
+                    vec_set(mut sym_toks, 192 + s_idx, f_count)
                     vec_set(mut st, 2, s_idx + 1)
                     vec_set(mut st, 3, f_start + f_count)
                 }
@@ -149,8 +150,8 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                 while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 63 {
                     let vp = vec_get(ref st, 0)
                     if vec_get(ref kinds, vp) == 1 {
-                        if v_start + v_count < 160 {
-                            vec_set(mut sym_toks, 352 + v_start + v_count, vp)
+                        if v_start + v_count < 224 {
+                            vec_set(mut sym_toks, 416 + v_start + v_count, vp)
                             v_count = v_count + 1
                         }
                         vec_set(mut st, 0, vp + 1)
@@ -172,9 +173,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
                 }
                 if e_idx < 32 {
-                    vec_set(mut sym_toks, 256 + e_idx, e_name_tok)
-                    vec_set(mut sym_toks, 288 + e_idx, v_start)
-                    vec_set(mut sym_toks, 320 + e_idx, v_count)
+                    vec_set(mut sym_toks, 320 + e_idx, e_name_tok)
+                    vec_set(mut sym_toks, 352 + e_idx, v_start)
+                    vec_set(mut sym_toks, 384 + e_idx, v_count)
                     vec_set(mut st, 4, e_idx + 1)
                     vec_set(mut st, 5, v_start + v_count)
                 }
@@ -200,25 +201,25 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     let is_str_param = p_pos + 2 < n && vec_get(ref kinds, p_pos + 1) == 66 && str_eq(bs_tok_text(src, ref starts, ref ends, p_pos + 2), "str")
                     if is_str_param {
                         vec_set(mut sym_toks, sym_count, p_pos)
-                        vec_set(mut sym_toks, 32 + sym_count, -3)
+                        vec_set(mut sym_toks, 64 + sym_count, -3)
                         vec_set(mut sym_toks, sym_count + 1, -1)
-                        vec_set(mut sym_toks, 32 + sym_count + 1, -1)
+                        vec_set(mut sym_toks, 64 + sym_count + 1, -1)
                         bs_emit_store_param(mut code, sym_count)
                         bs_emit_store_param(mut code, sym_count + 1)
                         sym_count = sym_count + 2
                     } else {
                         vec_set(mut sym_toks, sym_count, p_pos)
-                        vec_set(mut sym_toks, 32 + sym_count, -1)
+                        vec_set(mut sym_toks, 64 + sym_count, -1)
                         if p_pos + 3 < n && vec_get(ref kinds, p_pos + 1) == 66 {
                             let mtxt = bs_tok_text(src, ref starts, ref ends, p_pos + 2)
                             if str_eq(mtxt, "ref") || str_eq(mtxt, "mut") {
                                 let tname = bs_tok_text(src, ref starts, ref ends, p_pos + 3)
                                 if str_eq(tname, "Vec") || str_eq(tname, "StrBuf") {
-                                    vec_set(mut sym_toks, 32 + sym_count, -4)
+                                    vec_set(mut sym_toks, 64 + sym_count, -4)
                                 } else {
                                     let s_idx = bs_struct_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 2), tname)
                                     if s_idx >= 0 {
-                                        vec_set(mut sym_toks, 32 + sym_count, 100 + s_idx)
+                                        vec_set(mut sym_toks, 64 + sym_count, 100 + s_idx)
                                     }
                                 }
                             }
@@ -243,10 +244,20 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
             }
             vec_set(mut st, 1, sym_count)
 
-            // Advance to opening `{` of function body
+            // Detect return kind (`-> str` = -3, `-> Option|Result` = -5, else 0) before `{`.
+            var cur_fn_ret = 0
             while vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) != 62 {
+                if vec_get(ref kinds, vec_get(ref st, 0)) == 40 && vec_get(ref st, 0) + 1 < n {
+                    let rtt = bs_tok_text(src, ref starts, ref ends, vec_get(ref st, 0) + 1)
+                    if str_eq(rtt, "str") {
+                        cur_fn_ret = -3
+                    } else if str_eq(rtt, "Option") || str_eq(rtt, "Result") {
+                        cur_fn_ret = -5
+                    }
+                }
                 vec_set(mut st, 0, vec_get(ref st, 0) + 1)
             }
+            vec_push(mut fn_ret_kinds, cur_fn_ret)
             vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `{`
 
             var blk_sp = 0
@@ -265,9 +276,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         // String literal local: `let|var s = "..."` -> 2 slots (ptr, len)
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, -3)
+                        vec_set(mut sym_toks, 64 + base_slot, -3)
                         vec_set(mut sym_toks, base_slot + 1, -1)
-                        vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
                         let roff = str_len(sbuf_as_str(ref rodata))
                         let slen = bs_append_str_rodata(src, vec_get(ref starts, rhs_pos), vec_get(ref ends, rhs_pos), mut rodata)
@@ -282,9 +293,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         // `let|var x = None` -> 2 slots (tag = 0, val = 0)
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, -5)
+                        vec_set(mut sym_toks, 64 + base_slot, -5)
                         vec_set(mut sym_toks, base_slot + 1, -1)
-                        vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
                         bs_emit_mov_rax_imm64(mut code, 0)
                         bs_emit_store_slot(mut code, base_slot)
@@ -303,9 +314,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         }
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, -5)
+                        vec_set(mut sym_toks, 64 + base_slot, -5)
                         vec_set(mut sym_toks, base_slot + 1, -1)
-                        vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
                         bs_emit_store_slot(mut code, base_slot + 1)
                         bs_emit_mov_rax_imm64(mut code, tag)
@@ -319,9 +330,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         }
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, -3)
+                        vec_set(mut sym_toks, 64 + base_slot, -3)
                         vec_set(mut sym_toks, base_slot + 1, -1)
-                        vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
                         bs_emit_arg_at(mut code, base_slot)
                     } else if str_eq(rhs_name, "sbuf_as_str") && rhs_pos + 1 < n && vec_get(ref kinds, rhs_pos + 1) == 60 {
@@ -340,9 +351,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         vec_set(mut st, 0, p)
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, -3)
+                        vec_set(mut sym_toks, 64 + base_slot, -3)
                         vec_set(mut sym_toks, base_slot + 1, -1)
-                        vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
                         if bslot >= 0 {
                             bs_emit_sbuf_as_str(mut code, bslot, base_slot)
@@ -367,9 +378,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         }
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, -3)
+                        vec_set(mut sym_toks, 64 + base_slot, -3)
                         vec_set(mut sym_toks, base_slot + 1, -1)
-                        vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                         vec_set(mut st, 1, base_slot + 2)
                         // rax = end, [rsp] = start
                         bs_u8(mut code, 0x59) // pop rcx (start)
@@ -388,14 +399,14 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         bs_emit_store_slot(mut code, base_slot)
                     } else if s_idx >= 0 && rhs_pos + 1 < n && vec_get(ref kinds, rhs_pos + 1) == 62 {
                         // Struct literal: `let|var p = StructName { f0: expr, f1: expr, ... }`
-                        let f_count = vec_get(ref sym_toks, 128 + s_idx)
+                        let f_count = vec_get(ref sym_toks, 192 + s_idx)
                         let base_slot = vec_get(ref st, 1)
                         vec_set(mut sym_toks, base_slot, name_tok)
-                        vec_set(mut sym_toks, 32 + base_slot, s_idx)
+                        vec_set(mut sym_toks, 64 + base_slot, s_idx)
                         var h = 1
                         while h < f_count {
                             vec_set(mut sym_toks, base_slot + h, -1)
-                            vec_set(mut sym_toks, 32 + base_slot + h, -1)
+                            vec_set(mut sym_toks, 64 + base_slot + h, -1)
                             h = h + 1
                         }
                         vec_set(mut st, 1, base_slot + f_count)
@@ -420,6 +431,21 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 63 {
                             vec_set(mut st, 0, vec_get(ref st, 0) + 1) // skip `}`
                         }
+                    } else if vec_get(ref kinds, rhs_pos) == 1 && rhs_pos + 1 < n && vec_get(ref kinds, rhs_pos + 1) == 60 && bs_fn_find(src, ref starts, ref ends, ref fn_toks, rhs_name) >= 0 && vec_get(ref fn_ret_kinds, bs_fn_find(src, ref starts, ref ends, ref fn_toks, rhs_name)) != 0 {
+                        // Two-word `str` (-3) or `Option`/`Result` (-5) return captured from `rax:rdx`.
+                        let rk = vec_get(ref fn_ret_kinds, bs_fn_find(src, ref starts, ref ends, ref fn_toks, rhs_name))
+                        bs_emit_atom(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        let base_slot = vec_get(ref st, 1)
+                        vec_set(mut sym_toks, base_slot, name_tok)
+                        vec_set(mut sym_toks, 64 + base_slot, rk)
+                        vec_set(mut sym_toks, base_slot + 1, -1)
+                        vec_set(mut sym_toks, 64 + base_slot + 1, -1)
+                        vec_set(mut st, 1, base_slot + 2)
+                        bs_emit_store_slot(mut code, base_slot) // ptr / tag (rax)
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x89)
+                        bs_u8(mut code, 0xD0) // mov rax, rdx
+                        bs_emit_store_slot(mut code, base_slot + 1) // len / val (rdx)
                     } else {
                         bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                         let name = bs_tok_text(src, ref starts, ref ends, name_tok)
@@ -428,11 +454,11 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         if slot < 0 {
                             slot = cur_syms
                             vec_set(mut sym_toks, slot, name_tok)
-                            vec_set(mut sym_toks, 32 + slot, -1)
+                            vec_set(mut sym_toks, 64 + slot, -1)
                             vec_set(mut st, 1, cur_syms + 1)
                         }
                         if str_eq(rhs_name, "sbuf_new") || str_eq(rhs_name, "vec_new") {
-                            vec_set(mut sym_toks, 32 + slot, -4)
+                            vec_set(mut sym_toks, 64 + slot, -4)
                         }
                         bs_emit_store_slot(mut code, slot)
                     }
@@ -445,7 +471,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     let cur_syms = vec_get(ref st, 1)
                     let base_slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, vname)
                     if base_slot >= 0 {
-                        let s_val = vec_get(ref sym_toks, 32 + base_slot)
+                        let s_val = vec_get(ref sym_toks, 64 + base_slot)
                         if s_val >= 100 {
                             let f_idx = bs_field_find(src, ref starts, ref ends, ref sym_toks, s_val - 100, fname)
                             if f_idx >= 0 {
@@ -533,9 +559,9 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     let r_tok = pos + 1
                     let base_slot = vec_get(ref st, 1)
                     vec_set(mut sym_toks, base_slot, r_tok)
-                    vec_set(mut sym_toks, 32 + base_slot, -2)
+                    vec_set(mut sym_toks, 64 + base_slot, -2)
                     vec_set(mut sym_toks, base_slot + 1, -1)
-                    vec_set(mut sym_toks, 32 + base_slot + 1, -1)
+                    vec_set(mut sym_toks, 64 + base_slot + 1, -1)
                     vec_set(mut st, 1, base_slot + 2)
                     bs_emit_region_enter(mut code, base_slot, base_slot + 1)
                     vec_set(mut st, 0, pos + 3) // skip `region name {`
@@ -641,6 +667,51 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         bs_u8(mut code, 0xC2) // mov rdx, rax (val)
                         bs_emit_mov_rax_imm64(mut code, rtag) // rax = tag
                         bs_emit_epilogue(mut code)
+                    } else if cur_fn_ret == -3 && str_eq(r_txt, "str_slice") && r_pos + 1 < n && vec_get(ref kinds, r_pos + 1) == 60 {
+                        // `return str_slice(s, start, end)` -> `(ptr=rax, len=rdx)`
+                        let src_name = bs_tok_text(src, ref starts, ref ends, r_pos + 2)
+                        let src_slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), src_name)
+                        var p = r_pos + 3
+                        if p < n && vec_get(ref kinds, p) == 67 {
+                            p = p + 1
+                        }
+                        vec_set(mut st, 0, p)
+                        bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        bs_emit_push_rax(mut code) // save start
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 67 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                        bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 61 {
+                            vec_set(mut st, 0, vec_get(ref st, 0) + 1)
+                        }
+                        // rax = end, [rsp] = start
+                        bs_u8(mut code, 0x59) // pop rcx (start)
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x29)
+                        bs_u8(mut code, 0xC8) // sub rax, rcx (len = end - start)
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x89)
+                        bs_u8(mut code, 0xC2) // mov rdx, rax (len)
+                        if src_slot >= 0 {
+                            bs_emit_load_slot(mut code, src_slot)
+                        } else {
+                            bs_emit_mov_rax_imm64(mut code, 0)
+                        }
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x01)
+                        bs_u8(mut code, 0xC8) // add rax, rcx (ptr = src_ptr + start)
+                        bs_emit_epilogue(mut code)
+                    } else if cur_fn_ret == -3 && vec_get(ref kinds, r_pos) == 1 && bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), r_txt) >= 0 {
+                        let sslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, vec_get(ref st, 1), r_txt)
+                        let ldisp = 0 - (sslot + 2) * 8
+                        bs_u8(mut code, 0x48)
+                        bs_u8(mut code, 0x8B)
+                        bs_u8(mut code, 0x95)
+                        bs_u32_le(mut code, ldisp) // mov rdx, [rbp + len_disp]
+                        bs_emit_load_slot(mut code, sslot) // mov rax, [rbp + ptr_disp]
+                        vec_set(mut st, 0, r_pos + 1)
+                        bs_emit_epilogue(mut code)
                     } else {
                         vec_set(mut st, 0, r_pos)
                         bs_emit_bool_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
@@ -652,7 +723,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
                     let m_slot = vec_get(ref st, 1)
                     vec_set(mut sym_toks, m_slot, -1) // anonymous scrutinee slot
-                    vec_set(mut sym_toks, 32 + m_slot, -1)
+                    vec_set(mut sym_toks, 64 + m_slot, -1)
                     vec_set(mut st, 1, m_slot + 1)
                     bs_emit_store_slot(mut code, m_slot)
                     if vec_get(ref st, 0) < n && vec_get(ref kinds, vec_get(ref st, 0)) == 62 {
@@ -1026,6 +1097,12 @@ fn test_selfhost_enum_match() -> i64 {
 fn test_selfhost_option_result_and_vec_grow() -> i64 {
     let prog = "fn main() -> i64 { let a = Some(40) let b = None let c = Ok(12) let d = Err(99) var s = 0 if is_some(a) { s = s + unwrap_or(a, 0) } if is_some(b) { s = s + 100 } else { s = s + unwrap_or(b, 5) } if is_ok(c) { s = s + unwrap_or(c, 0) } if is_ok(d) { s = s + 100 } else { s = s + unwrap_or(d, 3) } region r { var v = vec_new[i64](r, 2) var i = 0 while i < 10 { vec_push(mut v, i) i = i + 1 } s = s + vec_len(ref v) + vec_get(ref v, 9) } return s }"
     return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_opt_grow_out")
+}
+
+@test
+fn test_selfhost_stack_args_and_opt_calls() -> i64 {
+    let prog = "fn sum8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64 { return a + b + c + d + e + f + g + h } fn checked(x: i64) -> Result[i64, i64] { if x < 0 { return Err(1) } return Ok(x + 10) } fn main() -> i64 { let r1 = checked(5) let r2 = checked(-3) let t = sum8(1, 2, 3, 4, 5, 6, 7, 8) return t + unwrap_or(r1, 0) + unwrap_or(r2, 4) + unwrap_or(checked(2), 0) }"
+    return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_abi_out")
 }
 
 fn main() -> i64 {

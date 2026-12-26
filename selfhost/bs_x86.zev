@@ -10,7 +10,7 @@ fn bs_emit_prologue(code: mut Vec[i64]) {
     bs_u8(code, 0x48)
     bs_u8(code, 0x81)
     bs_u8(code, 0xEC)
-    bs_u32_le(code, 256) // sub rsp, 256 (32 local i64 slots)
+    bs_u32_le(code, 512) // sub rsp, 512 (64 local i64 slots)
 }
 
 fn bs_emit_epilogue(code: mut Vec[i64]) {
@@ -81,6 +81,19 @@ fn bs_emit_store_indirect(code: mut Vec[i64], ptr_slot: i64, field_idx: i64) {
 
 fn bs_emit_store_param(code: mut Vec[i64], param_idx: i64) {
     let disp = 0 - (param_idx + 1) * 8
+    if param_idx >= 6 {
+        // SysV stack-passed arg: [rbp + 16 + 8*(param_idx - 6)]
+        let src_disp = 16 + (param_idx - 6) * 8
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x8B)
+        bs_u8(code, 0x85)
+        bs_u32_le(code, src_disp) // mov rax, [rbp + src_disp]
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x89)
+        bs_u8(code, 0x85)
+        bs_u32_le(code, disp) // mov [rbp + disp32], rax
+        return
+    }
     if param_idx == 4 {
         bs_u8(code, 0x4C)
         bs_u8(code, 0x89)
@@ -103,6 +116,40 @@ fn bs_emit_store_param(code: mut Vec[i64], param_idx: i64) {
         }
     }
     bs_u32_le(code, disp)
+}
+
+// Loads a pushed arg from `[r11 + off]` into register `arg_idx` (0..6).
+fn bs_emit_load_arg_r11(code: mut Vec[i64], arg_idx: i64, off: i64) {
+    if arg_idx == 4 {
+        bs_u8(code, 0x4D)
+        bs_u8(code, 0x8B)
+        bs_u8(code, 0x83) // mov r8, [r11 + off]
+    } else if arg_idx == 5 {
+        bs_u8(code, 0x4D)
+        bs_u8(code, 0x8B)
+        bs_u8(code, 0x8B) // mov r9, [r11 + off]
+    } else {
+        bs_u8(code, 0x49)
+        bs_u8(code, 0x8B)
+        if arg_idx == 0 {
+            bs_u8(code, 0xBB) // mov rdi, [r11 + off]
+        } else if arg_idx == 1 {
+            bs_u8(code, 0xB3) // mov rsi, [r11 + off]
+        } else if arg_idx == 2 {
+            bs_u8(code, 0x93) // mov rdx, [r11 + off]
+        } else {
+            bs_u8(code, 0x8B) // mov rcx, [r11 + off]
+        }
+    }
+    bs_u32_le(code, off)
+}
+
+// Emits `push qword [r11 + off]`.
+fn bs_emit_push_r11_off(code: mut Vec[i64], off: i64) {
+    bs_u8(code, 0x41)
+    bs_u8(code, 0xFF)
+    bs_u8(code, 0xB3)
+    bs_u32_le(code, off)
 }
 
 fn bs_emit_pop_arg(code: mut Vec[i64], arg_idx: i64) {
@@ -624,6 +671,38 @@ fn bs_emit_str_eq_lit(code: mut Vec[i64], sslot: i64, src: str, start: i64, end:
     bs_patch_rel32(code, jne_false, vec_len(code))
     bs_u8(code, 0x31)
     bs_u8(code, 0xC0) // xor eax, eax
+}
+
+// Compares string variable at `aslot` `(ptr, len)` against `(ptr=rax, len=rdx)` returned by a call.
+fn bs_emit_str_eq_slot_vs_rax_rdx(code: mut Vec[i64], aslot: i64) {
+    let ap = 0 - (aslot + 1) * 8
+    let al = 0 - (aslot + 2) * 8
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0x8D)
+    bs_u32_le(code, al) // mov rcx, [rbp + al] (a.len)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x39)
+    bs_u8(code, 0xD1) // cmp rcx, rdx (a.len vs b.len)
+    let jne_len = bs_emit_jcc_rel32_placeholder(code, 0x85)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x8B)
+    bs_u8(code, 0xB5)
+    bs_u32_le(code, ap) // mov rsi, [rbp + ap] (a.ptr)
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xC7) // mov rdi, rax (b.ptr)
+    bs_u8(code, 0xF3)
+    bs_u8(code, 0xA6) // repe cmpsb
+    let je_true = bs_emit_jcc_rel32_placeholder(code, 0x84)
+    bs_patch_rel32(code, jne_len, vec_len(code))
+    bs_u8(code, 0x31)
+    bs_u8(code, 0xC0) // xor eax, eax
+    bs_u8(code, 0xEB)
+    bs_u8(code, 0x05) // jmp +5
+    bs_patch_rel32(code, je_true, vec_len(code))
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1) // mov eax, 1
 }
 
 fn bs_emit_vec_cap(code: mut Vec[i64], vec_slot: i64) {

@@ -1064,6 +1064,159 @@ fn main() -> i64 {
 }
 
 #[test]
+fn selfhost_stage2_compiles_bs_sym() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let sym_src = fs::read_to_string(manifest_dir.join("selfhost/bs_sym.zev")).unwrap();
+    let driver = r#"
+fn main() -> i64 {
+    let hx = "0x1A"
+    if bs_parse_i64(hx, 0, 4) != 26 { return 1 }
+    let bn = "0b1010"
+    if bs_parse_i64(bn, 0, 6) != 10 { return 2 }
+    let dec = "1_234"
+    if bs_parse_i64(dec, 0, 5) != 1234 { return 3 }
+    region r {
+        let src = "foo bar baz"
+        var starts = vec_new[i64](r, 4)
+        var ends = vec_new[i64](r, 4)
+        vec_push(mut starts, 0)
+        vec_push(mut ends, 3)
+        vec_push(mut starts, 4)
+        vec_push(mut ends, 7)
+        vec_push(mut starts, 8)
+        vec_push(mut ends, 11)
+        var syms = vec_new[i64](r, 4)
+        vec_push(mut syms, 0)
+        vec_push(mut syms, 1)
+        vec_push(mut syms, 2)
+        let target = "bar"
+        let idx = bs_sym_find(src, ref starts, ref ends, ref syms, 3, target)
+        if idx != 1 { return 4 }
+        let fidx = bs_fn_find(src, ref starts, ref ends, ref syms, target)
+        if fidx != 1 { return 5 }
+        return 0
+    }
+    return 9
+}
+"#;
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_sym_stage1_{}_{}", pid, id));
+    let combined_src = env::temp_dir().join(format!("zev_sym_src_{}_{}.zev", pid, id));
+    let stage2_bin = env::temp_dir().join(format!("zev_sym_bin_{}_{}", pid, id));
+
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    fs::write(&combined_src, format!("{}\n{}", sym_src, driver)).unwrap();
+
+    let s1_out = (0..50)
+        .find_map(|_| {
+            match Command::new(&stage1_path)
+                .arg(&combined_src)
+                .arg(&stage2_bin)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage1 compiler: {}", e),
+            }
+        })
+        .expect("stage1 compiler remained busy (ETXTBSY)");
+    assert_eq!(s1_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2_bin, perms).unwrap();
+    }
+
+    let final_out = exec_with_retry(&stage2_bin);
+    let _ = fs::remove_file(&stage1_path);
+    let _ = fs::remove_file(&combined_src);
+    let _ = fs::remove_file(&stage2_bin);
+
+    assert_eq!(final_out.status.code(), Some(0));
+}
+
+#[test]
+fn selfhost_stage2_compiles_std_char() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");
+    let bin = zev::compile_file(&bootstrap_path, CompileOptions::default())
+        .unwrap_or_else(|diags| panic!("compile selfhost bootstrap failed: {:?}", diags));
+
+    let char_full = fs::read_to_string(manifest_dir.join("std/char.zev")).unwrap();
+    let char_src = char_full.split("@test").next().unwrap();
+    let driver = r#"
+fn main() -> i64 {
+    let s1 = "12345"
+    let s2 = "-42"
+    let s3 = ""
+    let s4 = "12x"
+    if !is_ascii_digit(53) || is_ascii_digit(65) { return 1 }
+    if !is_ascii_alpha(90) || !is_ascii_alpha(97) || is_ascii_alpha(48) { return 2 }
+    if to_ascii_lower(65) != 97 || to_ascii_upper(122) != 90 { return 3 }
+    if !is_ascii_space(32) || !is_ascii_space(10) || is_ascii_space(97) { return 4 }
+    if unwrap_or(parse_i64(s1), 0) != 12345 { return 5 }
+    if unwrap_or(parse_i64(s2), 0) != -42 { return 6 }
+    if is_ok(parse_i64(s3)) || is_ok(parse_i64(s4)) { return 7 }
+    return 0
+}
+"#;
+
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let stage1_path = env::temp_dir().join(format!("zev_char_stage1_{}_{}", pid, id));
+    let combined_src = env::temp_dir().join(format!("zev_char_src_{}_{}.zev", pid, id));
+    let stage2_bin = env::temp_dir().join(format!("zev_char_bin_{}_{}", pid, id));
+
+    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    fs::write(&combined_src, format!("{}\n{}", char_src, driver)).unwrap();
+
+    let s1_out = (0..50)
+        .find_map(|_| {
+            match Command::new(&stage1_path)
+                .arg(&combined_src)
+                .arg(&stage2_bin)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage1 compiler: {}", e),
+            }
+        })
+        .expect("stage1 compiler remained busy (ETXTBSY)");
+    assert_eq!(s1_out.status.code(), Some(0));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&stage2_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stage2_bin, perms).unwrap();
+    }
+
+    let final_out = exec_with_retry(&stage2_bin);
+    let _ = fs::remove_file(&stage1_path);
+    let _ = fs::remove_file(&combined_src);
+    let _ = fs::remove_file(&stage2_bin);
+
+    assert_eq!(final_out.status.code(), Some(0));
+}
+
+#[test]
 fn selfhost_stage2_compiles_bs_elf() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let bootstrap_path = manifest_dir.join("selfhost/bootstrap.zev");

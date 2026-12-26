@@ -89,13 +89,13 @@ name: str,
     return -1
 }
 
-// `sym_toks` layout (256 entries):
-//   [0..32]    variable name token index (-1 for hidden struct sub-slots)
-//   [32..64]   variable struct id (-1 for scalar i64/bool, >= 0 for struct)
-//   [64..96]   struct name token index
-//   [96..128]  struct field start offset (into [160..256])
-//   [128..160] struct field count
-//   [160..256] flattened field name token indices
+// `sym_toks` layout (640 entries, 64 local slots):
+//   [0..64]    variable name token index (-1 for hidden struct/fat-ptr sub-slots)
+//   [64..128]  variable type tag (-1 scalar, -2 region, -3 str, -4 sbuf/vec, -5 opt/res, >= 0 struct id)
+//   [128..160] struct name token index
+//   [160..192] struct field start offset (into [224..320])
+//   [192..224] struct field count
+//   [224..320] flattened field name token indices
 fn bs_struct_find(
 src: str,
 starts: ref Vec[i64],
@@ -106,7 +106,7 @@ name: str,
 ) -> i64 {
     var i = 0
     while i < struct_count {
-        let t = vec_get(sym_toks, 64 + i)
+        let t = vec_get(sym_toks, 128 + i)
         if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -126,11 +126,11 @@ name: str,
     if s_idx < 0 {
         return -1
     }
-    let fstart = vec_get(sym_toks, 96 + s_idx)
-    let fcount = vec_get(sym_toks, 128 + s_idx)
+    let fstart = vec_get(sym_toks, 160 + s_idx)
+    let fcount = vec_get(sym_toks, 192 + s_idx)
     var i = 0
     while i < fcount {
-        let t = vec_get(sym_toks, 160 + fstart + i)
+        let t = vec_get(sym_toks, 224 + fstart + i)
         if str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -139,11 +139,11 @@ name: str,
     return -1
 }
 
-// `sym_toks` enum layout (entries [256..512]):
-//   [256..288] enum name token index (up to 32 enums)
-//   [288..320] enum variant start offset (into [352..512])
-//   [320..352] enum variant count
-//   [352..512] flattened variant name token indices (up to 160 variants)
+// `sym_toks` enum layout (entries [320..640]):
+//   [320..352] enum name token index (up to 32 enums)
+//   [352..384] enum variant start offset (into [416..640])
+//   [384..416] enum variant count
+//   [416..640] flattened variant name token indices (up to 224 variants)
 fn bs_enum_find(
 src: str,
 starts: ref Vec[i64],
@@ -154,7 +154,7 @@ name: str,
 ) -> i64 {
     var i = 0
     while i < enum_count {
-        let t = vec_get(sym_toks, 256 + i)
+        let t = vec_get(sym_toks, 320 + i)
         if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -174,11 +174,11 @@ name: str,
     if e_idx < 0 {
         return -1
     }
-    let vstart = vec_get(sym_toks, 288 + e_idx)
-    let vcount = vec_get(sym_toks, 320 + e_idx)
+    let vstart = vec_get(sym_toks, 352 + e_idx)
+    let vcount = vec_get(sym_toks, 384 + e_idx)
     var i = 0
     while i < vcount {
-        let t = vec_get(sym_toks, 352 + vstart + i)
+        let t = vec_get(sym_toks, 416 + vstart + i)
         if str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
