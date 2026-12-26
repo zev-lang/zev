@@ -96,3 +96,56 @@ pub(super) fn prune_unreachable_blocks(func: &mut IrFunc) {
         func.blocks.retain(|b| reachable.contains(&b.id));
     }
 }
+
+/// Merge linear block chains (`A: ...; Br(B)` where `B != entry` and `B` has exactly one predecessor).
+/// Exposes larger basic blocks for constant folding, value caching, and backend instruction fusion.
+pub(super) fn merge_blocks(func: &mut IrFunc) {
+    if func.blocks.len() <= 1 {
+        return;
+    }
+    let entry_id = func.blocks[0].id;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut pred_count: HashMap<BlockId, usize> = HashMap::new();
+        for bb in &func.blocks {
+            match bb.term {
+                Terminator::Br(t) => *pred_count.entry(t).or_insert(0) += 1,
+                Terminator::CondBr {
+                    then_bb, else_bb, ..
+                } => {
+                    *pred_count.entry(then_bb).or_insert(0) += 1;
+                    *pred_count.entry(else_bb).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        }
+        let id_to_idx: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id, i))
+            .collect();
+
+        let mut merge_pair: Option<(usize, usize)> = None;
+        for (i, bb) in func.blocks.iter().enumerate() {
+            if let Terminator::Br(target) = bb.term
+                && target != entry_id
+                && target != bb.id
+                && pred_count.get(&target).copied().unwrap_or(0) == 1
+                && let Some(&t_idx) = id_to_idx.get(&target)
+            {
+                merge_pair = Some((i, t_idx));
+                break;
+            }
+        }
+
+        if let Some((a_idx, b_idx)) = merge_pair {
+            let b_block = func.blocks.remove(b_idx);
+            let adj_a = if b_idx < a_idx { a_idx - 1 } else { a_idx };
+            func.blocks[adj_a].insts.extend(b_block.insts);
+            func.blocks[adj_a].term = b_block.term;
+            changed = true;
+        }
+    }
+}

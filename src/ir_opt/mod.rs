@@ -6,18 +6,19 @@ mod tco;
 
 use crate::ir::IrModule;
 
-use cfg::{prune_unreachable_blocks, thread_empty_blocks};
+use cfg::{merge_blocks, prune_unreachable_blocks, thread_empty_blocks};
 use dce::dead_code_eliminate;
 use fold::fold_and_strength_reduce;
 use inline::inline_tiny_leaves;
 use tco::optimize_tail_calls;
 
 pub fn optimize(module: &mut IrModule) {
-    // Pass 1: constant folding, algebraic identities, strength reduction, jump threading, DCE.
+    // Pass 1: constant folding, algebraic identities, strength reduction, jump threading, block merging, DCE.
     for func in &mut module.funcs {
         fold_and_strength_reduce(func);
         thread_empty_blocks(func);
         prune_unreachable_blocks(func);
+        merge_blocks(func);
         dead_code_eliminate(func);
     }
 
@@ -29,11 +30,12 @@ pub fn optimize(module: &mut IrModule) {
         optimize_tail_calls(func);
     }
 
-    // Pass 4: clean up newly exposed constants, copies, empty blocks, and dead insts.
+    // Pass 4: clean up newly exposed constants, copies, empty blocks, merged blocks, and dead insts.
     for func in &mut module.funcs {
         fold_and_strength_reduce(func);
         thread_empty_blocks(func);
         prune_unreachable_blocks(func);
+        merge_blocks(func);
         dead_code_eliminate(func);
     }
 }

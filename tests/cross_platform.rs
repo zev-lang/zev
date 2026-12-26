@@ -17,8 +17,8 @@ fn cross_platform_compile_emits_valid_elf64_magic() {
     }
     "#;
     let bin = compile_source(src, CompileOptions::default()).expect("compile failed");
-    assert!(bin.elf_bytes.starts_with(b"\x7fELF"));
-    assert!(bin.elf_bytes.len() > 120);
+    assert!(bin.bytes.starts_with(b"\x7fELF"));
+    assert!(bin.bytes.len() > 120);
 }
 
 #[test]
@@ -95,11 +95,11 @@ fn cross_platform_windows_pe32_plus_emits_valid_exe() {
         target: Target::WindowsX86_64,
     };
     let bin = compile_source(src, opts).expect("windows PE32+ compile failed");
-    assert_eq!(&bin.elf_bytes[0..2], b"MZ");
-    let pe_off = u32::from_le_bytes(bin.elf_bytes[0x3C..0x40].try_into().unwrap()) as usize;
-    assert_eq!(&bin.elf_bytes[pe_off..pe_off + 4], b"PE\0\0");
+    assert_eq!(&bin.bytes[0..2], b"MZ");
+    let pe_off = u32::from_le_bytes(bin.bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&bin.bytes[pe_off..pe_off + 4], b"PE\0\0");
     assert!(bin
-        .elf_bytes
+        .bytes
         .windows(b"kernel32.dll".len())
         .any(|w| w == b"kernel32.dll"));
 }
@@ -119,11 +119,11 @@ fn cross_platform_macos_macho64_emits_valid_binary() {
     };
     let bin = compile_source(src, opts).expect("macos Mach-O compile failed");
     assert_eq!(
-        u32::from_le_bytes(bin.elf_bytes[0..4].try_into().unwrap()),
+        u32::from_le_bytes(bin.bytes[0..4].try_into().unwrap()),
         0xFEED_FACF
     );
     assert!(bin
-        .elf_bytes
+        .bytes
         .windows(b"__TEXT".len())
         .any(|w| w == b"__TEXT"));
 }
@@ -143,12 +143,12 @@ fn cross_platform_macos_aarch64_emits_valid_macho64_arm64() {
     };
     let bin = compile_source(src, opts).expect("macos-aarch64 compile failed");
     assert_eq!(
-        u32::from_le_bytes(bin.elf_bytes[0..4].try_into().unwrap()),
+        u32::from_le_bytes(bin.bytes[0..4].try_into().unwrap()),
         0xFEED_FACF
     );
     // CPU_TYPE_ARM64 = 0x0100_000C
     assert_eq!(
-        u32::from_le_bytes(bin.elf_bytes[4..8].try_into().unwrap()),
+        u32::from_le_bytes(bin.bytes[4..8].try_into().unwrap()),
         0x0100_000C
     );
 }
@@ -167,10 +167,10 @@ fn cross_platform_linux_aarch64_emits_valid_elf64_arm64() {
         target: Target::LinuxAarch64,
     };
     let bin = compile_source(src, opts).expect("linux-aarch64 compile failed");
-    assert!(bin.elf_bytes.starts_with(b"\x7fELF"));
+    assert!(bin.bytes.starts_with(b"\x7fELF"));
     // e_machine: EM_AARCH64 = 0xB7
     assert_eq!(
-        u16::from_le_bytes(bin.elf_bytes[18..20].try_into().unwrap()),
+        u16::from_le_bytes(bin.bytes[18..20].try_into().unwrap()),
         0xB7
     );
 }

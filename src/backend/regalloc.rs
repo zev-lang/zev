@@ -1,0 +1,223 @@
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
+use crate::ir::*;
+
+/// Promote hot non-address-taken 1-word slots into callee-saved registers,
+/// and return `(slot_to_reg, used_regs, remaining_free_regs)`.
+pub(super) fn allocate_slot_regs<R: Copy>(
+    func: &IrFunc,
+    callee_saved: &[R],
+) -> (HashMap<SlotId, R>, Vec<R>, Vec<R>) {
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+    let mut uses: HashMap<SlotId, usize> = HashMap::new();
+
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(*slot);
+                }
+                Inst::RegionEnter { state_slot }
+                | Inst::RegionAlloc { state_slot, .. }
+                | Inst::RegionExit { state_slot }
+                | Inst::VecNew { state_slot, .. }
+                | Inst::SBufNew { state_slot, .. } => {
+                    pinned.insert(*state_slot);
+                }
+                Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
+                    *uses.entry(*slot).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut candidates: Vec<(SlotId, usize)> = func
+        .slot_words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &words)| {
+            let sid = SlotId(i as u32);
+            if words == 1 && !pinned.contains(&sid) {
+                let u = *uses.get(&sid).unwrap_or(&0);
+                if u > 0 {
+                    return Some((sid, u));
+                }
+            }
+            None
+        })
+        .collect();
+
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+
+    let mut map = HashMap::new();
+    let mut used_regs = Vec::new();
+    let mut free_regs = Vec::new();
+    for (idx, &reg) in callee_saved.iter().enumerate() {
+        if let Some((sid, _)) = candidates.get(idx) {
+            map.insert(*sid, reg);
+            used_regs.push(reg);
+        } else {
+            free_regs.push(reg);
+        }
+    }
+    (map, used_regs, free_regs)
+}
+
+/// Classic Poletto-Sarkar linear-scan register allocator for single-block scalar VRegs
+/// using remaining callee-saved registers (so values survive across `call` instructions!).
+pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    available_regs: &[R],
+) -> (HashMap<VReg, R>, Vec<R>) {
+    let mut assigned = HashMap::new();
+    let mut used_by_vregs = Vec::new();
+    if available_regs.is_empty() {
+        return (assigned, used_by_vregs);
+    }
+
+    let mut intervals: Vec<(VReg, usize, usize)> = Vec::new();
+    let mut global_idx = 0usize;
+
+    for bb in &func.blocks {
+        let mut defs: HashMap<VReg, usize> = HashMap::new();
+        let mut last_use: HashMap<VReg, usize> = HashMap::new();
+        let mut has_call_between: HashSet<VReg> = HashSet::new();
+        let mut calls_seen: Vec<usize> = Vec::new();
+
+        for inst in &bb.insts {
+            let cur = global_idx;
+            // Pure value-cache ops emit no instructions and do not clobber scratch regs.
+            if !matches!(
+                inst,
+                Inst::LoadSlot { .. } | Inst::ConstInt { .. } | Inst::ConstBool { .. }
+            ) {
+                global_idx += 1;
+            }
+
+            let record = |v: VReg,
+                          defs: &HashMap<VReg, usize>,
+                          last_use: &mut HashMap<VReg, usize>,
+                          has_call_between: &mut HashSet<VReg>,
+                          calls_seen: &[usize]| {
+                if let Some(&d) = defs.get(&v) {
+                    last_use.insert(v, cur);
+                    if calls_seen.iter().any(|&c| c > d && c < cur) {
+                        has_call_between.insert(v);
+                    }
+                }
+            };
+
+            match inst {
+                Inst::StoreSlot { src, .. }
+                | Inst::Neg { src, .. }
+                | Inst::FNeg { src, .. }
+                | Inst::Not { src, .. } => {
+                    record(*src, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
+                Inst::Add { lhs, rhs, .. }
+                | Inst::Sub { lhs, rhs, .. }
+                | Inst::Mul { lhs, rhs, .. }
+                | Inst::Div { lhs, rhs, .. }
+                | Inst::Rem { lhs, rhs, .. }
+                | Inst::BitAnd { lhs, rhs, .. }
+                | Inst::BitOr { lhs, rhs, .. }
+                | Inst::BitXor { lhs, rhs, .. }
+                | Inst::Shl { lhs, rhs, .. }
+                | Inst::Shr { lhs, rhs, .. }
+                | Inst::FAdd { lhs, rhs, .. }
+                | Inst::FSub { lhs, rhs, .. }
+                | Inst::FMul { lhs, rhs, .. }
+                | Inst::FDiv { lhs, rhs, .. }
+                | Inst::Cmp { lhs, rhs, .. }
+                | Inst::FCmp { lhs, rhs, .. } => {
+                    record(*lhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(*rhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
+                Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
+                    for a in args {
+                        record(*a, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    }
+                    calls_seen.push(cur);
+                }
+                _ => {}
+            }
+
+            let def = match inst {
+                Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Mul { dst, .. }
+                | Inst::Div { dst, .. }
+                | Inst::Neg { dst, .. }
+                | Inst::Not { dst, .. }
+                | Inst::Cast { dst, .. }
+                | Inst::FNeg { dst, .. }
+                | Inst::FAdd { dst, .. }
+                | Inst::FSub { dst, .. }
+                | Inst::FMul { dst, .. }
+                | Inst::FDiv { dst, .. }
+                | Inst::Call { dst: Some(dst), .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(d) = def
+                && !cross_block_vregs.contains(&d)
+                && vreg_uses.get(&d).copied().unwrap_or(0) >= 1
+            {
+                defs.insert(d, cur);
+            }
+        }
+
+        let term_idx = global_idx;
+        global_idx += 1;
+        if let Terminator::Ret(Some(v)) = &bb.term
+            && let Some(&d) = defs.get(v)
+        {
+            last_use.insert(*v, term_idx);
+            if calls_seen.iter().any(|&c| c > d && c < term_idx) {
+                has_call_between.insert(*v);
+            }
+        }
+
+        for (v, d) in defs {
+            if let Some(&u) = last_use.get(&v)
+                && (has_call_between.contains(&v) || u > d + 1)
+            {
+                intervals.push((v, d, u));
+            }
+        }
+    }
+
+    intervals.sort_by_key(|&(_, start, _)| start);
+    let mut free_pool: Vec<R> = available_regs.to_vec();
+    let mut active: Vec<(VReg, usize, R)> = Vec::new();
+    let mut ever_used: HashSet<R> = HashSet::new();
+
+    for (v, start, end) in intervals {
+        let mut i = 0;
+        while i < active.len() {
+            if active[i].1 < start {
+                let (_, _, r) = active.remove(i);
+                free_pool.push(r);
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(reg) = free_pool.pop() {
+            assigned.insert(v, reg);
+            active.push((v, end, reg));
+            if ever_used.insert(reg) {
+                used_by_vregs.push(reg);
+            }
+        }
+    }
+
+    (assigned, used_by_vregs)
+}

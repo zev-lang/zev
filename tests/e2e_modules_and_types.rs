@@ -42,7 +42,7 @@ fn e2e_multifile_import_and_diamond_dedup() {
 
     let bin = zev::compile_file(&main_path, CompileOptions::default()).unwrap();
     let exe = dir.join("app");
-    write_executable(&exe, &bin.elf_bytes).unwrap();
+    write_executable(&exe, &bin.bytes).unwrap();
     let out = exec_with_retry(&exe);
     let _ = fs::remove_dir_all(&dir);
     // (10+5) + (10*2) = 35
@@ -96,8 +96,8 @@ fn e2e_at_test_harness_runs_native_tests() {
 
     let bin0 = dir.join("t0");
     let bin1 = dir.join("t1");
-    write_executable(&bin0, &tests[0].elf_bytes).unwrap();
-    write_executable(&bin1, &tests[1].elf_bytes).unwrap();
+    write_executable(&bin0, &tests[0].bytes).unwrap();
+    write_executable(&bin1, &tests[1].bytes).unwrap();
     let o0 = exec_with_retry(&bin0);
     let o1 = exec_with_retry(&bin1);
     let _ = fs::remove_dir_all(&dir);
@@ -201,7 +201,7 @@ fn e2e_print_i64_zero_pos_neg_and_min() {
     let bin = compile_source(src, opts).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_pi64_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(0));
@@ -223,7 +223,7 @@ fn e2e_eprint_str_stderr_and_early_exit() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_err_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(77));
@@ -418,7 +418,7 @@ fn e2e_str_local_var_eprint_stderr() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_str_err_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(11));
@@ -489,7 +489,7 @@ fn e2e_cli_argc_and_arg_at() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_argv_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let mut out = None;
     for _ in 0..50 {
         match Command::new(&path).args(["hello", "zev"]).output() {
@@ -520,7 +520,7 @@ fn negative_arg_at_oob_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_argoob_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(
@@ -558,7 +558,7 @@ fn negative_str_byte_at_oob_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_sboob_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(
@@ -582,7 +582,7 @@ fn e2e_real_cli_cat_example_on_runtime_argv() {
     )
     .unwrap();
     let exe = dir.join("cat");
-    write_executable(&exe, &bin.elf_bytes).unwrap();
+    write_executable(&exe, &bin.bytes).unwrap();
 
     let mut out = None;
     for _ in 0..50 {
@@ -803,7 +803,7 @@ fn negative_str_slice_oob_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_slcoob_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(
@@ -892,7 +892,7 @@ fn e2e_tcp_loopback_http_response() {
         .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_tcp_http_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
+    write_executable(&path, &bin.bytes).expect("failed to write executable");
 
     let mut child = Command::new(&path).spawn().expect("failed to spawn server");
     let mut stream = None;

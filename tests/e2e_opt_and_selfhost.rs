@@ -30,7 +30,7 @@ fn e2e_tail_call_optimization_million_depth() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_tco_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     // sum(1..=1_000_000) = 500_000_500_000; % 256 = 32
@@ -72,7 +72,7 @@ fn e2e_leaf_inlining_and_strength_reduction_ir() {
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_inl_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(40));
@@ -120,7 +120,7 @@ fn e2e_generic_enum_maybe_i64_and_f64() {
     let bin = compile_source(src, opts).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_gen_enum_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(54));
@@ -204,7 +204,7 @@ fn e2e_generic_option_and_result_scalars() {
     let bin = compile_source(src, opts).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_gen_optres_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     // (5.0 + 3.0) + 6 + 5 + 1 = 20
@@ -269,7 +269,7 @@ fn e2e_unreachable_block_pruning() {
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_prune_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(17));
@@ -312,7 +312,7 @@ fn e2e_bmi2_variable_and_imm_shifts() {
     .unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_bmi2_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert_eq!(out.status.code(), Some(14));
@@ -359,7 +359,7 @@ fn e2e_avx2_str_eq_all_lengths() {
     .unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_avx2_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     // 1+2+4+8+16+32+64+1+2+4 = 134
@@ -402,7 +402,7 @@ fn sys_read_fd_reads_file_into_strbuf() {
     )
     .unwrap();
     let path = env::temp_dir().join(format!("zev_read_fd_bin_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(&data_path);
@@ -430,7 +430,7 @@ fn selfhost_bootstrap_compiles_file_cli() {
         },
     )
     .unwrap();
-    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    write_executable(&compiler_path, &bin.bytes).unwrap();
 
     fs::write(
         &input_path,
@@ -499,7 +499,7 @@ fn selfhost_bootstrap_for_elseif_and_six_params() {
         },
     )
     .unwrap();
-    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    write_executable(&compiler_path, &bin.bytes).unwrap();
 
     fs::write(
         &input_path,
@@ -564,7 +564,7 @@ fn selfhost_bootstrap_structs_and_field_mutation() {
     let input_path = env::temp_dir().join(format!("zev_selfhost_st_in_{}_{}.zev", pid, id));
     let output_path = env::temp_dir().join(format!("zev_selfhost_st_out_{}_{}", pid, id));
 
-    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    write_executable(&compiler_path, &bin.bytes).unwrap();
     fs::write(
         &input_path,
         "struct Point { x: i64, y: i64 }\n\
@@ -629,7 +629,7 @@ fn selfhost_bootstrap_region_and_vec() {
     let input_path = env::temp_dir().join(format!("zev_selfhost_vec_in_{}_{}.zev", pid, id));
     let output_path = env::temp_dir().join(format!("zev_selfhost_vec_out_{}_{}", pid, id));
 
-    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    write_executable(&compiler_path, &bin.bytes).unwrap();
     fs::write(
         &input_path,
         "fn main() -> i64 {\n\
@@ -698,7 +698,7 @@ fn selfhost_bootstrap_str_fat_pointers() {
     let input_path = env::temp_dir().join(format!("zev_selfhost_str_in_{}_{}.zev", pid, id));
     let output_path = env::temp_dir().join(format!("zev_selfhost_str_out_{}_{}", pid, id));
 
-    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    write_executable(&compiler_path, &bin.bytes).unwrap();
     fs::write(
         &input_path,
         "fn main() -> i64 {\n\
@@ -768,7 +768,7 @@ fn selfhost_bootstrap_sbuf_and_file_io() {
     let output_path = env::temp_dir().join(format!("zev_selfhost_io_out_{}_{}", pid, id));
     let data_path = env::temp_dir().join(format!("zev_selfhost_io_data_{}_{}.txt", pid, id));
 
-    write_executable(&compiler_path, &bin.elf_bytes).unwrap();
+    write_executable(&compiler_path, &bin.bytes).unwrap();
     let data_path_str = data_path.to_str().unwrap();
     fs::write(
         &input_path,
@@ -848,7 +848,7 @@ fn selfhost_stage2_cli_compiler_e2e() {
     let stage2_path = env::temp_dir().join(format!("zev_stage2_{}_{}", pid, id));
     let out_bin = env::temp_dir().join(format!("zev_stage2_out_{}_{}", pid, id));
 
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
     // Stage 2 is a standalone Zev CLI program that accepts `<out_path>`, uses argc/arg_at + region +
     // StrBuf + sys_open_write/sys_write_fd/sys_close to emit a working Linux x86-64 ELF64 binary exiting 42!
     fs::write(
@@ -1026,7 +1026,7 @@ fn main() -> i64 {
     let combined_src = env::temp_dir().join(format!("zev_lex_src_{}_{}.zev", pid, id));
     let stage2_bin = env::temp_dir().join(format!("zev_lex_bin_{}_{}", pid, id));
 
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
     fs::write(&combined_src, format!("{}\n{}\n{}", char_src, lex_src, driver)).unwrap();
 
     let s1_out = (0..50)
@@ -1110,7 +1110,7 @@ fn main() -> i64 {
     let combined_src = env::temp_dir().join(format!("zev_sym_src_{}_{}.zev", pid, id));
     let stage2_bin = env::temp_dir().join(format!("zev_sym_bin_{}_{}", pid, id));
 
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
     fs::write(&combined_src, format!("{}\n{}", sym_src, driver)).unwrap();
 
     let s1_out = (0..50)
@@ -1179,7 +1179,7 @@ fn main() -> i64 {
     let combined_src = env::temp_dir().join(format!("zev_char_src_{}_{}.zev", pid, id));
     let stage2_bin = env::temp_dir().join(format!("zev_char_bin_{}_{}", pid, id));
 
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
     fs::write(&combined_src, format!("{}\n{}", char_src, driver)).unwrap();
 
     let s1_out = (0..50)
@@ -1253,7 +1253,7 @@ fn main() -> i64 {
     let combined_src = env::temp_dir().join(format!("zev_elf_src_{}_{}.zev", pid, id));
     let stage2_bin = env::temp_dir().join(format!("zev_elf_bin_{}_{}", pid, id));
 
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
     fs::write(&combined_src, format!("{}\n{}", elf_src, driver)).unwrap();
 
     let s1_out = (0..50)
@@ -1300,7 +1300,7 @@ fn selfhost_stage2_compiles_std_bits_and_str() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let stage1_path = env::temp_dir().join(format!("zev_bs_stage1_{}_{}", pid, id));
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
 
     let cases: [(&str, &str); 2] = [
         (
@@ -1407,7 +1407,7 @@ fn selfhost_stage2_compiles_algo_codegen_and_elf() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let stage1_path = env::temp_dir().join(format!("zev_s2ace_stage1_{}_{}", pid, id));
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
 
     let cases: [(&str, &str); 3] = [
         (
@@ -1545,7 +1545,7 @@ fn selfhost_bootstrap_compiles_itself_to_stage2() {
     let hi_src = env::temp_dir().join(format!("zev_full_hi_{}_{}.zev", pid, id));
     let stage3_path = env::temp_dir().join(format!("zev_full_s3_{}_{}", pid, id));
 
-    write_executable(&stage1_path, &bin.elf_bytes).unwrap();
+    write_executable(&stage1_path, &bin.bytes).unwrap();
 
     // Concatenate all bootstrap modules (stripping `import` lines and `@test` blocks).
     let modules = [

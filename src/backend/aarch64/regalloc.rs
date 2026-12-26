@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ir::*;
 
@@ -9,59 +9,8 @@ pub(super) const CALLEE_SAVED: [u32; 7] = [20, 21, 22, 23, 24, 25, 26];
 
 /// Promote up to 7 hot non-address-taken 1-word slots into callee-saved registers (`X20..=X26`).
 pub(super) fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, u32>, Vec<u32>) {
-    let mut pinned: HashSet<SlotId> = HashSet::new();
-    let mut uses: HashMap<SlotId, usize> = HashMap::new();
-
-    for bb in &func.blocks {
-        for inst in &bb.insts {
-            match inst {
-                Inst::AddrOfSlot { slot, .. } => {
-                    pinned.insert(*slot);
-                }
-                Inst::RegionEnter { state_slot }
-                | Inst::RegionAlloc { state_slot, .. }
-                | Inst::RegionExit { state_slot }
-                | Inst::VecNew { state_slot, .. }
-                | Inst::SBufNew { state_slot, .. } => {
-                    pinned.insert(*state_slot);
-                }
-                Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
-                    *uses.entry(*slot).or_insert(0) += 1;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut candidates: Vec<(SlotId, usize)> = func
-        .slot_words
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &words)| {
-            let sid = SlotId(i as u32);
-            if words == 1 && !pinned.contains(&sid) {
-                let u = *uses.get(&sid).unwrap_or(&0);
-                if u > 0 {
-                    return Some((sid, u));
-                }
-            }
-            None
-        })
-        .collect();
-
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
-
-    let mut map = HashMap::new();
-    let mut used_regs = Vec::new();
-    for (idx, &reg) in CALLEE_SAVED.iter().enumerate() {
-        if let Some((sid, _)) = candidates.get(idx) {
-            map.insert(*sid, reg);
-            used_regs.push(reg);
-        } else {
-            break;
-        }
-    }
-    (map, used_regs)
+    let (map, used, _free) = crate::backend::regalloc::allocate_slot_regs(func, &CALLEE_SAVED);
+    (map, used)
 }
 
 #[cfg(test)]

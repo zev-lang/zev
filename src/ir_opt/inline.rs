@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
 pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
-    let mut leaves: HashMap<String, IrFunc> = HashMap::new();
+    let mut candidates: HashSet<String> = HashSet::new();
     for f in &module.funcs {
         if f.name == "main" || f.blocks.len() != 1 {
             continue;
@@ -50,12 +50,40 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             )
         });
         if pure {
-            leaves.insert(f.name.clone(), f.clone());
+            candidates.insert(f.name.clone());
         }
     }
-    if leaves.is_empty() {
+    if candidates.is_empty() {
         return;
     }
+
+    // Only clone leaf functions that are actually called by another function.
+    let mut called_leaves: HashSet<String> = HashSet::new();
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let Inst::Call {
+                    dst: Some(_),
+                    callee,
+                    ..
+                } = inst
+                    && callee != &func.name
+                    && candidates.contains(callee)
+                {
+                    called_leaves.insert(callee.clone());
+                }
+            }
+        }
+    }
+    if called_leaves.is_empty() {
+        return;
+    }
+    let leaves: HashMap<String, IrFunc> = module
+        .funcs
+        .iter()
+        .filter(|f| called_leaves.contains(&f.name))
+        .map(|f| (f.name.clone(), f.clone()))
+        .collect();
 
     for func in &mut module.funcs {
         let caller_name = func.name.clone();

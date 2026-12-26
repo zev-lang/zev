@@ -68,39 +68,10 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => self.infer_expr_type(lhs),
                 _ => Type::Bool,
             },
-            ExprKind::Call { callee, .. } if callee == "arg_at" || callee == "str_slice" || callee == "sbuf_as_str" => Type::Str,
-            ExprKind::Call { callee, .. } if callee == "sbuf_new" => Type::StrBuf,
-            ExprKind::Call { callee, .. } if callee == "sbuf_push_str" || callee == "sbuf_push_byte" => Type::Unit,
-            ExprKind::Call { callee, .. } if callee == "argc" => Type::I64,
-            ExprKind::Call { callee, .. } if callee == "sys_env_get" => {
-                Type::Option(Box::new(Type::Str))
-            }
             ExprKind::Call { callee, .. }
-                if callee == "sys_open_read"
-                    || callee == "sys_open_write"
-                    || callee == "sys_write_fd"
-                    || callee == "sys_read_echo"
-                    || callee == "sys_read_fd"
-                    || callee == "sys_tcp_listen"
-                    || callee == "sys_tcp_accept"
-                    || callee == "sys_tcp_connect"
-                    || callee == "sys_set_nonblock"
-                    || callee == "sys_poll_read"
-                    || callee == "sys_epoll_create"
-                    || callee == "sys_epoll_ctl"
-                    || callee == "sys_epoll_wait_one"
-                    || callee == "sys_ev_create"
-                    || callee == "sys_ev_ctl"
-                    || callee == "sys_ev_wait_one"
-                    || callee == "sys_unlink"
-                    || callee == "sys_mkdir"
-                    || callee == "sys_stat_size"
-                    || callee == "sys_stat_is_dir"
-                    || callee == "sys_readdir"
-                    || callee == "sys_read_byte"
-                    || callee == "sys_spawn" =>
+                if crate::builtins::return_type(callee).is_some() =>
             {
-                Type::Result(Box::new(Type::I64), Box::new(Type::I64))
+                crate::builtins::return_type(callee).unwrap()
             }
             ExprKind::Call { callee, args, .. } if callee == "Some" => {
                 let inner = args

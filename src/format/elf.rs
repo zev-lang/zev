@@ -2,6 +2,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use super::{write_u16, write_u32, write_u64};
+
 const VADDR_BASE: u64 = 0x0040_0000;
 const BSS_VADDR: u64 = 0x0060_0000;
 const ELF_HEADER_SIZE: u64 = 64;
@@ -80,16 +82,4 @@ pub fn write_executable(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::set_permissions(path, perms)?;
     }
     Ok(())
-}
-
-fn write_u16(buf: &mut [u8], off: usize, v: u16) {
-    buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
-}
-
-fn write_u32(buf: &mut [u8], off: usize, v: u32) {
-    buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
-}
-
-fn write_u64(buf: &mut [u8], off: usize, v: u64) {
-    buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }

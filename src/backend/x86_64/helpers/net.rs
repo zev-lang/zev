@@ -1,0 +1,176 @@
+use super::super::encoder::{Encoder, Reg};
+use super::super::SysAbi;
+
+/// Emit `__zev_tcp_listen(rdi: port) -> (rax: tag, rdx: fd_or_errno)`.
+/// Creates AF_INET/SOCK_STREAM socket, sets SO_REUSEADDR, binds 0.0.0.0:port, listens(128).
+pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32 (sockaddr_in[16] + one[4] + saved port)
+    enc.emit(&[0x66, 0xC1, 0xC7, 8]); // rol di, 8 (htons(port))
+    enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // mov [rbp - 8], rdi (save htons(port))
+
+    // socket(AF_INET=2, SOCK_STREAM=1, 0)
+    enc.emit_mov_edi_imm32(2);
+    enc.emit_mov_esi_imm32(1);
+    enc.emit_xor_edx_edx();
+    enc.emit_mov_eax_imm32(abi.sys_socket);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_no_close
+    let js_err1 = enc.len() - 4;
+    enc.emit(&[0x48, 0x89, 0x45, 0xF0]); // mov [rbp - 16], rax (fd)
+
+    // setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, 4)
+    enc.emit(&[0xC7, 0x45, 0xFC, 1, 0, 0, 0]); // mov dword [rbp - 4], 1
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16] (fd)
+    enc.emit_mov_esi_imm32(abi.sol_socket);
+    enc.emit_mov_edx_imm32(abi.so_reuseaddr);
+    enc.emit(&[0x4C, 0x8D, 0x55, 0xFC]); // lea r10, [rbp - 4]
+    enc.emit_mov_r8_imm64(4); // socklen_t = 4
+    enc.emit_mov_eax_imm32(abi.sys_setsockopt);
+    enc.emit_syscall();
+
+    // Build sockaddr_in at [rbp - 32]: family=2, port=htons(port), addr=0.0.0.0
+    enc.emit(&[0x48, 0xC7, 0x45, 0xE0, 0, 0, 0, 0]); // mov qword [rbp - 32], 0
+    enc.emit(&[0x48, 0xC7, 0x45, 0xE8, 0, 0, 0, 0]); // mov qword [rbp - 24], 0
+    if abi.bsd_sockaddr {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 16, 2]); // sin_len = 16, sin_family = AF_INET (2)
+    } else {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]); // mov word [rbp - 32], 2 (AF_INET)
+    }
+    enc.emit(&[0x0F, 0xB7, 0x45, 0xF8]); // movzx eax, word [rbp - 8]
+    enc.emit(&[0x66, 0x89, 0x45, 0xE2]); // mov word [rbp - 30], ax (sin_port)
+
+    // bind(fd, [rbp - 32], 16)
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16]
+    enc.emit(&[0x48, 0x8D, 0x75, 0xE0]); // lea rsi, [rbp - 32]
+    enc.emit_mov_edx_imm32(16);
+    enc.emit_mov_eax_imm32(abi.sys_bind);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
+    let js_err2 = enc.len() - 4;
+
+    // listen(fd, 128)
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16]
+    enc.emit_mov_esi_imm32(128);
+    enc.emit_mov_eax_imm32(abi.sys_listen);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
+    let js_err3 = enc.len() - 4;
+
+    // Ok(fd)
+    enc.emit(&[0x48, 0x8B, 0x55, 0xF0]); // mov rdx, [rbp - 16]
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    // err_close: save errno, close fd, return Err(errno)
+    let err_close = enc.len();
+    enc.emit_neg_rax();
+    enc.emit(&[0x48, 0x89, 0x45, 0xF8]); // mov [rbp - 8], rax (errno)
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16] (fd)
+    enc.emit_mov_eax_imm32(abi.sys_close);
+    enc.emit_syscall();
+    enc.emit(&[0x48, 0x8B, 0x55, 0xF8]); // mov rdx, [rbp - 8]
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0, Err)
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let err_no_close = enc.len();
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0, Err)
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let patch = |enc: &mut Encoder, pos: usize, target: usize| {
+        let rel = (target as isize) - ((pos + 4) as isize);
+        enc.code[pos..pos + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+    };
+    patch(enc, js_err1, err_no_close);
+    patch(enc, js_err2, err_close);
+    patch(enc, js_err3, err_close);
+}
+
+/// Emit `__zev_tcp_connect(rdi: port) -> (rax: tag, rdx: fd_or_errno)`.
+/// Connects to loopback 127.0.0.1:port.
+pub(in crate::backend::x86_64) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x66, 0xC1, 0xC7, 8]); // rol di, 8 (htons(port))
+    enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // mov [rbp - 8], rdi
+
+    // socket(AF_INET=2, SOCK_STREAM=1, 0)
+    enc.emit_mov_edi_imm32(2);
+    enc.emit_mov_esi_imm32(1);
+    enc.emit_xor_edx_edx();
+    enc.emit_mov_eax_imm32(abi.sys_socket);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_no_close
+    let js_err1 = enc.len() - 4;
+    enc.emit(&[0x48, 0x89, 0x45, 0xF0]); // mov [rbp - 16], rax (fd)
+
+    // sockaddr_in at [rbp - 32]: family=2, port=htons(port), addr=127.0.0.1 (0x0100007F)
+    enc.emit(&[0x48, 0xC7, 0x45, 0xE0, 0, 0, 0, 0]);
+    enc.emit(&[0x48, 0xC7, 0x45, 0xE8, 0, 0, 0, 0]);
+    if abi.bsd_sockaddr {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 16, 2]); // sin_len = 16, sin_family = AF_INET (2)
+    } else {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]); // AF_INET
+    }
+    enc.emit(&[0x0F, 0xB7, 0x45, 0xF8]);
+    enc.emit(&[0x66, 0x89, 0x45, 0xE2]); // sin_port
+    enc.emit(&[0xC7, 0x45, 0xE4, 127, 0, 0, 1]); // sin_addr = 127.0.0.1
+
+    // connect(fd, [rbp - 32], 16)
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
+    enc.emit(&[0x48, 0x8D, 0x75, 0xE0]);
+    enc.emit_mov_edx_imm32(16);
+    enc.emit_mov_eax_imm32(abi.sys_connect);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
+    let js_err2 = enc.len() - 4;
+
+    // Ok(fd)
+    enc.emit(&[0x48, 0x8B, 0x55, 0xF0]);
+    enc.emit_mov_eax_imm32(1);
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let err_close = enc.len();
+    enc.emit_neg_rax();
+    enc.emit(&[0x48, 0x89, 0x45, 0xF8]);
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
+    enc.emit_mov_eax_imm32(abi.sys_close);
+    enc.emit_syscall();
+    enc.emit(&[0x48, 0x8B, 0x55, 0xF8]);
+    enc.emit(&[0x31, 0xC0]);
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let err_no_close = enc.len();
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]);
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let patch = |enc: &mut Encoder, pos: usize, target: usize| {
+        let rel = (target as isize) - ((pos + 4) as isize);
+        enc.code[pos..pos + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+    };
+    patch(enc, js_err1, err_no_close);
+    patch(enc, js_err2, err_close);
+}

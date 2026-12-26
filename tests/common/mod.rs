@@ -28,7 +28,7 @@ pub fn run_zev(source: &str) -> i32 {
         .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_e2e_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
+    write_executable(&path, &bin.bytes).expect("failed to write executable");
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     out.status.code().expect("process terminated by signal")
@@ -39,7 +39,7 @@ pub fn run_zev_output(source: &str) -> (i32, String) {
         .unwrap_or_else(|diags| panic!("compile failed: {:?}", diags));
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_e2e_out_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).expect("failed to write executable");
+    write_executable(&path, &bin.bytes).expect("failed to write executable");
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     (

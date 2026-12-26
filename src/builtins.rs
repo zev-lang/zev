@@ -1,0 +1,395 @@
+use crate::ast::Type;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinParam {
+    I64,
+    Str,
+    RefStrBuf,
+    MutStrBuf,
+}
+
+impl BuiltinParam {
+    pub fn to_ast_type(self) -> Type {
+        match self {
+            Self::I64 => Type::I64,
+            Self::Str => Type::Str,
+            Self::RefStrBuf => Type::Ref(Box::new(Type::StrBuf)),
+            Self::MutStrBuf => Type::Mut(Box::new(Type::StrBuf)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinRet {
+    Unit,
+    I64,
+    Bool,
+    Str,
+    StrBuf,
+    ResultI64I64,
+    OptionStr,
+}
+
+impl BuiltinRet {
+    pub fn to_ast_type(self) -> Type {
+        match self {
+            Self::Unit => Type::Unit,
+            Self::I64 => Type::I64,
+            Self::Bool => Type::Bool,
+            Self::Str => Type::Str,
+            Self::StrBuf => Type::StrBuf,
+            Self::ResultI64I64 => Type::Result(Box::new(Type::I64), Box::new(Type::I64)),
+            Self::OptionStr => Type::Option(Box::new(Type::Str)),
+        }
+    }
+}
+
+pub struct BuiltinDef {
+    pub name: &'static str,
+    pub signature: &'static str,
+    /// Concrete sema parameter signature (`None` for polymorphic/intrinsic builtins handled specially).
+    pub params: Option<&'static [BuiltinParam]>,
+    pub ret: Option<BuiltinRet>,
+}
+
+const P_EMPTY: &[BuiltinParam] = &[];
+const P_I64: &[BuiltinParam] = &[BuiltinParam::I64];
+const P_I64_I64: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64];
+const P_I64_I64_I64: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64, BuiltinParam::I64];
+const P_STR: &[BuiltinParam] = &[BuiltinParam::Str];
+const P_STR_STR: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::Str];
+const P_STR_I64: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::I64];
+const P_STR_I64_I64: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::I64, BuiltinParam::I64];
+const P_I64_STR: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::Str];
+const P_REF_SBUF: &[BuiltinParam] = &[BuiltinParam::RefStrBuf];
+const P_MUT_SBUF_STR: &[BuiltinParam] = &[BuiltinParam::MutStrBuf, BuiltinParam::Str];
+const P_MUT_SBUF_I64: &[BuiltinParam] = &[BuiltinParam::MutStrBuf, BuiltinParam::I64];
+const P_STR_MUT_SBUF: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::MutStrBuf];
+const P_I64_MUT_SBUF: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::MutStrBuf];
+
+/// Canonical catalog of all Zev built-in functions shared across sema, IR lowering, and LSP.
+pub const ALL: &[BuiltinDef] = &[
+    // I/O & process
+    BuiltinDef {
+        name: "write_str",
+        signature: "fn write_str(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "eprint_str",
+        signature: "fn eprint_str(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "print_i64",
+        signature: "fn print_i64(n: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "exit",
+        signature: "fn exit(code: i64) -> ()",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "argc",
+        signature: "fn argc() -> i64",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "arg_at",
+        signature: "fn arg_at(i: i64) -> str",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::Str),
+    },
+    // Strings & StrBuf
+    BuiltinDef {
+        name: "str_len",
+        signature: "fn str_len(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "str_eq",
+        signature: "fn str_eq(a: str, b: str) -> bool",
+        params: Some(P_STR_STR),
+        ret: Some(BuiltinRet::Bool),
+    },
+    BuiltinDef {
+        name: "str_byte_at",
+        signature: "fn str_byte_at(s: str, idx: i64) -> i64",
+        params: Some(P_STR_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "str_slice",
+        signature: "fn str_slice(s: str, start: i64, end: i64) -> str",
+        params: Some(P_STR_I64_I64),
+        ret: Some(BuiltinRet::Str),
+    },
+    BuiltinDef {
+        name: "sbuf_new",
+        signature: "fn sbuf_new(r: region, cap: i64) -> StrBuf",
+        params: None,
+        ret: Some(BuiltinRet::StrBuf),
+    },
+    BuiltinDef {
+        name: "sbuf_push_str",
+        signature: "fn sbuf_push_str(buf: mut StrBuf, s: str) -> ()",
+        params: Some(P_MUT_SBUF_STR),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "sbuf_push_byte",
+        signature: "fn sbuf_push_byte(buf: mut StrBuf, b: i64) -> ()",
+        params: Some(P_MUT_SBUF_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "sbuf_as_str",
+        signature: "fn sbuf_as_str(buf: ref StrBuf) -> str",
+        params: Some(P_REF_SBUF),
+        ret: Some(BuiltinRet::Str),
+    },
+    // Polymorphic Vec intrinsics (typechecked specially in sema)
+    BuiltinDef {
+        name: "vec_new",
+        signature: "fn vec_new[T](r: region, cap: i64) -> Vec[T]",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_push",
+        signature: "fn vec_push[T](v: mut Vec[T], val: T) -> ()",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_get",
+        signature: "fn vec_get[T](v: ref Vec[T], idx: i64) -> T",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_set",
+        signature: "fn vec_set[T](v: mut Vec[T], idx: i64, val: T) -> ()",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_len",
+        signature: "fn vec_len[T](v: ref Vec[T]) -> i64",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_cap",
+        signature: "fn vec_cap[T](v: ref Vec[T]) -> i64",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_clear",
+        signature: "fn vec_clear[T](v: mut Vec[T]) -> ()",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
+        name: "vec_pop",
+        signature: "fn vec_pop[T](v: mut Vec[T]) -> T",
+        params: None,
+        ret: None,
+    },
+    // Filesystem, env, process, and network syscalls
+    BuiltinDef {
+        name: "sys_open_read",
+        signature: "fn sys_open_read(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_open_write",
+        signature: "fn sys_open_write(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_write_fd",
+        signature: "fn sys_write_fd(fd: i64, s: str) -> Result[i64, i64]",
+        params: Some(P_I64_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_read_echo",
+        signature: "fn sys_read_echo(fd: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_read_fd",
+        signature: "fn sys_read_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64]",
+        params: Some(P_I64_MUT_SBUF),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_read_byte",
+        signature: "fn sys_read_byte(fd: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_close",
+        signature: "fn sys_close(fd: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_tcp_listen",
+        signature: "fn sys_tcp_listen(port: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_tcp_accept",
+        signature: "fn sys_tcp_accept(listen_fd: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_tcp_connect",
+        signature: "fn sys_tcp_connect(port: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_set_nonblock",
+        signature: "fn sys_set_nonblock(fd: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_poll_read",
+        signature: "fn sys_poll_read(fd: i64, timeout_ms: i64) -> Result[i64, i64]",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_epoll_create",
+        signature: "fn sys_epoll_create() -> Result[i64, i64]",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_epoll_ctl",
+        signature: "fn sys_epoll_ctl(epfd: i64, op: i64, fd: i64) -> Result[i64, i64]",
+        params: Some(P_I64_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_epoll_wait_one",
+        signature: "fn sys_epoll_wait_one(epfd: i64, timeout_ms: i64) -> Result[i64, i64]",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_ev_create",
+        signature: "fn sys_ev_create() -> Result[i64, i64]",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_ev_ctl",
+        signature: "fn sys_ev_ctl(evfd: i64, op: i64, fd: i64) -> Result[i64, i64]",
+        params: Some(P_I64_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_ev_wait_one",
+        signature: "fn sys_ev_wait_one(evfd: i64, timeout_ms: i64) -> Result[i64, i64]",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_unlink",
+        signature: "fn sys_unlink(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_mkdir",
+        signature: "fn sys_mkdir(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_stat_size",
+        signature: "fn sys_stat_size(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_stat_is_dir",
+        signature: "fn sys_stat_is_dir(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_readdir",
+        signature: "fn sys_readdir(path: str, out: mut StrBuf) -> Result[i64, i64]",
+        params: Some(P_STR_MUT_SBUF),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_spawn",
+        signature: "fn sys_spawn(cmd: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_env_get",
+        signature: "fn sys_env_get(key: str) -> Option[str]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::OptionStr),
+    },
+];
+
+/// Return the signature string for a built-in function, if known.
+pub fn find_signature(name: &str) -> Option<&'static str> {
+    ALL.iter().find(|b| b.name == name).map(|b| b.signature)
+}
+
+/// Return the concrete AST return type for a non-polymorphic built-in, if known.
+pub fn return_type(name: &str) -> Option<Type> {
+    ALL.iter()
+        .find(|b| b.name == name)
+        .and_then(|b| b.ret)
+        .map(BuiltinRet::to_ast_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn no_duplicate_builtin_names() {
+        let mut seen = HashSet::new();
+        for b in ALL {
+            assert!(seen.insert(b.name), "duplicate builtin '{}'", b.name);
+            assert!(
+                b.signature.starts_with("fn "),
+                "invalid signature for '{}': {}",
+                b.name,
+                b.signature
+            );
+        }
+        assert!(find_signature("sys_stat_size").is_some());
+        assert!(find_signature("sys_spawn").is_some());
+        assert!(find_signature("sys_env_get").is_some());
+        assert!(find_signature("sbuf_new").is_some());
+    }
+}

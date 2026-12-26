@@ -1,6 +1,6 @@
 use crate::Target;
 use crate::ir::*;
-use crate::pe;
+use crate::format::pe;
 
 use super::super::encoder::Reg;
 use super::super::{FixupTarget, REGION_BYTES};

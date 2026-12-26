@@ -4,8 +4,56 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use zev::diag::{render_diagnostics, ErrorFormat};
-use zev::elf::write_executable;
-use zev::{check_file, compile_file, compile_tests_file, CompileOptions, Target};
+use zev::{
+    check_file_with, compile_file, compile_tests_file, write_executable, CompileOptions, Target,
+};
+
+struct TempFile(PathBuf);
+
+impl TempFile {
+    fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn parse_target_or_exit(raw: &str) -> Target {
+    Target::parse(raw).unwrap_or_else(|| {
+        let valid: Vec<&str> = Target::all().iter().map(|t| t.name()).collect();
+        eprintln!(
+            "error: unknown target '{}' (supported: {})",
+            raw,
+            valid.join(", ")
+        );
+        process::exit(2);
+    })
+}
+
+fn read_manifest_entry(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("zev.toml")).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("entry") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let val = val.trim().trim_matches('"').trim_matches('\'');
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -84,33 +132,11 @@ fn main() {
                     eprintln!("error: missing target triple after --target");
                     process::exit(2);
                 }
-                match Target::parse(&args[i]) {
-                    Some(t) => target = t,
-                    None => {
-                        let valid: Vec<&str> = Target::all().iter().map(|t| t.name()).collect();
-                        eprintln!(
-                            "error: unknown target '{}' (supported: {})",
-                            args[i],
-                            valid.join(", ")
-                        );
-                        process::exit(2);
-                    }
-                }
+                target = parse_target_or_exit(&args[i]);
             }
             flag if flag.starts_with("--target=") => {
                 let raw = &flag["--target=".len()..];
-                match Target::parse(raw) {
-                    Some(t) => target = t,
-                    None => {
-                        let valid: Vec<&str> = Target::all().iter().map(|t| t.name()).collect();
-                        eprintln!(
-                            "error: unknown target '{}' (supported: {})",
-                            raw,
-                            valid.join(", ")
-                        );
-                        process::exit(2);
-                    }
-                }
+                target = parse_target_or_exit(raw);
             }
             flag if flag.starts_with('-') => {
                 eprintln!("error: unknown flag '{}'", flag);
@@ -127,11 +153,13 @@ fn main() {
         i += 1;
     }
 
-    let Some(file_path) = file else {
-        eprintln!("error: missing input .zev file");
-        print_usage();
-        process::exit(2);
-    };
+    let file_path = file
+        .or_else(|| read_manifest_entry(Path::new(".")))
+        .unwrap_or_else(|| {
+            eprintln!("error: missing input .zev file (and no zev.toml entry found)");
+            print_usage();
+            process::exit(2);
+        });
 
     let path = Path::new(&file_path);
     let source = fs::read_to_string(path).unwrap_or_default();
@@ -143,7 +171,7 @@ fn main() {
     };
 
     match cmd {
-        "check" => match check_file(path) {
+        "check" => match check_file_with(path, opts) {
             Ok(ir) => {
                 if dump_ir {
                     print!("{}", ir);
@@ -167,11 +195,11 @@ fn main() {
                 }
                 let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
                 if bin.is_object {
-                    if let Err(e) = link_object(&bin.elf_bytes, &out_path, &link_libs) {
+                    if let Err(e) = link_object(&bin.bytes, &out_path, &link_libs) {
                         eprintln!("error: {}", e);
                         process::exit(1);
                     }
-                } else if let Err(e) = write_executable(&out_path, &bin.elf_bytes) {
+                } else if let Err(e) = write_executable(&out_path, &bin.bytes) {
                     eprintln!("error: failed to write '{}': {}", out_path.display(), e);
                     process::exit(1);
                 }
@@ -200,18 +228,20 @@ fn main() {
                     );
                     process::exit(1);
                 }
-                let tmp = env::temp_dir().join(format!("zev_run_{}", process::id()));
+                let tmp = TempFile::new(env::temp_dir().join(format!("zev_run_{}", process::id())));
                 if bin.is_object {
-                    if let Err(e) = link_object(&bin.elf_bytes, &tmp, &link_libs) {
+                    if let Err(e) = link_object(&bin.bytes, tmp.path(), &link_libs) {
                         eprintln!("error: {}", e);
+                        drop(tmp);
                         process::exit(1);
                     }
-                } else if let Err(e) = write_executable(&tmp, &bin.elf_bytes) {
+                } else if let Err(e) = write_executable(tmp.path(), &bin.bytes) {
                     eprintln!("error: failed to write temp binary: {}", e);
+                    drop(tmp);
                     process::exit(1);
                 }
-                let status = Command::new(&tmp).args(&run_args).status();
-                let _ = fs::remove_file(&tmp);
+                let status = Command::new(tmp.path()).args(&run_args).status();
+                drop(tmp);
                 match status {
                     Ok(st) => process::exit(st.code().unwrap_or(1)),
                     Err(e) => {
@@ -231,7 +261,11 @@ fn main() {
         "test" => match compile_tests_file(path, opts) {
             Ok(tests) => {
                 if tests.is_empty() {
-                    println!("running 0 tests");
+                    if error_format == ErrorFormat::Json {
+                        println!("{{\"passed\":0,\"failed\":0,\"tests\":[]}}");
+                    } else {
+                        println!("running 0 tests");
+                    }
                     return;
                 }
                 if !opts.target.can_run_on_host() {
@@ -244,28 +278,45 @@ fn main() {
                 }
                 let mut passed = 0usize;
                 let mut failed = 0usize;
-                println!("running {} test(s)", tests.len());
+                let mut json_items: Vec<String> = Vec::new();
+                if error_format == ErrorFormat::Human {
+                    println!("running {} test(s)", tests.len());
+                }
                 for (idx, t) in tests.iter().enumerate() {
-                    let tmp =
-                        env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx));
-                    if let Err(e) = write_executable(&tmp, &t.elf_bytes) {
+                    let tmp = TempFile::new(
+                        env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx)),
+                    );
+                    if let Err(e) = write_executable(tmp.path(), &t.bytes) {
                         eprintln!("error: failed to write test binary: {}", e);
+                        drop(tmp);
                         process::exit(1);
                     }
-                    let status = Command::new(&tmp).args(&run_args).status();
-                    let _ = fs::remove_file(&tmp);
-                    match status {
-                        Ok(st) if st.success() => {
-                            println!("  test {} ... ok", t.name);
-                            passed += 1;
-                        }
-                        _ => {
-                            println!("  test {} ... FAILED", t.name);
-                            failed += 1;
-                        }
+                    let status = Command::new(tmp.path()).args(&run_args).status();
+                    drop(tmp);
+                    let ok = matches!(status, Ok(st) if st.success());
+                    if ok {
+                        passed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                    if error_format == ErrorFormat::Json {
+                        json_items.push(format!("{{\"name\":\"{}\",\"ok\":{}}}", t.name, ok));
+                    } else if ok {
+                        println!("  test {} ... ok", t.name);
+                    } else {
+                        println!("  test {} ... FAILED", t.name);
                     }
                 }
-                println!("test result: {} passed; {} failed", passed, failed);
+                if error_format == ErrorFormat::Json {
+                    println!(
+                        "{{\"passed\":{},\"failed\":{},\"tests\":[{}]}}",
+                        passed,
+                        failed,
+                        json_items.join(",")
+                    );
+                } else {
+                    println!("test result: {} passed; {} failed", passed, failed);
+                }
                 if failed > 0 {
                     process::exit(1);
                 }
@@ -324,11 +375,19 @@ fn default_out_path(input: &str) -> PathBuf {
 }
 
 fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Result<(), String> {
-    let obj_path = env::temp_dir().join(format!("zev_obj_{}.o", process::id()));
-    fs::write(&obj_path, obj_bytes)
-        .map_err(|e| format!("failed to write temp object '{}': {}", obj_path.display(), e))?;
+    let obj_path = TempFile::new(env::temp_dir().join(format!("zev_obj_{}.o", process::id())));
+    fs::write(obj_path.path(), obj_bytes).map_err(|e| {
+        format!(
+            "failed to write temp object '{}': {}",
+            obj_path.path().display(),
+            e
+        )
+    })?;
     let mut cmd = Command::new("cc");
-    cmd.arg("-no-pie").arg(&obj_path).arg("-o").arg(out_path);
+    cmd.arg("-no-pie")
+        .arg(obj_path.path())
+        .arg("-o")
+        .arg(out_path);
     for lib in link_libs {
         if lib.ends_with(".o") || lib.ends_with(".a") || lib.contains('/') {
             cmd.arg(lib);
@@ -339,7 +398,6 @@ fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Resul
     let output = cmd
         .output()
         .map_err(|e| format!("failed to invoke 'cc' linker: {}", e))?;
-    let _ = fs::remove_file(&obj_path);
     if !output.status.success() {
         return Err(format!(
             "linker failed:\n{}",

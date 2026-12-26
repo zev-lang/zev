@@ -178,7 +178,7 @@ fn negative_overflow_traps_in_safe_mode() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_ovf_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(!out.status.success(), "expected overflow trap (SIGILL)");
@@ -454,7 +454,7 @@ fn negative_vec_oob_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_oob_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(
@@ -581,7 +581,7 @@ fn negative_requires_contract_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_req_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(
@@ -606,7 +606,7 @@ fn negative_ensures_contract_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_ens_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(
@@ -723,7 +723,7 @@ fn negative_vec_pop_empty_traps() {
     let bin = compile_source(src, CompileOptions::default()).unwrap();
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let path = env::temp_dir().join(format!("zev_vec_pop_trap_{}_{}", std::process::id(), id));
-    write_executable(&path, &bin.elf_bytes).unwrap();
+    write_executable(&path, &bin.bytes).unwrap();
     let out = exec_with_retry(&path);
     let _ = fs::remove_file(&path);
     assert!(!out.status.success(), "expected trap on empty vec_pop");
@@ -1042,7 +1042,7 @@ fn main() -> i64 {
 "#;
     let bin = zev::compile_source(src, zev::CompileOptions::default()).unwrap();
     assert!(bin.is_object);
-    fs::write(&z_obj, &bin.elf_bytes).unwrap();
+    fs::write(&z_obj, &bin.bytes).unwrap();
 
     let link = Command::new("cc")
         .arg("-no-pie")

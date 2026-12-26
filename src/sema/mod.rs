@@ -8,6 +8,7 @@ use crate::diag::{Diagnostic, Span};
 
 #[derive(Debug, Clone)]
 pub struct StructLayout {
+    #[allow(dead_code)]
     pub name: String,
     pub fields: Vec<(String, Type, usize)>, // (name, ty, byte_offset)
     pub size: usize,
@@ -24,6 +25,7 @@ impl StructLayout {
 
 #[derive(Debug, Clone)]
 pub struct EnumLayout {
+    #[allow(dead_code)]
     pub name: String,
     /// (variant_name, tag_id, optional payload type)
     pub variants: Vec<(String, i64, Option<Type>)>,
@@ -106,273 +108,17 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     }
 
     // Built-in direct syscall stdout/stderr writers & OS primitives (zero libc!)
-    checker.funcs.insert(
-        "write_str".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "eprint_str".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "str_len".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "str_eq".to_string(),
-        FuncSig {
-            params: vec![Type::Str, Type::Str],
-            ret_ty: Type::Bool,
-        },
-    );
-    checker.funcs.insert(
-        "str_byte_at".to_string(),
-        FuncSig {
-            params: vec![Type::Str, Type::I64],
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "str_slice".to_string(),
-        FuncSig {
-            params: vec![Type::Str, Type::I64, Type::I64],
-            ret_ty: Type::Str,
-        },
-    );
-    checker.funcs.insert(
-        "sbuf_push_str".to_string(),
-        FuncSig {
-            params: vec![Type::Mut(Box::new(Type::StrBuf)), Type::Str],
-            ret_ty: Type::Unit,
-        },
-    );
-    checker.funcs.insert(
-        "sbuf_push_byte".to_string(),
-        FuncSig {
-            params: vec![Type::Mut(Box::new(Type::StrBuf)), Type::I64],
-            ret_ty: Type::Unit,
-        },
-    );
-    checker.funcs.insert(
-        "sbuf_as_str".to_string(),
-        FuncSig {
-            params: vec![Type::Ref(Box::new(Type::StrBuf))],
-            ret_ty: Type::Str,
-        },
-    );
-    checker.funcs.insert(
-        "argc".to_string(),
-        FuncSig {
-            params: Vec::new(),
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "arg_at".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: Type::Str,
-        },
-    );
-    checker.funcs.insert(
-        "print_i64".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "exit".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: Type::Unit,
-        },
-    );
-    let res_i64_i64 = Type::Result(Box::new(Type::I64), Box::new(Type::I64));
-    checker.funcs.insert(
-        "sys_open_read".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_open_write".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_write_fd".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_close".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: Type::I64,
-        },
-    );
-    checker.funcs.insert(
-        "sys_tcp_listen".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_tcp_accept".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_tcp_connect".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_set_nonblock".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_poll_read".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_epoll_create".to_string(),
-        FuncSig {
-            params: vec![],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_epoll_ctl".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::I64, Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_epoll_wait_one".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_ev_create".to_string(),
-        FuncSig {
-            params: vec![],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_ev_ctl".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::I64, Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_ev_wait_one".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_unlink".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_mkdir".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_stat_size".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_stat_is_dir".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_readdir".to_string(),
-        FuncSig {
-            params: vec![Type::Str, Type::Mut(Box::new(Type::StrBuf))],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_read_byte".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_spawn".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_env_get".to_string(),
-        FuncSig {
-            params: vec![Type::Str],
-            ret_ty: Type::Option(Box::new(Type::Str)),
-        },
-    );
-    checker.funcs.insert(
-        "sys_read_echo".to_string(),
-        FuncSig {
-            params: vec![Type::I64],
-            ret_ty: res_i64_i64.clone(),
-        },
-    );
-    checker.funcs.insert(
-        "sys_read_fd".to_string(),
-        FuncSig {
-            params: vec![Type::I64, Type::Mut(Box::new(Type::StrBuf))],
-            ret_ty: res_i64_i64,
-        },
-    );
+    for b in crate::builtins::ALL {
+        if let (Some(params), Some(ret)) = (b.params, b.ret) {
+            checker.funcs.insert(
+                b.name.to_string(),
+                FuncSig {
+                    params: params.iter().map(|p| p.to_ast_type()).collect(),
+                    ret_ty: ret.to_ast_type(),
+                },
+            );
+        }
+    }
 
     // 1. Register raw struct declarations & reject duplicate names / borrow fields.
     let mut struct_decls: HashMap<String, &StructDecl> = HashMap::new();

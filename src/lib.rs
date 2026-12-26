@@ -1,26 +1,27 @@
-pub mod ast;
-pub mod backend;
+pub(crate) mod ast;
+pub(crate) mod backend;
+pub(crate) mod builtins;
 pub mod diag;
-pub mod elf;
-pub mod elf_obj;
 pub mod fmt;
+pub mod format;
 pub mod ir;
-pub mod ir_lower;
-pub mod ir_opt;
-pub mod lexer;
-pub mod loader;
+pub(crate) mod ir_lower;
+pub(crate) mod ir_opt;
+pub(crate) mod lexer;
+pub(crate) mod loader;
 pub mod lsp;
-pub mod macho;
-pub mod mono;
-pub mod parser;
-pub mod pe;
-pub mod sema;
+pub(crate) mod mono;
+pub(crate) mod parser;
+pub(crate) mod sema;
 pub mod target;
 
 use std::path::Path;
 
 use ast::{Block, Expr, ExprKind, FuncDecl, Program, Stmt, Type};
 use diag::{Diagnostic, Span};
+pub use format::elf;
+pub use format::write_executable;
+use format::{elf_obj, macho, pe};
 use ir::IrModule;
 pub use target::Target;
 
@@ -45,55 +46,49 @@ pub struct CompiledBinary {
     pub ir: IrModule,
     pub code: Vec<u8>,
     pub entry_offset: usize,
-    pub elf_bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     pub is_object: bool,
 }
 
 pub struct CompiledTest {
     pub name: String,
-    pub elf_bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
 }
 
 pub fn check_source(source: &str) -> Result<IrModule, Vec<Diagnostic>> {
+    check_source_with(source, CompileOptions::default())
+}
+
+pub fn check_source_with(source: &str, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
     let mut ast = parser::parse(tokens)?;
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
-    let ir = ir_lower::lower(&ast, &sema_res, true);
+    let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     Ok(ir)
 }
 
 pub fn check_file(path: &Path) -> Result<IrModule, Vec<Diagnostic>> {
+    check_file_with(path, CompileOptions::default())
+}
+
+pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let mut ast = loader::load_program(path)?;
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
-    let ir = ir_lower::lower(&ast, &sema_res, true);
+    let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     Ok(ir)
 }
 
-pub fn compile_program(
-    ast: &Program,
+pub(crate) fn compile_program_owned(
+    mut ast: Program,
     opts: CompileOptions,
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
-    let mut ast = ast.clone();
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     if opts.optimize {
         ir_opt::optimize(&mut ir);
-    }
-    if !opts.target.supports_native_codegen() {
-        return Err(vec![Diagnostic::new(
-            "Z3002",
-            format!(
-                "native codegen for target '{}' is not implemented yet",
-                opts.target
-            ),
-            Span::new(0, 0),
-        )
-        .with_help(
-            "currently supported native backends: linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64, windows-x86_64",
-        )]);
     }
     if !ir.externs.is_empty() {
         if opts.target != Target::LinuxX86_64 {
@@ -107,16 +102,16 @@ pub fn compile_program(
             )]);
         }
         let obj = backend::x86_64::compile_module_object(&ir)?;
-        let elf_bytes = elf_obj::emit_elf64_object(&obj);
+        let bytes = elf_obj::emit_elf64_object(&obj);
         return Ok(CompiledBinary {
             ir,
             code: obj.text,
             entry_offset: obj.main_offset as usize,
-            elf_bytes,
+            bytes,
             is_object: true,
         });
     }
-    let (asm, elf_bytes) = match opts.target {
+    let (asm, bytes) = match opts.target {
         Target::LinuxX86_64 => {
             let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
             let b = elf::emit_elf64(&a.code, a.entry_offset);
@@ -147,7 +142,7 @@ pub fn compile_program(
         ir,
         code: asm.code,
         entry_offset: asm.entry_offset,
-        elf_bytes,
+        bytes,
         is_object: false,
     })
 }
@@ -158,12 +153,12 @@ pub fn compile_source(
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
     let ast = parser::parse(tokens)?;
-    compile_program(&ast, opts)
+    compile_program_owned(ast, opts)
 }
 
 pub fn compile_file(path: &Path, opts: CompileOptions) -> Result<CompiledBinary, Vec<Diagnostic>> {
     let ast = loader::load_program(path)?;
-    compile_program(&ast, opts)
+    compile_program_owned(ast, opts)
 }
 
 /// Compile every `@test` function in `path` (and its imports) into its own standalone ELF64 binary.
@@ -231,10 +226,10 @@ pub fn compile_tests_file(
             file: None,
         });
 
-        let bin = compile_program(&prog, opts)?;
+        let bin = compile_program_owned(prog, opts)?;
         out.push(CompiledTest {
             name,
-            elf_bytes: bin.elf_bytes,
+            bytes: bin.bytes,
         });
     }
     Ok(out)

@@ -2,9 +2,8 @@ use std::fmt;
 
 /// Supported compilation target triples for Zev.
 ///
-/// Today `LinuxX86_64` has a complete zero-dependency native ELF64 backend.
-/// Other targets are recognized by the frontend/IR pipeline and return a clear
-/// `Z3002` diagnostic until their native object/executable emitters land.
+/// All listed targets currently have zero-dependency native machine-code and
+/// executable emitters (ELF64, Mach-O 64, PE32+).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Target {
     #[default]

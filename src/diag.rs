@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -74,55 +75,81 @@ impl Diagnostic {
     }
 
     pub fn format_human(&self, file: &str, source: &str) -> String {
-        let owned_src;
-        let (eff_file, eff_source) = match &self.file {
-            Some(f) if f != file => {
-                if let Ok(txt) = std::fs::read_to_string(f) {
-                    owned_src = txt;
-                    (f.as_str(), owned_src.as_str())
-                } else {
-                    (f.as_str(), source)
-                }
+        let mut cache = HashMap::new();
+        self.format_human_cached(file, source, &mut cache)
+    }
+
+    pub fn format_json(&self, file: &str, source: &str) -> String {
+        let mut cache = HashMap::new();
+        self.format_json_cached(file, source, &mut cache)
+    }
+
+    fn resolve_source<'a>(
+        &'a self,
+        file: &'a str,
+        source: &'a str,
+        cache: &'a mut HashMap<String, String>,
+    ) -> (&'a str, &'a str) {
+        if let Some(f) = &self.file
+            && f != file
+        {
+            if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(f.clone())
+                && let Ok(txt) = std::fs::read_to_string(f)
+            {
+                e.insert(txt);
             }
-            _ => (file, source),
-        };
+            if let Some(cached) = cache.get(f) {
+                return (f.as_str(), cached.as_str());
+            }
+            return (f.as_str(), source);
+        }
+        (file, source)
+    }
+
+    fn format_human_cached(
+        &self,
+        file: &str,
+        source: &str,
+        cache: &mut HashMap<String, String>,
+    ) -> String {
+        let (eff_file, eff_source) = self.resolve_source(file, source, cache);
         let (line, col) = self.line_col(eff_source);
         let line_text = eff_source.lines().nth(line.saturating_sub(1)).unwrap_or("");
-        let mut out = format!("error[{}]: {}\n  --> {}:{}:{}\n", self.code, self.message, eff_file, line, col);
+        let mut out = format!(
+            "error[{}]: {}\n  --> {}:{}:{}\n",
+            self.code, self.message, eff_file, line, col
+        );
         out.push_str(&format!("{:>4} | {}\n", line, line_text));
         let caret_pos = col.saturating_sub(1);
         let span_len = (self.span.end.saturating_sub(self.span.start) as usize).max(1);
         let caret_len = span_len.min(line_text.len().saturating_sub(caret_pos).max(1));
-        out.push_str(&format!("     | {}{}\n", " ".repeat(caret_pos), "^".repeat(caret_len)));
+        out.push_str(&format!(
+            "     | {}{}\n",
+            " ".repeat(caret_pos),
+            "^".repeat(caret_len)
+        ));
         if let Some(help) = &self.help {
             out.push_str(&format!("     = help: {}\n", help));
         }
         out
     }
 
-    pub fn format_json(&self, file: &str, source: &str) -> String {
-        let owned_src;
-        let (eff_file, eff_source) = match &self.file {
-            Some(f) if f != file => {
-                if let Ok(txt) = std::fs::read_to_string(f) {
-                    owned_src = txt;
-                    (f.as_str(), owned_src.as_str())
-                } else {
-                    (f.as_str(), source)
-                }
-            }
-            _ => (file, source),
-        };
+    fn format_json_cached(
+        &self,
+        file: &str,
+        source: &str,
+        cache: &mut HashMap<String, String>,
+    ) -> String {
+        let (eff_file, eff_source) = self.resolve_source(file, source, cache);
         let (line, col) = self.line_col(eff_source);
         let help_json = match &self.help {
             Some(h) => format!("\"{}\"", escape_json(h)),
             None => "null".to_string(),
         };
-        let file = eff_file;
         format!(
             "{{\"code\":\"{}\",\"file\":\"{}\",\"line\":{},\"col\":{},\"span\":{{\"start\":{},\"end\":{}}},\"message\":\"{}\",\"help\":{}}}",
             escape_json(self.code),
-            escape_json(file),
+            escape_json(eff_file),
             line,
             col,
             self.span.start,
@@ -145,14 +172,18 @@ pub fn render_diagnostics(
     source: &str,
     format: ErrorFormat,
 ) -> String {
+    let mut cache = HashMap::new();
     match format {
         ErrorFormat::Human => diags
             .iter()
-            .map(|d| d.format_human(file, source))
+            .map(|d| d.format_human_cached(file, source, &mut cache))
             .collect::<Vec<_>>()
             .join("\n"),
         ErrorFormat::Json => {
-            let items: Vec<String> = diags.iter().map(|d| d.format_json(file, source)).collect();
+            let items: Vec<String> = diags
+                .iter()
+                .map(|d| d.format_json_cached(file, source, &mut cache))
+                .collect();
             format!("[{}]", items.join(","))
         }
     }

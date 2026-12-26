@@ -18,45 +18,6 @@ const TYPES: &[&str] = &[
     "i64", "i32", "u64", "u8", "f64", "bool", "str", "StrBuf", "Vec", "Option", "Result",
 ];
 
-const BUILTINS: &[(&str, &str)] = &[
-    ("write_str", "fn write_str(s: str) -> i64"),
-    ("eprint_str", "fn eprint_str(s: str) -> i64"),
-    ("print_i64", "fn print_i64(n: i64) -> i64"),
-    ("exit", "fn exit(code: i64) -> ()"),
-    ("vec_new", "fn vec_new[T](r: region, cap: i64) -> Vec[T]"),
-    ("vec_push", "fn vec_push[T](v: mut Vec[T], val: T) -> ()"),
-    ("vec_get", "fn vec_get[T](v: ref Vec[T], idx: i64) -> T"),
-    ("vec_set", "fn vec_set[T](v: mut Vec[T], idx: i64, val: T) -> ()"),
-    ("vec_len", "fn vec_len[T](v: ref Vec[T]) -> i64"),
-    ("vec_cap", "fn vec_cap[T](v: ref Vec[T]) -> i64"),
-    ("vec_clear", "fn vec_clear[T](v: mut Vec[T]) -> ()"),
-    ("vec_pop", "fn vec_pop[T](v: mut Vec[T]) -> T"),
-    ("str_len", "fn str_len(s: str) -> i64"),
-    ("str_eq", "fn str_eq(a: str, b: str) -> bool"),
-    ("str_byte_at", "fn str_byte_at(s: str, idx: i64) -> u8"),
-    ("str_slice", "fn str_slice(s: str, start: i64, end: i64) -> str"),
-    ("argc", "fn argc() -> i64"),
-    ("arg_at", "fn arg_at(i: i64) -> str"),
-    ("sys_open_read", "fn sys_open_read(path: str) -> Result[i64, i64]"),
-    ("sys_open_write", "fn sys_open_write(path: str) -> Result[i64, i64]"),
-    ("sys_write_fd", "fn sys_write_fd(fd: i64, s: str) -> Result[i64, i64]"),
-    ("sys_read_echo", "fn sys_read_echo(fd: i64) -> Result[i64, i64]"),
-    ("sys_close", "fn sys_close(fd: i64) -> i64"),
-    ("sys_tcp_listen", "fn sys_tcp_listen(port: i64) -> Result[i64, i64]"),
-    ("sys_tcp_accept", "fn sys_tcp_accept(listen_fd: i64) -> Result[i64, i64]"),
-    ("sys_tcp_connect", "fn sys_tcp_connect(port: i64) -> Result[i64, i64]"),
-    ("sys_set_nonblock", "fn sys_set_nonblock(fd: i64) -> Result[i64, i64]"),
-    ("sys_poll_read", "fn sys_poll_read(fd: i64, timeout_ms: i64) -> Result[i64, i64]"),
-    ("sys_epoll_create", "fn sys_epoll_create() -> Result[i64, i64]"),
-    ("sys_epoll_ctl", "fn sys_epoll_ctl(epfd: i64, op: i64, fd: i64) -> Result[i64, i64]"),
-    ("sys_epoll_wait_one", "fn sys_epoll_wait_one(epfd: i64, timeout_ms: i64) -> Result[i64, i64]"),
-    ("sys_ev_create", "fn sys_ev_create() -> Result[i64, i64]"),
-    ("sys_ev_ctl", "fn sys_ev_ctl(evfd: i64, op: i64, fd: i64) -> Result[i64, i64]"),
-    ("sys_ev_wait_one", "fn sys_ev_wait_one(evfd: i64, timeout_ms: i64) -> Result[i64, i64]"),
-    ("sys_unlink", "fn sys_unlink(path: str) -> Result[i64, i64]"),
-    ("sys_mkdir", "fn sys_mkdir(path: str) -> Result[i64, i64]"),
-];
-
 
 fn extract_uri_pos(params: Option<&Json>) -> Option<(&str, usize, usize)> {
     let p = params?;
@@ -94,7 +55,7 @@ pub(super) fn handle_hover(docs: &HashMap<String, String>, params: Option<&Json>
     let src = docs.get(uri)?;
     let word = word_at(src, line, ch)?;
 
-    if let Some((_, sig)) = BUILTINS.iter().find(|(n, _)| *n == word) {
+    if let Some(sig) = crate::builtins::find_signature(word) {
         return Some(hover_code_block(sig));
     }
     for (_mod_uri, _mod_src, prog) in collect_module_scope(docs, uri) {
@@ -168,11 +129,11 @@ pub(super) fn handle_completion(docs: &HashMap<String, String>, params: Option<&
             escape_json(ty)
         ));
     }
-    for (name, sig) in BUILTINS {
+    for b in crate::builtins::ALL {
         items.push(format!(
             "{{\"label\":\"{}\",\"kind\":3,\"detail\":\"{}\"}}",
-            escape_json(name),
-            escape_json(sig)
+            escape_json(b.name),
+            escape_json(b.signature)
         ));
     }
     if let Some((uri, _, _)) = extract_uri_pos(params) {
@@ -284,7 +245,7 @@ pub(super) fn handle_signature_help(docs: &HashMap<String, String>, params: Opti
     let src = docs.get(uri)?;
     let (callee, active_param) = find_call_context(src, line, ch)?;
 
-    if let Some((_, sig)) = BUILTINS.iter().find(|(n, _)| *n == callee) {
+    if let Some(sig) = crate::builtins::find_signature(&callee) {
         return Some(format!(
             "{{\"signatures\":[{{\"label\":\"{}\"}}],\"activeSignature\":0,\"activeParameter\":{}}}",
             escape_json(sig),

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::diag::Diagnostic;
 use crate::ir::*;
-use crate::pe;
+use crate::format::pe;
 use crate::Target;
 
 use emit::compile_func;
@@ -136,10 +136,6 @@ impl SysAbi {
             },
         }
     }
-}
-
-pub fn compile_module(module: &IrModule) -> Result<AsmOutput, Vec<Diagnostic>> {
-    compile_module_for_target(module, Target::LinuxX86_64)
 }
 
 pub fn compile_module_for_target(
@@ -382,8 +378,8 @@ pub fn compile_module_for_target(
 /// Linux x86-64 ELF64 `.o` payload (`.text` + `.rodata` + relocations).
 pub fn compile_module_object(
     module: &IrModule,
-) -> Result<crate::elf_obj::ObjInput, Vec<Diagnostic>> {
-    use crate::elf_obj::{ObjInput, ObjReloc, R_X86_64_64, R_X86_64_PLT32};
+) -> Result<crate::format::elf_obj::ObjInput, Vec<Diagnostic>> {
+    use crate::format::elf_obj::{ObjInput, ObjReloc, R_X86_64_64, R_X86_64_PLT32};
 
     let abi = SysAbi::for_target(Target::LinuxX86_64);
     let mut enc = Encoder::new();
