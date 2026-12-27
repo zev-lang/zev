@@ -31,6 +31,58 @@ fn str_ends_with(s: str, suffix: str) -> bool {
     return true
 }
 
+fn str_contains(hay: str, needle: str) -> bool {
+    let hlen = str_len(hay)
+    let nlen = str_len(needle)
+    if nlen == 0 {
+        return true
+    }
+    if nlen > hlen {
+        return false
+    }
+    var i = 0
+    while i + nlen <= hlen {
+        var j = 0
+        var matched = true
+        while j < nlen {
+            if str_byte_at(hay, i + j) != str_byte_at(needle, j) {
+                matched = false
+                break
+            }
+            j = j + 1
+        }
+        if matched {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn sbuf_push_i64(buf: mut StrBuf, val: i64) {
+    if val == 0 {
+        sbuf_push_byte(buf, 48)
+        return
+    }
+    var v = val
+    if v < 0 {
+        sbuf_push_byte(buf, 45)
+        v = 0 - v
+    }
+    region dr {
+        var digs = vec_new[i64](dr, 24)
+        while v > 0 {
+            vec_push(mut digs, 48 + (v % 10))
+            v = v / 10
+        }
+        var i = vec_len(ref digs) - 1
+        while i >= 0 {
+            sbuf_push_byte(buf, vec_get(ref digs, i))
+            i = i - 1
+        }
+    }
+}
+
 fn str_find_byte(s: str, target: i64, start: i64) -> i64 {
     let n = str_len(s)
     var i = start
@@ -123,6 +175,26 @@ fn test_std_str_basic() -> i64 {
     }
     if !str_ends_with("main.zev", ".zev") || str_ends_with("main.rs", ".zev") {
         return 3
+    }
+    if !str_contains("hello zev world", "zev") || str_contains("hello world", "rust") || !str_contains("abc", "") {
+        return 4
+    }
+    region r {
+        var b1 = sbuf_new(r, 32)
+        sbuf_push_i64(mut b1, 0)
+        if !str_eq(sbuf_as_str(ref b1), "0") {
+            return 5
+        }
+        var b2 = sbuf_new(r, 32)
+        sbuf_push_i64(mut b2, 42)
+        if !str_eq(sbuf_as_str(ref b2), "42") {
+            return 6
+        }
+        var b3 = sbuf_new(r, 32)
+        sbuf_push_i64(mut b3, -12345)
+        if !str_eq(sbuf_as_str(ref b3), "-12345") {
+            return 7
+        }
     }
     return 0
 }
