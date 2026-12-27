@@ -157,6 +157,11 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0xF3, 0xA4]); // rep movsb
                 self.enc.emit(&[0x4D, 0x89, 0x48, 0x08]); // [r8 + 8] = new_len
             }
+            Inst::SBufClear { buf_ptr } => {
+                let b_loc = self.resolve(*buf_ptr);
+                self.load_into(Reg::R8, b_loc);
+                self.enc.emit(&[0x49, 0xC7, 0x40, 0x08, 0, 0, 0, 0]); // mov qword [r8 + 8], 0
+            }
             Inst::SBufPushByte { buf_ptr, byte } => {
                 let b_loc = self.resolve(*buf_ptr);
                 let byte_loc = self.resolve(*byte);

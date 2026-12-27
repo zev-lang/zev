@@ -426,6 +426,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::SBufNew { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
+            | Inst::SBufClear { .. }
             | Inst::SBufAsStr { .. } => self.emit_sys_or_str(inst, bb, inst_idx, inst_count),
             // Region arenas & Vec
             Inst::RegionEnter { .. }
@@ -796,6 +797,7 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SBufNew { .. }
                     | Inst::SBufPushStr { .. }
                     | Inst::SBufPushByte { .. }
+                    | Inst::SBufClear { .. }
                     | Inst::VecNew { .. }
                     | Inst::VecPush { .. }
             )

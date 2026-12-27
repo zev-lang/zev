@@ -185,6 +185,7 @@ impl Inst {
             | Inst::Exit { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
+            | Inst::SBufClear { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
@@ -340,6 +341,7 @@ impl Inst {
             | Inst::Exit { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
+            | Inst::SBufClear { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
@@ -492,6 +494,7 @@ impl Inst {
                 f(*buf_ptr);
                 f(*byte);
             }
+            Inst::SBufClear { buf_ptr } => f(*buf_ptr),
             Inst::SBufAsStr { buf_ptr, .. } => f(*buf_ptr),
             Inst::Add { lhs, rhs, .. }
             | Inst::Sub { lhs, rhs, .. }
@@ -700,6 +703,7 @@ impl Inst {
                 f(buf_ptr);
                 f(byte);
             }
+            Inst::SBufClear { buf_ptr } => f(buf_ptr),
             Inst::SBufAsStr { buf_ptr, .. } => f(buf_ptr),
             Inst::Add { lhs, rhs, .. }
             | Inst::Sub { lhs, rhs, .. }

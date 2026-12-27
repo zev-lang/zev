@@ -451,6 +451,13 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::ConstInt { dst: dummy, val: 0 });
                     return dummy;
                 }
+                if callee == "sbuf_clear" {
+                    let buf_ptr = self.lower_expr(&args[0]);
+                    self.emit(Inst::SBufClear { buf_ptr });
+                    let dummy = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: dummy, val: 0 });
+                    return dummy;
+                }
 
                 if callee == "vec_new" {
                     let rname = match &args[0].kind {

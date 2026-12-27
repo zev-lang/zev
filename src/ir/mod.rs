@@ -333,6 +333,10 @@ pub enum Inst {
         buf_ptr: VReg,
         byte: VReg,
     },
+    /// Resets StrBuf length to 0 in O(1) without freeing backing storage.
+    SBufClear {
+        buf_ptr: VReg,
+    },
     /// Zero-copy view of StrBuf as (ptr, len) str fat pointer.
     SBufAsStr {
         dst_ptr: VReg,

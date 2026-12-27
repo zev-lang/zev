@@ -300,6 +300,10 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_b_imm(cp_back);
                     self.enc.emit_str_uimm(X12, X9, 1); // store new_len
                 }
+                Inst::SBufClear { buf_ptr } => {
+                    self.load_vreg(X9, *buf_ptr);
+                    self.enc.emit_str_uimm(XZR, X9, 1); // len = 0
+                }
                 Inst::SBufPushByte { buf_ptr, byte } => {
                     self.load_vreg( X9, *buf_ptr);
                     self.load_vreg( X10, *byte);

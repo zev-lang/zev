@@ -62,6 +62,7 @@ const P_STR_I64: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::I64];
 const P_STR_I64_I64: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::I64, BuiltinParam::I64];
 const P_I64_STR: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::Str];
 const P_REF_SBUF: &[BuiltinParam] = &[BuiltinParam::RefStrBuf];
+const P_MUT_SBUF: &[BuiltinParam] = &[BuiltinParam::MutStrBuf];
 const P_MUT_SBUF_STR: &[BuiltinParam] = &[BuiltinParam::MutStrBuf, BuiltinParam::Str];
 const P_MUT_SBUF_I64: &[BuiltinParam] = &[BuiltinParam::MutStrBuf, BuiltinParam::I64];
 const P_STR_MUT_SBUF: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::MutStrBuf];
@@ -154,6 +155,12 @@ pub const ALL: &[BuiltinDef] = &[
         signature: "fn sbuf_as_str(buf: ref StrBuf) -> str",
         params: Some(P_REF_SBUF),
         ret: Some(BuiltinRet::Str),
+    },
+    BuiltinDef {
+        name: "sbuf_clear",
+        signature: "fn sbuf_clear(buf: mut StrBuf) -> ()",
+        params: Some(P_MUT_SBUF),
+        ret: Some(BuiltinRet::Unit),
     },
     // Polymorphic Vec intrinsics (typechecked specially in sema)
     BuiltinDef {
