@@ -49,11 +49,6 @@ fn tls_decode_record_header(buf: ref Vec[i64], off: i64, hdr_out: mut Vec[i64]) 
     return 0
 }
 
-fn main() -> i64 {
-    write_str("zev/packages/tls 0.1.0 (pre-alpha, RFC 8446 record layer)\n")
-    return 0
-}
-
 @test
 fn test_tls_record_header_roundtrip() -> i64 {
     region r {

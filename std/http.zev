@@ -19,7 +19,7 @@ fn http_method(req: str) -> str {
     return str_slice(req, 0, i)
 }
 
-// Returns the HTTP request path (e.g. "/users"), or "" if malformed.
+// Returns the HTTP request path (e.g. "/users", query string stripped), or "" if malformed.
 fn http_path(req: str) -> str {
     let n = str_len(req)
     var i = 0
@@ -33,12 +33,24 @@ fn http_path(req: str) -> str {
     var j = start
     while j < n {
         let b = str_byte_at(req, j) as i64
-        if b == 32 || b == 13 || b == 10 {
+        if b == 32 || b == 63 || b == 13 || b == 10 {
             break
         }
         j = j + 1
     }
     return str_slice(req, start, j)
+}
+
+fn http_status_text(code: i64) -> str {
+    if code == 200 { return "OK" }
+    if code == 201 { return "Created" }
+    if code == 204 { return "No Content" }
+    if code == 400 { return "Bad Request" }
+    if code == 401 { return "Unauthorized" }
+    if code == 403 { return "Forbidden" }
+    if code == 404 { return "Not Found" }
+    if code == 500 { return "Internal Server Error" }
+    return "OK"
 }
 
 // Returns the HTTP request body after `\r\n\r\n`, or "" if absent.
@@ -81,12 +93,15 @@ fn http_write_text(out: mut StrBuf, status: i64, reason: str, text_body: str) {
 
 @test
 fn test_std_http() -> i64 {
-    let req = "POST /api/users HTTP/1.1\r\nHost: localhost\r\n\r\n{\"name\":\"zev\"}"
+    let req = "POST /api/users?page=1 HTTP/1.1\r\nHost: localhost\r\n\r\n{\"name\":\"zev\"}"
     if !str_eq(http_method(req), "POST") {
         return 1
     }
     if !str_eq(http_path(req), "/api/users") {
         return 2
+    }
+    if !str_eq(http_status_text(404), "Not Found") {
+        return 7
     }
     let body = http_body(req)
     if !str_eq(body, "{\"name\":\"zev\"}") {

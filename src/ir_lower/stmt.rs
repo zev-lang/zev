@@ -259,9 +259,13 @@ impl<'a> FuncLowerer<'a> {
                     }
                 } else {
                     let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
+                    let is_indirect = match &init.kind {
+                        ExprKind::Ident(src_name) => self.lookup_var_ext(src_name).2,
+                        _ => false,
+                    };
                     let val = self.lower_expr(init);
                     let slot = self.new_slot(1);
-                    self.define_var(name.clone(), slot, var_ty);
+                    self.define_var_ext(name.clone(), slot, var_ty, is_indirect);
                     self.emit(Inst::StoreSlot { slot, src: val });
                 }
             }

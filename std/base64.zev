@@ -88,10 +88,6 @@ fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
     return 0
 }
 
-fn main() -> i64 {
-    write_str("zev/packages/base64 0.1.0\n")
-    return 0
-}
 
 @test
 fn test_base64_rfc4648_vectors() -> i64 {

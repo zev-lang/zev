@@ -110,10 +110,6 @@ fn toml_get_bool(src: str, section: str, key: str, default_val: bool) -> bool {
     return default_val
 }
 
-fn main() -> i64 {
-    write_str("zev/packages/toml 0.1.0\n")
-    return 0
-}
 
 @test
 fn test_toml_reader() -> i64 {

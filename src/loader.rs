@@ -109,8 +109,11 @@ impl Loader {
     }
 }
 
-/// Resolve an `import seg.seg2` path relative to `base_dir`, with `std.*` fallbacks
-/// (ancestor directories, current working directory, and repo root relative to the compiler binary).
+/// Resolve an `import seg.seg2` path relative to `base_dir`, with automatic fallbacks:
+///   1. Local project (`<base_dir>/<segs>.zev`)
+///   2. Explicit `std.<name>` (`std/<name>.zev`)
+///   3. Bare `<name>` in SDK `std/<name>.zev`
+///   4. Bare `<name>` in first-party `packages/<name>/src/main.zev`
 pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> {
     let mut dep = base_dir.to_path_buf();
     for seg in segs {
@@ -120,38 +123,48 @@ pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> 
     if dep.exists() {
         return Some(dep);
     }
-    if segs.first().map(|s| s.as_str()) == Some("std") {
+
+    let try_roots = |rel: &Path| -> Option<PathBuf> {
         for anc in base_dir.ancestors() {
-            let mut anc_dep = anc.to_path_buf();
-            for seg in segs {
-                anc_dep.push(seg);
-            }
-            anc_dep.set_extension("zev");
-            if anc_dep.exists() {
-                return Some(anc_dep);
+            let cand = anc.join(rel);
+            if cand.exists() {
+                return Some(cand);
             }
         }
-        let mut cwd_dep = PathBuf::new();
-        for seg in segs {
-            cwd_dep.push(seg);
-        }
-        cwd_dep.set_extension("zev");
-        if cwd_dep.exists() {
-            return Some(cwd_dep);
+        if rel.exists() {
+            return Some(rel.to_path_buf());
         }
         if let Ok(exe) = std::env::current_exe() {
             let mut root = exe;
             for _ in 0..3 {
                 root.pop();
             }
-            let mut exe_dep = root;
-            for seg in segs {
-                exe_dep.push(seg);
+            let cand = root.join(rel);
+            if cand.exists() {
+                return Some(cand);
             }
-            exe_dep.set_extension("zev");
-            if exe_dep.exists() {
-                return Some(exe_dep);
-            }
+        }
+        None
+    };
+
+    if segs.first().map(|s| s.as_str()) == Some("std") {
+        let mut rel = PathBuf::new();
+        for seg in segs {
+            rel.push(seg);
+        }
+        rel.set_extension("zev");
+        return try_roots(&rel);
+    }
+
+    if segs.len() == 1 {
+        let name = &segs[0];
+        let std_rel = PathBuf::from("std").join(format!("{}.zev", name));
+        if let Some(found) = try_roots(&std_rel) {
+            return Some(found);
+        }
+        let pkg_rel = PathBuf::from("packages").join(name).join("src").join("main.zev");
+        if let Some(found) = try_roots(&pkg_rel) {
+            return Some(found);
         }
     }
     None

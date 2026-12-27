@@ -272,16 +272,6 @@ fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
     }
 }
 
-fn main() -> i64 {
-    region r {
-        var out = sbuf_new(r, 64)
-        sha256_str_hex("abc", mut out)
-        write_str("sha256(\"abc\") = ")
-        write_str(sbuf_as_str(ref out))
-        write_str("\n")
-    }
-    return 0
-}
 
 @test
 fn test_sha256_and_hmac_vectors() -> i64 {

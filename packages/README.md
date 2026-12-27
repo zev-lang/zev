@@ -1,27 +1,26 @@
 # Zev First-Party Packages (`packages/`)
 
-Modular, zero-dependency, pure-Zev first-party packages inspired by modern native language ecosystems. Kept separate from the compiler core so binaries only pay for what they import.
+Heavy protocol & driver packages kept separate from the built-in SDK (`std/`). Everyday utilities live in **`std/`** (`base64`, `crypto`, `http`, `json`, `toml`, `uuid`, etc.) so apps don't need to install tons of small packages.
 
-| Package | Status | Description |
-|---|---|---|
-| [`crypto`](./crypto) | `alpha` | Pure-Zev SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104) verified against official test vectors |
-| [`tls`](./tls) | `pre-alpha` | Pure-Zev TLS 1.3 record framing, constants, and handshake scaffolding (*unaudited — not for production*) |
-| [`http`](./http) | `alpha` | HTTP/1.1 request-line parsing, status codes, and `Content-Length` JSON response builders |
-| [`base64`](./base64) | `alpha` | Pure-Zev RFC 4648 Base64 encoding & decoding |
-| [`toml`](./toml) | `alpha` | Pure-Zev TOML section/string/bool reader for `zev.toml` & `kax.toml` |
-| [`uuid`](./uuid) | `alpha` | Pure-Zev RFC 9562 UUIDv7 canonical formatter |
+All packages stay at **`v0.1.0`** until the API stabilizes.
 
-## Planned Roadmap
-- `kv` — embedded append-only key-value store backed by `region` arenas
-- `regex` — zero-backtracking NFA regex engine
+Bare imports resolve automatically in order:
+1. Local project (`./<name>.zev`)
+2. Built-in SDK (`std/<name>.zev`)
+3. First-party packages (`packages/<name>/src/main.zev`)
+
+| Package | Version | Status | Description |
+|---|---|---|---|
+| [`tls`](./tls) | `0.1.0` | `pre-alpha` | Pure-Zev TLS 1.3 (RFC 8446) record framing & protocol constants (*unaudited — not for production*) |
+
+## Planned First-Party Protocol Packages
 - `sql` / `sqlite` — typed SQL query builder & SQLite binding
+- `pg` — PostgreSQL v3 wire-protocol client
+- `redis` — RESP3 wire-protocol client
+- `ws` — WebSocket (RFC 6455) over `std/http` + `std/crypto` + `std/base64`
+- `otel` — OTLP HTTP/JSON tracing & metrics exporter
 
-## Running Package Tests
+## Running Tests
 ```bash
-zev test packages/crypto/src/main.zev
 zev test packages/tls/src/main.zev
-zev test packages/http/src/main.zev
-zev test packages/base64/src/main.zev
-zev test packages/toml/src/main.zev
-zev test packages/uuid/src/main.zev
 ```
