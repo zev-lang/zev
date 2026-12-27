@@ -46,9 +46,9 @@ The bootstrap compiler is written in **pure Rust `std` only** (zero external cra
 - **Explicit error handling & contracts:**
   - `Option[i64]` / `Result[i64, i64]` (returned in `rax:rdx`) with `?` propagation, `unwrap_or`, `is_some`, `is_ok`
   - Lightweight `requires` / `ensures` contracts (traps via `ud2` in safe mode)
-- **Clean control flow:** `if`/`else`, `while`, `for i in start..end`, `for x in vec` / `for x in ref vec`, `break`/`continue`, `match` (int, bool, enum variants, `_`), short-circuit `&&`/`||`.
+- **Clean control flow:** `if`/`else` statements and expressions (`let x = if cond { a } else { b }`), `while`, `for i in start..end`, `for x in vec` / `for x in ref vec`, `break`/`continue`, `match` (int, bool, enum variants, shorthand `Ok(v)`/`Err(e)`/`Some(v)`/`None`, `_`), short-circuit `&&`/`||`.
 - **Direct OS syscall I/O, networking, concurrency & CLI:** `write_str`, `eprint_str`, `print_i64` (including `i64::MIN`), `exit`, `sys_open_read`, `sys_open_write`, `sys_write_fd`, `sys_read_fd`, `sys_read_echo`, `sys_close`, `sys_tcp_listen` (`SO_REUSEPORT`, backlog 512), `sys_tcp_accept`, `sys_tcp_connect`, `sys_tcp_connect_ip`, `sys_udp_exchange`, batched `sys_epoll_wait` / `sys_ev_wait` into `Vec[i64]` (Linux `epoll` + macOS `kqueue`), zero-libc OS threads (`sys_thread_spawn` / `sys_thread_join` via raw `clone`/`futex` on Linux x86-64 & ARM64), hardware atomic `i64` ops (`sys_atomic_new`/`load`/`add`/`cas`/`free` via `lock xadd`/`lock cmpxchg` and ARMv8.0-A `ldaxr`/`stlxr`), `str_len`, `str_eq`, `str_byte_at`, `str_slice`, `argc()`, bounds-checked `arg_at(i)`.
-- **Pure-Zev `std/`, `packages/tls` & Self-Hosting Pipeline:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, `std/json` (zero-copy arena-backed), `std/http` (HTTP/1.1 keep-alive, case-insensitive headers, query params, parameterized `:id` routing), `std/sort` (quicksort/insertion sort + binary search with `fn(i64, i64) -> bool` comparators), **`packages/tls`** (pure-Zev TLS 1.3 interop verified live against OpenSSL 3.5.5: X25519, ChaCha20-Poly1305, SHA-256/SHA-512, Ed25519 RFC 8032 `CertificateVerify`, X.509 SAN/CN hostname enforcement, UDP DNS `dns_resolve_ipv4`), **`examples/http_server.zev`** (~23 KB), **`examples/multicore_http_server.zev`** (4-worker `SO_REUSEPORT` `epoll` server, **31 KB**, **>20,000 req/s**), and the complete pure-Zev self-hosting pipeline: **`selfhost/lex_core.zev` → `lexer.zev` → `parser.zev` → `sema.zev` → `ir.zev` → `codegen.zev` → `elf.zev`**, and **`selfhost/bootstrap.zev`**.
+- **Pure-Zev `std/`, `packages/tls` & Self-Hosting Pipeline:** `std/math`, `std/str`, `std/io`, `std/algo`, `std/bits`, `std/char`, `std/fs`, `std/map`, `std/csv`, `std/json` (zero-copy arena-backed), `std/http` (HTTP/1.1 keep-alive, case-insensitive headers, query params, parameterized `:id` routing), `std/sort` (quicksort/insertion sort + binary search with `fn(i64, i64) -> bool` comparators), **`packages/tls`** *(pre-alpha / unaudited; pure-Zev TLS 1.3 interop verified live against OpenSSL 3.5.5: X25519, ChaCha20-Poly1305, SHA-256/SHA-512, Ed25519 RFC 8032 `CertificateVerify`, X.509 SAN/CN hostname enforcement, UDP DNS `dns_resolve_ipv4`; system CA root chain verification not yet implemented)*, **`examples/http_server.zev`** (~23 KB), **`examples/multicore_http_server.zev`** (4-worker `SO_REUSEPORT` `epoll` server, **31 KB**, **>20,000 req/s**), and the complete pure-Zev self-hosting pipeline: **`selfhost/lex_core.zev` → `lexer.zev` → `parser.zev` → `sema.zev` → `ir.zev` → `codegen.zev` → `elf.zev`**, and **`selfhost/bootstrap.zev`**.
 - **Tooling & Editor Support:** Multi-file DAG `import` (`Z1010` cycle detection, `std.*` resolution), `--target linux-x86_64|linux-aarch64|macos-x86_64|macos-aarch64|windows-x86_64`, zero-dependency stdio JSON-RPC LSP (**`zev lsp`** with live diagnostics, cross-file hover/completion/go-to-definition, semantic tokens, and formatting), **VS Code extension** (`editors/vscode/`), `@test` + `zev test`, `zev fmt [-w|--check]`, `zev run -- <args...>`, `--dump-ir`, `--dump-asm`, `--release`, stable `Z0xxx–Z3xxx` error codes, `--error-format=json`, and 3-OS GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
 
 ## Quickstart
@@ -82,6 +82,20 @@ cargo build --release
 ./target/release/zev check broken.zev --error-format=json
 ```
 
+## Cross-Platform Capability Matrix
+
+| Capability | `linux-x86_64` | `linux-aarch64` | `macos-x86_64` | `macos-aarch64` | `windows-x86_64` |
+|---|---|---|---|---|---|
+| **Standalone executable** | ELF64 (E2E verified) | ELF64 (structural) | Mach-O 64 (structural) | Mach-O 64 (structural) | PE32+ `.exe` (structural) |
+| **`extern "C"` relocatable object** | ELF64 `.o` (E2E linked) | ELF64 `.o` (`EM_AARCH64`) | Mach-O `MH_OBJECT` | Mach-O `MH_OBJECT` | COFF `.obj` (Win64 ABI + shadow space) |
+| **Core I/O, files, CLI args** | Direct syscalls | Direct syscalls | Direct syscalls | Direct syscalls | `kernel32.dll` IAT |
+| **Event polling (`sys_ev_wait`)** | `epoll` (batched) | `epoll` (batched) | `kqueue` (batched) | `kqueue` (batched) | `ENOSYS` stub |
+| **OS threads & atomics** | `clone`/`futex` + `lock` | `clone`/`futex` + `ldaxr`/`stlxr` | Not yet wired | Not yet wired | Not yet wired |
+| **TCP / UDP networking** | Full (`sys_tcp_*`, `sys_udp_exchange`) | TCP (`sys_tcp_*`) | TCP (`sys_tcp_*`) | TCP (`sys_tcp_*`) | Not yet wired |
+| **`sys_env_get`** | `envp` (standalone) + `environ` GOT (`.o`) | Stub (`None`) | Stub (`None`) | Stub (`None`) | Stub (`None`) |
+
+> On Linux x86-64 hosts, non-Linux / ARM64 / Windows targets are verified structurally in `tests/cross_platform.rs` (headers, load commands/sections, symbols, relocations, and ABI encodings).
+
 ## Benchmarks (Linux x86-64, GCC 15.2.0, rustc 1.101.0)
 Reproduce with `./benchmarks/run.sh`:
 
@@ -94,7 +108,7 @@ Reproduce with `./benchmarks/run.sh`:
 
 ## Tests
 ```bash
-cargo test   # 128/128 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
+cargo test   # 147/147 passing (unit + cross-platform + native ELF64 E2E + negative safety tests)
 ./target/release/zev test selfhost/lexer.zev
 ./target/release/zev test selfhost/parser.zev
 ./target/release/zev test selfhost/sema.zev
