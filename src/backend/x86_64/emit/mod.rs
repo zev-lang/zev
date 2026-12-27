@@ -605,8 +605,9 @@ fn compute_vreg_spills(
                 }
                 Inst::LoadSlot { dst, slot }
                     if slot_regs.contains_key(slot) && {
-                        let last_use = last_use_in_bb.get(dst).copied().unwrap_or(inst_idx);
-                        !bb.insts[inst_idx + 1..last_use.min(bb.insts.len())]
+                        let start = inst_idx + 1;
+                        let end = last_use_in_bb.get(dst).copied().unwrap_or(inst_idx).min(bb.insts.len());
+                        start >= end || !bb.insts[start..end]
                             .iter()
                             .any(|i| matches!(i, Inst::StoreSlot { slot: s, .. } if s == slot))
                     } =>
