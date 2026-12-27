@@ -357,7 +357,17 @@ impl Parser {
                 _ => break,
             }
         }
-        let body = self.parse_block()?;
+        let mut body = self.parse_block()?;
+        if ret_ty != Type::Unit {
+            if let Some(Stmt::Expr { expr, span }) = body.stmts.last().cloned() {
+                if let Some(last) = body.stmts.last_mut() {
+                    *last = Stmt::Return {
+                        value: Some(expr),
+                        span,
+                    };
+                }
+            }
+        }
         let span = start_span.merge(body.span);
         Ok(FuncDecl {
             name,
