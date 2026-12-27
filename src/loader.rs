@@ -134,6 +134,12 @@ pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> 
         if rel.exists() {
             return Some(rel.to_path_buf());
         }
+        if let Ok(custom) = std::env::var("ZEV_STD_PATH") {
+            let cand = PathBuf::from(custom).join(rel);
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
         if let Ok(exe) = std::env::current_exe() {
             let mut root = exe;
             for _ in 0..3 {
@@ -143,6 +149,10 @@ pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> 
             if cand.exists() {
                 return Some(cand);
             }
+        }
+        let manifest_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+        if manifest_cand.exists() {
+            return Some(manifest_cand);
         }
         None
     };
