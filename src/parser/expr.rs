@@ -93,14 +93,38 @@ impl Parser {
             if matches!(self.peek_kind(), TokenKind::Dot) {
                 self.advance();
                 let (field, fspan) = self.expect_ident("field name")?;
-                let span = expr.span.merge(fspan);
-                expr = Expr {
-                    kind: ExprKind::Field {
-                        base: Box::new(expr),
-                        field,
-                    },
-                    span,
-                };
+                if matches!(self.peek_kind(), TokenKind::LParen) {
+                    // UFCS method-call syntax: `recv.foo(a, b)` -> `foo(recv, a, b)`.
+                    self.advance(); // '('
+                    let mut args = vec![expr];
+                    while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                        args.push(self.parse_expr(0)?);
+                        if matches!(self.peek_kind(), TokenKind::Comma) {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                    let close = self.expect(&TokenKind::RParen, "')'")?;
+                    let span = args[0].span.merge(close.span);
+                    expr = Expr {
+                        kind: ExprKind::Call {
+                            callee: field,
+                            type_args: Vec::new(),
+                            args,
+                        },
+                        span,
+                    };
+                } else {
+                    let span = expr.span.merge(fspan);
+                    expr = Expr {
+                        kind: ExprKind::Field {
+                            base: Box::new(expr),
+                            field,
+                        },
+                        span,
+                    };
+                }
             } else if matches!(self.peek_kind(), TokenKind::Question) {
                 let q = self.advance();
                 let span = expr.span.merge(q.span);
