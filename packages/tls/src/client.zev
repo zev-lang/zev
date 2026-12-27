@@ -103,35 +103,60 @@ fn tls_write_vec(fd: i64, data: ref Vec[i64]) -> Result[i64, i64] {
     }
 }
 
-fn tls_read_exact(fd: i64, count: i64, out: mut Vec[i64]) -> Result[i64, i64] {
+// Buffered exact read from TCP fd so over-read bytes from `sys_read_fd` are never discarded.
+fn tls_read_exact(
+fd: i64,
+count: i64,
+rbuf: mut Vec[i64],
+rstate: mut Vec[i64],
+out: mut Vec[i64],
+) -> Result[i64, i64] {
     var got = 0
     while got < count {
-        region r {
-            var tmp = sbuf_new(r, count - got + 16)
-            let rd = sys_read_fd(fd, mut tmp)
-            if !is_ok(rd) {
-                return rd
+        var rpos = vec_get(ref rstate, 0)
+        var rlen = vec_len(ref rbuf)
+        if rpos >= rlen {
+            vec_clear(rbuf)
+            vec_set(rstate, 0, 0)
+            rpos = 0
+            region r {
+                var tmp = sbuf_new(r, 4096)
+                let rd = sys_read_fd(fd, mut tmp)
+                if !is_ok(rd) {
+                    return rd
+                }
+                let n = unwrap_or(rd, 0)
+                if n <= 0 {
+                    return Err(5)
+                }
+                let s = sbuf_as_str(ref tmp)
+                var i = 0
+                while i < n {
+                    vec_push(rbuf, str_byte_at(s, i) & 255)
+                    i = i + 1
+                }
             }
-            let n = unwrap_or(rd, 0)
-            if n <= 0 {
-                return Err(5)
-            }
-            let s = sbuf_as_str(ref tmp)
-            var i = 0
-            while i < n && got < count {
-                vec_push(out, str_byte_at(s, i) & 255)
-                got = got + 1
-                i = i + 1
-            }
+            rlen = vec_len(ref rbuf)
         }
+        while rpos < rlen && got < count {
+            vec_push(out, vec_get(ref rbuf, rpos) & 255)
+            rpos = rpos + 1
+            got = got + 1
+        }
+        vec_set(rstate, 0, rpos)
     }
     return Ok(got)
 }
 
-fn tls_read_record(fd: i64, rec_out: mut Vec[i64]) -> Result[i64, i64] {
-    let _hr = tls_read_exact(fd, 5, rec_out)?
+fn tls_read_record(
+fd: i64,
+rbuf: mut Vec[i64],
+rstate: mut Vec[i64],
+rec_out: mut Vec[i64],
+) -> Result[i64, i64] {
+    let _hr = tls_read_exact(fd, 5, rbuf, rstate, rec_out)?
     let plen = ((vec_get(rec_out, 3) & 255) << 8) | (vec_get(rec_out, 4) & 255)
-    let _pr = tls_read_exact(fd, plen, rec_out)?
+    let _pr = tls_read_exact(fd, plen, rbuf, rstate, rec_out)?
     return Ok(5 + plen)
 }
 
@@ -146,6 +171,10 @@ out_body: mut StrBuf,
 ) -> Result[i64, i64] {
     let fd = sys_tcp_connect_ip(ip_le, port)?
     region r {
+        var rbuf = vec_new[i64](r, 16640)
+        var rstate = vec_new[i64](r, 2)
+        vec_push(mut rstate, 0)
+
         var client_rand = vec_new[i64](r, 32)
         tls_random_bytes(32, mut client_rand)
         var priv_key = vec_new[i64](r, 32)
@@ -177,7 +206,7 @@ out_body: mut StrBuf,
 
         // Read ServerHello record.
         var sh_rec = vec_new[i64](r, 512)
-        let _rsh = tls_read_record(fd, mut sh_rec)
+        let _rsh = tls_read_record(fd, mut rbuf, mut rstate, mut sh_rec)
         if !is_ok(_rsh) {
             sys_close(fd)
             return _rsh
@@ -198,7 +227,7 @@ out_body: mut StrBuf,
         // X25519 shared secret + transcript = ClientHello || ServerHello.
         var shared = vec_new[i64](r, 32)
         x25519_into(ref priv_key, ref srv_pub, mut shared)
-        var transcript = vec_new[i64](r, 2048)
+        var transcript = vec_new[i64](r, 8192)
         i = 0
         while i < vec_len(ref ch_hs) {
             vec_push(mut transcript, vec_get(ref ch_hs, i))
@@ -218,12 +247,14 @@ out_body: mut StrBuf,
         var s_hs_iv = vec_new[i64](r, 12)
         tls_derive_traffic_keys(ref s_hs_sec, mut s_hs_key, mut s_hs_iv)
 
-        // Read encrypted server handshake records until Finished (type 20).
+        // Read & reassemble encrypted server handshake records until Finished (type 20).
+        var hs_buf = vec_new[i64](r, 8192)
+        var hs_off = 0
         var srv_seq = 0
         var got_finished = false
         while !got_finished {
-            var erec = vec_new[i64](r, 4096)
-            let _rr = tls_read_record(fd, mut erec)
+            var erec = vec_new[i64](r, 16640)
+            let _rr = tls_read_record(fd, mut rbuf, mut rstate, mut erec)
             if !is_ok(_rr) {
                 sys_close(fd)
                 return _rr
@@ -233,27 +264,52 @@ out_body: mut StrBuf,
                 // Ignore middlebox ChangeCipherSpec.
                 continue
             }
-            var pt = vec_new[i64](r, 4096)
+            var pt = vec_new[i64](r, 16384)
             let ict = tls_open_record(ref s_hs_key, ref s_hs_iv, srv_seq, ref erec, mut pt)
             srv_seq = srv_seq + 1
             if ict != 22 {
                 sys_close(fd)
                 return Err(20)
             }
-            // Append decrypted handshake bytes to transcript and scan for Finished (msg_type=20).
-            var p = 0
-            while p < vec_len(ref pt) {
-                let mt = vec_get(ref pt, p) & 255
-                let mlen = ((vec_get(ref pt, p + 1) & 255) << 16) | ((vec_get(ref pt, p + 2) & 255) << 8) | (vec_get(ref pt, p + 3) & 255)
-                var j = 0
-                while j < 4 + mlen && p + j < vec_len(ref pt) {
-                    vec_push(mut transcript, vec_get(ref pt, p + j))
-                    j = j + 1
+            // Append decrypted handshake bytes into reassembly buffer.
+            var k = 0
+            while k < vec_len(ref pt) {
+                vec_push(mut hs_buf, vec_get(ref pt, k) & 255)
+                k = k + 1
+            }
+            // Consume all complete handshake messages (may span multiple TLS records).
+            while vec_len(ref hs_buf) - hs_off >= 4 {
+                let mt = vec_get(ref hs_buf, hs_off) & 255
+                let mlen = ((vec_get(ref hs_buf, hs_off + 1) & 255) << 16)
+                    | ((vec_get(ref hs_buf, hs_off + 2) & 255) << 8)
+                    | (vec_get(ref hs_buf, hs_off + 3) & 255)
+                if vec_len(ref hs_buf) - hs_off < 4 + mlen {
+                    break
                 }
                 if mt == 20 {
+                    // Verify server Finished verify_data against transcript BEFORE Finished.
+                    if mlen != 32 {
+                        sys_close(fd)
+                        return Err(50)
+                    }
+                    var exp_fin = vec_new[i64](r, 32)
+                    tls_finished_verify(ref s_hs_sec, ref transcript, mut exp_fin)
+                    var fi = 0
+                    while fi < 32 {
+                        if (vec_get(ref hs_buf, hs_off + 4 + fi) & 255) != (vec_get(ref exp_fin, fi) & 255) {
+                            sys_close(fd)
+                            return Err(51)
+                        }
+                        fi = fi + 1
+                    }
                     got_finished = true
                 }
-                p = p + 4 + mlen
+                var j = 0
+                while j < 4 + mlen {
+                    vec_push(mut transcript, vec_get(ref hs_buf, hs_off + j))
+                    j = j + 1
+                }
+                hs_off = hs_off + 4 + mlen
             }
         }
 
@@ -319,13 +375,17 @@ out_body: mut StrBuf,
         var total = 0
         while true {
             var rrec = vec_new[i64](r, 16640)
-            let rr = tls_read_record(fd, mut rrec)
+            let rr = tls_read_record(fd, mut rbuf, mut rstate, mut rrec)
             if !is_ok(rr) {
                 break
             }
             var rpt = vec_new[i64](r, 16384)
             let ict = tls_open_record(ref s_ap_key, ref s_ap_iv, ap_seq, ref rrec, mut rpt)
             ap_seq = ap_seq + 1
+            if ict < 0 {
+                sys_close(fd)
+                return Err(20)
+            }
             if ict == 23 {
                 i = 0
                 while i < vec_len(ref rpt) {
