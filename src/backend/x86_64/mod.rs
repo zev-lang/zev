@@ -423,6 +423,19 @@ pub fn compile_module_object(
     let mut needs_print_i64 = false;
     let mut needs_str_eq = false;
     let mut needs_region = false;
+    let mut needs_tcp_listen = false;
+    let mut needs_tcp_connect = false;
+    let mut needs_tcp_connect_ip = false;
+    let mut needs_udp_exchange = false;
+    let mut needs_env_get = false;
+    let mut needs_open_read = false;
+    let mut needs_open_write = false;
+    let mut needs_unlink = false;
+    let mut needs_mkdir = false;
+    let mut needs_stat = false;
+    let mut needs_readdir = false;
+    let mut needs_spawn = false;
+    let mut needs_thread = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -430,6 +443,19 @@ pub fn compile_module_object(
                     Inst::PrintI64 { .. } => needs_print_i64 = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
                     Inst::RegionEnter { .. } => needs_region = true,
+                    Inst::SysTcpListen { .. } => needs_tcp_listen = true,
+                    Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
+                    Inst::SysTcpConnectIp { .. } => needs_tcp_connect_ip = true,
+                    Inst::SysUdpExchange { .. } => needs_udp_exchange = true,
+                    Inst::SysEnvGet { .. } => needs_env_get = true,
+                    Inst::SysOpenRead { .. } => needs_open_read = true,
+                    Inst::SysOpenWrite { .. } => needs_open_write = true,
+                    Inst::SysUnlink { .. } => needs_unlink = true,
+                    Inst::SysMkdir { .. } => needs_mkdir = true,
+                    Inst::SysStat { .. } => needs_stat = true,
+                    Inst::SysReaddir { .. } => needs_readdir = true,
+                    Inst::SysSpawn { .. } => needs_spawn = true,
+                    Inst::SysThreadSpawn { .. } | Inst::SysThreadJoin { .. } => needs_thread = true,
                     _ => {}
                 }
             }
@@ -442,6 +468,64 @@ pub fn compile_module_object(
     if needs_str_eq {
         func_offsets.insert("__zev_str_eq".to_string(), enc.len());
         emit_str_eq_helper(&mut enc);
+    }
+    if needs_tcp_listen {
+        func_offsets.insert("__zev_tcp_listen".to_string(), enc.len());
+        emit_tcp_listen_helper(&mut enc, abi);
+    }
+    if needs_tcp_connect {
+        func_offsets.insert("__zev_tcp_connect".to_string(), enc.len());
+        emit_tcp_connect_helper(&mut enc, abi);
+    }
+    if needs_tcp_connect_ip {
+        func_offsets.insert("__zev_tcp_connect_ip".to_string(), enc.len());
+        emit_tcp_connect_ip_helper(&mut enc, abi);
+    }
+    if needs_udp_exchange {
+        func_offsets.insert("__zev_udp_exchange".to_string(), enc.len());
+        emit_udp_exchange_helper(&mut enc, abi);
+    }
+    if needs_env_get {
+        // Object files are linked by libc crt1.o (Zev's BSS_VADDR is unmapped); return None safely.
+        func_offsets.insert("__zev_env_get".to_string(), enc.len());
+        enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0 / None)
+        enc.emit(&[0x31, 0xD2]); // xor edx, edx
+        enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+        enc.emit_ret();
+    }
+    if needs_open_read {
+        func_offsets.insert("__zev_open_read".to_string(), enc.len());
+        emit_open_helper(&mut enc, abi, 0, 0);
+    }
+    if needs_open_write {
+        func_offsets.insert("__zev_open_write".to_string(), enc.len());
+        emit_open_helper(&mut enc, abi, 0x241, 0o644);
+    }
+    if needs_unlink {
+        func_offsets.insert("__zev_unlink".to_string(), enc.len());
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_unlink, 0);
+    }
+    if needs_mkdir {
+        func_offsets.insert("__zev_mkdir".to_string(), enc.len());
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_mkdir, 0o755);
+    }
+    if needs_stat {
+        func_offsets.insert("__zev_stat".to_string(), enc.len());
+        emit_stat_helper(&mut enc, abi);
+    }
+    if needs_readdir {
+        func_offsets.insert("__zev_readdir".to_string(), enc.len());
+        emit_readdir_helper(&mut enc, abi);
+    }
+    if needs_spawn {
+        func_offsets.insert("__zev_spawn".to_string(), enc.len());
+        emit_spawn_helper(&mut enc, abi);
+    }
+    if needs_thread {
+        func_offsets.insert("__zev_thread_spawn".to_string(), enc.len());
+        emit_thread_spawn_helper(&mut enc, abi);
+        func_offsets.insert("__zev_thread_join".to_string(), enc.len());
+        emit_thread_join_helper(&mut enc, abi);
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());
