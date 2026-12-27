@@ -1,0 +1,120 @@
+// Pure-Zev ASN.1 DER TLV parser & X.509 hostname matcher (v0.1.0, pre-alpha).
+// Foundation for full X.509 certificate chain verification in packages/tls.
+// WARNING: PRE-ALPHA / UNAUDITED — do NOT rely on this for production trust decisions.
+
+// Read one ASN.1 DER TLV starting at `off`.
+// Writes `[tag, content_offset, content_len, next_offset]` into `tlv_out`.
+// Returns 0 on ok, 1 if truncated or unsupported indefinite/oversized length.
+fn der_read_tlv(buf: ref Vec[i64], off: i64, tlv_out: mut Vec[i64]) -> i64 {
+    let n = vec_len(buf)
+    if off + 2 > n {
+        return 1
+    }
+    let tag = vec_get(buf, off) & 255
+    let l0 = vec_get(buf, off + 1) & 255
+    var c_off = off + 2
+    var c_len = 0
+    if l0 < 128 {
+        c_len = l0
+    } else {
+        let num_bytes = l0 & 127
+        if num_bytes == 0 || num_bytes > 4 || off + 2 + num_bytes > n {
+            return 1
+        }
+        var i = 0
+        while i < num_bytes {
+            c_len = (c_len << 8) | (vec_get(buf, off + 2 + i) & 255)
+            i = i + 1
+        }
+        c_off = off + 2 + num_bytes
+    }
+    if c_off + c_len > n {
+        return 1
+    }
+    vec_push(tlv_out, tag)
+    vec_push(tlv_out, c_off)
+    vec_push(tlv_out, c_len)
+    vec_push(tlv_out, c_off + c_len)
+    return 0
+}
+
+// Match an X.509 DNS SAN pattern (exact or single-label leading `*.`) against `host`.
+fn tls_hostname_matches(pattern: str, host: str) -> bool {
+    if str_eq(pattern, host) {
+        return true
+    }
+    let plen = str_len(pattern)
+    let hlen = str_len(host)
+    if plen >= 3 && str_byte_at(pattern, 0) == 42 && str_byte_at(pattern, 1) == 46 {
+        let suffix = str_slice(pattern, 1, plen) // ".example.com"
+        let slen = str_len(suffix)
+        if hlen <= slen {
+            return false
+        }
+        let prefix_len = hlen - slen
+        // Reject multi-label wildcard match (e.g. *.example.com must NOT match a.b.example.com)
+        var i = 0
+        while i < prefix_len {
+            if str_byte_at(host, i) == 46 {
+                return false
+            }
+            i = i + 1
+        }
+        return str_eq(str_slice(host, prefix_len, hlen), suffix)
+    }
+    return false
+}
+
+@test
+fn test_x509_der_and_hostname() -> i64 {
+    region r {
+        // DER SEQUENCE { IA5String "hi" }
+        var der = vec_new[i64](r, 16)
+        vec_push(mut der, 48) // SEQUENCE (0x30)
+        vec_push(mut der, 4)
+        vec_push(mut der, 22) // IA5String (0x16)
+        vec_push(mut der, 2)
+        vec_push(mut der, 104) // 'h'
+        vec_push(mut der, 105) // 'i'
+
+        var outer = vec_new[i64](r, 4)
+        if der_read_tlv(ref der, 0, mut outer) != 0 {
+            return 1
+        }
+        if vec_get(ref outer, 0) != 48 || vec_get(ref outer, 1) != 2 || vec_get(ref outer, 2) != 4 {
+            return 2
+        }
+        var inner = vec_new[i64](r, 4)
+        if der_read_tlv(ref der, vec_get(ref outer, 1), mut inner) != 0 {
+            return 3
+        }
+        if vec_get(ref inner, 0) != 22 || vec_get(ref inner, 2) != 2 {
+            return 4
+        }
+        // Long-form DER length (0x81 0x03)
+        var long_der = vec_new[i64](r, 8)
+        vec_push(mut long_der, 4)
+        vec_push(mut long_der, 129) // 0x81
+        vec_push(mut long_der, 3)
+        vec_push(mut long_der, 1)
+        vec_push(mut long_der, 2)
+        vec_push(mut long_der, 3)
+        var ltlv = vec_new[i64](r, 4)
+        if der_read_tlv(ref long_der, 0, mut ltlv) != 0 || vec_get(ref ltlv, 2) != 3 || vec_get(ref ltlv, 3) != 6 {
+            return 5
+        }
+    }
+    if !tls_hostname_matches("example.com", "example.com") {
+        return 6
+    }
+    if !tls_hostname_matches("*.example.com", "api.example.com") {
+        return 7
+    }
+    if tls_hostname_matches("*.example.com", "a.b.example.com") {
+        return 8
+    }
+    if tls_hostname_matches("*.example.com", "example.com") {
+        return 9
+    }
+    return 0
+}

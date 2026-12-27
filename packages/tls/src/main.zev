@@ -4,6 +4,9 @@
 
 import x25519
 import keyschedule
+import handshake
+import x509
+import dns
 
 // Content types (RFC 8446 §5.1)
 fn tls_ct_change_cipher_spec() -> i64 { return 20 }

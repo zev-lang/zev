@@ -1,0 +1,146 @@
+// Pure-Zev RFC 1035 DNS wire query encoder & A-record extractor (v0.1.0, pre-alpha).
+
+// Encode a standard recursive DNS A-record query for `hostname` with `tx_id`.
+fn dns_encode_query_a(hostname: str, tx_id: i64, out: mut Vec[i64]) {
+    // 12-byte header
+    vec_push(out, (tx_id >> 8) & 255)
+    vec_push(out, tx_id & 255)
+    vec_push(out, 1) // RD=1 (recursion desired)
+    vec_push(out, 0)
+    vec_push(out, 0) // QDCOUNT = 1
+    vec_push(out, 1)
+    vec_push(out, 0) // ANCOUNT = 0
+    vec_push(out, 0)
+    vec_push(out, 0) // NSCOUNT = 0
+    vec_push(out, 0)
+    vec_push(out, 0) // ARCOUNT = 0
+    vec_push(out, 0)
+
+    // QNAME labels
+    let n = str_len(hostname)
+    var i = 0
+    while i < n {
+        var j = i
+        while j < n && str_byte_at(hostname, j) != 46 {
+            j = j + 1
+        }
+        let llen = j - i
+        if llen > 0 {
+            vec_push(out, llen & 255)
+            var k = i
+            while k < j {
+                vec_push(out, str_byte_at(hostname, k) & 255)
+                k = k + 1
+            }
+        }
+        i = j + 1
+    }
+    vec_push(out, 0) // root terminator
+    vec_push(out, 0) // QTYPE = A (1)
+    vec_push(out, 1)
+    vec_push(out, 0) // QCLASS = IN (1)
+    vec_push(out, 1)
+}
+
+// Extract the first IPv4 A-record from a DNS response as network-byte-order u32
+// (ready for `sys_tcp_connect_ip(ip_le, port)`). Returns -1 if not found.
+fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
+    let n = vec_len(resp)
+    if n < 12 {
+        return -1
+    }
+    let ancount = ((vec_get(resp, 6) & 255) << 8) | (vec_get(resp, 7) & 255)
+    if ancount == 0 {
+        return -1
+    }
+    // Skip question section (starts at 12)
+    var p = 12
+    while p < n && vec_get(resp, p) != 0 {
+        let ll = vec_get(resp, p) & 255
+        if (ll & 192) == 192 {
+            p = p + 2
+            break
+        }
+        p = p + 1 + ll
+    }
+    if p < n && vec_get(resp, p) == 0 {
+        p = p + 1
+    }
+    p = p + 4 // QTYPE + QCLASS
+
+    var ai = 0
+    while ai < ancount && p + 12 <= n {
+        // Skip answer NAME (pointer or labels)
+        if (vec_get(resp, p) & 192) == 192 {
+            p = p + 2
+        } else {
+            while p < n && vec_get(resp, p) != 0 {
+                p = p + 1 + (vec_get(resp, p) & 255)
+            }
+            p = p + 1
+        }
+        if p + 10 > n {
+            return -1
+        }
+        let rtype = ((vec_get(resp, p) & 255) << 8) | (vec_get(resp, p + 1) & 255)
+        let rdlen = ((vec_get(resp, p + 8) & 255) << 8) | (vec_get(resp, p + 9) & 255)
+        p = p + 10
+        if p + rdlen > n {
+            return -1
+        }
+        if rtype == 1 && rdlen == 4 {
+            let b0 = vec_get(resp, p) & 255
+            let b1 = vec_get(resp, p + 1) & 255
+            let b2 = vec_get(resp, p + 2) & 255
+            let b3 = vec_get(resp, p + 3) & 255
+            return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        }
+        p = p + rdlen
+        ai = ai + 1
+    }
+    return -1
+}
+
+@test
+fn test_dns_query_and_parse_a() -> i64 {
+    region r {
+        var q = vec_new[i64](r, 64)
+        dns_encode_query_a("a.b", 4660, mut q)
+        // Header(12) + "\x01a\x01b\x00"(5) + QTYPE(2) + QCLASS(2) = 21 bytes
+        if vec_len(ref q) != 21 {
+            return 1
+        }
+        if vec_get(ref q, 12) != 1 || vec_get(ref q, 13) != 97 || vec_get(ref q, 14) != 1 || vec_get(ref q, 15) != 98 {
+            return 2
+        }
+        // Build response with ANCOUNT=1 returning 127.0.0.1
+        var resp = vec_new[i64](r, 64)
+        var i = 0
+        while i < 21 {
+            vec_push(mut resp, vec_get(ref q, i))
+            i = i + 1
+        }
+        vec_set(mut resp, 7, 1) // ANCOUNT = 1
+        // Answer: ptr to 12 (0xc0 0x0c), TYPE=A(1), CLASS=IN(1), TTL=60, RDLEN=4, 127.0.0.1
+        vec_push(mut resp, 192)
+        vec_push(mut resp, 12)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 1)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 1)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 60)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 4)
+        vec_push(mut resp, 127)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 0)
+        vec_push(mut resp, 1)
+        if dns_parse_first_a(ref resp) != 16777343 {
+            return 3
+        }
+    }
+    return 0
+}
