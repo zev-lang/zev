@@ -319,6 +319,19 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_connect_ip" => {
+                let ip_le = self.lower_expr(&args[0]);
+                let port = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpConnectIp {
+                    dst_tag,
+                    dst_val,
+                    ip_le,
+                    port,
+                });
+                (dst_tag, dst_val)
+            }
             _ => return None,
         };
         Some(pair)

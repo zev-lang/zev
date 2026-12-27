@@ -30,6 +30,20 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_tcp_connect".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysTcpConnectIp {
+                dst_tag,
+                dst_val,
+                ip_le,
+                port,
+            } => {
+                let ip_loc = self.resolve(*ip_le);
+                let p_loc = self.resolve(*port);
+                self.load_into(Reg::Rdi, ip_loc);
+                self.load_into(Reg::Rsi, p_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_tcp_connect_ip".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysTcpAccept {
                 dst_tag,
                 dst_val,

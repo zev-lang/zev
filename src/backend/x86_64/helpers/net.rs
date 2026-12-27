@@ -98,6 +98,83 @@ pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi:
     patch(enc, js_err3, err_close);
 }
 
+/// Emit `__zev_tcp_connect_ip(rdi: ip_le, rsi: port) -> (rax: tag, rdx: fd_or_errno)`.
+/// Connects to any IPv4 address (network-byte-order u32 in `rdi`) and `port` in `rsi`.
+pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, abi: SysAbi) {
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x66, 0xC1, 0xC6, 8]); // rol si, 8 (htons(port))
+    enc.emit(&[0x48, 0x89, 0x75, 0xF8]); // mov [rbp - 8], rsi (sin_port)
+    enc.emit(&[0x89, 0x7D, 0xEC]); // mov [rbp - 20], edi (ip_le)
+
+    // socket(AF_INET=2, SOCK_STREAM=1, 0)
+    enc.emit_mov_edi_imm32(2);
+    enc.emit_mov_esi_imm32(1);
+    enc.emit_xor_edx_edx();
+    enc.emit_mov_eax_imm32(abi.sys_socket);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]);
+    let js_err1 = enc.len() - 4;
+    enc.emit(&[0x48, 0x89, 0x45, 0xF0]); // fd
+
+    enc.emit(&[0x48, 0xC7, 0x45, 0xE0, 0, 0, 0, 0]);
+    enc.emit(&[0x48, 0xC7, 0x45, 0xE8, 0, 0, 0, 0]);
+    if abi.bsd_sockaddr {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 16, 2]);
+    } else {
+        enc.emit(&[0x66, 0xC7, 0x45, 0xE0, 2, 0]);
+    }
+    enc.emit(&[0x0F, 0xB7, 0x45, 0xF8]);
+    enc.emit(&[0x66, 0x89, 0x45, 0xE2]); // sin_port
+    enc.emit(&[0x8B, 0x45, 0xEC]);
+    enc.emit(&[0x89, 0x45, 0xE4]); // sin_addr = ip_le
+
+    // connect(fd, [rbp - 32], 16)
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
+    enc.emit(&[0x48, 0x8D, 0x75, 0xE0]);
+    enc.emit_mov_edx_imm32(16);
+    enc.emit_mov_eax_imm32(abi.sys_connect);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]);
+    let js_err2 = enc.len() - 4;
+
+    enc.emit(&[0x48, 0x8B, 0x55, 0xF0]);
+    enc.emit_mov_eax_imm32(1);
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let err_close = enc.len();
+    enc.emit_neg_rax();
+    enc.emit(&[0x48, 0x89, 0x45, 0xF8]);
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
+    enc.emit_mov_eax_imm32(abi.sys_close);
+    enc.emit_syscall();
+    enc.emit(&[0x48, 0x8B, 0x55, 0xF8]);
+    enc.emit(&[0x31, 0xC0]);
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let err_no_close = enc.len();
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]);
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+
+    let patch = |enc: &mut Encoder, pos: usize, target: usize| {
+        let rel = (target as isize - (pos + 4) as isize) as i32;
+        enc.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    };
+    patch(enc, js_err1, err_no_close);
+    patch(enc, js_err2, err_close);
+}
+
 /// Emit `__zev_tcp_connect(rdi: port) -> (rax: tag, rdx: fd_or_errno)`.
 /// Connects to loopback 127.0.0.1:port.
 pub(in crate::backend::x86_64) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {

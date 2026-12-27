@@ -68,6 +68,14 @@ impl Encoder {
         self.emit_u32(0x9100_0000 | ((imm12 & 0xFFF) << 10) | (src << 5) | dst);
     }
 
+    pub(super) fn emit_add_rr(&mut self, dst: u32, a: u32, b: u32) {
+        self.emit_u32(0x8B00_0000 | (b << 16) | (a << 5) | dst);
+    }
+
+    pub(super) fn emit_sub_rr(&mut self, dst: u32, a: u32, b: u32) {
+        self.emit_u32(0xCB00_0000 | (b << 16) | (a << 5) | dst);
+    }
+
     pub(super) fn emit_sub_imm12(&mut self, dst: u32, src: u32, imm12: u32) {
         self.emit_u32(0xD100_0000 | ((imm12 & 0xFFF) << 10) | (src << 5) | dst);
     }

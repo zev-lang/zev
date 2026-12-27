@@ -262,6 +262,13 @@ pub enum Inst {
         dst_val: VReg,
         port: VReg,
     },
+    /// Connects to arbitrary IPv4 (network-byte-order `ip_le`) and `port` over TCP -> (tag, fd_or_errno).
+    SysTcpConnectIp {
+        dst_tag: VReg,
+        dst_val: VReg,
+        ip_le: VReg,
+        port: VReg,
+    },
     /// Loads process argc from BSS saved by `_start`.
     Argc {
         dst: VReg,

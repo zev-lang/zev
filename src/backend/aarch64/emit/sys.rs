@@ -107,6 +107,17 @@ impl<'a> EmitCtx<'a> {
                     self.store_vreg( X0, *dst_tag);
                     self.store_vreg( X1, *dst_val);
                 }
+                Inst::SysTcpConnectIp {
+                    dst_tag,
+                    dst_val,
+                    ..
+                } => {
+                    // Fallback ENOSYS on AArch64 for now.
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.enc.emit_mov_imm64(X1, 38);
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
+                }
                 Inst::SysTcpAccept {
                     dst_tag,
                     dst_val,
@@ -596,8 +607,45 @@ impl<'a> EmitCtx<'a> {
                 Inst::Argc { dst } => {
                     self.store_vreg( X27, *dst);
                 }
-                Inst::SysTimeNs { dst } | Inst::SysSleepMs { dst, .. } => {
-                    self.enc.emit_mov_imm64(X0, 0);
+                Inst::SysTimeNs { dst } => {
+                    if !self.abi.is_macos {
+                        // sub sp, sp, #16; clock_gettime(CLOCK_MONOTONIC=1, sp)
+                        self.enc.emit_sub_sp(16);
+                        self.enc.emit_mov_imm64(X0, 1);
+                        self.enc.emit_add_imm12(X1, SP, 0);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 113); // SYS_clock_gettime (Linux ARM64)
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_ldr_uimm(X9, SP, 0); // tv_sec
+                        self.enc.emit_ldr_uimm(X10, SP, 1); // tv_nsec
+                        self.enc.emit_add_sp(16);
+                        self.enc.emit_mov_imm64(X11, 1_000_000_000);
+                        self.enc.emit_mul(X0, X9, X11);
+                        self.enc.emit_add_rr(X0, X0, X10);
+                    } else {
+                        self.enc.emit_mov_imm64(X0, 0);
+                    }
+                    self.store_vreg(X0, *dst);
+                }
+                Inst::SysSleepMs { dst, ms } => {
+                    if !self.abi.is_macos {
+                        self.load_vreg(X9, *ms);
+                        self.enc.emit_mov_imm64(X10, 1000);
+                        self.enc.emit_sdiv(X11, X9, X10); // sec = ms / 1000
+                        self.enc.emit_mul(X12, X11, X10); // sec * 1000
+                        self.enc.emit_sub_rr(X13, X9, X12); // rem_ms
+                        self.enc.emit_mov_imm64(X10, 1_000_000);
+                        self.enc.emit_mul(X13, X13, X10); // nsec
+                        self.enc.emit_sub_sp(16);
+                        self.enc.emit_str_uimm(X11, SP, 0); // tv_sec
+                        self.enc.emit_str_uimm(X13, SP, 1); // tv_nsec
+                        self.enc.emit_add_imm12(X0, SP, 0); // req = sp
+                        self.enc.emit_mov_imm64(X1, 0); // rem = NULL
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 101); // SYS_nanosleep (Linux ARM64)
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_add_sp(16);
+                    } else {
+                        self.enc.emit_mov_imm64(X0, 0);
+                    }
                     self.store_vreg(X0, *dst);
                 }
                 Inst::ArgAt {

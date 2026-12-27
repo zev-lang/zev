@@ -142,6 +142,9 @@ impl Inst {
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysTcpConnectIp {
+                dst_tag, dst_val, ..
+            }
             | Inst::Call2 {
                 dst_tag, dst_val, ..
             } => {
@@ -293,6 +296,9 @@ impl Inst {
             | Inst::SysTcpConnect {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysTcpConnectIp {
+                dst_tag, dst_val, ..
+            }
             | Inst::Call2 {
                 dst_tag, dst_val, ..
             } => {
@@ -378,6 +384,10 @@ impl Inst {
             Inst::SysClose { fd, .. } => f(*fd),
             Inst::SysReadEcho { fd, .. } => f(*fd),
             Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(*port),
+            Inst::SysTcpConnectIp { ip_le, port, .. } => {
+                f(*ip_le);
+                f(*port);
+            }
             Inst::SysTcpAccept { listen_fd, .. } => f(*listen_fd),
             Inst::SysSetNonblock { fd, .. } => f(*fd),
             Inst::SysPollRead { fd, timeout_ms, .. } => {
@@ -581,6 +591,10 @@ impl Inst {
             Inst::SysClose { fd, .. } => f(fd),
             Inst::SysReadEcho { fd, .. } => f(fd),
             Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(port),
+            Inst::SysTcpConnectIp { ip_le, port, .. } => {
+                f(ip_le);
+                f(port);
+            }
             Inst::SysTcpAccept { listen_fd, .. } => f(listen_fd),
             Inst::SysSetNonblock { fd, .. } => f(fd),
             Inst::SysPollRead { fd, timeout_ms, .. } => {
