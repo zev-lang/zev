@@ -1,0 +1,91 @@
+// Pure-Zev minimal regex matcher (zero dependencies, no backtracking blowup).
+// Supports: literals, `.` (any), `^` (start), `$` (end), `*` (0+), `+` (1+), `?` (0/1).
+
+fn rx_match_char(p_ch: i64, t_ch: i64) -> bool {
+    return p_ch == 46 || p_ch == t_ch
+}
+
+fn rx_match_here(pat: str, pi: i64, text: str, ti: i64) -> bool {
+    let plen = str_len(pat)
+    let tlen = str_len(text)
+    if pi >= plen {
+        return true
+    }
+    let ch = str_byte_at(pat, pi)
+    if ch == 36 && pi + 1 == plen {
+        return ti == tlen
+    }
+    if pi + 1 < plen {
+        let q = str_byte_at(pat, pi + 1)
+        if q == 42 {
+            return rx_match_star(ch, pat, pi + 2, text, ti)
+        }
+        if q == 43 {
+            if ti < tlen && rx_match_char(ch, str_byte_at(text, ti)) {
+                return rx_match_star(ch, pat, pi + 2, text, ti + 1)
+            }
+            return false
+        }
+        if q == 63 {
+            if ti < tlen && rx_match_char(ch, str_byte_at(text, ti)) {
+                if rx_match_here(pat, pi + 2, text, ti + 1) {
+                    return true
+                }
+            }
+            return rx_match_here(pat, pi + 2, text, ti)
+        }
+    }
+    if ti < tlen && rx_match_char(ch, str_byte_at(text, ti)) {
+        return rx_match_here(pat, pi + 1, text, ti + 1)
+    }
+    return false
+}
+
+fn rx_match_star(c: i64, pat: str, pi: i64, text: str, ti: i64) -> bool {
+    let tlen = str_len(text)
+    var pos = ti
+    while true {
+        if rx_match_here(pat, pi, text, pos) {
+            return true
+        }
+        if pos >= tlen || !rx_match_char(c, str_byte_at(text, pos)) {
+            break
+        }
+        pos = pos + 1
+    }
+    return false
+}
+
+fn regex_is_match(pat: str, text: str) -> bool {
+    let plen = str_len(pat)
+    let tlen = str_len(text)
+    if plen == 0 {
+        return true
+    }
+    if str_byte_at(pat, 0) == 94 {
+        return rx_match_here(pat, 1, text, 0)
+    }
+    var i = 0
+    while i <= tlen {
+        if rx_match_here(pat, 0, text, i) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+@test
+fn test_std_regex() -> i64 {
+    if !regex_is_match("zev", "hello zev world") { return 1 }
+    if regex_is_match("rust", "hello zev world") { return 2 }
+    if !regex_is_match("^hello", "hello zev") { return 3 }
+    if regex_is_match("^zev", "hello zev") { return 4 }
+    if !regex_is_match("zev$", "hello zev") { return 5 }
+    if regex_is_match("hello$", "hello zev") { return 6 }
+    if !regex_is_match("a.c", "axc") { return 7 }
+    if !regex_is_match("ab*c", "ac") || !regex_is_match("ab*c", "abbbc") { return 8 }
+    if regex_is_match("ab+c", "ac") || !regex_is_match("ab+c", "abc") { return 9 }
+    if !regex_is_match("colou?r", "color") || !regex_is_match("colou?r", "colour") { return 10 }
+    return 0
+}

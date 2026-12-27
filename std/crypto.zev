@@ -272,6 +272,48 @@ fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
     }
 }
 
+// HKDF-Extract (RFC 5869 §2.2): PRK = HMAC-SHA256(salt, IKM)
+fn hkdf_extract_into(salt: ref Vec[i64], ikm: ref Vec[i64], prk_out: mut Vec[i64]) {
+    hmac_sha256_into(salt, ikm, prk_out)
+}
+
+// HKDF-Expand (RFC 5869 §2.3): derives `out_len` bytes (<= 255 * 32) into `okm_out`.
+fn hkdf_expand_into(prk: ref Vec[i64], info: ref Vec[i64], out_len: i64, okm_out: mut Vec[i64]) {
+    region r {
+        var t_prev = vec_new[i64](r, 32)
+        var produced = 0
+        var counter = 1
+        while produced < out_len {
+            var input = vec_new[i64](r, vec_len(ref t_prev) + vec_len(info) + 1)
+            var i = 0
+            while i < vec_len(ref t_prev) {
+                vec_push(mut input, vec_get(ref t_prev, i))
+                i = i + 1
+            }
+            i = 0
+            while i < vec_len(info) {
+                vec_push(mut input, vec_get(info, i) & 255)
+                i = i + 1
+            }
+            vec_push(mut input, counter & 255)
+
+            var t_cur = vec_new[i64](r, 32)
+            hmac_sha256_into(prk, ref input, mut t_cur)
+            vec_clear(mut t_prev)
+            i = 0
+            while i < 32 {
+                let b = vec_get(ref t_cur, i)
+                vec_push(mut t_prev, b)
+                if produced < out_len {
+                    vec_push(okm_out, b)
+                    produced = produced + 1
+                }
+                i = i + 1
+            }
+            counter = counter + 1
+        }
+    }
+}
 
 @test
 fn test_sha256_and_hmac_vectors() -> i64 {
@@ -313,6 +355,50 @@ fn test_sha256_and_hmac_vectors() -> i64 {
         }
         if !str_eq(sbuf_as_str(ref mac_hex), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843") {
             return 3
+        }
+        // RFC 5869 HKDF-SHA256 Test Case 1
+        var ikm = vec_new[i64](r, 22)
+        var ii = 0
+        while ii < 22 {
+            vec_push(mut ikm, 11)
+            ii = ii + 1
+        }
+        var salt = vec_new[i64](r, 13)
+        ii = 0
+        while ii < 13 {
+            vec_push(mut salt, ii)
+            ii = ii + 1
+        }
+        var info = vec_new[i64](r, 10)
+        ii = 0
+        while ii < 10 {
+            vec_push(mut info, 240 + ii)
+            ii = ii + 1
+        }
+        var prk = vec_new[i64](r, 32)
+        hkdf_extract_into(ref salt, ref ikm, mut prk)
+        var prk_hex = sbuf_new(r, 64)
+        ii = 0
+        while ii < 32 {
+            push_hex_byte(vec_get(ref prk, ii), mut prk_hex)
+            ii = ii + 1
+        }
+        if !str_eq(sbuf_as_str(ref prk_hex), "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5") {
+            return 4
+        }
+        var okm = vec_new[i64](r, 42)
+        hkdf_expand_into(ref prk, ref info, 42, mut okm)
+        if vec_len(ref okm) != 42 {
+            return 5
+        }
+        var okm_hex = sbuf_new(r, 84)
+        ii = 0
+        while ii < 42 {
+            push_hex_byte(vec_get(ref okm, ii), mut okm_hex)
+            ii = ii + 1
+        }
+        if !str_eq(sbuf_as_str(ref okm_hex), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865") {
+            return 6
         }
     }
     return 0
