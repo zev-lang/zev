@@ -172,6 +172,28 @@ impl<'a> FuncLowerer<'a> {
                     self.lower_struct_fields_into(ptr, 0, sname, fields);
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
                 } else if matches!(
+                    &init.kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(
+                            self.func_ast_ret_tys.get(callee),
+                            Some(Type::Struct(sname)) if !self.enums.contains_key(sname)
+                        )
+                ) {
+                    let sname = match &init.kind {
+                        ExprKind::Call { callee, .. } => match self.func_ast_ret_tys.get(callee) {
+                            Some(Type::Struct(s)) => s.clone(),
+                            _ => unreachable!(),
+                        },
+                        _ => unreachable!(),
+                    };
+                    let pty = Type::Struct(sname);
+                    let words = self.option_result_words(&pty);
+                    let slot = self.new_slot(words);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    self.lower_sret_into(ptr, init, &pty);
+                    self.define_var_ext(name.clone(), slot, pty, false);
+                } else if matches!(
                     init.kind,
                     ExprKind::Call { .. }
                         | ExprKind::Ident(_)
@@ -800,7 +822,7 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Return { value, .. } => {
-                if self.ret_ty.is_sret_ty() {
+                if self.ret_ty.is_sret_ty() || matches!(self.ret_ty, Type::Struct(_)) {
                     let expr = value.as_ref().expect("sema checked return value");
                     let sret_slot = self.sret_slot.expect("sret hidden param");
                     let dst_ptr = self.new_vreg();

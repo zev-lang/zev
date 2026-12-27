@@ -81,6 +81,7 @@ impl<'a> FuncLowerer<'a> {
         match ty {
             Type::Option(inner) => 1 + self.payload_words(inner),
             Type::Result(ok, err) => 1 + self.payload_words(ok).max(self.payload_words(err)),
+            Type::Struct(_) => self.payload_words(ty),
             _ => 1,
         }
     }

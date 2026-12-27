@@ -17,6 +17,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
         .map(|fd| {
             let rt = match &fd.ret_ty {
                 Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
+                Type::Struct(_) => IrType::Void,
                 other => lower_type(other),
             };
             (fd.name.clone(), rt)
@@ -70,6 +71,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 params: Vec::new(),
                 ret_ty: match &f.ret_ty {
                     Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
+                    Type::Struct(_) => IrType::Void,
                     other => lower_type(other),
                 },
                 slot_words: Vec::new(),
@@ -101,7 +103,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
         let entry = lb.new_block();
         lb.cur_bb = entry;
 
-        if lb.ret_ty.is_sret_ty() {
+        if lb.ret_ty.is_sret_ty() || matches!(lb.ret_ty, Type::Struct(_)) {
             let sret_slot = lb.new_slot(1);
             lb.func.params.push((IrType::Ptr, sret_slot));
             lb.sret_slot = Some(sret_slot);

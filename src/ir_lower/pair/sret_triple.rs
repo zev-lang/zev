@@ -15,10 +15,26 @@ impl<'a> FuncLowerer<'a> {
                     src: z,
                 });
             }
+            ExprKind::StructInit { name, fields, .. } => {
+                let layout = self.structs.get(name).expect("sema validated").clone();
+                for (fname, fexpr) in fields {
+                    let off = layout.field(fname).expect("sema validated").1;
+                    let val = self.lower_expr(fexpr);
+                    self.emit(Inst::StoreMem {
+                        ptr: dst_ptr,
+                        offset: off as i32,
+                        src: val,
+                    });
+                }
+            }
             ExprKind::Ident(name) => {
-                let (slot, _) = self.lookup_var(name);
+                let (slot, _, is_indirect) = self.lookup_var_ext(name);
                 let src_ptr = self.new_vreg();
-                self.emit(Inst::AddrOfSlot { dst: src_ptr, slot });
+                if is_indirect {
+                    self.emit(Inst::LoadSlot { dst: src_ptr, slot });
+                } else {
+                    self.emit(Inst::AddrOfSlot { dst: src_ptr, slot });
+                }
                 let words = self.option_result_words(ty);
                 for w in 0..words {
                     let off = (w * 8) as i32;
