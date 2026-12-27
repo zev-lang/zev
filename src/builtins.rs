@@ -145,6 +145,30 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::I64),
     },
     BuiltinDef {
+        name: "str_raw_ptr",
+        signature: "fn str_raw_ptr(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "ptr_read_u8",
+        signature: "fn ptr_read_u8(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "ptr_read_i64",
+        signature: "fn ptr_read_i64(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "ptr_write_i64",
+        signature: "fn ptr_write_i64(ptr: i64, val: i64) -> ()",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
         name: "str_slice",
         signature: "fn str_slice(s: str, start: i64, end: i64) -> str",
         params: Some(P_STR_I64_I64),

@@ -358,6 +358,11 @@ pub enum Inst {
         len: VReg,
         idx: VReg,
     },
+    /// Raw byte load from a C pointer -> i64 (0..=255). Used for FFI C-strings.
+    PtrReadU8 {
+        dst: VReg,
+        ptr: VReg,
+    },
     /// Zero-copy bounds-checked substring slice (0 <= start <= end <= len) -> (ptr, len).
     StrSlice {
         dst_ptr: VReg,

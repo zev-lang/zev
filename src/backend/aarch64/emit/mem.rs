@@ -76,6 +76,11 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_u32(0x3860_6800 | (X11 << 16) | (X9 << 5) | X9); // ldrb w9, [x9, x11]
                     self.store_vreg( X9, *dst);
                 }
+                Inst::PtrReadU8 { dst, ptr } => {
+                    self.load_vreg(X9, *ptr);
+                    self.enc.emit_u32(0x3940_0000 | (X9 << 5) | X9); // ldrb w9, [x9]
+                    self.store_vreg(X9, *dst);
+                }
                 Inst::StrSlice {
                     dst_ptr,
                     dst_len,

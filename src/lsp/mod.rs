@@ -56,7 +56,9 @@ pub fn run_stdio() -> io::Result<()> {
                         "\"full\":true",
                         "}",
                         "},",
-                        "\"serverInfo\":{\"name\":\"zev-lsp\",\"version\":\"0.1.0\"}",
+                        "\"serverInfo\":{\"name\":\"zev-lsp\",\"version\":\"",
+                        env!("CARGO_PKG_VERSION"),
+                        "\"}",
                         "}"
                     );
                     write_response(&mut writer, id, result)?;

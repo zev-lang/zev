@@ -44,6 +44,12 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::PtrReadU8 { dst, ptr } => {
+                let p_loc = self.resolve(*ptr);
+                self.load_into(Reg::Rdx, p_loc);
+                self.enc.emit(&[0x0F, 0xB6, 0x02]); // movzx eax, byte ptr [rdx]
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::StrSlice {
                 dst_ptr,
                 dst_len,

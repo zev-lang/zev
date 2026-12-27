@@ -63,6 +63,7 @@ impl Inst {
             | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
             | Inst::StrByteAt { dst, .. }
+            | Inst::PtrReadU8 { dst, .. }
             | Inst::SBufNew { dst, .. }
             | Inst::RegionAlloc { dst, .. }
             | Inst::VecNew { dst, .. }
@@ -239,6 +240,7 @@ impl Inst {
             | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
             | Inst::StrByteAt { dst, .. }
+            | Inst::PtrReadU8 { dst, .. }
             | Inst::SBufNew { dst, .. }
             | Inst::RegionAlloc { dst, .. }
             | Inst::VecNew { dst, .. }
@@ -562,6 +564,9 @@ impl Inst {
                 f(*len);
                 f(*idx);
             }
+            Inst::PtrReadU8 { ptr, .. } => {
+                f(*ptr);
+            }
             Inst::StrSlice {
                 ptr,
                 len,
@@ -824,6 +829,9 @@ impl Inst {
                 f(ptr);
                 f(len);
                 f(idx);
+            }
+            Inst::PtrReadU8 { ptr, .. } => {
+                f(ptr);
             }
             Inst::StrSlice {
                 ptr,

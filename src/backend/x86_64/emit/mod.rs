@@ -435,6 +435,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::ArgAt { .. }
             | Inst::StrEq { .. }
             | Inst::StrByteAt { .. }
+            | Inst::PtrReadU8 { .. }
             | Inst::StrSlice { .. }
             | Inst::SBufNew { .. }
             | Inst::SBufPushStr { .. }
@@ -645,6 +646,7 @@ fn compute_vreg_spills(
                 | Inst::SysSleepMs { dst, .. }
                 | Inst::StrEq { dst, .. }
                 | Inst::StrByteAt { dst, .. }
+                | Inst::PtrReadU8 { dst, .. }
                     if is_reg_forwarded(*dst) =>
                 {
                     cached_only.insert(*dst);
