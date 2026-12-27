@@ -7,9 +7,21 @@ fn write_file(path: str, content: str) -> Result[i64, i64] {
 
 fn read_file(path: str, buf: mut StrBuf) -> Result[i64, i64] {
     let fd = sys_open_read(path)?
-    let res = sys_read_fd(fd, buf)
+    var total = 0
+    while true {
+        let res = sys_read_fd(fd, buf)
+        if !is_ok(res) {
+            sys_close(fd)
+            return res
+        }
+        let got = unwrap_or(res, 0)
+        if got == 0 {
+            break
+        }
+        total = total + got
+    }
     sys_close(fd)
-    return res
+    return Ok(total)
 }
 
 fn file_exists(path: str) -> bool {
@@ -114,6 +126,29 @@ fn test_std_fs_write_file() -> i64 {
         }
         if !str_eq(sbuf_as_str(ref dbuf), "item.txt\n") {
             return 16
+        }
+    }
+    // Verify read_file loops to EOF across multiple read chunks (> 4096 bytes).
+    let big_path = "/tmp/zev_std_fs_big_test.txt"
+    region br {
+        var payload = sbuf_new(br, 6000)
+        var bi = 0
+        while bi < 5000 {
+            sbuf_push_byte(mut payload, 65 + (bi % 26))
+            bi = bi + 1
+        }
+        let bw = write_file(big_path, sbuf_as_str(ref payload))
+        if !is_ok(bw) || unwrap_or(bw, 0) != 5000 {
+            return 17
+        }
+        var back = sbuf_new(br, 6000)
+        let brd = read_file(big_path, mut back)
+        let _rm_big = remove_file(big_path)
+        if !is_ok(brd) || unwrap_or(brd, 0) != 5000 {
+            return 18
+        }
+        if !str_eq(sbuf_as_str(ref back), sbuf_as_str(ref payload)) {
+            return 19
         }
     }
     return 0
