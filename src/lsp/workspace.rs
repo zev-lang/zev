@@ -137,7 +137,7 @@ pub(super) fn publish_diagnostics(
         Ok(_) => Vec::new(),
         Err(d) => d,
     };
-    let is_lib_path = uri.contains("/std/") || uri.ends_with("lex_core.zev");
+    let is_lib_path = uri.contains("/std/") || uri.contains("/packages/") || uri.ends_with("lex_core.zev");
     let items: Vec<String> = diags
         .iter()
         .filter(|d| !(is_lib_path && d.code == "Z1002"))
