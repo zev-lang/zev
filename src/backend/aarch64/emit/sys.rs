@@ -512,13 +512,86 @@ impl<'a> EmitCtx<'a> {
                     dst_tag,
                     dst_ptr,
                     dst_len,
-                    ..
+                    key_ptr,
+                    key_len,
                 } => {
-                    // Env lookup stub returns None on AArch64 for now.
+                    // Compute envp = argv (X28) + (argc (X27) + 1) * 8 (zero extra reserved regs).
+                    self.load_vreg(X0, *key_ptr);
+                    self.load_vreg(X1, *key_len);
+                    self.enc.emit_add_imm12(X9, X27, 1);
+                    self.enc.emit_u32(0xD340_0000 | (1 << 22) | (61 << 16) | (60 << 10) | (X9 << 5) | X9); // lsl x9, x9, #3
+                    self.enc.emit_add_rr(X9, X28, X9);
+
+                    // .env_loop:
+                    let env_loop = self.enc.word_len();
+                    self.enc.emit_ldr_uimm(X10, X9, 0); // entry = *envp
+                    self.enc.emit_add_imm12(X9, X9, 8); // envp++
+                    self.enc.emit_cmp_reg_imm0(X10);
+                    let beq_not_found = self.enc.word_len();
+                    self.enc.emit_u32(0); // placeholder b.eq .not_found
+
+                    // Compare key bytes: x11 = 0..key_len
+                    self.enc.emit_mov_imm64(X11, 0);
+                    let cmp_loop = self.enc.word_len();
+                    self.enc.emit_cmp_rr(X11, X1);
+                    let beq_check_eq = self.enc.word_len();
+                    self.enc.emit_u32(0); // placeholder b.eq .check_eq
+                    self.enc.emit_u32(0x3860_6800 | (X11 << 16) | (X10 << 5) | X12); // ldrb w12, [x10, x11]
+                    self.enc.emit_u32(0x3860_6800 | (X11 << 16) | (X0 << 5) | X13); // ldrb w13, [x0, x11]
+                    self.enc.emit_cmp_rr(X12, X13);
+                    let bne_next = self.enc.word_len();
+                    self.enc.emit_u32(0); // placeholder b.ne .env_loop
+                    self.enc.emit_add_imm12(X11, X11, 1);
+                    let back_cmp = (cmp_loop as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_b_imm(back_cmp);
+
+                    // .check_eq: ensure entry[key_len] == '=' (61)
+                    let check_eq_lbl = self.enc.word_len();
+                    self.enc.emit_u32(0x3860_6800 | (X1 << 16) | (X10 << 5) | X12); // ldrb w12, [x10, x1]
+                    self.enc.emit_u32(0xF100_0000 | (61 << 10) | (X12 << 5) | 31); // cmp x12, #61
+                    let bne_next2 = self.enc.word_len();
+                    self.enc.emit_u32(0); // placeholder b.ne .env_loop
+
+                    // Found! val_ptr = entry + key_len + 1
+                    self.enc.emit_add_rr(X1, X10, X1);
+                    self.enc.emit_add_imm12(X1, X1, 1);
+                    // Inline strlen(val_ptr) into X2
+                    self.enc.emit_mov_imm64(X2, 0);
+                    let slen_loop = self.enc.word_len();
+                    self.enc.emit_u32(0x3860_6800 | (X2 << 16) | (X1 << 5) | X12); // ldrb w12, [x1, x2]
+                    self.enc.emit_cmp_reg_imm0(X12);
+                    self.enc.emit_bcond_imm(COND_EQ, 3);
+                    self.enc.emit_add_imm12(X2, X2, 1);
+                    let back_slen = (slen_loop as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_b_imm(back_slen);
+                    self.enc.emit_mov_imm64(X0, 1); // Some
+                    let b_done = self.enc.word_len();
+                    self.enc.emit_u32(0); // placeholder b .done
+
+                    // .not_found:
+                    let not_found_lbl = self.enc.word_len();
                     self.enc.emit_mov_imm64(X0, 0);
-                    self.store_vreg( X0, *dst_tag);
-                    self.store_vreg( X0, *dst_ptr);
-                    self.store_vreg( X0, *dst_len);
+                    self.enc.emit_mov_imm64(X1, 0);
+                    self.enc.emit_mov_imm64(X2, 0);
+
+                    // .done:
+                    let done_lbl = self.enc.word_len();
+                    let patch_cond = |enc: &mut Encoder, pos: usize, cond: u32, target: usize| {
+                        let off = ((target as isize) - (pos as isize)) as i32;
+                        let word = 0x5400_0000u32 | (((off as u32) & 0x7FFFF) << 5) | cond;
+                        enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&word.to_le_bytes());
+                    };
+                    patch_cond(self.enc, beq_not_found, COND_EQ, not_found_lbl);
+                    patch_cond(self.enc, beq_check_eq, COND_EQ, check_eq_lbl);
+                    patch_cond(self.enc, bne_next, COND_NE, env_loop);
+                    patch_cond(self.enc, bne_next2, COND_NE, env_loop);
+                    let b_done_off = ((done_lbl as isize) - (b_done as isize)) as i32;
+                    let b_word = 0x1400_0000u32 | ((b_done_off as u32) & 0x03FF_FFFF);
+                    self.enc.code[b_done * 4..b_done * 4 + 4].copy_from_slice(&b_word.to_le_bytes());
+
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_ptr);
+                    self.store_vreg(X2, *dst_len);
                 }
                 Inst::SysReadByte {
                     dst_tag,
