@@ -208,7 +208,8 @@ impl<'a> FuncLowerer<'a> {
                 let l = self.lower_expr(lhs);
                 let r = self.lower_expr(rhs);
                 let dst = self.new_vreg();
-                let check = self.check_overflow;
+                let is_unsigned = matches!(self.infer_expr_type(lhs), Type::U64 | Type::U8);
+                let check = self.check_overflow && !is_unsigned;
                 if is_float {
                     match op {
                         BinaryOp::Add => self.emit(Inst::FAdd { dst, lhs: l, rhs: r }),

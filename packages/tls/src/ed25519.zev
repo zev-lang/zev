@@ -2,6 +2,10 @@
 // Reuses TweetNaCl 16-limb field arithmetic (`gf_*`) from `x25519.zev`.
 // WARNING: UNAUDITED — do not use for production secrets.
 
+fn u64_add(a: i64, b: i64) -> i64 {
+    return ((a as u64) + (b as u64)) as i64
+}
+
 fn u64_shr(x: i64, n: i64) -> i64 {
     return ((x as u64) >> (n as u64)) as i64
 }
@@ -164,7 +168,9 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
                 let w2 = vec_get(ref w, i - 2)
                 let s0 = u64_rotr(w15, 1) ^ u64_rotr(w15, 8) ^ u64_shr(w15, 7)
                 let s1 = u64_rotr(w2, 19) ^ u64_rotr(w2, 61) ^ u64_shr(w2, 6)
-                vec_set(mut w, i, vec_get(ref w, i - 16) + s0 + vec_get(ref w, i - 7) + s1)
+                let t0 = u64_add(vec_get(ref w, i - 16), s0)
+                let t1 = u64_add(vec_get(ref w, i - 7), s1)
+                vec_set(mut w, i, u64_add(t0, t1))
                 i = i + 1
             }
 
@@ -181,29 +187,29 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
             while i < 80 {
                 let big_s1 = u64_rotr(e, 14) ^ u64_rotr(e, 18) ^ u64_rotr(e, 41)
                 let ch = (e & f) ^ ((e ^ (-1)) & g)
-                let temp1 = h + big_s1 + ch + vec_get(ref k, i) + vec_get(ref w, i)
+                let temp1 = u64_add(u64_add(u64_add(h, big_s1), ch), u64_add(vec_get(ref k, i), vec_get(ref w, i)))
                 let big_s0 = u64_rotr(a, 28) ^ u64_rotr(a, 34) ^ u64_rotr(a, 39)
                 let maj = (a & b) ^ (a & c) ^ (b & c)
-                let temp2 = big_s0 + maj
+                let temp2 = u64_add(big_s0, maj)
                 h = g
                 g = f
                 f = e
-                e = d + temp1
+                e = u64_add(d, temp1)
                 d = c
                 c = b
                 b = a
-                a = temp1 + temp2
+                a = u64_add(temp1, temp2)
                 i = i + 1
             }
 
-            h0 = h0 + a
-            h1 = h1 + b
-            h2 = h2 + c
-            h3 = h3 + d
-            h4 = h4 + e
-            h5 = h5 + f
-            h6 = h6 + g
-            h7 = h7 + h
+            h0 = u64_add(h0, a)
+            h1 = u64_add(h1, b)
+            h2 = u64_add(h2, c)
+            h3 = u64_add(h3, d)
+            h4 = u64_add(h4, e)
+            h5 = u64_add(h5, f)
+            h6 = u64_add(h6, g)
+            h7 = u64_add(h7, h)
             blk = blk + 128
         }
 
