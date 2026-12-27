@@ -1017,3 +1017,21 @@ fn test_string_hex_escape() {
     "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn test_sbuf_len() {
+    let src = r#"
+    fn main() -> i64 {
+        region r {
+            var b = sbuf_new(r, 32)
+            if sbuf_len(ref b) != 0 { return 1 }
+            sbuf_push_str(mut b, "kax")
+            if sbuf_len(ref b) != 3 { return 2 }
+            sbuf_clear(mut b)
+            if sbuf_len(ref b) != 0 { return 3 }
+        }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 0);
+}

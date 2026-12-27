@@ -199,6 +199,12 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::Str),
     },
     BuiltinDef {
+        name: "sbuf_len",
+        signature: "fn sbuf_len(buf: ref StrBuf) -> i64",
+        params: Some(P_REF_SBUF),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
         name: "sbuf_clear",
         signature: "fn sbuf_clear(buf: mut StrBuf) -> ()",
         params: Some(P_MUT_SBUF),

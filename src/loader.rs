@@ -74,13 +74,14 @@ impl Loader {
                 .map(|d| d.with_file(file_label.clone()))
                 .collect::<Vec<_>>()
         })?;
-        let prog = parser::parse(tokens).map_err(|ds| {
+        let mut prog = parser::parse(tokens).map_err(|ds| {
             ds.into_iter()
                 .map(|d| d.with_file(file_label.clone()))
                 .collect::<Vec<_>>()
         })?;
 
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
+        expand_include_str_program(&mut prog, base_dir, &file_label)?;
         for imp in &prog.imports {
             let dep = resolve_import_path(base_dir, &imp.path).unwrap_or_else(|| {
                 let mut d = base_dir.to_path_buf();
@@ -107,6 +108,161 @@ impl Loader {
         self.visited.insert(canonical);
         Ok(())
     }
+}
+
+fn expand_include_str_program(
+    prog: &mut Program,
+    base_dir: &Path,
+    file_label: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    for f in &mut prog.functions {
+        expand_include_str_block(&mut f.body, base_dir, file_label)?;
+    }
+    Ok(())
+}
+
+fn expand_include_str_block(
+    block: &mut crate::ast::Block,
+    base_dir: &Path,
+    file_label: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    for stmt in &mut block.stmts {
+        expand_include_str_stmt(stmt, base_dir, file_label)?;
+    }
+    Ok(())
+}
+
+fn expand_include_str_stmt(
+    stmt: &mut crate::ast::Stmt,
+    base_dir: &Path,
+    file_label: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    use crate::ast::Stmt;
+    match stmt {
+        Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } => {
+            expand_include_str_expr(init, base_dir, file_label)?;
+        }
+        Stmt::Expr { expr, .. } => expand_include_str_expr(expr, base_dir, file_label)?,
+        Stmt::Return { value: Some(v), .. } => expand_include_str_expr(v, base_dir, file_label)?,
+        Stmt::If {
+            cond,
+            then_bb,
+            else_bb,
+            ..
+        } => {
+            expand_include_str_expr(cond, base_dir, file_label)?;
+            expand_include_str_block(then_bb, base_dir, file_label)?;
+            if let Some(eb) = else_bb {
+                expand_include_str_block(eb, base_dir, file_label)?;
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            expand_include_str_expr(cond, base_dir, file_label)?;
+            expand_include_str_block(body, base_dir, file_label)?;
+        }
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            expand_include_str_expr(start, base_dir, file_label)?;
+            expand_include_str_expr(end, base_dir, file_label)?;
+            expand_include_str_block(body, base_dir, file_label)?;
+        }
+        Stmt::Match { expr, arms, .. } => {
+            expand_include_str_expr(expr, base_dir, file_label)?;
+            for arm in arms {
+                expand_include_str_block(&mut arm.body, base_dir, file_label)?;
+            }
+        }
+        Stmt::Region { body, .. } => expand_include_str_block(body, base_dir, file_label)?,
+        Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+    }
+    Ok(())
+}
+
+fn expand_include_str_expr(
+    expr: &mut crate::ast::Expr,
+    base_dir: &Path,
+    file_label: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    use crate::ast::ExprKind;
+    let mut replacement: Option<String> = None;
+    match &mut expr.kind {
+        ExprKind::Call { callee, args, .. } if callee == "include_str" => {
+            if args.len() != 1 {
+                return Err(vec![Diagnostic::new(
+                    "Z1012",
+                    "include_str() expects exactly 1 string literal path argument",
+                    expr.span,
+                )
+                .with_file(file_label.to_string())]);
+            }
+            let rel = match &args[0].kind {
+                ExprKind::Str(s) => s.clone(),
+                _ => {
+                    return Err(vec![Diagnostic::new(
+                        "Z1012",
+                        "include_str() argument must be a string literal",
+                        args[0].span,
+                    )
+                    .with_file(file_label.to_string())]);
+                }
+            };
+            let full = base_dir.join(&rel);
+            let content = fs::read_to_string(&full).map_err(|e| {
+                vec![Diagnostic::new(
+                    "Z1012",
+                    format!("include_str failed to read '{}': {}", full.display(), e),
+                    expr.span,
+                )
+                .with_file(file_label.to_string())]
+            })?;
+            replacement = Some(content);
+        }
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                expand_include_str_expr(a, base_dir, file_label)?;
+            }
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expand_include_str_expr(lhs, base_dir, file_label)?;
+            expand_include_str_expr(rhs, base_dir, file_label)?;
+        }
+        ExprKind::Unary { expr: operand, .. }
+        | ExprKind::Try(operand)
+        | ExprKind::Cast { expr: operand, .. }
+        | ExprKind::Field { base: operand, .. }
+        | ExprKind::VariantInit {
+            payload: Some(operand),
+            ..
+        } => {
+            expand_include_str_expr(operand, base_dir, file_label)?;
+        }
+        ExprKind::StructInit { fields, .. } => {
+            for (_, v) in fields {
+                expand_include_str_expr(v, base_dir, file_label)?;
+            }
+        }
+        ExprKind::If {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expand_include_str_expr(cond, base_dir, file_label)?;
+            expand_include_str_expr(then_expr, base_dir, file_label)?;
+            expand_include_str_expr(else_expr, base_dir, file_label)?;
+        }
+        ExprKind::Int(_)
+        | ExprKind::FloatBits(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Ident(_)
+        | ExprKind::Borrow { .. }
+        | ExprKind::VariantInit { payload: None, .. } => {}
+    }
+    if let Some(s) = replacement {
+        expr.kind = ExprKind::Str(s);
+    }
+    Ok(())
 }
 
 /// Resolve an `import seg.seg2` path relative to `base_dir`, with automatic fallbacks:
