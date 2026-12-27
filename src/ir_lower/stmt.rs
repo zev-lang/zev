@@ -68,6 +68,7 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Rem => self.infer_expr_type(lhs),
                 _ => Type::Bool,
             },
+            ExprKind::If { then_expr, .. } => self.infer_expr_type(then_expr),
             ExprKind::Call { callee, .. }
                 if crate::builtins::return_type(callee).is_some() =>
             {
@@ -172,7 +173,11 @@ impl<'a> FuncLowerer<'a> {
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
                 } else if matches!(
                     init.kind,
-                    ExprKind::Call { .. } | ExprKind::Ident(_) | ExprKind::VariantInit { .. } | ExprKind::Str(_)
+                    ExprKind::Call { .. }
+                        | ExprKind::Ident(_)
+                        | ExprKind::VariantInit { .. }
+                        | ExprKind::Str(_)
+                        | ExprKind::If { .. }
                 ) && matches!(
                     match ty.clone().unwrap_or_else(|| self.infer_pair_type(init)) {
                         Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),

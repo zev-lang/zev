@@ -9,6 +9,7 @@ use super::FuncLowerer;
 impl<'a> FuncLowerer<'a> {
     pub(super) fn infer_pair_type(&self, expr: &Expr) -> Type {
         match &expr.kind {
+            ExprKind::If { then_expr, .. } => self.infer_pair_type(then_expr),
             ExprKind::Str(_) => Type::Str,
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => {
@@ -89,6 +90,77 @@ impl<'a> FuncLowerer<'a> {
     /// tag = 1 for Some/Ok, tag = 0 for None/Err.
     pub(super) fn lower_pair_expr(&mut self, expr: &Expr) -> (VReg, VReg) {
         match &expr.kind {
+            ExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let result_slot = self.new_slot(2);
+                let cv = self.lower_expr(cond);
+                let then_bb = self.new_block();
+                let else_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: cv,
+                    then_bb,
+                    else_bb,
+                });
+                self.cur_bb = then_bb;
+                let (t1, t2) = self.lower_pair_expr(then_expr);
+                let tp = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: tp,
+                    slot: result_slot,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: tp,
+                    offset: 0,
+                    src: t1,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: tp,
+                    offset: 8,
+                    src: t2,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+                self.cur_bb = else_bb;
+                let (e1, e2) = self.lower_pair_expr(else_expr);
+                let ep = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: ep,
+                    slot: result_slot,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: ep,
+                    offset: 0,
+                    src: e1,
+                });
+                self.emit(Inst::StoreMem {
+                    ptr: ep,
+                    offset: 8,
+                    src: e2,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+                self.cur_bb = merge_bb;
+                let mp = self.new_vreg();
+                let r1 = self.new_vreg();
+                let r2 = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: mp,
+                    slot: result_slot,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: r1,
+                    ptr: mp,
+                    offset: 0,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: r2,
+                    ptr: mp,
+                    offset: 8,
+                });
+                (r1, r2)
+            }
             ExprKind::Str(s) => {
                 let (str_id, len_val) = self.intern_str(s);
                 let ptr = self.new_vreg();

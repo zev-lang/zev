@@ -1705,3 +1705,36 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn if_expression_scalar_and_str_e2e() {
+    let src = r#"
+fn classify(n: i64) -> i64 {
+    return if n < 0 { 1 } else if n == 0 { 2 } else { 3 }
+}
+
+fn main() -> i64 {
+    let x = if 5 > 3 { 40 } else { 0 }
+    let bonus = if false { 100 } else { 2 }
+    if classify(-1) != 1 {
+        return 1
+    }
+    if classify(0) != 2 {
+        return 2
+    }
+    if classify(9) != 3 {
+        return 3
+    }
+    let label = if x > 10 { "big" } else { "small" }
+    if !str_eq(label, "big") {
+        return 4
+    }
+    let label2 = if x < 10 { "big" } else { "small" }
+    if !str_eq(label2, "small") {
+        return 5
+    }
+    return x + bonus
+}
+"#;
+    assert_eq!(run_zev(src), 42);
+}

@@ -100,6 +100,15 @@ fn warn_walk_expr(expr: &Expr, used: &mut HashSet<String>) {
             warn_walk_expr(lhs, used);
             warn_walk_expr(rhs, used);
         }
+        ExprKind::If {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            warn_walk_expr(cond, used);
+            warn_walk_expr(then_expr, used);
+            warn_walk_expr(else_expr, used);
+        }
         ExprKind::Call { args, .. } => {
             for a in args {
                 warn_walk_expr(a, used);

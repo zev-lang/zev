@@ -316,6 +316,11 @@ pub enum ExprKind {
         expr: Box<Expr>,
         target: Type,
     },
+    If {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

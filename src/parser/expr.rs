@@ -182,6 +182,7 @@ impl Parser {
                 kind: ExprKind::Str(s),
                 span: tok.span,
             }),
+            TokenKind::If => self.parse_if_expr(tok.span),
             TokenKind::LParen => {
                 let expr = self.parse_expr(0)?;
                 let close = self.expect(&TokenKind::RParen, "')'")?;
@@ -355,5 +356,31 @@ impl Parser {
                 Err(())
             }
         }
+    }
+
+    fn parse_if_expr(&mut self, if_span: crate::diag::Span) -> Result<Expr, ()> {
+        let cond = self.parse_expr(0)?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let then_expr = self.parse_expr(0)?;
+        self.expect(&TokenKind::RBrace, "'}'")?;
+        self.expect(&TokenKind::Else, "'else' in if expression")?;
+        let else_expr = if matches!(self.peek_kind(), TokenKind::If) {
+            let else_if_tok = self.advance();
+            self.parse_if_expr(else_if_tok.span)?
+        } else {
+            self.expect(&TokenKind::LBrace, "'{'")?;
+            let e = self.parse_expr(0)?;
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            e
+        };
+        let end_span = else_expr.span;
+        Ok(Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                then_expr: Box::new(then_expr),
+                else_expr: Box::new(else_expr),
+            },
+            span: if_span.merge(end_span),
+        })
     }
 }

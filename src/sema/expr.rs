@@ -152,6 +152,39 @@ impl Checker {
                     }
                 }
             }
+            ExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let cond_ty = self.check_expr(cond)?;
+                if cond_ty != Type::Bool {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!(
+                            "if condition must be 'bool', got '{}'",
+                            cond_ty.name()
+                        ),
+                        cond.span,
+                    ));
+                    return None;
+                }
+                let then_ty = self.check_expr(then_expr)?;
+                let else_ty = self.check_expr(else_expr)?;
+                if then_ty != else_ty {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!(
+                            "if expression branches must have the same type: '{}' vs '{}'",
+                            then_ty.name(),
+                            else_ty.name()
+                        ),
+                        expr.span,
+                    ));
+                    return None;
+                }
+                Some(then_ty)
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let inner_ty = self.check_expr(inner)?;
                 match (op, &inner_ty) {

@@ -362,6 +362,15 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
             subst_expr(lhs, map);
             subst_expr(rhs, map);
         }
+        ExprKind::If {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            subst_expr(cond, map);
+            subst_expr(then_expr, map);
+            subst_expr(else_expr, map);
+        }
         ExprKind::Field { base, .. } => subst_expr(base, map),
         ExprKind::StructInit {
             type_args, fields, ..
@@ -486,6 +495,15 @@ fn rewrite_expr(ctx: &mut MonoCtx, expr: &mut Expr) {
         ExprKind::Binary { lhs, rhs, .. } => {
             rewrite_expr(ctx, lhs);
             rewrite_expr(ctx, rhs);
+        }
+        ExprKind::If {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            rewrite_expr(ctx, cond);
+            rewrite_expr(ctx, then_expr);
+            rewrite_expr(ctx, else_expr);
         }
         ExprKind::Field { base, .. } => rewrite_expr(ctx, base),
         ExprKind::StructInit {

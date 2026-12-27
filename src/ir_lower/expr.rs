@@ -101,6 +101,43 @@ impl<'a> FuncLowerer<'a> {
                 });
                 dst
             }
+            ExprKind::If {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let result_slot = self.new_slot(1);
+                let cv = self.lower_expr(cond);
+                let then_bb = self.new_block();
+                let else_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: cv,
+                    then_bb,
+                    else_bb,
+                });
+                self.cur_bb = then_bb;
+                let tv = self.lower_expr(then_expr);
+                self.emit(Inst::StoreSlot {
+                    slot: result_slot,
+                    src: tv,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+                self.cur_bb = else_bb;
+                let ev = self.lower_expr(else_expr);
+                self.emit(Inst::StoreSlot {
+                    slot: result_slot,
+                    src: ev,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+                self.cur_bb = merge_bb;
+                let dst = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst,
+                    slot: result_slot,
+                });
+                dst
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let is_float = self.infer_expr_type(inner) == Type::F64;
                 let src = self.lower_expr(inner);
