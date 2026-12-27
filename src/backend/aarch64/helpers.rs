@@ -675,3 +675,196 @@ fn patch_b(enc: &mut Encoder, pos: usize, target: usize) {
     let b = pos * 4;
     enc.code[b..b + 4].copy_from_slice(&insn.to_le_bytes());
 }
+
+const THREAD_STACK_BYTES: i64 = 1024 * 1024; // 1 MiB per spawned OS thread
+const CLONE_THREAD_FLAGS: i64 = 0x003D_0F00; // VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID
+const FP: u32 = 29;
+const LR: u32 = 30;
+
+fn emit_bcond_placeholder(enc: &mut Encoder, cond: u32) -> (usize, u32) {
+    let pos = enc.word_len();
+    enc.emit_bcond_imm(cond, 0);
+    (pos, cond)
+}
+
+fn emit_b_placeholder(enc: &mut Encoder) -> usize {
+    let pos = enc.word_len();
+    enc.emit_b_imm(0);
+    pos
+}
+
+/// Emit `__zev_thread_spawn(x0: entry_fn, x1: arg) -> (x0: tag, x1: handle_or_errno)`.
+/// Linux ARM64 uses raw `mmap` + `clone` + `SYS_exit` (zero libc/pthread).
+pub(super) fn emit_thread_spawn_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.is_macos {
+        enc.emit_mov_imm64(X0, 0);
+        enc.emit_mov_imm64(X1, 38); // ENOSYS
+        enc.emit_u32(0xD65F_03C0); // ret
+        return;
+    }
+
+    const X19: u32 = 19;
+    const X20: u32 = 20;
+
+    // Save x19, x20, x30 (LR) on caller stack (16-byte aligned).
+    enc.emit_sub_sp(32);
+    enc.emit_str_uimm(X19, SP, 0);
+    enc.emit_str_uimm(X20, SP, 1);
+    enc.emit_str_uimm(LR, SP, 2);
+    enc.emit_mov_rr(X19, X0); // entry_fn
+    enc.emit_mov_rr(X20, X1); // arg
+
+    // mmap(NULL, 1 MiB, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)
+    enc.emit_mov_imm64(X0, 0);
+    enc.emit_mov_imm64(X1, THREAD_STACK_BYTES);
+    enc.emit_mov_imm64(X2, 3);
+    enc.emit_mov_imm64(X3, 0x22);
+    enc.emit_mov_imm64(X4, -1);
+    enc.emit_mov_imm64(X5, 0);
+    enc.emit_mov_imm64(abi.sys_reg, 222); // SYS_mmap
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_cmp_reg_imm0(X0);
+    let b_mmap_err = emit_bcond_placeholder(enc, COND_LT);
+
+    // ctrl = x0 + 1 MiB - 64 (16-byte aligned)
+    enc.emit_mov_rr(X9, X0); // stack_base
+    enc.emit_mov_imm64(X10, THREAD_STACK_BYTES - 64);
+    enc.emit_add_rr(X10, X0, X10); // ctrl
+    enc.emit_str_uimm(X9, X10, 0); // [ctrl + 0] = stack_base
+    enc.emit_mov_imm64(X11, 1);
+    enc.emit_str_uimm(X11, X10, 1); // [ctrl + 8] = ctid = 1
+    enc.emit_mov_imm64(X11, 0);
+    enc.emit_str_uimm(X11, X10, 2); // [ctrl + 16] = result = 0
+    enc.emit_str_uimm(X19, X10, 3); // [ctrl + 24] = entry_fn
+    enc.emit_str_uimm(X20, X10, 4); // [ctrl + 32] = arg
+    enc.emit_mov_rr(X19, X10); // keep ctrl in callee-saved x19
+
+    // Linux AArch64 clone(flags=x0, stack=x1, ptid=x2, tls=x3, ctid=x4)
+    enc.emit_mov_imm64(X0, CLONE_THREAD_FLAGS);
+    enc.emit_mov_rr(X1, X19); // child stack = ctrl
+    enc.emit_add_imm12(X2, X19, 8); // ptid = ctrl + 8
+    enc.emit_mov_imm64(X3, 0); // tls = 0
+    enc.emit_add_imm12(X4, X19, 8); // ctid = ctrl + 8
+    enc.emit_mov_imm64(abi.sys_reg, 220); // SYS_clone
+    enc.emit_svc(abi.svc_imm);
+
+    enc.emit_cmp_reg_imm0(X0);
+    let b_child = emit_bcond_placeholder(enc, COND_EQ);
+    let b_clone_err = emit_bcond_placeholder(enc, COND_LT);
+
+    // .parent: return Ok(ctrl)
+    enc.emit_mov_rr(X1, X19);
+    enc.emit_mov_imm64(X0, 1);
+    let b_ret_ok = emit_b_placeholder(enc);
+
+    // .clone_err: munmap(stack_base, 1 MiB) and return Err(-errno)
+    let clone_err_lbl = enc.word_len();
+    patch_bcond(enc, b_clone_err.0, b_clone_err.1, clone_err_lbl);
+    enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X20); // neg x20, x0 (errno)
+    enc.emit_ldr_uimm(X0, X19, 0); // stack_base
+    enc.emit_mov_imm64(X1, THREAD_STACK_BYTES);
+    enc.emit_mov_imm64(abi.sys_reg, 215); // SYS_munmap
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_mov_rr(X1, X20);
+    enc.emit_mov_imm64(X0, 0);
+    let b_ret_err = emit_b_placeholder(enc);
+
+    // .mmap_err: return Err(-errno)
+    let mmap_err_lbl = enc.word_len();
+    patch_bcond(enc, b_mmap_err.0, b_mmap_err.1, mmap_err_lbl);
+    enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+    enc.emit_mov_imm64(X0, 0);
+
+    // .ret:
+    let ret_lbl = enc.word_len();
+    patch_b(enc, b_ret_ok, ret_lbl);
+    patch_b(enc, b_ret_err, ret_lbl);
+    enc.emit_ldr_uimm(X19, SP, 0);
+    enc.emit_ldr_uimm(X20, SP, 1);
+    enc.emit_ldr_uimm(LR, SP, 2);
+    enc.emit_add_sp(32);
+    enc.emit_u32(0xD65F_03C0); // ret
+
+    // .child: running on new 16-byte aligned stack sp = ctrl
+    let child_lbl = enc.word_len();
+    patch_bcond(enc, b_child.0, b_child.1, child_lbl);
+    enc.emit_mov_imm64(FP, 0); // clean frame pointer
+    enc.emit_ldr_uimm(X9, SP, 3); // entry_fn
+    enc.emit_ldr_uimm(X0, SP, 4); // arg
+    enc.emit_u32(0xD63F_0000 | (X9 << 5)); // blr x9
+    enc.emit_str_uimm(X0, SP, 2); // ctrl.result = return value
+    enc.emit_mov_imm64(X0, 0);
+    enc.emit_mov_imm64(abi.sys_reg, 93); // SYS_exit (thread-only; triggers CLONE_CHILD_CLEARTID futex wake)
+    enc.emit_svc(abi.svc_imm);
+}
+
+/// Emit `__zev_thread_join(x0: handle) -> (x0: tag, x1: result_or_errno)`.
+pub(super) fn emit_thread_join_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.is_macos {
+        enc.emit_mov_imm64(X0, 0);
+        enc.emit_mov_imm64(X1, 38); // ENOSYS
+        enc.emit_u32(0xD65F_03C0); // ret
+        return;
+    }
+
+    const X19: u32 = 19;
+
+    // Reject null handle -> Err(EINVAL=22)
+    enc.emit_cmp_reg_imm0(X0);
+    let b_nn = emit_bcond_placeholder(enc, COND_NE);
+    enc.emit_mov_imm64(X0, 0);
+    enc.emit_mov_imm64(X1, 22);
+    enc.emit_u32(0xD65F_03C0); // ret
+
+    let nn_lbl = enc.word_len();
+    patch_bcond(enc, b_nn.0, b_nn.1, nn_lbl);
+    enc.emit_sub_sp(16);
+    enc.emit_str_uimm(X19, SP, 0);
+    enc.emit_mov_rr(X19, X0); // save ctrl handle
+
+    // .wait_loop: while *(u32*)(x19 + 8) != 0 -> futex(x19+8, FUTEX_WAIT=0, val, NULL, 0, 0)
+    let wait_loop = enc.word_len();
+    enc.emit_u32(0xB940_0800 | (X19 << 5) | X2); // ldr w2, [x19, #8]
+    enc.emit_cmp_reg_imm0(X2);
+    let b_done = emit_bcond_placeholder(enc, COND_EQ);
+    enc.emit_add_imm12(X0, X19, 8); // uaddr
+    enc.emit_mov_imm64(X1, 0); // FUTEX_WAIT = 0
+    enc.emit_mov_imm64(X3, 0); // timeout = NULL
+    enc.emit_mov_imm64(X4, 0);
+    enc.emit_mov_imm64(X5, 0);
+    enc.emit_mov_imm64(abi.sys_reg, 98); // SYS_futex
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_cmp_reg_imm0(X0);
+    let b_retry0 = emit_bcond_placeholder(enc, COND_EQ);
+    enc.emit_mov_imm64(X9, -11); // EAGAIN
+    enc.emit_cmp_rr(X0, X9);
+    let b_retry1 = emit_bcond_placeholder(enc, COND_EQ);
+    enc.emit_mov_imm64(X9, -4); // EINTR
+    enc.emit_cmp_rr(X0, X9);
+    let b_retry2 = emit_bcond_placeholder(enc, COND_EQ);
+    patch_bcond(enc, b_retry0.0, b_retry0.1, wait_loop);
+    patch_bcond(enc, b_retry1.0, b_retry1.1, wait_loop);
+    patch_bcond(enc, b_retry2.0, b_retry2.1, wait_loop);
+
+    // Unexpected futex error -> Err(-errno)
+    enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+    enc.emit_mov_imm64(X0, 0);
+    let b_ret_err = emit_b_placeholder(enc);
+
+    // .done_wait: read stack_base & result, munmap stack, return Ok(result)
+    let done_lbl = enc.word_len();
+    patch_bcond(enc, b_done.0, b_done.1, done_lbl);
+    enc.emit_ldr_uimm(X0, X19, 0); // stack_base
+    enc.emit_ldr_uimm(X19, X19, 2); // save result
+    enc.emit_mov_imm64(X1, THREAD_STACK_BYTES);
+    enc.emit_mov_imm64(abi.sys_reg, 215); // SYS_munmap
+    enc.emit_svc(abi.svc_imm);
+    enc.emit_mov_rr(X1, X19);
+    enc.emit_mov_imm64(X0, 1);
+
+    let ret_lbl = enc.word_len();
+    patch_b(enc, b_ret_err, ret_lbl);
+    enc.emit_ldr_uimm(X19, SP, 0);
+    enc.emit_add_sp(16);
+    enc.emit_u32(0xD65F_03C0); // ret
+}

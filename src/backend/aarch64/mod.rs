@@ -21,7 +21,8 @@ use encoder::Encoder;
 use helpers::{
     emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper, emit_read_echo_helper,
     emit_region_free_helper, emit_region_grow_helper, emit_sbuf_grow_helper, emit_str_eq_helper,
-    emit_tcp_connect_helper, emit_tcp_listen_helper, emit_vec_grow_helper,
+    emit_tcp_connect_helper, emit_tcp_listen_helper, emit_thread_join_helper,
+    emit_thread_spawn_helper, emit_vec_grow_helper,
 };
 
 /// Hardware AArch64 general-purpose registers (0..=31).
@@ -222,6 +223,7 @@ pub fn compile_module_for_target(
     let mut needs_region = false;
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
+    let mut needs_thread = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -236,6 +238,7 @@ pub fn compile_module_for_target(
                     Inst::RegionEnter { .. } => needs_region = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
+                    Inst::SysThreadSpawn { .. } | Inst::SysThreadJoin { .. } => needs_thread = true,
                     _ => {}
                 }
             }
@@ -287,6 +290,12 @@ pub fn compile_module_for_target(
     if needs_tcp_connect {
         func_offsets.insert("__zev_tcp_connect".to_string(), enc.byte_len());
         emit_tcp_connect_helper(&mut enc, abi);
+    }
+    if needs_thread {
+        func_offsets.insert("__zev_thread_spawn".to_string(), enc.byte_len());
+        emit_thread_spawn_helper(&mut enc, abi);
+        func_offsets.insert("__zev_thread_join".to_string(), enc.byte_len());
+        emit_thread_join_helper(&mut enc, abi);
     }
 
     // Append .rodata string literals (4-byte aligned)

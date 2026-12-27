@@ -678,27 +678,116 @@ impl<'a> EmitCtx<'a> {
                 }
                 | Inst::SysSpawn {
                     dst_tag, dst_val, ..
-                }
-                | Inst::SysThreadSpawn {
-                    dst_tag, dst_val, ..
-                }
-                | Inst::SysThreadJoin {
-                    dst_tag, dst_val, ..
-                }
-                | Inst::SysAtomicNew {
-                    dst_tag, dst_val, ..
                 } => {
-                    // stat/readdir/spawn/thread/atomic_new stubs on AArch64 for now.
+                    // stat/readdir/spawn remain x86-64 POSIX for now.
                     self.enc.emit_mov_imm64(X0, 0);
                     self.enc.emit_mov_imm64(X1, 38);
-                    self.store_vreg( X0, *dst_tag);
-                    self.store_vreg( X1, *dst_val);
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
                 }
-                Inst::SysAtomicLoad { dst, .. }
-                | Inst::SysAtomicAdd { dst, .. }
-                | Inst::SysAtomicCas { dst, .. }
-                | Inst::SysAtomicFree { dst, .. } => {
-                    self.enc.emit_mov_imm64(X0, -38);
+                Inst::SysThreadSpawn {
+                    dst_tag,
+                    dst_val,
+                    entry,
+                    arg,
+                } => {
+                    self.load_vreg(X0, *entry);
+                    self.load_vreg(X1, *arg);
+                    self.enc
+                        .emit_bl_fixup(FixupTarget::Func("__zev_thread_spawn".to_string()));
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
+                }
+                Inst::SysThreadJoin {
+                    dst_tag,
+                    dst_val,
+                    handle,
+                } => {
+                    self.load_vreg(X0, *handle);
+                    self.enc
+                        .emit_bl_fixup(FixupTarget::Func("__zev_thread_join".to_string()));
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
+                }
+                Inst::SysAtomicNew {
+                    dst_tag,
+                    dst_val,
+                    init,
+                } => {
+                    if self.abi.is_macos {
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_mov_imm64(X1, 38);
+                    } else {
+                        self.load_vreg(X9, *init);
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_mov_imm64(X1, 4096);
+                        self.enc.emit_mov_imm64(X2, 3); // PROT_READ | PROT_WRITE
+                        self.enc.emit_mov_imm64(X3, 0x22); // MAP_PRIVATE | MAP_ANON
+                        self.enc.emit_mov_imm64(X4, -1);
+                        self.enc.emit_mov_imm64(X5, 0);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 222); // SYS_mmap
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        self.enc.emit_bcond_imm(COND_GE, 4);
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+                        self.enc.emit_mov_imm64(X0, 0);
+                        self.enc.emit_b_imm(4);
+                        self.enc.emit_str_uimm(X9, X0, 0);
+                        self.enc.emit_mov_rr(X1, X0);
+                        self.enc.emit_mov_imm64(X0, 1);
+                    }
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
+                }
+                Inst::SysAtomicLoad { dst, ptr } => {
+                    self.load_vreg(X9, *ptr);
+                    // ldar x0, [x9]
+                    self.enc.emit_u32(0xC8DF_FC00 | (X9 << 5) | X0);
+                    self.store_vreg(X0, *dst);
+                }
+                Inst::SysAtomicAdd { dst, ptr, delta } => {
+                    self.load_vreg(X9, *ptr);
+                    self.load_vreg(X10, *delta);
+                    // loop: ldaxr x0, [x9]; add x11, x0, x10; stlxr w12, x11, [x9]; cbnz w12, loop
+                    let loop_pos = self.enc.word_len();
+                    self.enc.emit_u32(0xC85F_FC00 | (X9 << 5) | X0);
+                    self.enc.emit_add_rr(X11, X0, X10);
+                    self.enc.emit_u32(0xC800_FC00 | (X12 << 16) | (X9 << 5) | X11);
+                    let rel = (loop_pos as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_u32(0x3500_0000 | (((rel as u32) & 0x7FFFF) << 5) | X12);
+                    self.store_vreg(X0, *dst);
+                }
+                Inst::SysAtomicCas {
+                    dst,
+                    ptr,
+                    expected,
+                    desired,
+                } => {
+                    self.load_vreg(X9, *ptr);
+                    self.load_vreg(X10, *expected);
+                    self.load_vreg(X11, *desired);
+                    // loop: ldaxr x0, [x9]; cmp x0, x10; b.ne miss; stlxr w12, x11, [x9]; cbnz w12, loop; b done
+                    let loop_pos = self.enc.word_len();
+                    self.enc.emit_u32(0xC85F_FC00 | (X9 << 5) | X0);
+                    self.enc.emit_cmp_rr(X0, X10);
+                    self.enc.emit_bcond_imm(COND_NE, 4); // -> miss (skip stlxr, cbnz, b)
+                    self.enc.emit_u32(0xC800_FC00 | (X12 << 16) | (X9 << 5) | X11);
+                    let rel = (loop_pos as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_u32(0x3500_0000 | (((rel as u32) & 0x7FFFF) << 5) | X12);
+                    self.enc.emit_b_imm(2); // -> done (skip clrex)
+                    // miss: clrex
+                    self.enc.emit_u32(0xD503_3F5F);
+                    self.store_vreg(X0, *dst);
+                }
+                Inst::SysAtomicFree { dst, ptr } => {
+                    if self.abi.is_macos {
+                        self.enc.emit_mov_imm64(X0, -38);
+                    } else {
+                        self.load_vreg(X0, *ptr);
+                        self.enc.emit_mov_imm64(X1, 4096);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 215); // SYS_munmap
+                        self.enc.emit_svc(self.abi.svc_imm);
+                    }
                     self.store_vreg(X0, *dst);
                 }
                 Inst::SysEnvGet {
