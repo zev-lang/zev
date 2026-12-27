@@ -54,6 +54,7 @@ impl Inst {
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
+            | Inst::SysGetRandom { dst }
             | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
             | Inst::StrByteAt { dst, .. }
@@ -208,6 +209,7 @@ impl Inst {
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
+            | Inst::SysGetRandom { dst }
             | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
             | Inst::StrByteAt { dst, .. }
@@ -548,6 +550,7 @@ impl Inst {
             | Inst::LoadSlot { .. }
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
+            | Inst::SysGetRandom { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
             | Inst::RegionExit { .. }
@@ -755,6 +758,7 @@ impl Inst {
             | Inst::LoadSlot { .. }
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
+            | Inst::SysGetRandom { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
             | Inst::RegionExit { .. }

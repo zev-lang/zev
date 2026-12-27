@@ -1,0 +1,376 @@
+// Pure-Zev TLS 1.3 client driver (RFC 8446, TLS_CHACHA20_POLY1305_SHA256 + X25519).
+// WARNING: PRE-ALPHA / UNAUDITED. X.509 certificate signature verification
+// (Ed25519/ECDSA) is NOT yet enforced — do NOT use for production secrets.
+
+import crypto
+
+// Fill `out` with `count` cryptographically secure random bytes from `sys_getrandom()`.
+fn tls_random_bytes(count: i64, out: mut Vec[i64]) {
+    var generated = 0
+    while generated < count {
+        let word = sys_getrandom()
+        var b = 0
+        while b < 8 && generated < count {
+            vec_push(out, (word >> (b * 8)) & 255)
+            generated = generated + 1
+            b = b + 1
+        }
+    }
+}
+
+// RFC 8446 §7.3: Derive 32-byte ChaCha20-Poly1305 key and 12-byte IV from traffic secret.
+fn tls_derive_traffic_keys(
+secret: ref Vec[i64],
+key_out: mut Vec[i64],
+iv_out: mut Vec[i64],
+) {
+    region r {
+        var empty = vec_new[i64](r, 1)
+        tls_hkdf_expand_label(secret, "key", ref empty, 32, key_out)
+        tls_hkdf_expand_label(secret, "iv", ref empty, 12, iv_out)
+    }
+}
+
+// RFC 8446 §7.1: Derive Handshake Secret and client/server handshake traffic secrets.
+fn tls_handshake_secrets(
+shared_secret: ref Vec[i64],
+hello_transcript: ref Vec[i64],
+c_hs_out: mut Vec[i64],
+s_hs_out: mut Vec[i64],
+hs_secret_out: mut Vec[i64],
+) {
+    region r {
+        var early = vec_new[i64](r, 32)
+        tls_early_secret(mut early)
+        var empty = vec_new[i64](r, 1)
+        var derived = vec_new[i64](r, 32)
+        tls_derive_secret(ref early, "derived", ref empty, mut derived)
+        hkdf_extract_into(ref derived, shared_secret, hs_secret_out)
+        tls_derive_secret(ref hs_secret_out, "c hs traffic", hello_transcript, c_hs_out)
+        tls_derive_secret(ref hs_secret_out, "s hs traffic", hello_transcript, s_hs_out)
+    }
+}
+
+// RFC 8446 §7.1: Derive Master Secret and client/server application traffic secrets.
+fn tls_app_secrets(
+hs_secret: ref Vec[i64],
+finish_transcript: ref Vec[i64],
+c_app_out: mut Vec[i64],
+s_app_out: mut Vec[i64],
+) {
+    region r {
+        var empty = vec_new[i64](r, 1)
+        var derived = vec_new[i64](r, 32)
+        tls_derive_secret(hs_secret, "derived", ref empty, mut derived)
+        var zeros = vec_new[i64](r, 32)
+        var i = 0
+        while i < 32 {
+            vec_push(mut zeros, 0)
+            i = i + 1
+        }
+        var master = vec_new[i64](r, 32)
+        hkdf_extract_into(ref derived, ref zeros, mut master)
+        tls_derive_secret(ref master, "c ap traffic", finish_transcript, c_app_out)
+        tls_derive_secret(ref master, "s ap traffic", finish_transcript, s_app_out)
+    }
+}
+
+// RFC 8446 §4.4.4: Finished verify_data = HMAC-SHA256(finished_key, Transcript-Hash).
+fn tls_finished_verify(
+base_key: ref Vec[i64],
+transcript: ref Vec[i64],
+out: mut Vec[i64],
+) {
+    region r {
+        var empty = vec_new[i64](r, 1)
+        var fin_key = vec_new[i64](r, 32)
+        tls_hkdf_expand_label(base_key, "finished", ref empty, 32, mut fin_key)
+        var thash = vec_new[i64](r, 32)
+        sha256_bytes_into(transcript, mut thash)
+        hmac_sha256_into(ref fin_key, ref thash, out)
+    }
+}
+
+fn tls_write_vec(fd: i64, data: ref Vec[i64]) -> Result[i64, i64] {
+    region r {
+        var sb = sbuf_new(r, vec_len(data) + 1)
+        var i = 0
+        while i < vec_len(data) {
+            sbuf_push_byte(mut sb, vec_get(data, i) & 255)
+            i = i + 1
+        }
+        return sys_write_fd(fd, sbuf_as_str(ref sb))
+    }
+}
+
+fn tls_read_exact(fd: i64, count: i64, out: mut Vec[i64]) -> Result[i64, i64] {
+    var got = 0
+    while got < count {
+        region r {
+            var tmp = sbuf_new(r, count - got + 16)
+            let rd = sys_read_fd(fd, mut tmp)
+            if !is_ok(rd) {
+                return rd
+            }
+            let n = unwrap_or(rd, 0)
+            if n <= 0 {
+                return Err(5)
+            }
+            let s = sbuf_as_str(ref tmp)
+            var i = 0
+            while i < n && got < count {
+                vec_push(out, str_byte_at(s, i) & 255)
+                got = got + 1
+                i = i + 1
+            }
+        }
+    }
+    return Ok(got)
+}
+
+fn tls_read_record(fd: i64, rec_out: mut Vec[i64]) -> Result[i64, i64] {
+    let _hr = tls_read_exact(fd, 5, rec_out)?
+    let plen = ((vec_get(rec_out, 3) & 255) << 8) | (vec_get(rec_out, 4) & 255)
+    let _pr = tls_read_exact(fd, plen, rec_out)?
+    return Ok(5 + plen)
+}
+
+// Pure-Zev TLS 1.3 HTTPS GET client (PRE-ALPHA / UNAUDITED).
+// Returns bytes written into `out_body` or Err(code).
+fn tls_https_get(
+ip_le: i64,
+port: i64,
+hostname: str,
+path: str,
+out_body: mut StrBuf,
+) -> Result[i64, i64] {
+    let fd = sys_tcp_connect_ip(ip_le, port)?
+    region r {
+        var client_rand = vec_new[i64](r, 32)
+        tls_random_bytes(32, mut client_rand)
+        var priv_key = vec_new[i64](r, 32)
+        tls_random_bytes(32, mut priv_key)
+        var base_pt = vec_new[i64](r, 32)
+        vec_push(mut base_pt, 9)
+        var bi = 1
+        while bi < 32 {
+            vec_push(mut base_pt, 0)
+            bi = bi + 1
+        }
+        var pub_key = vec_new[i64](r, 32)
+        x25519_into(ref priv_key, ref base_pt, mut pub_key)
+
+        var ch_hs = vec_new[i64](r, 256)
+        tls_build_client_hello(ref client_rand, ref pub_key, hostname, mut ch_hs)
+        var ch_rec = vec_new[i64](r, 264)
+        tls_encode_record_header(22, vec_len(ref ch_hs), mut ch_rec)
+        var i = 0
+        while i < vec_len(ref ch_hs) {
+            vec_push(mut ch_rec, vec_get(ref ch_hs, i))
+            i = i + 1
+        }
+        let _wch = tls_write_vec(fd, ref ch_rec)
+        if !is_ok(_wch) {
+            sys_close(fd)
+            return _wch
+        }
+
+        // Read ServerHello record.
+        var sh_rec = vec_new[i64](r, 512)
+        let _rsh = tls_read_record(fd, mut sh_rec)
+        if !is_ok(_rsh) {
+            sys_close(fd)
+            return _rsh
+        }
+        var sh_hs = vec_new[i64](r, 512)
+        i = 5
+        while i < vec_len(ref sh_rec) {
+            vec_push(mut sh_hs, vec_get(ref sh_rec, i))
+            i = i + 1
+        }
+        var srv_pub = vec_new[i64](r, 32)
+        let cs = tls_parse_server_hello(ref sh_hs, mut srv_pub)
+        if cs != 4867 {
+            sys_close(fd)
+            return Err(71)
+        }
+
+        // X25519 shared secret + transcript = ClientHello || ServerHello.
+        var shared = vec_new[i64](r, 32)
+        x25519_into(ref priv_key, ref srv_pub, mut shared)
+        var transcript = vec_new[i64](r, 2048)
+        i = 0
+        while i < vec_len(ref ch_hs) {
+            vec_push(mut transcript, vec_get(ref ch_hs, i))
+            i = i + 1
+        }
+        i = 0
+        while i < vec_len(ref sh_hs) {
+            vec_push(mut transcript, vec_get(ref sh_hs, i))
+            i = i + 1
+        }
+
+        var c_hs_sec = vec_new[i64](r, 32)
+        var s_hs_sec = vec_new[i64](r, 32)
+        var hs_sec = vec_new[i64](r, 32)
+        tls_handshake_secrets(ref shared, ref transcript, mut c_hs_sec, mut s_hs_sec, mut hs_sec)
+        var s_hs_key = vec_new[i64](r, 32)
+        var s_hs_iv = vec_new[i64](r, 12)
+        tls_derive_traffic_keys(ref s_hs_sec, mut s_hs_key, mut s_hs_iv)
+
+        // Read encrypted server handshake records until Finished (type 20).
+        var srv_seq = 0
+        var got_finished = false
+        while !got_finished {
+            var erec = vec_new[i64](r, 4096)
+            let _rr = tls_read_record(fd, mut erec)
+            if !is_ok(_rr) {
+                sys_close(fd)
+                return _rr
+            }
+            let outer_ct = vec_get(ref erec, 0) & 255
+            if outer_ct == 20 {
+                // Ignore middlebox ChangeCipherSpec.
+                continue
+            }
+            var pt = vec_new[i64](r, 4096)
+            let ict = tls_open_record(ref s_hs_key, ref s_hs_iv, srv_seq, ref erec, mut pt)
+            srv_seq = srv_seq + 1
+            if ict != 22 {
+                sys_close(fd)
+                return Err(20)
+            }
+            // Append decrypted handshake bytes to transcript and scan for Finished (msg_type=20).
+            var p = 0
+            while p < vec_len(ref pt) {
+                let mt = vec_get(ref pt, p) & 255
+                let mlen = ((vec_get(ref pt, p + 1) & 255) << 16) | ((vec_get(ref pt, p + 2) & 255) << 8) | (vec_get(ref pt, p + 3) & 255)
+                var j = 0
+                while j < 4 + mlen && p + j < vec_len(ref pt) {
+                    vec_push(mut transcript, vec_get(ref pt, p + j))
+                    j = j + 1
+                }
+                if mt == 20 {
+                    got_finished = true
+                }
+                p = p + 4 + mlen
+            }
+        }
+
+        // Derive application traffic secrets & client Finished.
+        var c_ap_sec = vec_new[i64](r, 32)
+        var s_ap_sec = vec_new[i64](r, 32)
+        tls_app_secrets(ref hs_sec, ref transcript, mut c_ap_sec, mut s_ap_sec)
+
+        var c_hs_key = vec_new[i64](r, 32)
+        var c_hs_iv = vec_new[i64](r, 12)
+        tls_derive_traffic_keys(ref c_hs_sec, mut c_hs_key, mut c_hs_iv)
+        var c_fin_data = vec_new[i64](r, 32)
+        tls_finished_verify(ref c_hs_sec, ref transcript, mut c_fin_data)
+        var c_fin_msg = vec_new[i64](r, 36)
+        vec_push(mut c_fin_msg, 20)
+        vec_push(mut c_fin_msg, 0)
+        vec_push(mut c_fin_msg, 0)
+        vec_push(mut c_fin_msg, 32)
+        i = 0
+        while i < 32 {
+            vec_push(mut c_fin_msg, vec_get(ref c_fin_data, i))
+            i = i + 1
+        }
+        var c_fin_rec = vec_new[i64](r, 64)
+        tls_seal_record(ref c_hs_key, ref c_hs_iv, 0, 22, ref c_fin_msg, mut c_fin_rec)
+        let _wf = tls_write_vec(fd, ref c_fin_rec)
+        if !is_ok(_wf) {
+            sys_close(fd)
+            return _wf
+        }
+
+        // Encrypt & send HTTP/1.1 GET request.
+        var c_ap_key = vec_new[i64](r, 32)
+        var c_ap_iv = vec_new[i64](r, 12)
+        var s_ap_key = vec_new[i64](r, 32)
+        var s_ap_iv = vec_new[i64](r, 12)
+        tls_derive_traffic_keys(ref c_ap_sec, mut c_ap_key, mut c_ap_iv)
+        tls_derive_traffic_keys(ref s_ap_sec, mut s_ap_key, mut s_ap_iv)
+
+        var req_sb = sbuf_new(r, 512)
+        sbuf_push_str(mut req_sb, "GET ")
+        sbuf_push_str(mut req_sb, path)
+        sbuf_push_str(mut req_sb, " HTTP/1.1\r\nHost: ")
+        sbuf_push_str(mut req_sb, hostname)
+        sbuf_push_str(mut req_sb, "\r\nConnection: close\r\n\r\n")
+        let req_s = sbuf_as_str(ref req_sb)
+        var req_bytes = vec_new[i64](r, str_len(req_s))
+        i = 0
+        while i < str_len(req_s) {
+            vec_push(mut req_bytes, str_byte_at(req_s, i) & 255)
+            i = i + 1
+        }
+        var app_rec = vec_new[i64](r, str_len(req_s) + 32)
+        tls_seal_record(ref c_ap_key, ref c_ap_iv, 0, 23, ref req_bytes, mut app_rec)
+        let _wa = tls_write_vec(fd, ref app_rec)
+        if !is_ok(_wa) {
+            sys_close(fd)
+            return _wa
+        }
+
+        // Read & decrypt application data records until close_notify or EOF.
+        var ap_seq = 0
+        var total = 0
+        while true {
+            var rrec = vec_new[i64](r, 16640)
+            let rr = tls_read_record(fd, mut rrec)
+            if !is_ok(rr) {
+                break
+            }
+            var rpt = vec_new[i64](r, 16384)
+            let ict = tls_open_record(ref s_ap_key, ref s_ap_iv, ap_seq, ref rrec, mut rpt)
+            ap_seq = ap_seq + 1
+            if ict == 23 {
+                i = 0
+                while i < vec_len(ref rpt) {
+                    sbuf_push_byte(out_body, vec_get(ref rpt, i) & 255)
+                    total = total + 1
+                    i = i + 1
+                }
+            } else if ict == 21 {
+                break
+            }
+        }
+        sys_close(fd)
+        return Ok(total)
+    }
+    sys_close(fd)
+    return Err(1)
+}
+
+@test
+fn test_tls_client_random_and_keys() -> i64 {
+    region r {
+        var r1 = vec_new[i64](r, 32)
+        var r2 = vec_new[i64](r, 32)
+        tls_random_bytes(32, mut r1)
+        tls_random_bytes(32, mut r2)
+        if vec_len(ref r1) != 32 || vec_len(ref r2) != 32 {
+            return 1
+        }
+        var diff = false
+        var i = 0
+        while i < 32 {
+            if vec_get(ref r1, i) != vec_get(ref r2, i) {
+                diff = true
+            }
+            i = i + 1
+        }
+        if !diff {
+            return 2
+        }
+        var k = vec_new[i64](r, 32)
+        var iv = vec_new[i64](r, 12)
+        tls_derive_traffic_keys(ref r1, mut k, mut iv)
+        if vec_len(ref k) != 32 || vec_len(ref iv) != 12 {
+            return 3
+        }
+    }
+    return 0
+}

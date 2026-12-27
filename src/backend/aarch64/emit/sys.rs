@@ -680,6 +680,21 @@ impl<'a> EmitCtx<'a> {
                 Inst::Argc { dst } => {
                     self.store_vreg( X27, *dst);
                 }
+                Inst::SysGetRandom { dst } => {
+                    if !self.abi.is_macos {
+                        self.enc.emit_sub_sp(16);
+                        self.enc.emit_add_imm12(X0, SP, 0);
+                        self.enc.emit_mov_imm64(X1, 8);
+                        self.enc.emit_mov_imm64(X2, 0);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 278); // SYS_getrandom (Linux ARM64)
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_ldr_uimm(X0, SP, 0);
+                        self.enc.emit_add_sp(16);
+                    } else {
+                        self.enc.emit_mov_imm64(X0, 0);
+                    }
+                    self.store_vreg(X0, *dst);
+                }
                 Inst::SysTimeNs { dst } => {
                     if !self.abi.is_macos {
                         // sub sp, sp, #16; clock_gettime(CLOCK_MONOTONIC=1, sp)

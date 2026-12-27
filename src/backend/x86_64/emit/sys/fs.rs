@@ -361,6 +361,22 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x48, 0x8B, 0x01]); // mov rax, [rcx]
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::SysGetRandom { dst } => {
+                if self.abi.target == Target::LinuxX86_64 {
+                    // sub rsp, 16; getrandom(rsp, 8, 0)
+                    self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
+                    self.enc.emit(&[0xB8, 0x3E, 0x01, 0x00, 0x00]); // mov eax, 318
+                    self.enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+                    self.enc.emit(&[0xBE, 0x08, 0x00, 0x00, 0x00]); // mov esi, 8
+                    self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
+                    self.enc.emit(&[0x0F, 0x05]); // syscall
+                    self.enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp]
+                    self.enc.emit(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+                } else {
+                    self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::SysTimeNs { dst } => {
                 if self.abi.target == Target::LinuxX86_64 {
                     // sub rsp, 16; clock_gettime(CLOCK_MONOTONIC=1, rsp)

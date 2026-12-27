@@ -277,6 +277,10 @@ pub enum Inst {
     SysTimeNs {
         dst: VReg,
     },
+    /// 8 cryptographically secure random bytes (`getrandom`).
+    SysGetRandom {
+        dst: VReg,
+    },
     /// Blocking sleep for `ms` milliseconds (`nanosleep`).
     SysSleepMs {
         dst: VReg,
