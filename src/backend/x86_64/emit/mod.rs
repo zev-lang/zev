@@ -401,6 +401,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysTcpListen { .. }
             | Inst::SysTcpConnect { .. }
             | Inst::SysTcpConnectIp { .. }
+            | Inst::SysUdpExchange { .. }
             | Inst::SysTcpAccept { .. }
             | Inst::SysSetNonblock { .. }
             | Inst::SysPollRead { .. }
@@ -751,6 +752,9 @@ fn compute_vreg_spills(
                 }
                 | Inst::SysTcpConnectIp {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysUdpExchange {
+                    dst_tag, dst_val, ..
                 } => {
                     always_spill.insert(*dst_tag);
                     always_spill.insert(*dst_val);
@@ -817,6 +821,7 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysTcpListen { .. }
                     | Inst::SysTcpConnect { .. }
             | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysUdpExchange { .. }
                     | Inst::RegionEnter { .. }
                     | Inst::RegionExit { .. }
                     | Inst::RegionAlloc { .. }

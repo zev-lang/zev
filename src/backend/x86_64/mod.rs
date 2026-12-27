@@ -17,8 +17,8 @@ use helpers::{
     emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
     emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
     emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
-    emit_thread_join_helper, emit_thread_spawn_helper, emit_vec_grow_helper,
-    emit_win_init_args_helper,
+    emit_thread_join_helper, emit_thread_spawn_helper, emit_udp_exchange_helper,
+    emit_vec_grow_helper, emit_win_init_args_helper,
 };
 
 const VADDR_BASE: u64 = 0x0040_0000;
@@ -222,6 +222,7 @@ pub fn compile_module_for_target(
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
     let mut needs_tcp_connect_ip = false;
+    let mut needs_udp_exchange = false;
     let mut needs_region = false;
     for func in &module.funcs {
         for bb in &func.blocks {
@@ -242,6 +243,7 @@ pub fn compile_module_for_target(
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
                     Inst::SysTcpConnectIp { .. } => needs_tcp_connect_ip = true,
+                    Inst::SysUdpExchange { .. } => needs_udp_exchange = true,
                     Inst::RegionEnter { .. } => needs_region = true,
                     _ => {}
                 }
@@ -304,6 +306,10 @@ pub fn compile_module_for_target(
     if needs_tcp_connect_ip {
         func_offsets.insert("__zev_tcp_connect_ip".to_string(), enc.len());
         emit_tcp_connect_ip_helper(&mut enc, abi);
+    }
+    if needs_udp_exchange {
+        func_offsets.insert("__zev_udp_exchange".to_string(), enc.len());
+        emit_udp_exchange_helper(&mut enc, abi);
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());

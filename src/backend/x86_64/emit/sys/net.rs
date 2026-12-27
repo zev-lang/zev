@@ -44,6 +44,29 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_tcp_connect_ip".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysUdpExchange {
+                dst_tag,
+                dst_val,
+                ip_le,
+                port,
+                req_ptr,
+                req_len,
+                buf_ptr,
+            } => {
+                let ip_loc = self.resolve(*ip_le);
+                let port_loc = self.resolve(*port);
+                let rp_loc = self.resolve(*req_ptr);
+                let rl_loc = self.resolve(*req_len);
+                let b_loc = self.resolve(*buf_ptr);
+                self.load_into(Reg::Rdi, ip_loc);
+                self.load_into(Reg::Rsi, port_loc);
+                self.load_into(Reg::Rdx, rp_loc);
+                self.load_into(Reg::Rcx, rl_loc);
+                self.load_into(Reg::R8, b_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_udp_exchange".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysTcpAccept {
                 dst_tag,
                 dst_val,

@@ -310,6 +310,16 @@ pub enum Inst {
         ip_le: VReg,
         port: VReg,
     },
+    /// Send a UDP datagram to `(ip_le, port)` and receive one reply into `buf_ptr` (`StrBuf`).
+    SysUdpExchange {
+        dst_tag: VReg,
+        dst_val: VReg,
+        ip_le: VReg,
+        port: VReg,
+        req_ptr: VReg,
+        req_len: VReg,
+        buf_ptr: VReg,
+    },
     /// Loads process argc from BSS saved by `_start`.
     Argc {
         dst: VReg,

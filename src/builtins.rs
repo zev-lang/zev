@@ -79,6 +79,12 @@ const P_I64_MUT_VEC_I64_I64_I64: &[BuiltinParam] = &[
 ];
 const P_FN_I64_I64_I64: &[BuiltinParam] = &[BuiltinParam::FnI64I64, BuiltinParam::I64];
 const P_I64_I64_I64_ATOMIC: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64, BuiltinParam::I64];
+const P_UDP_EXCHANGE: &[BuiltinParam] = &[
+    BuiltinParam::I64,
+    BuiltinParam::I64,
+    BuiltinParam::Str,
+    BuiltinParam::MutStrBuf,
+];
 
 /// Canonical catalog of all Zev built-in functions shared across sema, IR lowering, and LSP.
 pub const ALL: &[BuiltinDef] = &[
@@ -288,6 +294,12 @@ pub const ALL: &[BuiltinDef] = &[
         name: "sys_tcp_connect_ip",
         signature: "fn sys_tcp_connect_ip(ip_le: i64, port: i64) -> Result[i64, i64]",
         params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_udp_exchange",
+        signature: "fn sys_udp_exchange(ip_le: i64, port: i64, req: str, out: mut StrBuf) -> Result[i64, i64]",
+        params: Some(P_UDP_EXCHANGE),
         ret: Some(BuiltinRet::ResultI64I64),
     },
     BuiltinDef {

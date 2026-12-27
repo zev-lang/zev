@@ -101,6 +101,40 @@ fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
     return -1
 }
 
+// Resolve `hostname` to an IPv4 address (`ip_le`) by sending a DNS A-record query
+// over UDP to `(dns_ip_le, dns_port)`. Returns `Ok(ip_le)` or `Err(code)`.
+fn dns_resolve_ipv4(dns_ip_le: i64, dns_port: i64, hostname: str) -> Result[i64, i64] {
+    region r {
+        var q = vec_new[i64](r, 128)
+        let tx = sys_getrandom() & 65535
+        dns_encode_query_a(hostname, tx, mut q)
+        var q_sb = sbuf_new(r, vec_len(ref q) + 1)
+        var i = 0
+        while i < vec_len(ref q) {
+            sbuf_push_byte(mut q_sb, vec_get(ref q, i) & 255)
+            i = i + 1
+        }
+        var resp_sb = sbuf_new(r, 512)
+        let rx = sys_udp_exchange(dns_ip_le, dns_port, sbuf_as_str(ref q_sb), mut resp_sb)
+        if !is_ok(rx) {
+            return rx
+        }
+        let rs = sbuf_as_str(ref resp_sb)
+        var resp_vec = vec_new[i64](r, str_len(rs))
+        i = 0
+        while i < str_len(rs) {
+            vec_push(mut resp_vec, str_byte_at(rs, i) & 255)
+            i = i + 1
+        }
+        let ip = dns_parse_first_a(ref resp_vec)
+        if ip < 0 {
+            return Err(2)
+        }
+        return Ok(ip)
+    }
+    return Err(1)
+}
+
 @test
 fn test_dns_query_and_parse_a() -> i64 {
     region r {

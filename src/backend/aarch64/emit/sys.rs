@@ -678,6 +678,9 @@ impl<'a> EmitCtx<'a> {
                 }
                 | Inst::SysSpawn {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysUdpExchange {
+                    dst_tag, dst_val, ..
                 } => {
                     // stat/readdir/spawn remain x86-64 POSIX for now.
                     self.enc.emit_mov_imm64(X0, 0);

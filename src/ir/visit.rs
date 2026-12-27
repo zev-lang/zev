@@ -162,6 +162,9 @@ impl Inst {
             | Inst::SysTcpConnectIp {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysUdpExchange {
+                dst_tag, dst_val, ..
+            }
             | Inst::Call2 {
                 dst_tag, dst_val, ..
             } => {
@@ -334,6 +337,9 @@ impl Inst {
             | Inst::SysTcpConnectIp {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysUdpExchange {
+                dst_tag, dst_val, ..
+            }
             | Inst::Call2 {
                 dst_tag, dst_val, ..
             } => {
@@ -423,6 +429,20 @@ impl Inst {
             Inst::SysTcpConnectIp { ip_le, port, .. } => {
                 f(*ip_le);
                 f(*port);
+            }
+            Inst::SysUdpExchange {
+                ip_le,
+                port,
+                req_ptr,
+                req_len,
+                buf_ptr,
+                ..
+            } => {
+                f(*ip_le);
+                f(*port);
+                f(*req_ptr);
+                f(*req_len);
+                f(*buf_ptr);
             }
             Inst::SysTcpAccept { listen_fd, .. } => f(*listen_fd),
             Inst::SysSetNonblock { fd, .. } => f(*fd),
@@ -671,6 +691,20 @@ impl Inst {
             Inst::SysTcpConnectIp { ip_le, port, .. } => {
                 f(ip_le);
                 f(port);
+            }
+            Inst::SysUdpExchange {
+                ip_le,
+                port,
+                req_ptr,
+                req_len,
+                buf_ptr,
+                ..
+            } => {
+                f(ip_le);
+                f(port);
+                f(req_ptr);
+                f(req_len);
+                f(buf_ptr);
             }
             Inst::SysTcpAccept { listen_fd, .. } => f(listen_fd),
             Inst::SysSetNonblock { fd, .. } => f(fd),
