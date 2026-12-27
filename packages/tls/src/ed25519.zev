@@ -3,18 +3,13 @@
 // WARNING: UNAUDITED — do not use for production secrets.
 
 fn u64_shr(x: i64, n: i64) -> i64 {
-    if n <= 0 {
-        return x
-    }
-    if n >= 64 {
-        return 0
-    }
-    let mask = (1 << (64 - n)) - 1
-    return (x >> n) & mask
+    return ((x as u64) >> (n as u64)) as i64
 }
 
 fn u64_rotr(x: i64, n: i64) -> i64 {
-    return u64_shr(x, n) | (x << (64 - n))
+    let xu = x as u64
+    let nu = n as u64
+    return ((xu >> nu) | (xu << ((64 - n) as u64))) as i64
 }
 
 fn sha512_init_k(k: mut Vec[i64]) {

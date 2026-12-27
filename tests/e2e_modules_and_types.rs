@@ -894,7 +894,24 @@ fn e2e_tcp_loopback_http_response() {
     let path = env::temp_dir().join(format!("zev_tcp_http_{}_{}", std::process::id(), id));
     write_executable(&path, &bin.bytes).expect("failed to write executable");
 
-    let mut child = Command::new(&path).spawn().expect("failed to spawn server");
+    let mut child = {
+        let mut last_err = None;
+        let mut spawned = None;
+        for _ in 0..5 {
+            match Command::new(&path).spawn() {
+                Ok(c) => {
+                    spawned = Some(c);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => panic!("failed to spawn server: {}", e),
+            }
+        }
+        spawned.unwrap_or_else(|| panic!("failed to spawn server: {:?}", last_err))
+    };
     let mut stream = None;
     for _ in 0..50 {
         if let Ok(s) = TcpStream::connect(("127.0.0.1", port)) {

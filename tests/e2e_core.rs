@@ -1265,6 +1265,81 @@ fn main() -> i64 {
 }
 
 #[test]
+fn extern_c_with_region_and_env_get_aligned() {
+    use std::fs;
+    use std::process::Command;
+
+    let pid = std::process::id();
+    let c_src = std::env::temp_dir().join(format!("zev_align_c_{}.c", pid));
+    let c_obj = std::env::temp_dir().join(format!("zev_align_c_{}.o", pid));
+    let z_obj = std::env::temp_dir().join(format!("zev_align_z_{}.o", pid));
+    let out_bin = std::env::temp_dir().join(format!("zev_align_bin_{}", pid));
+
+    // Check SysV ABI 16-byte stack alignment at function entry (rsp % 16 == 8 after call).
+    fs::write(
+        &c_src,
+        r#"#include <stdint.h>
+long check_rsp_align(long a, long b) {
+    uintptr_t rsp;
+    __asm__ volatile("mov %%rsp, %0" : "=r"(rsp));
+    // SysV AMD64 ABI requires rsp % 16 == 8 at function entry (right after `call` pushed return addr).
+    if ((rsp & 15) != 8) return -1;
+    return a + b;
+}
+"#,
+    )
+    .unwrap();
+    let cc_c = Command::new("cc")
+        .args(["-c", "-O2"])
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&c_obj)
+        .status()
+        .expect("cc must be available");
+    assert!(cc_c.success());
+
+    let src = r#"
+extern "C" fn check_rsp_align(a: i64, b: i64) -> i64
+
+fn main() -> i64 {
+    region r {
+        var v = vec_new[i64](r, 8)
+        vec_push(mut v, 19)
+        vec_push(mut v, 23)
+        // Object-mode sys_env_get must safely return None instead of crashing on unmapped BSS_VADDR.
+        let env = sys_env_get("PATH")
+        if is_some(env) {
+            return 2
+        }
+        let sum = check_rsp_align(vec_get(ref v, 0), vec_get(ref v, 1))
+        if sum != 42 {
+            return 3
+        }
+    }
+    return 0
+}
+"#;
+    let bin = zev::compile_source(src, zev::CompileOptions::default()).unwrap();
+    assert!(bin.is_object);
+    fs::write(&z_obj, &bin.bytes).unwrap();
+    let link = Command::new("cc")
+        .arg("-no-pie")
+        .arg(&z_obj)
+        .arg(&c_obj)
+        .arg("-o")
+        .arg(&out_bin)
+        .status()
+        .expect("cc link failed");
+    assert!(link.success());
+    let rc = Command::new(&out_bin).status().unwrap().code().unwrap_or(-1);
+    let _ = fs::remove_file(&c_src);
+    let _ = fs::remove_file(&c_obj);
+    let _ = fs::remove_file(&z_obj);
+    let _ = fs::remove_file(&out_bin);
+    assert_eq!(rc, 0);
+}
+
+#[test]
 fn extern_c_calls_compiled_c_object() {
     use std::fs;
     use std::process::Command;
