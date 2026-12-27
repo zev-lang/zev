@@ -443,6 +443,15 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_mov_imm64(abi.sys_reg, abi.sys_setsockopt as i64);
     enc.emit_svc(abi.svc_imm);
 
+    // setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, 4) — enables multi-worker scaling
+    enc.emit_load_fp(X0, -16);
+    enc.emit_mov_imm64(X1, abi.sol_socket as i64);
+    enc.emit_mov_imm64(X2, abi.so_reuseport as i64);
+    enc.emit_addr_fp(X3, -24);
+    enc.emit_mov_imm64(X4, 4);
+    enc.emit_mov_imm64(abi.sys_reg, abi.sys_setsockopt as i64);
+    enc.emit_svc(abi.svc_imm);
+
     // sockaddr_in at [sp + 0]: macOS has (sin_len=16, family=2), Linux has (family=2u16)
     enc.emit_str_uimm(XZR, SP, 0);
     enc.emit_str_uimm(XZR, SP, 1);

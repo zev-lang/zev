@@ -71,6 +71,7 @@ pub(super) struct SysAbi {
     pub(super) o_nonblock: u32,
     pub(super) sol_socket: u32,
     pub(super) so_reuseaddr: u32,
+    pub(super) so_reuseport: u32,
     pub(super) bsd_sockaddr: bool,
     pub(super) mmap_flags: u32,
     pub(super) o_wronly_creat_trunc: u32,
@@ -101,6 +102,7 @@ impl SysAbi {
                 o_nonblock: 0x0004,
                 sol_socket: 0xFFFF,
                 so_reuseaddr: 0x0004,
+                so_reuseport: 0x0200,
                 bsd_sockaddr: true,
                 mmap_flags: 0x1002, // MAP_PRIVATE | MAP_ANON (macOS)
                 o_wronly_creat_trunc: 0x0601,
@@ -130,6 +132,7 @@ impl SysAbi {
                 o_nonblock: 0x0800,
                 sol_socket: 1,
                 so_reuseaddr: 2,
+                so_reuseport: 15,
                 bsd_sockaddr: false,
                 mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
                 o_wronly_creat_trunc: 0x241,

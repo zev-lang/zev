@@ -31,6 +31,15 @@ pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi:
     enc.emit_mov_eax_imm32(abi.sys_setsockopt);
     enc.emit_syscall();
 
+    // setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, 4) — enables multi-worker scaling
+    enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16] (fd)
+    enc.emit_mov_esi_imm32(abi.sol_socket);
+    enc.emit_mov_edx_imm32(abi.so_reuseport);
+    enc.emit(&[0x4C, 0x8D, 0x55, 0xFC]); // lea r10, [rbp - 4]
+    enc.emit_mov_r8_imm64(4); // socklen_t = 4
+    enc.emit_mov_eax_imm32(abi.sys_setsockopt);
+    enc.emit_syscall();
+
     // Build sockaddr_in at [rbp - 32]: family=2, port=htons(port), addr=0.0.0.0
     enc.emit(&[0x48, 0xC7, 0x45, 0xE0, 0, 0, 0, 0]); // mov qword [rbp - 32], 0
     enc.emit(&[0x48, 0xC7, 0x45, 0xE8, 0, 0, 0, 0]); // mov qword [rbp - 24], 0
@@ -52,9 +61,9 @@ pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi:
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js err_close
     let js_err2 = enc.len() - 4;
 
-    // listen(fd, 128)
+    // listen(fd, 512)
     enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]); // mov rdi, [rbp - 16]
-    enc.emit_mov_esi_imm32(128);
+    enc.emit_mov_esi_imm32(512);
     enc.emit_mov_eax_imm32(abi.sys_listen);
     enc.emit_syscall();
     enc.emit_test_rax_rax();
