@@ -1,0 +1,134 @@
+// Pure-Zev RFC 4648 Base64 encoding & decoding.
+// Zero external dependencies; arena-backed via caller-owned StrBuf.
+
+fn b64_enc_table() -> str {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+}
+
+fn b64_dec_val(ch: i64) -> i64 {
+    if ch >= 65 && ch <= 90 { return ch - 65 }
+    if ch >= 97 && ch <= 122 { return ch - 97 + 26 }
+    if ch >= 48 && ch <= 57 { return ch - 48 + 52 }
+    if ch == 43 { return 62 }
+    if ch == 47 { return 63 }
+    return -1
+}
+
+fn base64_encode_str(src: str, out: mut StrBuf) {
+    let tbl = b64_enc_table()
+    let n = str_len(src)
+    var i = 0
+    while i < n {
+        let b0 = str_byte_at(src, i) & 255
+        var b1 = 0
+        var b2 = 0
+        let has1 = i + 1 < n
+        let has2 = i + 2 < n
+        if has1 {
+            b1 = str_byte_at(src, i + 1) & 255
+        }
+        if has2 {
+            b2 = str_byte_at(src, i + 2) & 255
+        }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        sbuf_push_byte(out, str_byte_at(tbl, (triple >> 18) & 63))
+        sbuf_push_byte(out, str_byte_at(tbl, (triple >> 12) & 63))
+        if has1 {
+            sbuf_push_byte(out, str_byte_at(tbl, (triple >> 6) & 63))
+        } else {
+            sbuf_push_byte(out, 61)
+        }
+        if has2 {
+            sbuf_push_byte(out, str_byte_at(tbl, triple & 63))
+        } else {
+            sbuf_push_byte(out, 61)
+        }
+        i = i + 3
+    }
+}
+
+fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
+    let n = str_len(src)
+    if n % 4 != 0 {
+        return 1
+    }
+    var i = 0
+    while i < n {
+        let c0 = str_byte_at(src, i)
+        let c1 = str_byte_at(src, i + 1)
+        let c2 = str_byte_at(src, i + 2)
+        let c3 = str_byte_at(src, i + 3)
+        let v0 = b64_dec_val(c0)
+        let v1 = b64_dec_val(c1)
+        if v0 < 0 || v1 < 0 {
+            return 1
+        }
+        var v2 = 0
+        var v3 = 0
+        let pad2 = c2 == 61
+        let pad3 = c3 == 61
+        if !pad2 {
+            v2 = b64_dec_val(c2)
+            if v2 < 0 { return 1 }
+        }
+        if !pad3 {
+            v3 = b64_dec_val(c3)
+            if v3 < 0 { return 1 }
+        }
+        let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+        sbuf_push_byte(out, (triple >> 16) & 255)
+        if !pad2 {
+            sbuf_push_byte(out, (triple >> 8) & 255)
+        }
+        if !pad3 {
+            sbuf_push_byte(out, triple & 255)
+        }
+        i = i + 4
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    write_str("zev/packages/base64 0.1.0\n")
+    return 0
+}
+
+@test
+fn test_base64_rfc4648_vectors() -> i64 {
+    region r {
+        var e1 = sbuf_new(r, 32)
+        base64_encode_str("", mut e1)
+        if !str_eq(sbuf_as_str(ref e1), "") { return 1 }
+
+        var e2 = sbuf_new(r, 32)
+        base64_encode_str("f", mut e2)
+        if !str_eq(sbuf_as_str(ref e2), "Zg==") { return 2 }
+
+        var e3 = sbuf_new(r, 32)
+        base64_encode_str("fo", mut e3)
+        if !str_eq(sbuf_as_str(ref e3), "Zm8=") { return 3 }
+
+        var e4 = sbuf_new(r, 32)
+        base64_encode_str("foo", mut e4)
+        if !str_eq(sbuf_as_str(ref e4), "Zm9v") { return 4 }
+
+        var e5 = sbuf_new(r, 32)
+        base64_encode_str("foobar", mut e5)
+        if !str_eq(sbuf_as_str(ref e5), "Zm9vYmFy") { return 5 }
+
+        var d1 = sbuf_new(r, 32)
+        if base64_decode_str("Zm9vYmFy", mut d1) != 0 || !str_eq(sbuf_as_str(ref d1), "foobar") {
+            return 6
+        }
+        var d2 = sbuf_new(r, 32)
+        if base64_decode_str("Zg==", mut d2) != 0 || !str_eq(sbuf_as_str(ref d2), "f") {
+            return 7
+        }
+        // Invalid length must fail.
+        var d3 = sbuf_new(r, 32)
+        if base64_decode_str("abc", mut d3) == 0 {
+            return 8
+        }
+    }
+    return 0
+}

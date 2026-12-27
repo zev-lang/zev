@@ -1,0 +1,329 @@
+// Pure-Zev SHA-256 (FIPS 180-4) & HMAC-SHA256 (RFC 2104).
+// Zero external dependencies. PRE-ALPHA / UNAUDITED — do not use for
+// production secrets until independently audited.
+
+fn u32_mask(x: i64) -> i64 {
+    return x & 4294967295
+}
+
+fn u32_rotr(x: i64, n: i64) -> i64 {
+    let v = u32_mask(x)
+    return u32_mask((v >> n) | (v << (32 - n)))
+}
+
+fn sha256_init_k(k: mut Vec[i64]) {
+    vec_push(k, 1116352408)
+    vec_push(k, 1899447441)
+    vec_push(k, 3049323471)
+    vec_push(k, 3921009573)
+    vec_push(k, 961987163)
+    vec_push(k, 1508970993)
+    vec_push(k, 2453635748)
+    vec_push(k, 2870763221)
+    vec_push(k, 3624381080)
+    vec_push(k, 310598401)
+    vec_push(k, 607225278)
+    vec_push(k, 1426881987)
+    vec_push(k, 1925078388)
+    vec_push(k, 2162078206)
+    vec_push(k, 2614888103)
+    vec_push(k, 3248222580)
+    vec_push(k, 3835390401)
+    vec_push(k, 4022224774)
+    vec_push(k, 264347078)
+    vec_push(k, 604807628)
+    vec_push(k, 770255983)
+    vec_push(k, 1249150122)
+    vec_push(k, 1555081692)
+    vec_push(k, 1996064986)
+    vec_push(k, 2554220882)
+    vec_push(k, 2821834349)
+    vec_push(k, 2952996808)
+    vec_push(k, 3210313671)
+    vec_push(k, 3336571891)
+    vec_push(k, 3584528711)
+    vec_push(k, 113926993)
+    vec_push(k, 338241895)
+    vec_push(k, 666307205)
+    vec_push(k, 773529912)
+    vec_push(k, 1294757372)
+    vec_push(k, 1396182291)
+    vec_push(k, 1695183700)
+    vec_push(k, 1986661051)
+    vec_push(k, 2177026350)
+    vec_push(k, 2456956037)
+    vec_push(k, 2730485921)
+    vec_push(k, 2820302411)
+    vec_push(k, 3259730800)
+    vec_push(k, 3345764771)
+    vec_push(k, 3516065817)
+    vec_push(k, 3600352804)
+    vec_push(k, 4094571909)
+    vec_push(k, 275423344)
+    vec_push(k, 430227734)
+    vec_push(k, 506948616)
+    vec_push(k, 659060556)
+    vec_push(k, 883997877)
+    vec_push(k, 958139571)
+    vec_push(k, 1322822218)
+    vec_push(k, 1537002063)
+    vec_push(k, 1747873779)
+    vec_push(k, 1955562222)
+    vec_push(k, 2024104815)
+    vec_push(k, 2227730452)
+    vec_push(k, 2361852424)
+    vec_push(k, 2428436474)
+    vec_push(k, 2756734187)
+    vec_push(k, 3204031479)
+    vec_push(k, 3329325298)
+}
+
+fn sha256_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+    region r {
+        var k = vec_new[i64](r, 64)
+        sha256_init_k(mut k)
+
+        var h0 = 1779033703
+        var h1 = 3144134277
+        var h2 = 1013904242
+        var h3 = 2773480762
+        var h4 = 1359893119
+        var h5 = 2600822924
+        var h6 = 528734635
+        var h7 = 1541459225
+
+        let dlen = vec_len(data)
+        let bit_len = dlen * 8
+        var pad_len = dlen + 1 + 8
+        let rem = pad_len % 64
+        if rem != 0 {
+            pad_len = pad_len + (64 - rem)
+        }
+        var msg = vec_new[i64](r, pad_len)
+        var i = 0
+        while i < dlen {
+            vec_push(mut msg, vec_get(data, i) & 255)
+            i = i + 1
+        }
+        vec_push(mut msg, 128)
+        while vec_len(ref msg) < pad_len - 8 {
+            vec_push(mut msg, 0)
+        }
+        var bi = 7
+        while bi >= 0 {
+            vec_push(mut msg, (bit_len >> (bi * 8)) & 255)
+            bi = bi - 1
+        }
+
+        var w = vec_new[i64](r, 64)
+        var wi = 0
+        while wi < 64 {
+            vec_push(mut w, 0)
+            wi = wi + 1
+        }
+
+        var off = 0
+        while off < pad_len {
+            var t = 0
+            while t < 16 {
+                let b0 = vec_get(ref msg, off + t * 4)
+                let b1 = vec_get(ref msg, off + t * 4 + 1)
+                let b2 = vec_get(ref msg, off + t * 4 + 2)
+                let b3 = vec_get(ref msg, off + t * 4 + 3)
+                vec_set(mut w, t, u32_mask((b0 << 24) | (b1 << 16) | (b2 << 8) | b3))
+                t = t + 1
+            }
+            while t < 64 {
+                let w15 = vec_get(ref w, t - 15)
+                let w2 = vec_get(ref w, t - 2)
+                let s0 = u32_rotr(w15, 7) ^ u32_rotr(w15, 18) ^ (w15 >> 3)
+                let s1 = u32_rotr(w2, 17) ^ u32_rotr(w2, 19) ^ (w2 >> 10)
+                vec_set(mut w, t, u32_mask(vec_get(ref w, t - 16) + s0 + vec_get(ref w, t - 7) + s1))
+                t = t + 1
+            }
+
+            var a = h0
+            var b = h1
+            var c = h2
+            var d = h3
+            var e = h4
+            var f = h5
+            var g = h6
+            var h = h7
+
+            t = 0
+            while t < 64 {
+                let big_s1 = u32_rotr(e, 6) ^ u32_rotr(e, 11) ^ u32_rotr(e, 25)
+                let ch = (e & f) ^ (u32_mask(e ^ 4294967295) & g)
+                let temp1 = u32_mask(h + big_s1 + ch + vec_get(ref k, t) + vec_get(ref w, t))
+                let big_s0 = u32_rotr(a, 2) ^ u32_rotr(a, 13) ^ u32_rotr(a, 22)
+                let maj = (a & b) ^ (a & c) ^ (b & c)
+                let temp2 = u32_mask(big_s0 + maj)
+
+                h = g
+                g = f
+                f = e
+                e = u32_mask(d + temp1)
+                d = c
+                c = b
+                b = a
+                a = u32_mask(temp1 + temp2)
+                t = t + 1
+            }
+
+            h0 = u32_mask(h0 + a)
+            h1 = u32_mask(h1 + b)
+            h2 = u32_mask(h2 + c)
+            h3 = u32_mask(h3 + d)
+            h4 = u32_mask(h4 + e)
+            h5 = u32_mask(h5 + f)
+            h6 = u32_mask(h6 + g)
+            h7 = u32_mask(h7 + h)
+            off = off + 64
+        }
+
+        var hw = vec_new[i64](r, 8)
+        vec_push(mut hw, h0)
+        vec_push(mut hw, h1)
+        vec_push(mut hw, h2)
+        vec_push(mut hw, h3)
+        vec_push(mut hw, h4)
+        vec_push(mut hw, h5)
+        vec_push(mut hw, h6)
+        vec_push(mut hw, h7)
+        var hi = 0
+        while hi < 8 {
+            let word = vec_get(ref hw, hi)
+            vec_push(digest, (word >> 24) & 255)
+            vec_push(digest, (word >> 16) & 255)
+            vec_push(digest, (word >> 8) & 255)
+            vec_push(digest, word & 255)
+            hi = hi + 1
+        }
+    }
+}
+
+fn push_hex_byte(b: i64, out: mut StrBuf) {
+    let hex = "0123456789abcdef"
+    sbuf_push_byte(out, str_byte_at(hex, (b >> 4) & 15))
+    sbuf_push_byte(out, str_byte_at(hex, b & 15))
+}
+
+fn sha256_str_hex(s: str, out: mut StrBuf) {
+    region r {
+        var bytes = vec_new[i64](r, str_len(s) + 1)
+        var i = 0
+        while i < str_len(s) {
+            vec_push(mut bytes, str_byte_at(s, i))
+            i = i + 1
+        }
+        var digest = vec_new[i64](r, 32)
+        sha256_bytes_into(ref bytes, mut digest)
+        var j = 0
+        while j < 32 {
+            push_hex_byte(vec_get(ref digest, j), out)
+            j = j + 1
+        }
+    }
+}
+
+fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
+    region r {
+        var k_block = vec_new[i64](r, 64)
+        let klen = vec_len(key)
+        if klen > 64 {
+            sha256_bytes_into(key, mut k_block)
+        } else {
+            var i = 0
+            while i < klen {
+                vec_push(mut k_block, vec_get(key, i) & 255)
+                i = i + 1
+            }
+        }
+        while vec_len(ref k_block) < 64 {
+            vec_push(mut k_block, 0)
+        }
+        var inner = vec_new[i64](r, 64 + vec_len(msg))
+        var i = 0
+        while i < 64 {
+            vec_push(mut inner, vec_get(ref k_block, i) ^ 54)
+            i = i + 1
+        }
+        i = 0
+        while i < vec_len(msg) {
+            vec_push(mut inner, vec_get(msg, i) & 255)
+            i = i + 1
+        }
+        var inner_hash = vec_new[i64](r, 32)
+        sha256_bytes_into(ref inner, mut inner_hash)
+
+        var outer = vec_new[i64](r, 96)
+        i = 0
+        while i < 64 {
+            vec_push(mut outer, vec_get(ref k_block, i) ^ 92)
+            i = i + 1
+        }
+        i = 0
+        while i < 32 {
+            vec_push(mut outer, vec_get(ref inner_hash, i))
+            i = i + 1
+        }
+        sha256_bytes_into(ref outer, out)
+    }
+}
+
+fn main() -> i64 {
+    region r {
+        var out = sbuf_new(r, 64)
+        sha256_str_hex("abc", mut out)
+        write_str("sha256(\"abc\") = ")
+        write_str(sbuf_as_str(ref out))
+        write_str("\n")
+    }
+    return 0
+}
+
+@test
+fn test_sha256_and_hmac_vectors() -> i64 {
+    region r {
+        // FIPS 180-4 empty string vector
+        var h_empty = sbuf_new(r, 64)
+        sha256_str_hex("", mut h_empty)
+        if !str_eq(sbuf_as_str(ref h_empty), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
+            return 1
+        }
+        // FIPS 180-4 "abc" vector
+        var h_abc = sbuf_new(r, 64)
+        sha256_str_hex("abc", mut h_abc)
+        if !str_eq(sbuf_as_str(ref h_abc), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") {
+            return 2
+        }
+        // RFC 4231 HMAC-SHA256 Test Case #2 (key="Jefe", data="what do ya want for nothing?")
+        var key = vec_new[i64](r, 4)
+        let ks = "Jefe"
+        var i = 0
+        while i < str_len(ks) {
+            vec_push(mut key, str_byte_at(ks, i))
+            i = i + 1
+        }
+        var data = vec_new[i64](r, 32)
+        let ds = "what do ya want for nothing?"
+        i = 0
+        while i < str_len(ds) {
+            vec_push(mut data, str_byte_at(ds, i))
+            i = i + 1
+        }
+        var mac = vec_new[i64](r, 32)
+        hmac_sha256_into(ref key, ref data, mut mac)
+        var mac_hex = sbuf_new(r, 64)
+        i = 0
+        while i < 32 {
+            push_hex_byte(vec_get(ref mac, i), mut mac_hex)
+            i = i + 1
+        }
+        if !str_eq(sbuf_as_str(ref mac_hex), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843") {
+            return 3
+        }
+    }
+    return 0
+}

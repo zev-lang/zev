@@ -1,0 +1,100 @@
+// First-party HTTP/1.1 protocol helpers for Zev.
+// Zero external dependencies; arena-backed via caller-owned StrBuf.
+
+fn http_status_text(code: i64) -> str {
+    if code == 200 { return "200 OK" }
+    if code == 201 { return "201 Created" }
+    if code == 204 { return "204 No Content" }
+    if code == 400 { return "400 Bad Request" }
+    if code == 401 { return "401 Unauthorized" }
+    if code == 403 { return "403 Forbidden" }
+    if code == 404 { return "404 Not Found" }
+    if code == 500 { return "500 Internal Server Error" }
+    return "200 OK"
+}
+
+fn http_push_i64(buf: mut StrBuf, val: i64) {
+    if val <= 0 {
+        sbuf_push_byte(buf, 48)
+        return
+    }
+    region dr {
+        var digs = vec_new[i64](dr, 24)
+        var v = val
+        while v > 0 {
+            vec_push(mut digs, 48 + (v % 10))
+            v = v / 10
+        }
+        var i = vec_len(ref digs) - 1
+        while i >= 0 {
+            sbuf_push_byte(buf, vec_get(ref digs, i))
+            i = i - 1
+        }
+    }
+}
+
+fn http_req_method(req: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    while i < n && str_byte_at(req, i) != 32 {
+        i = i + 1
+    }
+    if i == 0 {
+        return "GET"
+    }
+    return str_slice(req, 0, i)
+}
+
+fn http_req_path(req: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    while i < n && str_byte_at(req, i) != 32 {
+        i = i + 1
+    }
+    if i >= n {
+        return "/"
+    }
+    let start = i + 1
+    var end = start
+    while end < n && str_byte_at(req, end) != 32 && str_byte_at(req, end) != 63 && str_byte_at(req, end) != 13 {
+        end = end + 1
+    }
+    if end <= start {
+        return "/"
+    }
+    return str_slice(req, start, end)
+}
+
+fn http_write_json_response(resp: mut StrBuf, status_code: i64, body: str) {
+    sbuf_push_str(resp, "HTTP/1.1 ")
+    sbuf_push_str(resp, http_status_text(status_code))
+    sbuf_push_str(resp, "\r\nContent-Type: application/json\r\nContent-Length: ")
+    http_push_i64(resp, str_len(body))
+    sbuf_push_str(resp, "\r\nConnection: close\r\n\r\n")
+    sbuf_push_str(resp, body)
+}
+
+fn main() -> i64 {
+    write_str("zev/packages/http 0.1.0\n")
+    return 0
+}
+
+@test
+fn test_http_helpers() -> i64 {
+    let req = "POST /api/users?page=1 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    if !str_eq(http_req_method(req), "POST") {
+        return 1
+    }
+    if !str_eq(http_req_path(req), "/api/users") {
+        return 2
+    }
+    region r {
+        var resp = sbuf_new(r, 256)
+        http_write_json_response(mut resp, 201, "{\"id\":1}")
+        let out = sbuf_as_str(ref resp)
+        if !str_eq(out, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{\"id\":1}") {
+            return 3
+        }
+    }
+    return 0
+}

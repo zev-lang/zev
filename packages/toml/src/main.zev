@@ -1,0 +1,141 @@
+// Pure-Zev minimal TOML reader for config manifests (zev.toml, kax.toml).
+// Zero external dependencies; ignores comments and blank lines.
+
+fn toml_ws(ch: i64) -> bool {
+    return ch == 32 || ch == 9
+}
+
+// Look up `key` inside `[section]` and copy its string value (unquoted) into `out`.
+// Returns true if found.
+fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
+    let n = str_len(src)
+    var i = 0
+    var in_sec = str_len(section) == 0
+    while i < n {
+        var ls = i
+        while ls < n && toml_ws(str_byte_at(src, ls)) {
+            ls = ls + 1
+        }
+        var le = ls
+        while le < n && str_byte_at(src, le) != 10 && str_byte_at(src, le) != 13 {
+            le = le + 1
+        }
+        if ls < le && str_byte_at(src, ls) != 35 {
+            if str_byte_at(src, ls) == 91 {
+                var re = ls + 1
+                while re < le && str_byte_at(src, re) != 93 {
+                    re = re + 1
+                }
+                in_sec = str_eq(str_slice(src, ls + 1, re), section)
+            } else if in_sec {
+                let klen = str_len(key)
+                if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
+                    var p = ls + klen
+                    while p < le && toml_ws(str_byte_at(src, p)) {
+                        p = p + 1
+                    }
+                    if p < le && str_byte_at(src, p) == 61 {
+                        p = p + 1
+                        while p < le && toml_ws(str_byte_at(src, p)) {
+                            p = p + 1
+                        }
+                        if p < le && str_byte_at(src, p) == 34 {
+                            let vs = p + 1
+                            var ve = vs
+                            while ve < le && str_byte_at(src, ve) != 34 {
+                                ve = ve + 1
+                            }
+                            sbuf_push_str(out, str_slice(src, vs, ve))
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        i = le + 1
+        while i < n && (str_byte_at(src, i) == 10 || str_byte_at(src, i) == 13) {
+            i = i + 1
+        }
+    }
+    return false
+}
+
+fn toml_get_bool(src: str, section: str, key: str, default_val: bool) -> bool {
+    let n = str_len(src)
+    var i = 0
+    var in_sec = str_len(section) == 0
+    while i < n {
+        var ls = i
+        while ls < n && toml_ws(str_byte_at(src, ls)) {
+            ls = ls + 1
+        }
+        var le = ls
+        while le < n && str_byte_at(src, le) != 10 && str_byte_at(src, le) != 13 {
+            le = le + 1
+        }
+        if ls < le && str_byte_at(src, ls) != 35 {
+            if str_byte_at(src, ls) == 91 {
+                var re = ls + 1
+                while re < le && str_byte_at(src, re) != 93 {
+                    re = re + 1
+                }
+                in_sec = str_eq(str_slice(src, ls + 1, re), section)
+            } else if in_sec {
+                let klen = str_len(key)
+                if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
+                    var p = ls + klen
+                    while p < le && toml_ws(str_byte_at(src, p)) {
+                        p = p + 1
+                    }
+                    if p < le && str_byte_at(src, p) == 61 {
+                        p = p + 1
+                        while p < le && toml_ws(str_byte_at(src, p)) {
+                            p = p + 1
+                        }
+                        if p + 4 <= le && str_eq(str_slice(src, p, p + 4), "true") {
+                            return true
+                        }
+                        if p + 5 <= le && str_eq(str_slice(src, p, p + 5), "false") {
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+        i = le + 1
+        while i < n && (str_byte_at(src, i) == 10 || str_byte_at(src, i) == 13) {
+            i = i + 1
+        }
+    }
+    return default_val
+}
+
+fn main() -> i64 {
+    write_str("zev/packages/toml 0.1.0\n")
+    return 0
+}
+
+@test
+fn test_toml_reader() -> i64 {
+    let cfg = "# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n"
+    region r {
+        var name = sbuf_new(r, 64)
+        if !toml_get_string(cfg, "package", "name", mut name) || !str_eq(sbuf_as_str(ref name), "kax") {
+            return 1
+        }
+        var ver = sbuf_new(r, 64)
+        if !toml_get_string(cfg, "package", "version", mut ver) || !str_eq(sbuf_as_str(ref ver), "0.1.0") {
+            return 2
+        }
+        if !toml_get_bool(cfg, "permissions", "net", false) {
+            return 3
+        }
+        if toml_get_bool(cfg, "permissions", "fs", true) {
+            return 4
+        }
+        if toml_get_bool(cfg, "permissions", "env", false) {
+            return 5
+        }
+    }
+    return 0
+}
