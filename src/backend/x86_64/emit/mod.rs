@@ -621,6 +621,7 @@ fn compute_vreg_spills(
                 | Inst::BitXor { dst, .. }
                 | Inst::Shl { dst, .. }
                 | Inst::Shr { dst, .. }
+                | Inst::UShr { dst, .. }
                 | Inst::FNeg { dst, .. }
                 | Inst::FAdd { dst, .. }
                 | Inst::FSub { dst, .. }

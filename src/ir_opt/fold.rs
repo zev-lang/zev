@@ -358,6 +358,18 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                         None
                     }
                 }
+                Inst::UShr { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let res = (a as u64).wrapping_shr(b as u32) as i64;
+                        const_ints.insert(dst, res);
+                        Some(Inst::ConstInt { dst, val: res })
+                    } else if const_ints.get(&rhs) == Some(&0) {
+                        copies.insert(dst, lhs);
+                        None
+                    } else {
+                        None
+                    }
+                }
                 Inst::Cmp { dst, op, lhs, rhs } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
                         let res = match op {

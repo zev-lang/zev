@@ -157,6 +157,12 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_u32(0x9AC0_2800 | (X10 << 16) | (X9 << 5) | X9); // asrv
                     self.store_vreg( X9, *dst);
                 }
+                Inst::UShr { dst, lhs, rhs } => {
+                    self.load_vreg( X9, *lhs);
+                    self.load_vreg( X10, *rhs);
+                    self.enc.emit_u32(0x9AC0_2400 | (X10 << 16) | (X9 << 5) | X9); // lsrv
+                    self.store_vreg( X9, *dst);
+                }
                 Inst::Cmp { dst, op, lhs, rhs } => {
                     self.load_vreg( X9, *lhs);
                     self.load_vreg( X10, *rhs);

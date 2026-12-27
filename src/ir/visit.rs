@@ -15,6 +15,7 @@ impl Inst {
             | Inst::BitXor { dst, .. }
             | Inst::Shl { dst, .. }
             | Inst::Shr { dst, .. }
+            | Inst::UShr { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::FAdd { dst, .. }
@@ -81,6 +82,7 @@ impl Inst {
             | Inst::BitXor { dst, .. }
             | Inst::Shl { dst, .. }
             | Inst::Shr { dst, .. }
+            | Inst::UShr { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
@@ -256,6 +258,7 @@ impl Inst {
             | Inst::BitXor { dst, .. }
             | Inst::Shl { dst, .. }
             | Inst::Shr { dst, .. }
+            | Inst::UShr { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
@@ -597,6 +600,7 @@ impl Inst {
             | Inst::BitXor { lhs, rhs, .. }
             | Inst::Shl { lhs, rhs, .. }
             | Inst::Shr { lhs, rhs, .. }
+            | Inst::UShr { lhs, rhs, .. }
             | Inst::Cmp { lhs, rhs, .. }
             | Inst::FAdd { lhs, rhs, .. }
             | Inst::FSub { lhs, rhs, .. }
@@ -859,6 +863,7 @@ impl Inst {
             | Inst::BitXor { lhs, rhs, .. }
             | Inst::Shl { lhs, rhs, .. }
             | Inst::Shr { lhs, rhs, .. }
+            | Inst::UShr { lhs, rhs, .. }
             | Inst::Cmp { lhs, rhs, .. }
             | Inst::FAdd { lhs, rhs, .. }
             | Inst::FSub { lhs, rhs, .. }

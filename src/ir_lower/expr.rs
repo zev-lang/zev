@@ -237,11 +237,25 @@ impl<'a> FuncLowerer<'a> {
                         lhs: l,
                         rhs: r,
                     }),
-                    BinaryOp::Shr => self.emit(Inst::Shr {
-                        dst,
-                        lhs: l,
-                        rhs: r,
-                    }),
+                    BinaryOp::Shr => {
+                        let is_unsigned = matches!(
+                            self.infer_expr_type(lhs),
+                            Type::U64 | Type::U8
+                        );
+                        if is_unsigned {
+                            self.emit(Inst::UShr {
+                                dst,
+                                lhs: l,
+                                rhs: r,
+                            })
+                        } else {
+                            self.emit(Inst::Shr {
+                                dst,
+                                lhs: l,
+                                rhs: r,
+                            })
+                        }
+                    }
                     BinaryOp::Eq => self.emit(Inst::Cmp {
                         dst,
                         op: CmpOp::Eq,

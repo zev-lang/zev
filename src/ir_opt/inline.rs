@@ -45,6 +45,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     | Inst::BitXor { .. }
                     | Inst::Shl { .. }
                     | Inst::Shr { .. }
+                    | Inst::UShr { .. }
                     | Inst::Cmp { .. }
                     | Inst::FCmp { .. }
             )

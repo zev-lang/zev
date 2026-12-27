@@ -504,6 +504,12 @@ pub enum Inst {
         lhs: VReg,
         rhs: VReg,
     },
+    /// Logical (unsigned) right shift for `u64`/`u8`.
+    UShr {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
     Cmp {
         dst: VReg,
         op: CmpOp,

@@ -1236,6 +1236,35 @@ fn main() -> i64 {
 }
 
 #[test]
+fn u64_logical_right_shift_imm_and_var() {
+    let src = r#"
+fn shr_var(x: u64, n: u64) -> u64 {
+    return x >> n
+}
+fn main() -> i64 {
+    let neg_one = -1
+    let u = neg_one as u64
+    // Immediate logical shift: 0xffffffffffffffff >> 1 == 0x7fffffffffffffff (> 0)
+    let imm_res = (u >> (1 as u64)) as i64
+    if imm_res <= 0 {
+        return 1
+    }
+    // Variable logical shift: 0xffffffffffffffff >> 63 == 1
+    let var_res = shr_var(u, 63 as u64) as i64
+    if var_res != 1 {
+        return 2
+    }
+    // Signed i64 shift must stay arithmetic: -1 >> 1 == -1
+    if (neg_one >> 1) != -1 {
+        return 3
+    }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
 fn extern_c_calls_compiled_c_object() {
     use std::fs;
     use std::process::Command;

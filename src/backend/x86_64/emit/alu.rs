@@ -253,6 +253,18 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::UShr { dst, lhs, rhs } => {
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if let ValLoc::Imm(k) = rl {
+                    self.load_into(Reg::Rax, ll);
+                    self.enc.emit(&[0x48, 0xC1, 0xE8, (k as u8) & 63]); // shr rax, imm8
+                } else {
+                    self.load_pair_rax_rcx(*lhs, *rhs);
+                    self.enc.emit(&[0x48, 0xD3, 0xE8]); // shr rax, cl
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::Cmp { dst, op, lhs, rhs } => {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);

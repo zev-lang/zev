@@ -157,6 +157,7 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::BitXor { lhs, rhs, .. }
                 | Inst::Shl { lhs, rhs, .. }
                 | Inst::Shr { lhs, rhs, .. }
+                | Inst::UShr { lhs, rhs, .. }
                 | Inst::FAdd { lhs, rhs, .. }
                 | Inst::FSub { lhs, rhs, .. }
                 | Inst::FMul { lhs, rhs, .. }
@@ -193,7 +194,8 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::BitOr { dst, .. }
                 | Inst::BitXor { dst, .. }
                 | Inst::Shl { dst, .. }
-                | Inst::Shr { dst, .. } => Some(*dst),
+                | Inst::Shr { dst, .. }
+                | Inst::UShr { dst, .. } => Some(*dst),
                 _ => None,
             };
             if let Some(d) = def

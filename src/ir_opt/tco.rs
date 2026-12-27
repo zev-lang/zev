@@ -198,6 +198,7 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
                                 | Inst::BitXor { .. }
                                 | Inst::Shl { .. }
                                 | Inst::Shr { .. }
+                                | Inst::UShr { .. }
                         )
                     })
             });
