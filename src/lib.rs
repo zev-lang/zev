@@ -97,18 +97,28 @@ pub(crate) fn compile_program_owned(
         ir_opt::optimize(&mut ir);
     }
     if !ir.externs.is_empty() {
-        if opts.target != Target::LinuxX86_64 {
-            return Err(vec![Diagnostic::new(
-                "Z3002",
-                format!(
-                    "extern \"C\" object emission is currently supported on linux-x86_64 only (got '{}')",
-                    opts.target
-                ),
-                Span::new(0, 0),
-            )]);
-        }
-        let obj = backend::x86_64::compile_module_object(&ir)?;
-        let bytes = elf_obj::emit_elf64_object(&obj);
+        let (obj, bytes) = match opts.target {
+            Target::LinuxX86_64 => {
+                let o = backend::x86_64::compile_module_object(&ir)?;
+                let b = elf_obj::emit_elf64_object(&o);
+                (o, b)
+            }
+            Target::LinuxAarch64 => {
+                let o = backend::aarch64::compile_module_object(&ir, opts.target)?;
+                let b = elf_obj::emit_elf64_object_for_arch(&o, elf_obj::EM_AARCH64);
+                (o, b)
+            }
+            other => {
+                return Err(vec![Diagnostic::new(
+                    "Z3002",
+                    format!(
+                        "extern \"C\" object emission is currently supported on linux-x86_64 and linux-aarch64 only (got '{}')",
+                        other
+                    ),
+                    Span::new(0, 0),
+                )]);
+            }
+        };
         return Ok(CompiledBinary {
             ir,
             code: obj.text,

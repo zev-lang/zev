@@ -174,3 +174,30 @@ fn cross_platform_linux_aarch64_emits_valid_elf64_arm64() {
         0xB7
     );
 }
+
+#[test]
+fn linux_aarch64_extern_c_emits_valid_elf64_object() {
+    let src = r#"
+extern "C" fn c_add(a: i64, b: i64) -> i64
+
+fn main() -> i64 {
+    return c_add(19, 23)
+}
+"#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            target: Target::LinuxAarch64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("linux-aarch64 extern C object emission must succeed");
+    assert!(bin.is_object);
+    let b = &bin.bytes;
+    assert_eq!(&b[0..4], b"\x7FELF");
+    assert_eq!(b[4], 2); // ELFCLASS64
+    assert_eq!(b[5], 1); // little-endian
+    assert_eq!(u16::from_le_bytes([b[16], b[17]]), 1); // ET_REL
+    assert_eq!(u16::from_le_bytes([b[18], b[19]]), 0xB7); // EM_AARCH64
+    assert!(b.windows(5).any(|w| w == b"c_add"));
+}

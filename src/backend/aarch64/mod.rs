@@ -182,29 +182,58 @@ pub fn compile_module_for_target(
     module: &IrModule,
     target: Target,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
+    let (code, entry_offset, _relocs) = compile_module_inner(module, target, false)?;
+    Ok(AsmOutput { code, entry_offset })
+}
+
+pub fn compile_module_object(
+    module: &IrModule,
+    target: Target,
+) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
+    let (text, main_offset, relocs) = compile_module_inner(module, target, true)?;
+    Ok(crate::format::obj::ObjInput {
+        text,
+        rodata: Vec::new(),
+        main_offset: main_offset as u64,
+        extern_syms: module.externs.clone(),
+        relocs,
+    })
+}
+
+fn compile_module_inner(
+    module: &IrModule,
+    target: Target,
+    is_object: bool,
+) -> Result<(Vec<u8>, usize, Vec<crate::format::obj::ObjReloc>), Vec<Diagnostic>> {
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
 
-    // _start stub at offset 0: save argc/argv in x27/x28, call main, sys_exit(x0)
-    let entry_offset = enc.byte_len();
-    if target == Target::MacosAarch64 {
-        // LC_MAIN entry via dyld receives (argc, argv) in (x0, x1)
-        enc.emit_mov_rr(X27, X0);
-        enc.emit_mov_rr(X28, X1);
-    } else {
-        enc.emit_ldr_uimm(X27, SP, 0); // ldr x27, [sp] (argc)
-        enc.emit_add_imm12(X28, SP, 8); // add x28, sp, #8 (argv)
+    // _start stub at offset 0 for standalone executables; skipped for relocatable .o files.
+    let mut entry_offset = enc.byte_len();
+    if !is_object {
+        if target == Target::MacosAarch64 {
+            // LC_MAIN entry via dyld receives (argc, argv) in (x0, x1)
+            enc.emit_mov_rr(X27, X0);
+            enc.emit_mov_rr(X28, X1);
+        } else {
+            enc.emit_ldr_uimm(X27, SP, 0); // ldr x27, [sp] (argc)
+            enc.emit_add_imm12(X28, SP, 8); // add x28, sp, #8 (argv)
+        }
+        enc.emit_bl_fixup(FixupTarget::Func("main".to_string()));
+        enc.emit_mov_imm64(abi.sys_reg, abi.sys_exit as i64);
+        enc.emit_svc(abi.svc_imm);
+        enc.emit_brk0();
     }
-    enc.emit_bl_fixup(FixupTarget::Func("main".to_string()));
-    enc.emit_mov_imm64(abi.sys_reg, abi.sys_exit as i64);
-    enc.emit_svc(abi.svc_imm);
-    enc.emit_brk0();
 
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
 
     for (func_idx, func) in module.funcs.iter().enumerate() {
-        func_offsets.insert(func.name.clone(), enc.byte_len());
+        let foff = enc.byte_len();
+        if is_object && func.name == "main" {
+            entry_offset = foff;
+        }
+        func_offsets.insert(func.name.clone(), foff);
         compile_func(&mut enc, func_idx, func, abi, &mut block_offsets);
     }
 
@@ -308,12 +337,28 @@ pub fn compile_module_for_target(
         }
     }
 
-    // Patch all PC-relative fixups
+    // Patch all PC-relative fixups (recording R_AARCH64_CALL26 relocs for externs in object mode)
+    let extern_set: std::collections::HashSet<&str> =
+        module.externs.iter().map(|s| s.as_str()).collect();
+    let mut relocs: Vec<crate::format::obj::ObjReloc> = Vec::new();
     let mut diags: Vec<Diagnostic> = Vec::new();
     for fx in enc.fixups {
         let target_byte = match fx.target {
             FixupTarget::Func(name) => match func_offsets.get(&name) {
                 Some(&off) => off,
+                None if is_object && extern_set.contains(name.as_str()) => {
+                    let pc_byte = fx.word_offset * 4;
+                    let bl_zero: u32 = 0x9400_0000;
+                    enc.code[pc_byte..pc_byte + 4].copy_from_slice(&bl_zero.to_le_bytes());
+                    relocs.push(crate::format::obj::ObjReloc {
+                        offset: pc_byte as u64,
+                        sym_name: name,
+                        r_type: crate::format::elf_obj::R_AARCH64_CALL26,
+                        addend: 0,
+                        is_rodata: false,
+                    });
+                    continue;
+                }
                 None => {
                     diags.push(Diagnostic::new(
                         "Z3003",
@@ -355,10 +400,7 @@ pub fn compile_module_for_target(
     }
 
     if diags.is_empty() {
-        Ok(AsmOutput {
-            code: enc.code,
-            entry_offset,
-        })
+        Ok((enc.code, entry_offset, relocs))
     } else {
         Err(diags)
     }

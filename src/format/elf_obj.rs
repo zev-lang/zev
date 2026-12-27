@@ -1,28 +1,15 @@
-//! Minimal pure-Rust relocatable ELF64 (`ET_REL`) object writer for Linux x86-64.
+//! Minimal pure-Rust relocatable ELF64 (`ET_REL`) object writer for Linux x86-64 and ARM64.
 //!
 //! Emitted **only** when a Zev program declares `extern "C" fn` symbols (so zero-dependency
 //! standalone ELF64 executables remain completely unchanged by default).
 
 use std::collections::HashMap;
 
-pub struct ObjReloc {
-    pub offset: u64,
-    pub sym_name: String,
-    pub r_type: u32,
-    pub addend: i64,
-    pub is_rodata: bool,
-}
-
-pub struct ObjInput {
-    pub text: Vec<u8>,
-    pub rodata: Vec<u8>,
-    pub main_offset: u64,
-    pub extern_syms: Vec<String>,
-    pub relocs: Vec<ObjReloc>,
-}
+pub use super::obj::{ObjInput, ObjReloc};
 
 const ET_REL: u16 = 1;
-const EM_X86_64: u16 = 0x3E;
+pub const EM_X86_64: u16 = 0x3E;
+pub const EM_AARCH64: u16 = 0xB7;
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
@@ -38,6 +25,7 @@ const STT_SECTION: u8 = 3;
 
 pub const R_X86_64_64: u32 = 1;
 pub const R_X86_64_PLT32: u32 = 4;
+pub const R_AARCH64_CALL26: u32 = 283;
 
 fn align_up(n: usize, align: usize) -> usize {
     (n + align - 1) & !(align - 1)
@@ -85,6 +73,10 @@ fn emit_shdr(
 }
 
 pub fn emit_elf64_object(input: &ObjInput) -> Vec<u8> {
+    emit_elf64_object_for_arch(input, EM_X86_64)
+}
+
+pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     let mut shstrtab = vec![0u8];
     let sh_text_name = push_str(&mut shstrtab, ".text");
     let sh_rodata_name = push_str(&mut shstrtab, ".rodata");
@@ -251,7 +243,7 @@ pub fn emit_elf64_object(input: &ObjInput) -> Vec<u8> {
     hdr[5] = 1; // EI_DATA: little-endian
     hdr[6] = 1; // EI_VERSION: current
     hdr[16..18].copy_from_slice(&ET_REL.to_le_bytes());
-    hdr[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
+    hdr[18..20].copy_from_slice(&machine.to_le_bytes());
     hdr[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
     hdr[40..48].copy_from_slice(&(shoff as u64).to_le_bytes()); // e_shoff
     hdr[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
