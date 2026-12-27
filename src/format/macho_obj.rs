@@ -126,7 +126,14 @@ pub fn emit_macho64_object(input: &ObjInput, is_arm64: bool) -> Vec<u8> {
 
     // Symbol 0: defined global `_main` in section 1 (`__TEXT,__text`)
     let main_strx = push_str_with_underscore(&mut strtab, "main");
-    emit_nlist64(&mut symtab, main_strx, N_SECT | N_EXT, 1, 0, input.main_offset);
+    emit_nlist64(
+        &mut symtab,
+        main_strx,
+        N_SECT | N_EXT,
+        1,
+        0,
+        input.main_offset,
+    );
 
     let mut sym_indices: HashMap<&str, u32> = HashMap::new();
     let mut next_sym: u32 = 1;
