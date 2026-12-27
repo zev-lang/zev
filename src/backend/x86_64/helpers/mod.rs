@@ -16,6 +16,6 @@ pub(super) use net::{
     emit_udp_exchange_helper,
 };
 pub(super) use proc::{
-    emit_env_get_helper, emit_spawn_helper, emit_thread_join_helper, emit_thread_spawn_helper,
-    emit_win_init_args_helper,
+    emit_env_get_helper, emit_env_get_helper_object, emit_spawn_helper, emit_thread_join_helper,
+    emit_thread_spawn_helper, emit_win_init_args_helper,
 };

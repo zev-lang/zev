@@ -13,10 +13,10 @@ use crate::ir::*;
 use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
-    emit_env_get_helper, emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper,
-    emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
-    emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
-    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
+    emit_env_get_helper, emit_env_get_helper_object, emit_open_helper, emit_path_syscall_helper,
+    emit_print_i64_helper, emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper,
+    emit_region_grow_helper, emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper,
+    emit_str_eq_helper, emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
     emit_thread_join_helper, emit_thread_spawn_helper, emit_udp_exchange_helper,
     emit_vec_grow_helper, emit_win_init_args_helper,
 };
@@ -34,6 +34,7 @@ pub(super) enum FixupTarget {
     Block(usize, BlockId),
     Trap,
     StrAddr(StrId),
+    GotPcrel(String),
     PeIat(usize),
     PeBss,
 }
@@ -386,7 +387,10 @@ pub fn compile_module_for_target(
                     }
                 },
                 FixupTarget::Trap => trap_offset,
-                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
+                FixupTarget::StrAddr(_)
+                | FixupTarget::GotPcrel(_)
+                | FixupTarget::PeIat(_)
+                | FixupTarget::PeBss => {
                     unreachable!()
                 }
             };
@@ -419,7 +423,9 @@ pub fn compile_module_object_for_target(
     module: &IrModule,
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
-    use crate::format::elf_obj::{ObjInput, ObjReloc, R_X86_64_64, R_X86_64_PLT32};
+    use crate::format::elf_obj::{
+        ObjInput, ObjReloc, R_X86_64_64, R_X86_64_GOTPCREL, R_X86_64_PLT32,
+    };
 
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
@@ -511,13 +517,22 @@ pub fn compile_module_object_for_target(
         func_offsets.insert("__zev_udp_exchange".to_string(), enc.len());
         emit_udp_exchange_helper(&mut enc, abi);
     }
+    let mut extra_extern_syms: Vec<String> = Vec::new();
     if needs_env_get {
-        // Object files are linked by libc crt1.o (Zev's BSS_VADDR is unmapped); return None safely.
-        func_offsets.insert("__zev_env_get".to_string(), enc.len());
-        enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0 / None)
-        enc.emit(&[0x31, 0xD2]); // xor edx, edx
-        enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
-        enc.emit_ret();
+        if target == Target::LinuxX86_64 {
+            func_offsets.insert("__zev_env_get".to_string(), enc.len());
+            emit_env_get_helper_object(&mut enc, abi);
+            if !module.externs.iter().any(|s| s == "environ") {
+                extra_extern_syms.push("environ".to_string());
+            }
+        } else {
+            // Non-Linux object targets return None safely until target-specific environ wiring lands.
+            func_offsets.insert("__zev_env_get".to_string(), enc.len());
+            enc.emit(&[0x31, 0xC0]); // xor eax, eax (tag = 0 / None)
+            enc.emit(&[0x31, 0xD2]); // xor edx, edx
+            enc.emit(&[0x31, 0xC9]); // xor ecx, ecx
+            enc.emit_ret();
+        }
     }
     if needs_open_read {
         func_offsets.insert("__zev_open_read".to_string(), enc.len());
@@ -629,6 +644,16 @@ pub fn compile_module_object_for_target(
                         continue;
                     }
                 },
+                FixupTarget::GotPcrel(name) => {
+                    relocs.push(ObjReloc {
+                        offset: fx.patch_offset as u64,
+                        sym_name: name,
+                        r_type: R_X86_64_GOTPCREL,
+                        addend: -4,
+                        is_rodata: false,
+                    });
+                    continue;
+                }
                 FixupTarget::Trap => trap_offset,
                 FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
                     unreachable!()
@@ -642,12 +667,14 @@ pub fn compile_module_object_for_target(
     }
 
     let main_offset = *func_offsets.get("main").unwrap_or(&0) as u64;
+    let mut extern_syms = module.externs.clone();
+    extern_syms.extend(extra_extern_syms);
     if diags.is_empty() {
         Ok(ObjInput {
             text: enc.code,
             rodata,
             main_offset,
-            extern_syms: module.externs.clone(),
+            extern_syms,
             relocs,
         })
     } else {

@@ -25,6 +25,7 @@ const STT_SECTION: u8 = 3;
 
 pub const R_X86_64_64: u32 = 1;
 pub const R_X86_64_PLT32: u32 = 4;
+pub const R_X86_64_GOTPCREL: u32 = 9;
 pub const R_AARCH64_CALL26: u32 = 283;
 
 fn align_up(n: usize, align: usize) -> usize {

@@ -2,7 +2,7 @@ use crate::format::pe;
 use crate::Target;
 
 use super::super::encoder::{Encoder, Reg};
-use super::super::{BSS_VADDR, FixupTarget, SysAbi};
+use super::super::{BSS_VADDR, Fixup, FixupTarget, SysAbi};
 
 /// Emit `__zev_win_init_args()` for Windows PE32+ executables.
 /// Calls `kernel32!GetCommandLineA`, splits unquoted spaces/tabs (supporting `"..."`),
@@ -272,6 +272,16 @@ pub(in crate::backend::x86_64) fn emit_spawn_helper(enc: &mut Encoder, abi: SysA
 /// Emit `sys_env_get(key)` helper `(rdi: key_ptr, rsi: key_len) -> (rax: tag, rdx: val_ptr, rcx: val_len)`.
 /// Scans `envp` saved at `BSS_VADDR + 16` by `_start`. Zero allocation, zero libc, zero syscall.
 pub(in crate::backend::x86_64) fn emit_env_get_helper(enc: &mut Encoder, abi: SysAbi) {
+    emit_env_get_helper_inner(enc, abi, false);
+}
+
+/// Object-mode `__zev_env_get`: reads libc's global `environ` via `R_X86_64_GOTPCREL`
+/// so `extern "C"` binaries linked with `crt1.o` do real environment lookups.
+pub(in crate::backend::x86_64) fn emit_env_get_helper_object(enc: &mut Encoder, abi: SysAbi) {
+    emit_env_get_helper_inner(enc, abi, true);
+}
+
+fn emit_env_get_helper_inner(enc: &mut Encoder, abi: SysAbi, use_environ_got: bool) {
     if abi.target != Target::LinuxX86_64 {
         enc.emit(&[0x31, 0xC0]); // None: rax=0, rdx=0, rcx=0
         enc.emit(&[0x31, 0xD2]);
@@ -280,8 +290,23 @@ pub(in crate::backend::x86_64) fn emit_env_get_helper(enc: &mut Encoder, abi: Sy
         return;
     }
     // rdi = key_ptr, rsi = key_len, r8 = envp_ptr, r9 = cur_entry, r10 = idx
-    enc.emit_mov_r_imm64(Reg::R8, (BSS_VADDR + 16) as i64);
-    enc.emit(&[0x4D, 0x8B, 0x00]); // mov r8, [r8] (envp)
+    if use_environ_got {
+        // mov r8, [rip + GOT(environ)]  -> char ***
+        enc.emit(&[0x4C, 0x8B, 0x05]);
+        enc.fixups.push(Fixup {
+            patch_offset: enc.len(),
+            is_abs64: false,
+            target: FixupTarget::GotPcrel("environ".to_string()),
+        });
+        enc.emit_i32(0);
+        enc.emit(&[0x4D, 0x85, 0xC0]); // test r8, r8
+        // Note: if GOT slot itself were null, guard before dereferencing
+        enc.emit(&[0x74, 0x03]); // je +3 (skip mov r8, [r8]; will fall into next test r8, r8)
+        enc.emit(&[0x4D, 0x8B, 0x00]); // mov r8, [r8] (char **environ)
+    } else {
+        enc.emit_mov_r_imm64(Reg::R8, (BSS_VADDR + 16) as i64);
+        enc.emit(&[0x4D, 0x8B, 0x00]); // mov r8, [r8] (envp)
+    }
     enc.emit(&[0x4D, 0x85, 0xC0]); // test r8, r8
     let jz_none1 = enc.len();
     enc.emit(&[0x74, 0x00]); // je .none

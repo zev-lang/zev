@@ -1306,14 +1306,19 @@ fn main() -> i64 {
         var v = vec_new[i64](r, 8)
         vec_push(mut v, 19)
         vec_push(mut v, 23)
-        // Object-mode sys_env_get must safely return None instead of crashing on unmapped BSS_VADDR.
-        let env = sys_env_get("PATH")
-        if is_some(env) {
-            return 2
+        // Object-mode sys_env_get reads libc's real `environ` via R_X86_64_GOTPCREL.
+        let env = sys_env_get("ZEV_TEST_ENV")
+        match env {
+            Some(val) => {
+                if !str_eq(val, "hello_environ") {
+                    return 3
+                }
+            }
+            None => return 2,
         }
         let sum = check_rsp_align(vec_get(ref v, 0), vec_get(ref v, 1))
         if sum != 42 {
-            return 3
+            return 4
         }
     }
     return 0
@@ -1331,7 +1336,12 @@ fn main() -> i64 {
         .status()
         .expect("cc link failed");
     assert!(link.success());
-    let rc = Command::new(&out_bin).status().unwrap().code().unwrap_or(-1);
+    let rc = Command::new(&out_bin)
+        .env("ZEV_TEST_ENV", "hello_environ")
+        .status()
+        .unwrap()
+        .code()
+        .unwrap_or(-1);
     let _ = fs::remove_file(&c_src);
     let _ = fs::remove_file(&c_obj);
     let _ = fs::remove_file(&z_obj);
