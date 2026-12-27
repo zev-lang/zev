@@ -210,18 +210,19 @@ pub(super) fn compile_func(
     let has_call = func_has_call(func);
     let raw_bytes = total_words * 8;
     let pushed_bytes = used_callee_regs.len() * 8;
-    let mut frame_size = (raw_bytes + 15) & !15;
-    if (frame_size + pushed_bytes) % 16 != 0 {
-        frame_size += 8;
-    }
-    let sub_rsp_bytes = if needs_stack_slots || needs_vreg_spills {
-        frame_size.saturating_sub(pushed_bytes)
-    } else if has_call && (pushed_bytes % 16 == 0) {
-        8
+    let omit_rbp = !needs_stack_slots && !needs_vreg_spills && func.params.len() <= ARG_REGS.len();
+    let entry_align = if omit_rbp { 8 } else { 0 };
+    let mut sub_rsp_bytes = if needs_stack_slots || needs_vreg_spills {
+        raw_bytes.saturating_sub(pushed_bytes)
     } else {
         0
     };
-    let omit_rbp = !needs_stack_slots && !needs_vreg_spills && func.params.len() <= ARG_REGS.len();
+    if needs_stack_slots || needs_vreg_spills || has_call {
+        let rem = (entry_align + pushed_bytes + sub_rsp_bytes) % 16;
+        if rem != 0 {
+            sub_rsp_bytes += 16 - rem;
+        }
+    }
 
     let mut skip_blocks: HashSet<BlockId> = HashSet::new();
     emit_shrink_wrap_fast_path(enc, func_idx, func, &cross_block_vregs, block_offsets, &mut skip_blocks);
