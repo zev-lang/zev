@@ -1,0 +1,100 @@
+// Pure-Zev Redis RESP2/RESP3 wire-protocol encoder & parser (v0.1.0, zero dependencies).
+
+import str
+
+fn resp_encode_bulk(s: str, out: mut StrBuf) {
+    sbuf_push_str(out, "$")
+    sbuf_push_i64(out, str_len(s))
+    sbuf_push_str(out, "\r\n")
+    sbuf_push_str(out, s)
+    sbuf_push_str(out, "\r\n")
+}
+
+fn resp_encode_ping(out: mut StrBuf) {
+    sbuf_push_str(out, "*1\r\n")
+    resp_encode_bulk("PING", out)
+}
+
+fn resp_encode_get(key: str, out: mut StrBuf) {
+    sbuf_push_str(out, "*2\r\n")
+    resp_encode_bulk("GET", out)
+    resp_encode_bulk(key, out)
+}
+
+fn resp_encode_set(key: str, val: str, out: mut StrBuf) {
+    sbuf_push_str(out, "*3\r\n")
+    resp_encode_bulk("SET", out)
+    resp_encode_bulk(key, out)
+    resp_encode_bulk(val, out)
+}
+
+// Parse simple string (`+OK\r\n`) or bulk string (`$3\r\nzev\r\n`) payload into `out`.
+// Returns 0 on ok, 1 on null (`$-1\r\n`), 2 on error (`-ERR...`), -1 on malformed.
+fn resp_decode_str(wire: str, out: mut StrBuf) -> i64 {
+    let n = str_len(wire)
+    if n < 3 {
+        return -1
+    }
+    let prefix = str_byte_at(wire, 0)
+    if prefix == 43 {
+        var i = 1
+        while i < n && str_byte_at(wire, i) != 13 {
+            i = i + 1
+        }
+        sbuf_push_str(out, str_slice(wire, 1, i))
+        return 0
+    }
+    if prefix == 45 {
+        return 2
+    }
+    if prefix == 36 {
+        if n >= 5 && str_byte_at(wire, 1) == 45 && str_byte_at(wire, 2) == 49 {
+            return 1
+        }
+        var len = 0
+        var i = 1
+        while i < n && str_byte_at(wire, i) != 13 {
+            let d = str_byte_at(wire, i)
+            if d < 48 || d > 57 {
+                return -1
+            }
+            len = len * 10 + (d - 48)
+            i = i + 1
+        }
+        let body_start = i + 2
+        if body_start + len > n {
+            return -1
+        }
+        sbuf_push_str(out, str_slice(wire, body_start, body_start + len))
+        return 0
+    }
+    return -1
+}
+
+@test
+fn test_pkg_redis_resp() -> i64 {
+    region r {
+        var cmd = sbuf_new(r, 128)
+        resp_encode_set("k", "zev", mut cmd)
+        if !str_eq(sbuf_as_str(ref cmd), "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\nzev\r\n") {
+            return 1
+        }
+        var v1 = sbuf_new(r, 32)
+        if resp_decode_str("+PONG\r\n", mut v1) != 0 || !str_eq(sbuf_as_str(ref v1), "PONG") {
+            return 2
+        }
+        var v2 = sbuf_new(r, 32)
+        if resp_decode_str("$3\r\nzev\r\n", mut v2) != 0 || !str_eq(sbuf_as_str(ref v2), "zev") {
+            return 3
+        }
+        var v3 = sbuf_new(r, 32)
+        if resp_decode_str("$-1\r\n", mut v3) != 1 {
+            return 4
+        }
+        var v4 = sbuf_new(r, 32)
+        if resp_decode_str("-ERR bad\r\n", mut v4) != 2 {
+            return 5
+        }
+    }
+    return 0
+}

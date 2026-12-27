@@ -1,0 +1,116 @@
+// Pure-Zev WebSocket framing helpers (RFC 6455, v0.1.0, zero dependencies).
+
+// Opcodes (RFC 6455 §5.2)
+fn ws_op_cont() -> i64 {
+    return 0
+}
+fn ws_op_text() -> i64 {
+    return 1
+}
+fn ws_op_binary() -> i64 {
+    return 2
+}
+fn ws_op_close() -> i64 {
+    return 8
+}
+fn ws_op_ping() -> i64 {
+    return 9
+}
+fn ws_op_pong() -> i64 {
+    return 10
+}
+
+// Encode an unmasked server-to-client WebSocket text frame (payload <= 125 bytes).
+fn ws_encode_text_frame(payload: str, out: mut Vec[i64]) -> i64 {
+    let n = str_len(payload)
+    if n > 125 {
+        return 1
+    }
+    vec_push(out, 128 | ws_op_text())
+    vec_push(out, n & 127)
+    var i = 0
+    while i < n {
+        vec_push(out, str_byte_at(payload, i) & 255)
+        i = i + 1
+    }
+    return 0
+}
+
+// Decode a short WebSocket frame header (payload <= 125 bytes) at `off`.
+// Writes `[fin, opcode, masked, payload_len, payload_offset]` into `hdr`.
+fn ws_decode_frame_header(buf: ref Vec[i64], off: i64, hdr: mut Vec[i64]) -> i64 {
+    if off + 2 > vec_len(buf) {
+        return 1
+    }
+    let b0 = vec_get(buf, off) & 255
+    let b1 = vec_get(buf, off + 1) & 255
+    let fin = (b0 >> 7) & 1
+    let opcode = b0 & 15
+    let masked = (b1 >> 7) & 1
+    let plen = b1 & 127
+    if plen > 125 {
+        return 2
+    }
+    var p_off = off + 2
+    if masked == 1 {
+        if off + 6 > vec_len(buf) {
+            return 1
+        }
+        p_off = off + 6
+    }
+    vec_push(hdr, fin)
+    vec_push(hdr, opcode)
+    vec_push(hdr, masked)
+    vec_push(hdr, plen)
+    vec_push(hdr, p_off)
+    return 0
+}
+
+// XOR-unmask a masked WebSocket payload in-place or into `out`.
+fn ws_xor_mask(buf: ref Vec[i64], mask_off: i64, payload_off: i64, plen: i64, out: mut Vec[i64]) {
+    var i = 0
+    while i < plen {
+        let mb = vec_get(buf, mask_off + (i % 4)) & 255
+        let pb = vec_get(buf, payload_off + i) & 255
+        vec_push(out, pb ^ mb)
+        i = i + 1
+    }
+}
+
+@test
+fn test_pkg_ws_framing() -> i64 {
+    region r {
+        var frame = vec_new[i64](r, 32)
+        if ws_encode_text_frame("hello", mut frame) != 0 {
+            return 1
+        }
+        if vec_len(ref frame) != 7 {
+            return 2
+        }
+        var hdr = vec_new[i64](r, 8)
+        if ws_decode_frame_header(ref frame, 0, mut hdr) != 0 {
+            return 3
+        }
+        if vec_get(ref hdr, 0) != 1 || vec_get(ref hdr, 1) != 1 || vec_get(ref hdr, 2) != 0 || vec_get(ref hdr, 3) != 5 {
+            return 4
+        }
+        // Masked payload round-trip check
+        var masked = vec_new[i64](r, 16)
+        vec_push(mut masked, 129)
+        vec_push(mut masked, 128 | 4)
+        vec_push(mut masked, 1)
+        vec_push(mut masked, 2)
+        vec_push(mut masked, 3)
+        vec_push(mut masked, 4)
+        vec_push(mut masked, 112 ^ 1)
+        vec_push(mut masked, 105 ^ 2)
+        vec_push(mut masked, 110 ^ 3)
+        vec_push(mut masked, 103 ^ 4)
+        var unm = vec_new[i64](r, 8)
+        ws_xor_mask(ref masked, 2, 6, 4, mut unm)
+        if vec_get(ref unm, 0) != 112 || vec_get(ref unm, 3) != 103 {
+            return 5
+        }
+    }
+    return 0
+}
