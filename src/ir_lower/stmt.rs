@@ -260,7 +260,12 @@ impl<'a> FuncLowerer<'a> {
                 } else {
                     let var_ty = ty.clone().unwrap_or_else(|| self.infer_expr_type(init));
                     let is_indirect = match &init.kind {
-                        ExprKind::Ident(src_name) => self.lookup_var_ext(src_name).2,
+                        ExprKind::Ident(src_name) => self
+                            .scopes
+                            .iter()
+                            .rev()
+                            .find_map(|s| s.get(src_name).map(|b| b.is_indirect))
+                            .unwrap_or(false),
                         _ => false,
                     };
                     let val = self.lower_expr(init);
