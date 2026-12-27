@@ -414,6 +414,210 @@ fn chacha20_xor_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], input
     }
 }
 
+// RFC 8439 §2.5 Poly1305 one-time authenticator (5x26-bit limb arithmetic, overflow-free in i64).
+// `key`: 32 bytes (r[0..16] || s[16..32]). `tag_out`: 16-byte authentication tag.
+fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]) {
+    let m26 = 67108863 // 0x3ffffff
+    // Load and clamp r (RFC 8439 §2.5)
+    let r0 = cc_load_le32(key, 0) & m26
+    let r1 = ((cc_load_le32(key, 3) >> 2) & 67108611) // 0x3ffff03
+    let r2 = ((cc_load_le32(key, 6) >> 4) & 67092735) // 0x3ffc0ff
+    let r3 = ((cc_load_le32(key, 9) >> 6) & 66076671) // 0x3f03fff
+    let r4 = ((cc_load_le32(key, 12) >> 8) & 1048575) // 0x00fffff
+
+    let s1 = r1 * 5
+    let s2 = r2 * 5
+    let s3 = r3 * 5
+    let s4 = r4 * 5
+
+    var h0 = 0
+    var h1 = 0
+    var h2 = 0
+    var h3 = 0
+    var h4 = 0
+
+    let mlen = vec_len(msg)
+    var off = 0
+    region r {
+        var blk = vec_new[i64](r, 17)
+        while off < mlen {
+            vec_clear(mut blk)
+            var rem = mlen - off
+            var take = 16
+            if rem < 16 {
+                take = rem
+            }
+            var i = 0
+            while i < take {
+                vec_push(mut blk, vec_get(msg, off + i) & 255)
+                i = i + 1
+            }
+            vec_push(mut blk, 1) // hibit
+            while vec_len(ref blk) < 17 {
+                vec_push(mut blk, 0)
+            }
+
+            h0 = h0 + (cc_load_le32(ref blk, 0) & m26)
+            h1 = h1 + ((cc_load_le32(ref blk, 3) >> 2) & m26)
+            h2 = h2 + ((cc_load_le32(ref blk, 6) >> 4) & m26)
+            h3 = h3 + ((cc_load_le32(ref blk, 9) >> 6) & m26)
+            h4 = h4 + ((cc_load_le32(ref blk, 12) >> 8) | ((vec_get(ref blk, 16) & 255) << 24))
+
+            let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+            let d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+            let d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+            let d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+            let d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+            var c = d0 >> 26
+            h0 = d0 & m26
+            let e1 = d1 + c
+            c = e1 >> 26
+            h1 = e1 & m26
+            let e2 = d2 + c
+            c = e2 >> 26
+            h2 = e2 & m26
+            let e3 = d3 + c
+            c = e3 >> 26
+            h3 = e3 & m26
+            let e4 = d4 + c
+            c = e4 >> 26
+            h4 = e4 & m26
+            h0 = h0 + c * 5
+            c = h0 >> 26
+            h0 = h0 & m26
+            h1 = h1 + c
+
+            off = off + take
+        }
+    }
+
+    // Full carry propagation
+    var c = h1 >> 26
+    h1 = h1 & m26
+    h2 = h2 + c
+    c = h2 >> 26
+    h2 = h2 & m26
+    h3 = h3 + c
+    c = h3 >> 26
+    h3 = h3 & m26
+    h4 = h4 + c
+    c = h4 >> 26
+    h4 = h4 & m26
+    h0 = h0 + c * 5
+    c = h0 >> 26
+    h0 = h0 & m26
+    h1 = h1 + c
+
+    // Compute h + -p = h + 5 - 2^130
+    var g0 = h0 + 5
+    c = g0 >> 26
+    g0 = g0 & m26
+    var g1 = h1 + c
+    c = g1 >> 26
+    g1 = g1 & m26
+    var g2 = h2 + c
+    c = g2 >> 26
+    g2 = g2 & m26
+    var g3 = h3 + c
+    c = g3 >> 26
+    g3 = g3 & m26
+    var g4 = h4 + c - 67108864 // 1 << 26
+
+    // Constant-time select h if h < p (g4 negative), else g
+    var mask = (g4 >> 63) // -1 if g4 < 0, else 0
+    if mask != 0 {
+        g0 = h0
+        g1 = h1
+        g2 = h2
+        g3 = h3
+        g4 = h4
+    }
+
+    // Pack 5x26-bit limbs into 4x32-bit little-endian words
+    var f0 = u32_mask(g0 | (g1 << 26))
+    var f1 = u32_mask((g1 >> 6) | (g2 << 20))
+    var f2 = u32_mask((g2 >> 12) | (g3 << 14))
+    var f3 = u32_mask((g3 >> 18) | (g4 << 8))
+
+    // Add s = key[16..32] mod 2^128
+    var acc = f0 + cc_load_le32(key, 16)
+    f0 = u32_mask(acc)
+    acc = (acc >> 32) + f1 + cc_load_le32(key, 20)
+    f1 = u32_mask(acc)
+    acc = (acc >> 32) + f2 + cc_load_le32(key, 24)
+    f2 = u32_mask(acc)
+    acc = (acc >> 32) + f3 + cc_load_le32(key, 28)
+    f3 = u32_mask(acc)
+
+    cc_store_le32(tag_out, f0)
+    cc_store_le32(tag_out, f1)
+    cc_store_le32(tag_out, f2)
+    cc_store_le32(tag_out, f3)
+}
+
+@test
+fn test_poly1305_rfc8439() -> i64 {
+    // RFC 8439 §2.5.2 Official Test Vector
+    region r {
+        var key = vec_new[i64](r, 32)
+        // 85 d6 be 78 57 55 6d 33 7f 44 52 fe 42 d5 06 a8
+        // 01 03 80 8a fb 0d b2 fd 4a bf f6 af 41 49 f5 1b
+        vec_push(mut key, 133)
+        vec_push(mut key, 214)
+        vec_push(mut key, 190)
+        vec_push(mut key, 120)
+        vec_push(mut key, 87)
+        vec_push(mut key, 85)
+        vec_push(mut key, 109)
+        vec_push(mut key, 51)
+        vec_push(mut key, 127)
+        vec_push(mut key, 68)
+        vec_push(mut key, 82)
+        vec_push(mut key, 254)
+        vec_push(mut key, 66)
+        vec_push(mut key, 213)
+        vec_push(mut key, 6)
+        vec_push(mut key, 168)
+        vec_push(mut key, 1)
+        vec_push(mut key, 3)
+        vec_push(mut key, 128)
+        vec_push(mut key, 138)
+        vec_push(mut key, 251)
+        vec_push(mut key, 13)
+        vec_push(mut key, 178)
+        vec_push(mut key, 253)
+        vec_push(mut key, 74)
+        vec_push(mut key, 191)
+        vec_push(mut key, 246)
+        vec_push(mut key, 175)
+        vec_push(mut key, 65)
+        vec_push(mut key, 73)
+        vec_push(mut key, 245)
+        vec_push(mut key, 27)
+
+        let m = "Cryptographic Forum Research Group"
+        var msg = vec_new[i64](r, 64)
+        var i = 0
+        while i < str_len(m) {
+            vec_push(mut msg, str_byte_at(m, i))
+            i = i + 1
+        }
+        var tag = vec_new[i64](r, 16)
+        poly1305_mac_into(ref key, ref msg, mut tag)
+        var hex = sbuf_new(r, 32)
+        i = 0
+        while i < 16 {
+            push_hex_byte(vec_get(ref tag, i), mut hex)
+            i = i + 1
+        }
+        if !str_eq(sbuf_as_str(ref hex), "a8061dc1305136c6c22b8baf0c0127a9") {
+            return 1
+        }
+    }
+    return 0
+}
+
 @test
 fn test_chacha20_rfc8439() -> i64 {
     region r {
