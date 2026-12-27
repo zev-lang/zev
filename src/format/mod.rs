@@ -1,3 +1,4 @@
+pub(crate) mod coff_obj;
 pub mod elf;
 pub(crate) mod elf_obj;
 pub(crate) mod macho;

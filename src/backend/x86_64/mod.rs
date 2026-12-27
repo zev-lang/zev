@@ -5,10 +5,10 @@ mod regalloc;
 
 use std::collections::HashMap;
 
-use crate::diag::Diagnostic;
-use crate::ir::*;
-use crate::format::pe;
 use crate::Target;
+use crate::diag::Diagnostic;
+use crate::format::pe;
+use crate::ir::*;
 
 use emit::compile_func;
 use encoder::{Encoder, Reg};
@@ -197,9 +197,18 @@ pub fn compile_module_for_target(
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
 
+    let empty_externs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (func_idx, func) in module.funcs.iter().enumerate() {
         func_offsets.insert(func.name.clone(), enc.len());
-        compile_func(&mut enc, func_idx, func, abi, &mut block_offsets, &mut diags);
+        compile_func(
+            &mut enc,
+            func_idx,
+            func,
+            abi,
+            &empty_externs,
+            &mut block_offsets,
+            &mut diags,
+        );
     }
 
     // Shared hardware trap stub for checked overflow / div-by-zero / arena OOM
@@ -418,9 +427,19 @@ pub fn compile_module_object_for_target(
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
 
+    let extern_syms_set: std::collections::HashSet<String> =
+        module.externs.iter().cloned().collect();
     for (func_idx, func) in module.funcs.iter().enumerate() {
         func_offsets.insert(func.name.clone(), enc.len());
-        compile_func(&mut enc, func_idx, func, abi, &mut block_offsets, &mut diags);
+        compile_func(
+            &mut enc,
+            func_idx,
+            func,
+            abi,
+            &extern_syms_set,
+            &mut block_offsets,
+            &mut diags,
+        );
     }
 
     let trap_offset = enc.len();

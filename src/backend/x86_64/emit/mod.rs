@@ -22,6 +22,7 @@ pub(super) enum ValLoc {
 pub(super) struct EmitCtx<'a> {
     pub(super) enc: &'a mut Encoder,
     pub(super) abi: SysAbi,
+    pub(super) extern_syms: &'a HashSet<String>,
     pub(super) slot_regs: &'a HashMap<SlotId, Reg>,
     pub(super) slot_disps: &'a [i32],
     pub(super) vreg_regs: &'a HashMap<VReg, Reg>,
@@ -169,6 +170,7 @@ pub(super) fn compile_func(
     func_idx: usize,
     func: &IrFunc,
     abi: SysAbi,
+    extern_syms: &HashSet<String>,
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     _diags: &mut Vec<Diagnostic>,
 ) {
@@ -287,6 +289,7 @@ pub(super) fn compile_func(
     let mut ctx = EmitCtx {
         enc,
         abi,
+        extern_syms,
         slot_regs: &slot_regs,
         slot_disps: &slot_disps,
         vreg_regs: &vreg_regs,

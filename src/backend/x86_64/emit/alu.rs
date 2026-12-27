@@ -320,7 +320,13 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
             Inst::Call { dst, callee, args } => {
-                let cleanup = self.emit_call_args(args);
+                let is_win64_extern = self.abi.target == crate::Target::WindowsX86_64
+                    && self.extern_syms.contains(callee);
+                let cleanup = if is_win64_extern {
+                    self.emit_call_args_win64(args)
+                } else {
+                    self.emit_call_args(args)
+                };
                 self.enc
                     .emit_call_fixup(FixupTarget::Func(callee.clone()));
                 if cleanup > 0 {
@@ -472,5 +478,28 @@ impl<'a> EmitCtx<'a> {
             self.load_into(ARG_REGS[i], loc);
         }
         extra * 8 + stack_pad
+    }
+
+    /// Microsoft x64 ABI for `extern "C"` calls on Windows:
+    /// args 0..4 in `rcx, rdx, r8, r9`, args 4.. on stack above 32-byte shadow space.
+    fn emit_call_args_win64(&mut self, args: &[VReg]) -> usize {
+        const WIN64_ARGS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
+        let extra = args.len().saturating_sub(WIN64_ARGS.len());
+        let stack_pad = if extra % 2 != 0 { 8 } else { 0 };
+        if stack_pad > 0 {
+            self.enc.emit_sub_rsp_imm32(stack_pad as i32);
+        }
+        for arg in args.iter().skip(WIN64_ARGS.len()).rev() {
+            let loc = self.resolve(*arg);
+            self.load_into(Reg::Rax, loc);
+            self.enc.emit_push_reg(Reg::Rax);
+        }
+        // Reserve 32-byte shadow (home) space immediately above the return address.
+        self.enc.emit_sub_rsp_imm32(32);
+        for (i, arg) in args.iter().take(WIN64_ARGS.len()).enumerate() {
+            let loc = self.resolve(*arg);
+            self.load_into(WIN64_ARGS[i], loc);
+        }
+        32 + extra * 8 + stack_pad
     }
 }

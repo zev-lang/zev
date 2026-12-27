@@ -21,7 +21,7 @@ use ast::{Block, Expr, ExprKind, FuncDecl, Program, Stmt, Type};
 use diag::{Diagnostic, Span};
 pub use format::elf;
 pub use format::write_executable;
-use format::{elf_obj, macho, macho_obj, pe};
+use format::{coff_obj, elf_obj, macho, macho_obj, pe};
 use ir::IrModule;
 pub use target::Target;
 
@@ -118,15 +118,10 @@ pub(crate) fn compile_program_owned(
                 let b = macho_obj::emit_macho64_object(&o, true);
                 (o, b)
             }
-            other => {
-                return Err(vec![Diagnostic::new(
-                    "Z3002",
-                    format!(
-                        "extern \"C\" object emission is currently supported on linux/macos targets only (got '{}')",
-                        other
-                    ),
-                    Span::new(0, 0),
-                )]);
+            Target::WindowsX86_64 => {
+                let o = backend::x86_64::compile_module_object_for_target(&ir, opts.target)?;
+                let b = coff_obj::emit_coff_x86_64_object(&o);
+                (o, b)
             }
         };
         return Ok(CompiledBinary {

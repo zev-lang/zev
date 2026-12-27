@@ -263,3 +263,47 @@ fn main() -> i64 {
         "expected both rodata and extern call relocations"
     );
 }
+
+#[test]
+fn windows_x86_64_extern_c_emits_valid_coff_object() {
+    let src = r#"
+extern "C" fn c_add(a: i64, b: i64) -> i64
+
+fn main() -> i64 {
+    return c_add(19, 23)
+}
+"#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            target: Target::WindowsX86_64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("windows-x86_64 extern C object emission must succeed");
+    assert!(bin.is_object);
+    let b = &bin.bytes;
+    // IMAGE_FILE_MACHINE_AMD64 = 0x8664
+    assert_eq!(u16::from_le_bytes([b[0], b[1]]), 0x8664);
+    let num_sections = u16::from_le_bytes([b[2], b[3]]);
+    assert_eq!(num_sections, 1);
+    assert!(b.windows(b".text".len()).any(|w| w == b".text"));
+    assert!(b.windows(b"main".len()).any(|w| w == b"main"));
+    assert!(b.windows(b"c_add".len()).any(|w| w == b"c_add"));
+    // Verify Win64 shadow space (`sub rsp, 32` -> 48 83 EC 20, `add rsp, 32` -> 48 83 C4 20)
+    assert!(
+        bin.code
+            .windows(4)
+            .any(|w| w == [0x48, 0x83, 0xEC, 0x20]),
+        "expected Win64 32-byte shadow space allocation before extern call"
+    );
+    assert!(
+        bin.code
+            .windows(4)
+            .any(|w| w == [0x48, 0x83, 0xC4, 0x20]),
+        "expected Win64 32-byte shadow space cleanup after extern call"
+    );
+    // Verify `.text` NumberOfRelocations (header 20 + section offset 32 = 52)
+    let nreloc = u16::from_le_bytes([b[52], b[53]]);
+    assert!(nreloc >= 1, "expected at least one COFF relocation");
+}
