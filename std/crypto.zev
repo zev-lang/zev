@@ -315,6 +315,162 @@ fn hkdf_expand_into(prk: ref Vec[i64], info: ref Vec[i64], out_len: i64, okm_out
     }
 }
 
+fn u32_rotl(x: i64, n: i64) -> i64 {
+    let v = u32_mask(x)
+    return u32_mask((v << n) | (v >> (32 - n)))
+}
+
+fn cc_quarter_round(st: mut Vec[i64], a: i64, b: i64, c: i64, d: i64) {
+    var va = vec_get(ref st, a)
+    var vb = vec_get(ref st, b)
+    var vc = vec_get(ref st, c)
+    var vd = vec_get(ref st, d)
+    va = u32_mask(va + vb)
+    vd = u32_rotl(vd ^ va, 16)
+    vc = u32_mask(vc + vd)
+    vb = u32_rotl(vb ^ vc, 12)
+    va = u32_mask(va + vb)
+    vd = u32_rotl(vd ^ va, 8)
+    vc = u32_mask(vc + vd)
+    vb = u32_rotl(vb ^ vc, 7)
+    vec_set(st, a, va)
+    vec_set(st, b, vb)
+    vec_set(st, c, vc)
+    vec_set(st, d, vd)
+}
+
+fn cc_load_le32(b: ref Vec[i64], off: i64) -> i64 {
+    return u32_mask((vec_get(b, off) & 255) | ((vec_get(b, off + 1) & 255) << 8) | ((vec_get(b, off + 2) & 255) << 16) | ((vec_get(b, off + 3) & 255) << 24))
+}
+
+fn cc_store_le32(out: mut Vec[i64], word: i64) {
+    vec_push(out, word & 255)
+    vec_push(out, (word >> 8) & 255)
+    vec_push(out, (word >> 16) & 255)
+    vec_push(out, (word >> 24) & 255)
+}
+
+// RFC 8439 §2.3 ChaCha20 block function: 32-byte key, 12-byte nonce, u32 counter -> 64-byte block.
+fn chacha20_block_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], out: mut Vec[i64]) {
+    region r {
+        var init = vec_new[i64](r, 16)
+        vec_push(mut init, 1634760805)
+        vec_push(mut init, 857760878)
+        vec_push(mut init, 2036477234)
+        vec_push(mut init, 1797285236)
+        var i = 0
+        while i < 8 {
+            vec_push(mut init, cc_load_le32(key, i * 4))
+            i = i + 1
+        }
+        vec_push(mut init, u32_mask(counter))
+        vec_push(mut init, cc_load_le32(nonce, 0))
+        vec_push(mut init, cc_load_le32(nonce, 4))
+        vec_push(mut init, cc_load_le32(nonce, 8))
+
+        var work = vec_new[i64](r, 16)
+        i = 0
+        while i < 16 {
+            vec_push(mut work, vec_get(ref init, i))
+            i = i + 1
+        }
+        var rnd = 0
+        while rnd < 10 {
+            cc_quarter_round(mut work, 0, 4, 8, 12)
+            cc_quarter_round(mut work, 1, 5, 9, 13)
+            cc_quarter_round(mut work, 2, 6, 10, 14)
+            cc_quarter_round(mut work, 3, 7, 11, 15)
+            cc_quarter_round(mut work, 0, 5, 10, 15)
+            cc_quarter_round(mut work, 1, 6, 11, 12)
+            cc_quarter_round(mut work, 2, 7, 8, 13)
+            cc_quarter_round(mut work, 3, 4, 9, 14)
+            rnd = rnd + 1
+        }
+        i = 0
+        while i < 16 {
+            cc_store_le32(out, u32_mask(vec_get(ref work, i) + vec_get(ref init, i)))
+            i = i + 1
+        }
+    }
+}
+
+// RFC 8439 §2.4 ChaCha20 XOR stream cipher.
+fn chacha20_xor_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], input: ref Vec[i64], out: mut Vec[i64]) {
+    let n = vec_len(input)
+    var pos = 0
+    var blk_idx = 0
+    while pos < n {
+        region r {
+            var ks = vec_new[i64](r, 64)
+            chacha20_block_into(key, counter + blk_idx, nonce, mut ks)
+            var j = 0
+            while j < 64 && pos + j < n {
+                vec_push(out, (vec_get(input, pos + j) & 255) ^ vec_get(ref ks, j))
+                j = j + 1
+            }
+        }
+        pos = pos + 64
+        blk_idx = blk_idx + 1
+    }
+}
+
+@test
+fn test_chacha20_rfc8439() -> i64 {
+    region r {
+        // Key = 00:01:02:...:1f
+        var key = vec_new[i64](r, 32)
+        var i = 0
+        while i < 32 {
+            vec_push(mut key, i)
+            i = i + 1
+        }
+        // Nonce = 00:00:00:09:00:00:00:4a:00:00:00:00
+        var nonce = vec_new[i64](r, 12)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 9)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 74)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+
+        // RFC 8439 §2.3.2 block vector (counter = 1): first 4 bytes = 10 f1 e7 e4
+        var blk = vec_new[i64](r, 64)
+        chacha20_block_into(ref key, 1, ref nonce, mut blk)
+        if vec_len(ref blk) != 64 {
+            return 1
+        }
+        if vec_get(ref blk, 0) != 16 || vec_get(ref blk, 1) != 241 || vec_get(ref blk, 2) != 231 || vec_get(ref blk, 3) != 228 {
+            return 2
+        }
+        // Round-trip encrypt/decrypt with chacha20_xor_into
+        var pt = vec_new[i64](r, 32)
+        let msg = "hello chacha20-rfc8439!"
+        i = 0
+        while i < str_len(msg) {
+            vec_push(mut pt, str_byte_at(msg, i))
+            i = i + 1
+        }
+        var ct = vec_new[i64](r, 32)
+        chacha20_xor_into(ref key, 1, ref nonce, ref pt, mut ct)
+        var pt2 = vec_new[i64](r, 32)
+        chacha20_xor_into(ref key, 1, ref nonce, ref ct, mut pt2)
+        i = 0
+        while i < vec_len(ref pt) {
+            if vec_get(ref pt, i) != vec_get(ref pt2, i) {
+                return 3
+            }
+            i = i + 1
+        }
+    }
+    return 0
+}
+
 @test
 fn test_sha256_and_hmac_vectors() -> i64 {
     region r {
