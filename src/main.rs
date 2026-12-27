@@ -78,6 +78,24 @@ fn main() {
     }
 
     let cmd = args[0].as_str();
+    if cmd == "--version" || cmd == "-V" {
+        println!("zev {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if cmd == "upgrade" {
+        if let Err(e) = run_installer(false) {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
+    if cmd == "uninstall" {
+        if let Err(e) = run_installer(true) {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
     if cmd == "lsp" {
         if let Err(e) = zev::lsp::run_stdio() {
             eprintln!("error: lsp failed: {}", e);
@@ -472,13 +490,69 @@ fn test_greet() -> i64 {
     Ok(())
 }
 
+fn run_installer(uninstall: bool) -> Result<(), String> {
+    if uninstall {
+        println!("Uninstalling Zev toolchain...");
+    } else {
+        println!("Upgrading Zev toolchain from GitHub...");
+    }
+    #[cfg(windows)]
+    let status = {
+        let ps_cmd = if uninstall {
+            "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zev-lang/zev/main/scripts/install.ps1))) -Uninstall"
+        } else {
+            "irm https://raw.githubusercontent.com/zev-lang/zev/main/scripts/install.ps1 | iex"
+        };
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                ps_cmd,
+            ])
+            .status()
+            .or_else(|_| {
+                Command::new("pwsh")
+                    .args(["-NoProfile", "-Command", ps_cmd])
+                    .status()
+            })
+            .map_err(|e| format!("failed to invoke PowerShell: {}", e))?
+    };
+    #[cfg(not(windows))]
+    let status = {
+        let sh_cmd = if uninstall {
+            "curl -fsSL https://raw.githubusercontent.com/zev-lang/zev/main/scripts/install.sh | sh -s -- --uninstall"
+        } else {
+            "curl -fsSL https://raw.githubusercontent.com/zev-lang/zev/main/scripts/install.sh | sh"
+        };
+        Command::new("sh")
+            .arg("-c")
+            .arg(sh_cmd)
+            .status()
+            .map_err(|e| format!("failed to invoke sh: {}", e))?
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(if uninstall {
+            "uninstall failed".to_string()
+        } else {
+            "upgrade failed".to_string()
+        })
+    }
+}
+
 fn print_usage() {
     eprintln!("usage:");
-    eprintln!("  zev new   <dir>");
-    eprintln!("  zev build <file.zev> [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
-    eprintln!("  zev run   <file.zev> [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
-    eprintln!("  zev check <file.zev> [--dump-ir] [--error-format=human|json]");
-    eprintln!("  zev test  <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
-    eprintln!("  zev fmt   <file.zev> [-w|--write] [--check]");
-    eprintln!("  zev lsp   (start stdio JSON-RPC language server)");
+    eprintln!("  zev new       <dir>");
+    eprintln!("  zev build     <file.zev> [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
+    eprintln!("  zev run       <file.zev> [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
+    eprintln!("  zev check     <file.zev> [--dump-ir] [--error-format=human|json]");
+    eprintln!("  zev test      <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
+    eprintln!("  zev fmt       <file.zev> [-w|--write] [--check]");
+    eprintln!("  zev lsp       (start stdio JSON-RPC language server)");
+    eprintln!("  zev upgrade   (upgrade Zev toolchain from GitHub Releases)");
+    eprintln!("  zev uninstall (remove Zev toolchain installed via install script)");
+    eprintln!("  zev --version (print version)");
 }

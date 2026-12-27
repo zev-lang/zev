@@ -1,0 +1,7 @@
+.git
+.github
+target
+editors
+benchmarks
+scripts
+*.md
