@@ -68,6 +68,11 @@ impl Checker {
                     None
                 }
             }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sbuf_as_str" || callee == "str_slice" =>
+            {
+                args.first().and_then(|a| self.expr_region_origin(a))
+            }
             _ => None,
         }
     }
