@@ -65,6 +65,154 @@ fn tls_hostname_matches(pattern: str, host: str) -> bool {
     return false
 }
 
+// Parse the first (leaf) DER certificate out of a TLS 1.3 Certificate handshake
+// message body starting at `body_off` (after the 4-byte handshake header).
+fn tls_extract_leaf_cert(
+msg: ref Vec[i64],
+body_off: i64,
+body_len: i64,
+out: mut Vec[i64],
+) -> bool {
+    if body_len < 4 || body_off + body_len > vec_len(msg) {
+        return false
+    }
+    let ctx_len = vec_get(msg, body_off) & 255
+    let list_off = body_off + 1 + ctx_len
+    if list_off + 3 > body_off + body_len {
+        return false
+    }
+    let list_len = ((vec_get(msg, list_off) & 255) << 16)
+        | ((vec_get(msg, list_off + 1) & 255) << 8)
+        | (vec_get(msg, list_off + 2) & 255)
+    let entry_off = list_off + 3
+    if list_len < 3 || entry_off + list_len > body_off + body_len {
+        return false
+    }
+    let cert_len = ((vec_get(msg, entry_off) & 255) << 16)
+        | ((vec_get(msg, entry_off + 1) & 255) << 8)
+        | (vec_get(msg, entry_off + 2) & 255)
+    let cert_start = entry_off + 3
+    if cert_len <= 0 || cert_start + cert_len > entry_off + list_len {
+        return false
+    }
+    var i = 0
+    while i < cert_len {
+        vec_push(out, vec_get(msg, cert_start + i) & 255)
+        i = i + 1
+    }
+    return true
+}
+
+fn x509_oid_eq3(buf: ref Vec[i64], off: i64, len: i64, a: i64, b: i64, c: i64) -> bool {
+    if len != 3 || off + 3 > vec_len(buf) {
+        return false
+    }
+    return (vec_get(buf, off) & 255) == a
+        && (vec_get(buf, off + 1) & 255) == b
+        && (vec_get(buf, off + 2) & 255) == c
+}
+
+fn x509_slice_to_sbuf(buf: ref Vec[i64], off: i64, len: i64, out: mut StrBuf) {
+    sbuf_clear(out)
+    var i = 0
+    while i < len && off + i < vec_len(buf) {
+        sbuf_push_byte(out, vec_get(buf, off + i) & 255)
+        i = i + 1
+    }
+}
+
+// Verify `host` against a leaf X.509 DER certificate's Subject Alternative Name
+// (`2.5.29.17` dNSName entries) or, if no SAN extension is present, its subject CN (`2.5.4.3`).
+// Note: does NOT yet verify certificate cryptographic signatures against a CA bundle.
+fn x509_verify_hostname(cert_der: ref Vec[i64], host: str) -> bool {
+    let n = vec_len(cert_der)
+    var has_san = false
+    var i = 0
+    region r {
+        var tlv = vec_new[i64](r, 8)
+        var tlv2 = vec_new[i64](r, 8)
+        var tlv3 = vec_new[i64](r, 8)
+        var name_buf = sbuf_new(r, 256)
+
+        // Pass 1: Scan for SAN extension OID 2.5.29.17 (0x06 0x03 0x55 0x1d 0x11)
+        while i + 5 <= n {
+            if (vec_get(cert_der, i) & 255) == 6
+                && (vec_get(cert_der, i + 1) & 255) == 3
+                && (vec_get(cert_der, i + 2) & 255) == 85
+                && (vec_get(cert_der, i + 3) & 255) == 29
+                && (vec_get(cert_der, i + 4) & 255) == 17
+            {
+                var p = i + 5
+                vec_clear(mut tlv)
+                if der_read_tlv(cert_der, p, mut tlv) == 0 {
+                    // Optional critical BOOLEAN (tag 0x01)
+                    if vec_get(ref tlv, 0) == 1 {
+                        p = vec_get(ref tlv, 3)
+                        vec_clear(mut tlv)
+                        if der_read_tlv(cert_der, p, mut tlv) != 0 {
+                            i = i + 1
+                            continue
+                        }
+                    }
+                    // extnValue OCTET STRING (tag 0x04) wrapping GeneralNames SEQUENCE (tag 0x30)
+                    if vec_get(ref tlv, 0) == 4 {
+                        let ev_off = vec_get(ref tlv, 1)
+                        vec_clear(mut tlv2)
+                        if der_read_tlv(cert_der, ev_off, mut tlv2) == 0 && vec_get(ref tlv2, 0) == 48 {
+                            has_san = true
+                            var g = vec_get(ref tlv2, 1)
+                            let g_end = vec_get(ref tlv2, 3)
+                            while g < g_end {
+                                vec_clear(mut tlv3)
+                                if der_read_tlv(cert_der, g, mut tlv3) != 0 {
+                                    break
+                                }
+                                // dNSName is context-specific primitive [2] (tag 0x82 = 130)
+                                if vec_get(ref tlv3, 0) == 130 {
+                                    x509_slice_to_sbuf(cert_der, vec_get(ref tlv3, 1), vec_get(ref tlv3, 2), mut name_buf)
+                                    if tls_hostname_matches(sbuf_as_str(ref name_buf), host) {
+                                        return true
+                                    }
+                                }
+                                g = vec_get(ref tlv3, 3)
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if has_san {
+            return false
+        }
+
+        // Pass 2 (fallback when no SAN extension): scan for CN OID 2.5.4.3 (0x06 0x03 0x55 0x04 0x03)
+        i = 0
+        while i + 5 <= n {
+            if (vec_get(cert_der, i) & 255) == 6
+                && (vec_get(cert_der, i + 1) & 255) == 3
+                && (vec_get(cert_der, i + 2) & 255) == 85
+                && (vec_get(cert_der, i + 3) & 255) == 4
+                && (vec_get(cert_der, i + 4) & 255) == 3
+            {
+                vec_clear(mut tlv)
+                if der_read_tlv(cert_der, i + 5, mut tlv) == 0 {
+                    let vtag = vec_get(ref tlv, 0)
+                    // UTF8String (12), PrintableString (19), IA5String (22)
+                    if vtag == 12 || vtag == 19 || vtag == 22 {
+                        x509_slice_to_sbuf(cert_der, vec_get(ref tlv, 1), vec_get(ref tlv, 2), mut name_buf)
+                        if tls_hostname_matches(sbuf_as_str(ref name_buf), host) {
+                            return true
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    return false
+}
+
 @test
 fn test_x509_der_and_hostname() -> i64 {
     region r {

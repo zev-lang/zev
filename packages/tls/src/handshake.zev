@@ -82,9 +82,8 @@ out: mut Vec[i64],
         hs_push_u16(mut body, 771) // legacy_version = 0x0303
         hs_push_bytes(mut body, client_random)
         vec_push(mut body, 0) // legacy_session_id len = 0
-        hs_push_u16(mut body, 4) // cipher_suites len = 4
+        hs_push_u16(mut body, 2) // cipher_suites len = 2 (only advertise implemented suites)
         hs_push_u16(mut body, 4867) // TLS_CHACHA20_POLY1305_SHA256 (0x1303)
-        hs_push_u16(mut body, 4865) // TLS_AES_128_GCM_SHA256 (0x1301)
         vec_push(mut body, 1) // legacy_compression_methods len = 1
         vec_push(mut body, 0) // null compression
         hs_push_u16(mut body, vec_len(ref exts))

@@ -286,6 +286,18 @@ out_body: mut StrBuf,
                 if vec_len(ref hs_buf) - hs_off < 4 + mlen {
                     break
                 }
+                if mt == 11 {
+                    // Verify leaf certificate SAN/CN matches `hostname`.
+                    var leaf = vec_new[i64](r, 4096)
+                    if !tls_extract_leaf_cert(ref hs_buf, hs_off + 4, mlen, mut leaf) {
+                        sys_close(fd)
+                        return Err(42)
+                    }
+                    if !x509_verify_hostname(ref leaf, hostname) {
+                        sys_close(fd)
+                        return Err(42)
+                    }
+                }
                 if mt == 20 {
                     // Verify server Finished verify_data against transcript BEFORE Finished.
                     if mlen != 32 {
