@@ -556,6 +556,198 @@ fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]
     cc_store_le32(tag_out, f3)
 }
 
+fn aead_push_u64_le(out: mut Vec[i64], val: i64) {
+    var i = 0
+    while i < 8 {
+        vec_push(out, (val >> (i * 8)) & 255)
+        i = i + 1
+    }
+}
+
+fn aead_pad16(out: mut Vec[i64], len: i64) {
+    let rem = len % 16
+    if rem != 0 {
+        var i = 0
+        while i < 16 - rem {
+            vec_push(out, 0)
+            i = i + 1
+        }
+    }
+}
+
+fn aead_build_mac_data(aad: ref Vec[i64], ct: ref Vec[i64], out: mut Vec[i64]) {
+    let alen = vec_len(aad)
+    let clen = vec_len(ct)
+    var i = 0
+    while i < alen {
+        vec_push(out, vec_get(aad, i) & 255)
+        i = i + 1
+    }
+    aead_pad16(out, alen)
+    i = 0
+    while i < clen {
+        vec_push(out, vec_get(ct, i) & 255)
+        i = i + 1
+    }
+    aead_pad16(out, clen)
+    aead_push_u64_le(out, alen)
+    aead_push_u64_le(out, clen)
+}
+
+// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD Seal.
+// Outputs ciphertext into `ct_out` and 16-byte authentication tag into `tag_out`.
+fn aead_chacha20poly1305_seal_into(
+key: ref Vec[i64],
+nonce: ref Vec[i64],
+aad: ref Vec[i64],
+pt: ref Vec[i64],
+ct_out: mut Vec[i64],
+tag_out: mut Vec[i64],
+) {
+    region r {
+        var blk0 = vec_new[i64](r, 64)
+        chacha20_block_into(key, 0, nonce, mut blk0)
+        var otk = vec_new[i64](r, 32)
+        var i = 0
+        while i < 32 {
+            vec_push(mut otk, vec_get(ref blk0, i))
+            i = i + 1
+        }
+        chacha20_xor_into(key, 1, nonce, pt, ct_out)
+        var mac_data = vec_new[i64](r, vec_len(aad) + vec_len(ct_out) + 48)
+        aead_build_mac_data(aad, ref ct_out, mut mac_data)
+        poly1305_mac_into(ref otk, ref mac_data, tag_out)
+    }
+}
+
+// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD Open.
+// Returns 0 and writes plaintext into `pt_out` if tag is valid; returns 1 on auth failure.
+fn aead_chacha20poly1305_open_into(
+key: ref Vec[i64],
+nonce: ref Vec[i64],
+aad: ref Vec[i64],
+ct: ref Vec[i64],
+tag: ref Vec[i64],
+pt_out: mut Vec[i64],
+) -> i64 {
+    if vec_len(tag) != 16 {
+        return 1
+    }
+    var diff = 0
+    region r {
+        var blk0 = vec_new[i64](r, 64)
+        chacha20_block_into(key, 0, nonce, mut blk0)
+        var otk = vec_new[i64](r, 32)
+        var i = 0
+        while i < 32 {
+            vec_push(mut otk, vec_get(ref blk0, i))
+            i = i + 1
+        }
+        var mac_data = vec_new[i64](r, vec_len(aad) + vec_len(ct) + 48)
+        aead_build_mac_data(aad, ct, mut mac_data)
+        var expected = vec_new[i64](r, 16)
+        poly1305_mac_into(ref otk, ref mac_data, mut expected)
+        i = 0
+        while i < 16 {
+            diff = diff | (vec_get(ref expected, i) ^ (vec_get(tag, i) & 255))
+            i = i + 1
+        }
+    }
+    if diff != 0 {
+        return 1
+    }
+    chacha20_xor_into(key, 1, nonce, ct, pt_out)
+    return 0
+}
+
+@test
+fn test_aead_chacha20poly1305_rfc8439() -> i64 {
+    region r {
+        // Key = 80 81 82 ... 9f (128..159)
+        var key = vec_new[i64](r, 32)
+        var i = 0
+        while i < 32 {
+            vec_push(mut key, 128 + i)
+            i = i + 1
+        }
+        // Nonce = 07 00 00 00 40 41 42 43 44 45 46 47
+        var nonce = vec_new[i64](r, 12)
+        vec_push(mut nonce, 7)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 0)
+        vec_push(mut nonce, 64)
+        vec_push(mut nonce, 65)
+        vec_push(mut nonce, 66)
+        vec_push(mut nonce, 67)
+        vec_push(mut nonce, 68)
+        vec_push(mut nonce, 69)
+        vec_push(mut nonce, 70)
+        vec_push(mut nonce, 71)
+        // AAD = 50 51 52 53 c0 c1 c2 c3 c4 c5 c6 c7
+        var aad = vec_new[i64](r, 12)
+        vec_push(mut aad, 80)
+        vec_push(mut aad, 81)
+        vec_push(mut aad, 82)
+        vec_push(mut aad, 83)
+        vec_push(mut aad, 192)
+        vec_push(mut aad, 193)
+        vec_push(mut aad, 194)
+        vec_push(mut aad, 195)
+        vec_push(mut aad, 196)
+        vec_push(mut aad, 197)
+        vec_push(mut aad, 198)
+        vec_push(mut aad, 199)
+
+        let msg = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+        var pt = vec_new[i64](r, 128)
+        i = 0
+        while i < str_len(msg) {
+            vec_push(mut pt, str_byte_at(msg, i))
+            i = i + 1
+        }
+
+        var ct = vec_new[i64](r, 128)
+        var tag = vec_new[i64](r, 16)
+        aead_chacha20poly1305_seal_into(ref key, ref nonce, ref aad, ref pt, mut ct, mut tag)
+
+        // Official RFC 8439 §2.8.2 tag: 1ae10b594f09e26a7e902ecbd0600691
+        var tag_hex = sbuf_new(r, 32)
+        i = 0
+        while i < 16 {
+            push_hex_byte(vec_get(ref tag, i), mut tag_hex)
+            i = i + 1
+        }
+        if !str_eq(sbuf_as_str(ref tag_hex), "1ae10b594f09e26a7e902ecbd0600691") {
+            return 1
+        }
+
+        // Open valid ciphertext succeeds and recovers plaintext.
+        var pt2 = vec_new[i64](r, 128)
+        if aead_chacha20poly1305_open_into(ref key, ref nonce, ref aad, ref ct, ref tag, mut pt2) != 0 {
+            return 2
+        }
+        if vec_len(ref pt2) != vec_len(ref pt) {
+            return 3
+        }
+        i = 0
+        while i < vec_len(ref pt) {
+            if vec_get(ref pt, i) != vec_get(ref pt2, i) {
+                return 4
+            }
+            i = i + 1
+        }
+
+        // Flip 1 bit of tag -> open MUST reject!
+        vec_set(mut tag, 0, vec_get(ref tag, 0) ^ 1)
+        var pt3 = vec_new[i64](r, 128)
+        if aead_chacha20poly1305_open_into(ref key, ref nonce, ref aad, ref ct, ref tag, mut pt3) == 0 {
+            return 5
+        }
+    }
+    return 0
+}
+
 @test
 fn test_poly1305_rfc8439() -> i64 {
     // RFC 8439 §2.5.2 Official Test Vector
