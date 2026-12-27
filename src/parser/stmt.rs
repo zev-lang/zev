@@ -241,6 +241,29 @@ impl Parser {
                 TokenKind::True => Pattern::Bool(true),
                 TokenKind::False => Pattern::Bool(false),
                 TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
+                TokenKind::Ident(variant)
+                    if matches!(variant.as_str(), "Ok" | "Err" | "Some" | "None")
+                        && !matches!(self.peek_kind(), TokenKind::Dot) =>
+                {
+                    let enum_name = if variant == "Ok" || variant == "Err" {
+                        "Result".to_string()
+                    } else {
+                        "Option".to_string()
+                    };
+                    let binding = if matches!(self.peek_kind(), TokenKind::LParen) {
+                        self.advance();
+                        let (bname, _) = self.expect_ident("binding name")?;
+                        self.expect(&TokenKind::RParen, "')'")?;
+                        Some(bname)
+                    } else {
+                        None
+                    };
+                    Pattern::Variant {
+                        enum_name,
+                        variant,
+                        binding,
+                    }
+                }
                 TokenKind::Ident(enum_name) if matches!(self.peek_kind(), TokenKind::Dot) => {
                     self.advance(); // '.'
                     let (variant, _) = self.expect_ident("variant name")?;

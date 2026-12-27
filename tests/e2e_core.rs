@@ -1340,6 +1340,52 @@ fn main() -> i64 {
 }
 
 #[test]
+fn match_shorthand_ok_err_some_none() {
+    let src = r#"
+fn safe_div(a: i64, b: i64) -> Result[i64, i64] {
+    if b == 0 {
+        return Err(22)
+    }
+    return Ok(a / b)
+}
+
+fn find_pos(x: i64) -> Option[i64] {
+    if x > 0 {
+        return Some(x)
+    }
+    return None
+}
+
+fn main() -> i64 {
+    match safe_div(84, 2) {
+        Ok(v) => {
+            if v != 42 { return 1 }
+        }
+        Err(_e) => { return 2 }
+    }
+    match safe_div(10, 0) {
+        Ok(_v) => { return 3 }
+        Err(e) => {
+            if e != 22 { return 4 }
+        }
+    }
+    match find_pos(7) {
+        Some(v) => {
+            if v != 7 { return 5 }
+        }
+        None => { return 6 }
+    }
+    match find_pos(-3) {
+        Some(_v) => { return 7 }
+        None => {}
+    }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
 fn extern_c_calls_compiled_c_object() {
     use std::fs;
     use std::process::Command;
