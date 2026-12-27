@@ -36,6 +36,7 @@ pub struct Diagnostic {
     pub span: Span,
     pub help: Option<String>,
     pub file: Option<String>,
+    pub is_warning: bool,
 }
 
 impl Diagnostic {
@@ -46,6 +47,18 @@ impl Diagnostic {
             span,
             help: None,
             file: None,
+            is_warning: false,
+        }
+    }
+
+    pub fn warning(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            span,
+            help: None,
+            file: None,
+            is_warning: true,
         }
     }
 
@@ -115,9 +128,10 @@ impl Diagnostic {
         let (eff_file, eff_source) = self.resolve_source(file, source, cache);
         let (line, col) = self.line_col(eff_source);
         let line_text = eff_source.lines().nth(line.saturating_sub(1)).unwrap_or("");
+        let kind = if self.is_warning { "warning" } else { "error" };
         let mut out = format!(
-            "error[{}]: {}\n  --> {}:{}:{}\n",
-            self.code, self.message, eff_file, line, col
+            "{}[{}]: {}\n  --> {}:{}:{}\n",
+            kind, self.code, self.message, eff_file, line, col
         );
         out.push_str(&format!("{:>4} | {}\n", line, line_text));
         let caret_pos = col.saturating_sub(1);

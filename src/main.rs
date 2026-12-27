@@ -188,6 +188,13 @@ fn main() {
     match cmd {
         "check" => match check_file_with(path, opts) {
             Ok(ir) => {
+                let warns = zev::collect_warnings_file(path);
+                if !warns.is_empty() {
+                    eprint!(
+                        "{}",
+                        render_diagnostics(&warns, &file_path, &source, error_format)
+                    );
+                }
                 if dump_ir {
                     print!("{}", ir);
                 }

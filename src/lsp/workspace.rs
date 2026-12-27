@@ -38,7 +38,7 @@ pub(super) fn check_buffer_with_imports(
     docs: &HashMap<String, String>,
     uri: &str,
     source: &str,
-) -> Result<(), Vec<Diagnostic>> {
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
     // If this file belongs to a `zev.toml` project, check from the project entry point
     // so sibling modules and `fn main()` resolve accurately.
     let root_uri = find_project_entry_uri(uri).unwrap_or_else(|| uri.to_string());
@@ -124,7 +124,8 @@ pub(super) fn check_buffer_with_imports(
 
     crate::mono::monomorphize(&mut prog)?;
     let _ = crate::sema::check(&prog)?;
-    Ok(())
+    let warnings = crate::sema::collect_warnings(&prog);
+    Ok(warnings)
 }
 
 pub(super) fn publish_diagnostics(
@@ -134,7 +135,7 @@ pub(super) fn publish_diagnostics(
     source: &str,
 ) -> io::Result<()> {
     let diags = match check_buffer_with_imports(docs, uri, source) {
-        Ok(_) => Vec::new(),
+        Ok(w) => w,
         Err(d) => d,
     };
     let is_lib_path = uri.contains("/std/") || uri.contains("/packages/") || uri.ends_with("lex_core.zev");
@@ -161,12 +162,14 @@ fn diagnostic_to_lsp(d: &Diagnostic, source: &str) -> String {
         Some(h) => format!("{}\nhelp: {}", d.message, h),
         None => d.message.clone(),
     };
+    let severity = if d.is_warning { 2 } else { 1 };
     format!(
-        "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":1,\"code\":\"{}\",\"source\":\"zev\",\"message\":\"{}\"}}",
+        "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":{},\"code\":\"{}\",\"source\":\"zev\",\"message\":\"{}\"}}",
         l0,
         c0,
         l0,
         c0 + span_len,
+        severity,
         escape_json(d.code),
         escape_json(&message)
     )

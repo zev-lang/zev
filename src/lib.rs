@@ -72,6 +72,12 @@ pub fn check_file(path: &Path) -> Result<IrModule, Vec<Diagnostic>> {
     check_file_with(path, CompileOptions::default())
 }
 
+pub fn collect_warnings_file(path: &Path) -> Vec<Diagnostic> {
+    loader::load_program(path)
+        .map(|ast| sema::collect_warnings(&ast))
+        .unwrap_or_default()
+}
+
 pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let mut ast = loader::load_program(path)?;
     mono::monomorphize(&mut ast)?;

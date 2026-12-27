@@ -63,6 +63,141 @@ pub(super) struct VarInfo {
 
 use checker::Checker;
 
+/// Collect non-fatal warnings (`W0001` unused local variable, `W0002` unreachable code).
+pub fn collect_warnings(program: &Program) -> Vec<Diagnostic> {
+    let mut warnings = Vec::new();
+    for f in &program.functions {
+        let mut declared: Vec<(String, Span)> = Vec::new();
+        let mut used: HashSet<String> = HashSet::new();
+        warn_walk_block(&f.body, &mut declared, &mut used, &mut warnings);
+        for (name, span) in declared {
+            if !name.starts_with('_') && !used.contains(&name) {
+                warnings.push(
+                    Diagnostic::warning(
+                        "W0001",
+                        format!("unused variable '{}'", name),
+                        span,
+                    )
+                    .with_help(format!("prefix with '_' (`_{}`) if intentional", name)),
+                );
+            }
+        }
+    }
+    warnings
+}
+
+fn warn_walk_expr(expr: &Expr, used: &mut HashSet<String>) {
+    match &expr.kind {
+        ExprKind::Ident(name) | ExprKind::Borrow { name, .. } => {
+            used.insert(name.clone());
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. } => {
+            warn_walk_expr(inner, used);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            warn_walk_expr(lhs, used);
+            warn_walk_expr(rhs, used);
+        }
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                warn_walk_expr(a, used);
+            }
+        }
+        ExprKind::Field { base, .. } => warn_walk_expr(base, used),
+        ExprKind::StructInit { fields, .. } => {
+            for (_, v) in fields {
+                warn_walk_expr(v, used);
+            }
+        }
+        ExprKind::VariantInit { payload: Some(p), .. } => warn_walk_expr(p, used),
+        _ => {}
+    }
+}
+
+fn warn_walk_block(
+    block: &Block,
+    declared: &mut Vec<(String, Span)>,
+    used: &mut HashSet<String>,
+    warnings: &mut Vec<Diagnostic>,
+) {
+    let mut terminated = false;
+    for stmt in &block.stmts {
+        if terminated {
+            let sp = match stmt {
+                Stmt::Let { span, .. }
+                | Stmt::Assign { span, .. }
+                | Stmt::If { span, .. }
+                | Stmt::While { span, .. }
+                | Stmt::ForRange { span, .. }
+                | Stmt::Match { span, .. }
+                | Stmt::Region { span, .. }
+                | Stmt::Return { span, .. }
+                | Stmt::Break { span }
+                | Stmt::Continue { span }
+                | Stmt::Expr { span, .. } => *span,
+            };
+            warnings.push(Diagnostic::warning("W0002", "unreachable statement", sp));
+            continue;
+        }
+        match stmt {
+            Stmt::Let { name, init, span, .. } => {
+                warn_walk_expr(init, used);
+                declared.push((name.clone(), *span));
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let AssignTarget::Var(name) = target {
+                    used.insert(name.clone());
+                } else if let AssignTarget::Field { base, .. } = target {
+                    used.insert(base.clone());
+                }
+                warn_walk_expr(value, used);
+            }
+            Stmt::If {
+                cond,
+                then_bb,
+                else_bb,
+                ..
+            } => {
+                warn_walk_expr(cond, used);
+                warn_walk_block(then_bb, declared, used, warnings);
+                if let Some(eb) = else_bb {
+                    warn_walk_block(eb, declared, used, warnings);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                warn_walk_expr(cond, used);
+                warn_walk_block(body, declared, used, warnings);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                warn_walk_expr(start, used);
+                warn_walk_expr(end, used);
+                warn_walk_block(body, declared, used, warnings);
+            }
+            Stmt::Match { expr, arms, .. } => {
+                warn_walk_expr(expr, used);
+                for arm in arms {
+                    warn_walk_block(&arm.body, declared, used, warnings);
+                }
+            }
+            Stmt::Region { body, .. } => warn_walk_block(body, declared, used, warnings),
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    warn_walk_expr(v, used);
+                }
+                terminated = true;
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {
+                terminated = true;
+            }
+            Stmt::Expr { expr, .. } => warn_walk_expr(expr, used),
+        }
+    }
+}
+
 pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     let mut checker = Checker {
         structs: HashMap::new(),
