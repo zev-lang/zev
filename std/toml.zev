@@ -110,7 +110,6 @@ fn toml_get_bool(src: str, section: str, key: str, default_val: bool) -> bool {
     return default_val
 }
 
-
 @test
 fn test_toml_reader() -> i64 {
     let cfg = "# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n"

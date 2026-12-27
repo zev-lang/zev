@@ -40,7 +40,6 @@ fn uuid_v7_format(ts_ms: i64, rand_a: i64, rand_b: i64, out: mut StrBuf) {
     uuid_push_hex_byte(rand_b & 255, out)
 }
 
-
 @test
 fn test_uuid_v7_format() -> i64 {
     region r {

@@ -4,13 +4,62 @@ mod fold;
 mod inline;
 mod tco;
 
-use crate::ir::IrModule;
+use std::collections::{HashMap, HashSet};
+
+use crate::ir::{Inst, IrModule};
 
 use cfg::{merge_blocks, prune_unreachable_blocks, thread_empty_blocks};
 use dce::dead_code_eliminate;
 use fold::fold_and_strength_reduce;
 use inline::inline_tiny_leaves;
 use tco::optimize_tail_calls;
+
+/// Module-level dead-function elimination (tree-shaking) rooted at `main`.
+/// Follows both direct calls (`Inst::Call`) and function pointers (`Inst::FuncAddr`).
+fn prune_dead_functions(module: &mut IrModule) {
+    let idx_by_name: HashMap<String, usize> = module
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.clone(), i))
+        .collect();
+    if !idx_by_name.contains_key("main") {
+        return;
+    }
+
+    let mut reachable: HashSet<String> = HashSet::new();
+    let mut work: Vec<String> = vec!["main".to_string()];
+    reachable.insert("main".to_string());
+
+    while let Some(name) = work.pop() {
+        let Some(&idx) = idx_by_name.get(&name) else {
+            continue;
+        };
+        for bb in &module.funcs[idx].blocks {
+            for inst in &bb.insts {
+                match inst {
+                    Inst::Call { callee, .. }
+                    | Inst::Call2 { callee, .. }
+                    | Inst::Call3 { callee, .. } => {
+                        if idx_by_name.contains_key(callee) && reachable.insert(callee.clone()) {
+                            work.push(callee.clone());
+                        }
+                    }
+                    Inst::FuncAddr { name, .. } => {
+                        if idx_by_name.contains_key(name) && reachable.insert(name.clone()) {
+                            work.push(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if reachable.len() < module.funcs.len() {
+        module.funcs.retain(|f| reachable.contains(&f.name));
+    }
+}
 
 pub fn optimize(module: &mut IrModule) {
     // Pass 1: constant folding, algebraic identities, strength reduction, jump threading, block merging, DCE.
@@ -38,5 +87,8 @@ pub fn optimize(module: &mut IrModule) {
         merge_blocks(func);
         dead_code_eliminate(func);
     }
+
+    // Pass 5: drop unreachable functions (including unused std/ imports and newly inlined leaves).
+    prune_dead_functions(module);
 }
 
