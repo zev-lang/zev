@@ -407,6 +407,14 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysEpollCreate { .. }
             | Inst::SysEpollCtl { .. }
             | Inst::SysEpollWaitOne { .. }
+            | Inst::SysEpollWait { .. }
+            | Inst::SysThreadSpawn { .. }
+            | Inst::SysThreadJoin { .. }
+            | Inst::SysAtomicNew { .. }
+            | Inst::SysAtomicLoad { .. }
+            | Inst::SysAtomicAdd { .. }
+            | Inst::SysAtomicCas { .. }
+            | Inst::SysAtomicFree { .. }
             | Inst::SysUnlink { .. }
             | Inst::SysMkdir { .. }
             | Inst::SysStat { .. }
@@ -622,6 +630,10 @@ fn compute_vreg_spills(
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }
                 | Inst::SysTimeNs { dst }
+                | Inst::SysAtomicLoad { dst, .. }
+                | Inst::SysAtomicAdd { dst, .. }
+                | Inst::SysAtomicCas { dst, .. }
+                | Inst::SysAtomicFree { dst, .. }
                 | Inst::SysGetRandom { dst }
                 | Inst::SysSleepMs { dst, .. }
                 | Inst::StrEq { dst, .. }
@@ -702,6 +714,18 @@ fn compute_vreg_spills(
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysEpollWaitOne {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysEpollWait {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysThreadSpawn {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysThreadJoin {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysAtomicNew {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysUnlink {
@@ -786,6 +810,8 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysStat { .. }
                     | Inst::SysReaddir { .. }
                     | Inst::SysSpawn { .. }
+                    | Inst::SysThreadSpawn { .. }
+                    | Inst::SysThreadJoin { .. }
                     | Inst::SysEnvGet { .. }
                     | Inst::StrEq { .. }
                     | Inst::SysTcpListen { .. }

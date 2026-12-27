@@ -12,4 +12,7 @@ pub(super) use mem::{
     emit_vec_grow_helper,
 };
 pub(super) use net::{emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper};
-pub(super) use proc::{emit_env_get_helper, emit_spawn_helper, emit_win_init_args_helper};
+pub(super) use proc::{
+    emit_env_get_helper, emit_spawn_helper, emit_thread_join_helper, emit_thread_spawn_helper,
+    emit_win_init_args_helper,
+};

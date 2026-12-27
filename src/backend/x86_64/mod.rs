@@ -16,7 +16,8 @@ use helpers::{
     emit_env_get_helper, emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper,
     emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
     emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
-    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper, emit_vec_grow_helper,
+    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
+    emit_thread_join_helper, emit_thread_spawn_helper, emit_vec_grow_helper,
     emit_win_init_args_helper,
 };
 
@@ -215,6 +216,7 @@ pub fn compile_module_for_target(
     let mut needs_stat = false;
     let mut needs_readdir = false;
     let mut needs_spawn = false;
+    let mut needs_thread = false;
     let mut needs_env_get = false;
     let mut needs_str_eq = false;
     let mut needs_tcp_listen = false;
@@ -234,6 +236,7 @@ pub fn compile_module_for_target(
                     Inst::SysStat { .. } => needs_stat = true,
                     Inst::SysReaddir { .. } => needs_readdir = true,
                     Inst::SysSpawn { .. } => needs_spawn = true,
+                    Inst::SysThreadSpawn { .. } | Inst::SysThreadJoin { .. } => needs_thread = true,
                     Inst::SysEnvGet { .. } => needs_env_get = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
@@ -315,6 +318,12 @@ pub fn compile_module_for_target(
     if needs_win_args {
         func_offsets.insert("__zev_win_init_args".to_string(), enc.len());
         emit_win_init_args_helper(&mut enc);
+    }
+    if needs_thread {
+        func_offsets.insert("__zev_thread_spawn".to_string(), enc.len());
+        emit_thread_spawn_helper(&mut enc, abi);
+        func_offsets.insert("__zev_thread_join".to_string(), enc.len());
+        emit_thread_join_helper(&mut enc, abi);
     }
 
     // Append .rodata string literals right after .text inside the same PT_LOAD segment

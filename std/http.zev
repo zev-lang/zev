@@ -70,25 +70,320 @@ fn http_body(req: str) -> str {
     return ""
 }
 
-fn http_write_response(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str) {
+fn http_write_response_ka(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str, keep_alive: bool) {
     sbuf_push_str(out, "HTTP/1.1 ")
     json_push_i64(out, status)
     sbuf_push_byte(out, 32)
     sbuf_push_str(out, reason)
     sbuf_push_str(out, "\r\nContent-Type: ")
     sbuf_push_str(out, content_type)
-    sbuf_push_str(out, "\r\nConnection: close\r\nContent-Length: ")
+    if keep_alive {
+        sbuf_push_str(out, "\r\nConnection: keep-alive\r\nContent-Length: ")
+    } else {
+        sbuf_push_str(out, "\r\nConnection: close\r\nContent-Length: ")
+    }
     json_push_i64(out, str_len(body))
     sbuf_push_str(out, "\r\n\r\n")
     sbuf_push_str(out, body)
+}
+
+fn http_write_response(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str) {
+    http_write_response_ka(out, status, reason, content_type, body, false)
 }
 
 fn http_write_json(out: mut StrBuf, status: i64, reason: str, json_body: str) {
     http_write_response(out, status, reason, "application/json", json_body)
 }
 
+fn http_write_json_ka(out: mut StrBuf, status: i64, reason: str, json_body: str, keep_alive: bool) {
+    http_write_response_ka(out, status, reason, "application/json", json_body, keep_alive)
+}
+
 fn http_write_text(out: mut StrBuf, status: i64, reason: str, text_body: str) {
     http_write_response(out, status, reason, "text/plain", text_body)
+}
+
+fn http_write_text_ka(out: mut StrBuf, status: i64, reason: str, text_body: str, keep_alive: bool) {
+    http_write_response_ka(out, status, reason, "text/plain", text_body, keep_alive)
+}
+
+fn http_lower_byte(b: i64) -> i64 {
+    if b >= 65 && b <= 90 {
+        return b + 32
+    }
+    return b
+}
+
+fn http_eq_ci(a: str, b: str) -> bool {
+    let na = str_len(a)
+    let nb = str_len(b)
+    if na != nb {
+        return false
+    }
+    var i = 0
+    while i < na {
+        if http_lower_byte(str_byte_at(a, i) as i64) != http_lower_byte(str_byte_at(b, i) as i64) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Returns the raw query string (without leading `?`), or "" if absent.
+fn http_query(req: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    while i < n && (str_byte_at(req, i) as i64) != 32 {
+        i = i + 1
+    }
+    if i >= n {
+        return ""
+    }
+    var j = i + 1
+    while j < n {
+        let b = str_byte_at(req, j) as i64
+        if b == 63 { // '?'
+            let start = j + 1
+            var k = start
+            while k < n {
+                let bk = str_byte_at(req, k) as i64
+                if bk == 32 || bk == 13 || bk == 10 {
+                    break
+                }
+                k = k + 1
+            }
+            return str_slice(req, start, k)
+        }
+        if b == 32 || b == 13 || b == 10 {
+            return ""
+        }
+        j = j + 1
+    }
+    return ""
+}
+
+// Looks up `key` in a query string like "page=2&sort=asc". Returns "" if missing.
+fn http_query_param(query: str, key: str) -> str {
+    let n = str_len(query)
+    var i = 0
+    while i < n {
+        let kstart = i
+        while i < n {
+            let b = str_byte_at(query, i) as i64
+            if b == 61 || b == 38 { // '=' or '&'
+                break
+            }
+            i = i + 1
+        }
+        let kend = i
+        var vstart = i
+        var vend = i
+        if i < n && (str_byte_at(query, i) as i64) == 61 {
+            i = i + 1
+            vstart = i
+            while i < n && (str_byte_at(query, i) as i64) != 38 {
+                i = i + 1
+            }
+            vend = i
+        }
+        if str_eq(str_slice(query, kstart, kend), key) {
+            return str_slice(query, vstart, vend)
+        }
+        if i < n && (str_byte_at(query, i) as i64) == 38 {
+            i = i + 1
+        }
+    }
+    return ""
+}
+
+// Case-insensitive HTTP/1.1 header lookup. Trims optional leading/trailing OWS.
+fn http_header(req: str, name: str) -> str {
+    let n = str_len(req)
+    var i = 0
+    // Skip request line
+    while i < n && (str_byte_at(req, i) as i64) != 10 {
+        i = i + 1
+    }
+    if i < n {
+        i = i + 1
+    }
+    while i < n {
+        let b0 = str_byte_at(req, i) as i64
+        if b0 == 13 || b0 == 10 {
+            return ""
+        }
+        let lstart = i
+        var colon = -1
+        while i < n && (str_byte_at(req, i) as i64) != 10 {
+            if colon < 0 && (str_byte_at(req, i) as i64) == 58 { // ':'
+                colon = i
+            }
+            i = i + 1
+        }
+        var lend = i
+        if lend > lstart && (str_byte_at(req, lend - 1) as i64) == 13 {
+            lend = lend - 1
+        }
+        if colon > lstart {
+            let hname = str_slice(req, lstart, colon)
+            if http_eq_ci(hname, name) {
+                var vstart = colon + 1
+                while vstart < lend {
+                    let bv = str_byte_at(req, vstart) as i64
+                    if bv == 32 || bv == 9 {
+                        vstart = vstart + 1
+                    } else {
+                        break
+                    }
+                }
+                var vend = lend
+                while vend > vstart {
+                    let bv = str_byte_at(req, vend - 1) as i64
+                    if bv == 32 || bv == 9 {
+                        vend = vend - 1
+                    } else {
+                        break
+                    }
+                }
+                return str_slice(req, vstart, vend)
+            }
+        }
+        if i < n {
+            i = i + 1
+        }
+    }
+    return ""
+}
+
+// Returns true if the request prefers HTTP keep-alive.
+fn http_keep_alive(req: str) -> bool {
+    let conn = http_header(req, "Connection")
+    if str_len(conn) > 0 {
+        if http_eq_ci(conn, "keep-alive") {
+            return true
+        }
+        if http_eq_ci(conn, "close") {
+            return false
+        }
+    }
+    // Check request line for HTTP/1.0 (default close) vs HTTP/1.1 (default keep-alive).
+    let n = str_len(req)
+    var i = 0
+    while i < n && (str_byte_at(req, i) as i64) != 13 && (str_byte_at(req, i) as i64) != 10 {
+        i = i + 1
+    }
+    if i >= 8 {
+        let ver = str_slice(req, i - 8, i)
+        if str_eq(ver, "HTTP/1.0") {
+            return false
+        }
+    }
+    return true
+}
+
+fn http_skip_slash(s: str, pos: i64) -> i64 {
+    let n = str_len(s)
+    var i = pos
+    if i < n && (str_byte_at(s, i) as i64) == 47 { // '/'
+        i = i + 1
+    }
+    return i
+}
+
+fn http_seg_end(s: str, pos: i64) -> i64 {
+    let n = str_len(s)
+    var i = pos
+    while i < n && (str_byte_at(s, i) as i64) != 47 {
+        i = i + 1
+    }
+    return i
+}
+
+// Matches a route pattern with `:param` segments (e.g. "/users/:id") against `path`.
+fn http_route_match(pattern: str, path: str) -> bool {
+    let np = str_len(pattern)
+    let nt = str_len(path)
+    var pi = http_skip_slash(pattern, 0)
+    var ti = http_skip_slash(path, 0)
+    while pi < np || ti < nt {
+        if pi >= np || ti >= nt {
+            return false
+        }
+        let pe = http_seg_end(pattern, pi)
+        let te = http_seg_end(path, ti)
+        let pseg = str_slice(pattern, pi, pe)
+        let tseg = str_slice(path, ti, te)
+        if str_len(pseg) > 1 && (str_byte_at(pseg, 0) as i64) == 58 { // ':'
+            if str_len(tseg) == 0 {
+                return false
+            }
+        } else if !str_eq(pseg, tseg) {
+            return false
+        }
+        pi = http_skip_slash(pattern, pe)
+        ti = http_skip_slash(path, te)
+    }
+    return true
+}
+
+// Extracts `:name` parameter value from `path` using `pattern`, or "" if no match.
+fn http_route_param(pattern: str, path: str, name: str) -> str {
+    let np = str_len(pattern)
+    let nt = str_len(path)
+    var pi = http_skip_slash(pattern, 0)
+    var ti = http_skip_slash(path, 0)
+    while pi < np && ti < nt {
+        let pe = http_seg_end(pattern, pi)
+        let te = http_seg_end(path, ti)
+        let pseg = str_slice(pattern, pi, pe)
+        let tseg = str_slice(path, ti, te)
+        if str_len(pseg) > 1 && (str_byte_at(pseg, 0) as i64) == 58 {
+            if str_len(tseg) == 0 {
+                return ""
+            }
+            if str_eq(str_slice(pseg, 1, str_len(pseg)), name) {
+                return tseg
+            }
+        } else if !str_eq(pseg, tseg) {
+            return ""
+        }
+        pi = http_skip_slash(pattern, pe)
+        ti = http_skip_slash(path, te)
+    }
+    return ""
+}
+
+@test
+fn test_std_http_headers_query_routes() -> i64 {
+    let req = "GET /users/42/posts/7?page=3&sort=asc HTTP/1.1\r\nHost: api.local\r\nContent-Type:  application/json \r\nConnection: keep-alive\r\n\r\n"
+    if !str_eq(http_path(req), "/users/42/posts/7") { return 1 }
+    let q = http_query(req)
+    if !str_eq(q, "page=3&sort=asc") { return 2 }
+    if !str_eq(http_query_param(q, "page"), "3") { return 3 }
+    if !str_eq(http_query_param(q, "sort"), "asc") { return 4 }
+    if !str_eq(http_query_param(q, "missing"), "") { return 5 }
+    if !str_eq(http_header(req, "host"), "api.local") { return 6 }
+    if !str_eq(http_header(req, "content-type"), "application/json") { return 7 }
+    if !str_eq(http_header(req, "x-none"), "") { return 8 }
+    if !http_keep_alive(req) { return 9 }
+    let req_close = "GET / HTTP/1.1\r\nConnection: close\r\n\r\n"
+    if http_keep_alive(req_close) { return 10 }
+    let req10 = "GET / HTTP/1.0\r\nHost: x\r\n\r\n"
+    if http_keep_alive(req10) { return 11 }
+    if !http_route_match("/users/:id/posts/:pid", "/users/42/posts/7") { return 12 }
+    if http_route_match("/users/:id", "/users/42/extra") { return 13 }
+    if !str_eq(http_route_param("/users/:id/posts/:pid", "/users/42/posts/7", "id"), "42") { return 14 }
+    if !str_eq(http_route_param("/users/:id/posts/:pid", "/users/42/posts/7", "pid"), "7") { return 15 }
+    region arena {
+        var resp = sbuf_new(arena, 256)
+        http_write_json_ka(mut resp, 200, "OK", "{}", true)
+        let expected = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n{}"
+        if !str_eq(sbuf_as_str(ref resp), expected) {
+            return 16
+        }
+    }
+    return 0
 }
 
 @test

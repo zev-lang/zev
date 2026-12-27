@@ -297,6 +297,107 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_spawn".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysThreadSpawn {
+                dst_tag,
+                dst_val,
+                entry,
+                arg,
+            } => {
+                let e_loc = self.resolve(*entry);
+                let a_loc = self.resolve(*arg);
+                self.load_into(Reg::Rdi, e_loc);
+                self.load_into(Reg::Rsi, a_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_thread_spawn".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysThreadJoin {
+                dst_tag,
+                dst_val,
+                handle,
+            } => {
+                let h_loc = self.resolve(*handle);
+                self.load_into(Reg::Rdi, h_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_thread_join".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysAtomicNew {
+                dst_tag,
+                dst_val,
+                init,
+            } => {
+                if self.abi.target != Target::LinuxX86_64 {
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]);
+                } else {
+                    let init_loc = self.resolve(*init);
+                    self.load_into(Reg::Rax, init_loc);
+                    self.enc.emit(&[0x50]); // push init
+                    // mmap(NULL, 4096, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)
+                    self.enc.emit_xor_edi_edi();
+                    self.enc.emit_mov_esi_imm32(4096);
+                    self.enc.emit_mov_edx_imm32(3);
+                    self.enc.emit_mov_r10d_imm32(0x22);
+                    self.enc.emit_mov_r8_imm64(-1);
+                    self.enc.emit_xor_r9d_r9d();
+                    self.enc.emit_mov_eax_imm32(9); // SYS_mmap
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x59]); // pop init -> rcx
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit(&[0x79, 0x0A]); // jns .ok
+                    self.enc.emit_neg_rax();
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.enc.emit(&[0x31, 0xC0]);
+                    self.enc.emit(&[0xEB, 0x0B]); // jmp .done (+11: 3+3+5)
+                    self.enc.emit(&[0x48, 0x89, 0x08]); // mov [rax], rcx
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // val = ptr
+                    self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysAtomicLoad { dst, ptr } => {
+                let p_loc = self.resolve(*ptr);
+                self.load_into(Reg::Rdi, p_loc);
+                self.enc.emit(&[0x48, 0x8B, 0x07]); // mov rax, [rdi]
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::SysAtomicAdd { dst, ptr, delta } => {
+                let p_loc = self.resolve(*ptr);
+                let d_loc = self.resolve(*delta);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, d_loc);
+                self.enc.emit(&[0xF0, 0x48, 0x0F, 0xC1, 0x37]); // lock xadd [rdi], rsi
+                self.enc.emit_mov_rr(Reg::Rax, Reg::Rsi); // return old value
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::SysAtomicCas {
+                dst,
+                ptr,
+                expected,
+                desired,
+            } => {
+                let p_loc = self.resolve(*ptr);
+                let e_loc = self.resolve(*expected);
+                let d_loc = self.resolve(*desired);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rax, e_loc);
+                self.load_into(Reg::Rdx, d_loc);
+                self.enc.emit(&[0xF0, 0x48, 0x0F, 0xB1, 0x17]); // lock cmpxchg [rdi], rdx
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::SysAtomicFree { dst, ptr } => {
+                if self.abi.target != Target::LinuxX86_64 {
+                    self.enc.emit(&[0x48, 0xC7, 0xC0, 0xDA, 0xFF, 0xFF, 0xFF]); // -38 (ENOSYS)
+                } else {
+                    let p_loc = self.resolve(*ptr);
+                    self.load_into(Reg::Rdi, p_loc);
+                    self.enc.emit_mov_esi_imm32(4096);
+                    self.enc.emit_mov_eax_imm32(11); // SYS_munmap
+                    self.enc.emit_syscall();
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::SysEnvGet {
                 dst_tag,
                 dst_ptr,

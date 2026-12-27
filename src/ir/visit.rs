@@ -54,6 +54,10 @@ impl Inst {
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
+            | Inst::SysAtomicLoad { dst, .. }
+            | Inst::SysAtomicAdd { dst, .. }
+            | Inst::SysAtomicCas { dst, .. }
+            | Inst::SysAtomicFree { dst, .. }
             | Inst::SysGetRandom { dst }
             | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
@@ -120,6 +124,18 @@ impl Inst {
                 dst_tag, dst_val, ..
             }
             | Inst::SysEpollWaitOne {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysEpollWait {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysThreadSpawn {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysThreadJoin {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysAtomicNew {
                 dst_tag, dst_val, ..
             }
             | Inst::SysUnlink {
@@ -210,6 +226,10 @@ impl Inst {
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
+            | Inst::SysAtomicLoad { dst, .. }
+            | Inst::SysAtomicAdd { dst, .. }
+            | Inst::SysAtomicCas { dst, .. }
+            | Inst::SysAtomicFree { dst, .. }
             | Inst::SysGetRandom { dst }
             | Inst::SysSleepMs { dst, .. }
             | Inst::StrEq { dst, .. }
@@ -276,6 +296,18 @@ impl Inst {
                 dst_tag, dst_val, ..
             }
             | Inst::SysEpollWaitOne {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysEpollWait {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysThreadSpawn {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysThreadJoin {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysAtomicNew {
                 dst_tag, dst_val, ..
             }
             | Inst::SysUnlink {
@@ -409,6 +441,45 @@ impl Inst {
             } => {
                 f(*epfd);
                 f(*timeout_ms);
+            }
+            Inst::SysEpollWait {
+                epfd,
+                vec_ptr,
+                max_events,
+                timeout_ms,
+                ..
+            } => {
+                f(*epfd);
+                f(*vec_ptr);
+                f(*max_events);
+                f(*timeout_ms);
+            }
+            Inst::SysThreadSpawn { entry, arg, .. } => {
+                f(*entry);
+                f(*arg);
+            }
+            Inst::SysThreadJoin { handle, .. } => {
+                f(*handle);
+            }
+            Inst::SysAtomicNew { init, .. } => {
+                f(*init);
+            }
+            Inst::SysAtomicLoad { ptr, .. } | Inst::SysAtomicFree { ptr, .. } => {
+                f(*ptr);
+            }
+            Inst::SysAtomicAdd { ptr, delta, .. } => {
+                f(*ptr);
+                f(*delta);
+            }
+            Inst::SysAtomicCas {
+                ptr,
+                expected,
+                desired,
+                ..
+            } => {
+                f(*ptr);
+                f(*expected);
+                f(*desired);
             }
             Inst::SysUnlink {
                 path_ptr, path_len, ..
@@ -618,6 +689,45 @@ impl Inst {
             } => {
                 f(epfd);
                 f(timeout_ms);
+            }
+            Inst::SysEpollWait {
+                epfd,
+                vec_ptr,
+                max_events,
+                timeout_ms,
+                ..
+            } => {
+                f(epfd);
+                f(vec_ptr);
+                f(max_events);
+                f(timeout_ms);
+            }
+            Inst::SysThreadSpawn { entry, arg, .. } => {
+                f(entry);
+                f(arg);
+            }
+            Inst::SysThreadJoin { handle, .. } => {
+                f(handle);
+            }
+            Inst::SysAtomicNew { init, .. } => {
+                f(init);
+            }
+            Inst::SysAtomicLoad { ptr, .. } | Inst::SysAtomicFree { ptr, .. } => {
+                f(ptr);
+            }
+            Inst::SysAtomicAdd { ptr, delta, .. } => {
+                f(ptr);
+                f(delta);
+            }
+            Inst::SysAtomicCas {
+                ptr,
+                expected,
+                desired,
+                ..
+            } => {
+                f(ptr);
+                f(expected);
+                f(desired);
             }
             Inst::SysUnlink {
                 path_ptr, path_len, ..

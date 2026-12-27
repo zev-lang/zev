@@ -340,6 +340,38 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::SysSleepMs { dst, ms });
                     return dst;
                 }
+                if callee == "sys_atomic_load" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysAtomicLoad { dst, ptr });
+                    return dst;
+                }
+                if callee == "sys_atomic_add" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let delta = self.lower_expr(&args[1]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysAtomicAdd { dst, ptr, delta });
+                    return dst;
+                }
+                if callee == "sys_atomic_cas" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let expected = self.lower_expr(&args[1]);
+                    let desired = self.lower_expr(&args[2]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysAtomicCas {
+                        dst,
+                        ptr,
+                        expected,
+                        desired,
+                    });
+                    return dst;
+                }
+                if callee == "sys_atomic_free" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysAtomicFree { dst, ptr });
+                    return dst;
+                }
                 if callee == "print_i64" {
                     let val = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();

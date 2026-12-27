@@ -347,3 +347,172 @@ pub(in crate::backend::x86_64) fn emit_env_get_helper(enc: &mut Encoder, abi: Sy
     enc.code[jne_next3 + 1] = ((entry_lbl as isize) - ((jne_next3 + 2) as isize)) as u8;
     enc.code[je_found + 1] = ((found_lbl as isize) - ((je_found + 2) as isize)) as u8;
 }
+
+const THREAD_STACK_BYTES: i32 = 1024 * 1024; // 1 MiB per spawned OS thread
+const CLONE_THREAD_FLAGS: u32 = 0x003D_0F00; // VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID
+
+/// Emit `__zev_thread_spawn(rdi: entry_fn, rsi: arg) -> (rax: tag, rdx: handle_or_errno)`.
+/// Linux x86-64 uses raw `mmap` + `clone` + `SYS_exit` (zero libc/pthread).
+pub(in crate::backend::x86_64) fn emit_thread_spawn_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target != Target::LinuxX86_64 {
+        enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+        enc.emit(&[0xBA, 38, 0, 0, 0]); // ENOSYS = 38
+        enc.emit_ret();
+        return;
+    }
+
+    // Save entry_fn (rdi) and arg (rsi) in r12/r13 across mmap.
+    enc.emit(&[0x41, 0x54]); // push r12
+    enc.emit(&[0x41, 0x55]); // push r13
+    enc.emit(&[0x49, 0x89, 0xFC]); // mov r12, rdi (entry_fn)
+    enc.emit(&[0x49, 0x89, 0xF5]); // mov r13, rsi (arg)
+
+    // mmap(NULL, 1 MiB, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x22, -1, 0)
+    enc.emit_xor_edi_edi();
+    enc.emit_mov_esi_imm32(THREAD_STACK_BYTES as u32);
+    enc.emit_mov_edx_imm32(3); // PROT_READ | PROT_WRITE
+    enc.emit_mov_r10d_imm32(0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+    enc.emit_mov_r8_imm64(-1);
+    enc.emit_xor_r9d_r9d();
+    enc.emit_mov_eax_imm32(9); // SYS_mmap
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x79, 0x00]); // jns .mmap_ok
+    let jns_ok = enc.len() - 1;
+    // mmap failed -> Err(-rax)
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // tag = 0
+    enc.emit(&[0x41, 0x5D]); // pop r13
+    enc.emit(&[0x41, 0x5C]); // pop r12
+    enc.emit_ret();
+
+    // .mmap_ok: ctrl = rax + 1 MiB - 64 (16-byte aligned)
+    let mmap_ok = enc.len();
+    enc.code[jns_ok] = ((mmap_ok as isize) - ((jns_ok + 1) as isize)) as u8;
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rax); // rcx = stack_base
+    enc.emit_add_reg_imm32(Reg::Rax, THREAD_STACK_BYTES - 64); // rax = ctrl
+    // [ctrl + 0]  = stack_base
+    // [ctrl + 8]  = ctid = 1 (kernel writes TID via PARENT_SETTID, clears to 0 on exit via CHILD_CLEARTID)
+    // [ctrl + 16] = result = 0
+    // [ctrl + 24] = entry_fn
+    // [ctrl + 32] = arg
+    enc.emit(&[0x48, 0x89, 0x08]); // mov [rax], rcx
+    enc.emit(&[0x48, 0xC7, 0x40, 0x08, 1, 0, 0, 0]); // mov qword ptr [rax+8], 1
+    enc.emit(&[0x48, 0xC7, 0x40, 0x10, 0, 0, 0, 0]); // mov qword ptr [rax+16], 0
+    enc.emit(&[0x4C, 0x89, 0x60, 0x18]); // mov [rax+24], r12
+    enc.emit(&[0x4C, 0x89, 0x68, 0x20]); // mov [rax+32], r13
+
+    // clone(flags, child_stack=ctrl, ptid=ctrl+8, ctid=ctrl+8, tls=0)
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rax); // rsi = child_stack = ctrl
+    enc.emit(&[0x4C, 0x8D, 0x50, 0x08]); // lea r10, [rax+8] (ctid)
+    enc.emit(&[0x48, 0x8D, 0x50, 0x08]); // lea rdx, [rax+8] (ptid)
+    enc.emit_mov_edi_imm32(CLONE_THREAD_FLAGS);
+    enc.emit(&[0x45, 0x31, 0xC0]); // xor r8d, r8d (tls = 0)
+    enc.emit_mov_eax_imm32(56); // SYS_clone
+    enc.emit_syscall();
+
+    // Check result: < 0 error, == 0 child, > 0 parent
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x74, 0x00]); // je .child
+    let je_child = enc.len() - 1;
+    enc.emit(&[0x78, 0x00]); // js .clone_err
+    let js_err = enc.len() - 1;
+
+    // .parent: rsi still holds ctrl! Return Ok(ctrl)
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rsi);
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+    enc.emit(&[0x41, 0x5D]); // pop r13
+    enc.emit(&[0x41, 0x5C]); // pop r12
+    enc.emit_ret();
+
+    // .clone_err: munmap(stack_base, 1 MiB) and return Err(-errno)
+    let err_lbl = enc.len();
+    enc.code[js_err] = ((err_lbl as isize) - ((js_err + 1) as isize)) as u8;
+    enc.emit_neg_rax();
+    enc.emit(&[0x49, 0x89, 0xC4]); // mov r12, rax (save errno)
+    enc.emit(&[0x48, 0x8B, 0x3E]); // mov rdi, [rsi] (stack_base)
+    enc.emit_mov_esi_imm32(THREAD_STACK_BYTES as u32);
+    enc.emit_mov_eax_imm32(11); // SYS_munmap
+    enc.emit_syscall();
+    enc.emit(&[0x4C, 0x89, 0xE2]); // mov rdx, r12
+    enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+    enc.emit(&[0x41, 0x5D]); // pop r13
+    enc.emit(&[0x41, 0x5C]); // pop r12
+    enc.emit_ret();
+
+    // .child: running on new 16-byte aligned stack rsp = ctrl!
+    let child_lbl = enc.len();
+    enc.code[je_child] = ((child_lbl as isize) - ((je_child + 1) as isize)) as u8;
+    enc.emit(&[0x31, 0xED]); // xor ebp, ebp (clean frame)
+    enc.emit(&[0x48, 0x8B, 0x44, 0x24, 0x18]); // mov rax, [rsp+24] (entry_fn)
+    enc.emit(&[0x48, 0x8B, 0x7C, 0x24, 0x20]); // mov rdi, [rsp+32] (arg)
+    enc.emit(&[0xFF, 0xD0]); // call rax
+    enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x10]); // mov [rsp+16], rax (ctrl.result)
+    enc.emit_xor_edi_edi();
+    enc.emit_mov_eax_imm32(60); // SYS_exit (thread-only exit; triggers CLONE_CHILD_CLEARTID futex wake!)
+    enc.emit_syscall();
+}
+
+/// Emit `__zev_thread_join(rdi: handle) -> (rax: tag, rdx: result_or_errno)`.
+pub(in crate::backend::x86_64) fn emit_thread_join_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target != Target::LinuxX86_64 {
+        enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+        enc.emit(&[0xBA, 38, 0, 0, 0]); // ENOSYS = 38
+        enc.emit_ret();
+        return;
+    }
+
+    // Reject null handle -> Err(EINVAL=22)
+    enc.emit(&[0x48, 0x85, 0xFF]); // test rdi, rdi
+    enc.emit(&[0x75, 0x00]); // jne .non_null
+    let jne_nn = enc.len() - 1;
+    enc.emit(&[0x31, 0xC0]);
+    enc.emit_mov_edx_imm32(22);
+    enc.emit_ret();
+
+    let nn_lbl = enc.len();
+    enc.code[jne_nn] = ((nn_lbl as isize) - ((jne_nn + 1) as isize)) as u8;
+    enc.emit(&[0x41, 0x54]); // push r12
+    enc.emit(&[0x49, 0x89, 0xFC]); // mov r12, rdi (save ctrl handle)
+
+    // .wait_loop: while dword ptr [r12 + 8] != 0 -> futex(r12+8, FUTEX_WAIT=0, val, NULL)
+    let wait_loop = enc.len();
+    enc.emit(&[0x41, 0x8B, 0x54, 0x24, 0x08]); // mov edx, [r12+8]
+    enc.emit(&[0x85, 0xD2]); // test edx, edx
+    enc.emit(&[0x74, 0x00]); // je .done_wait
+    let je_done = enc.len() - 1;
+    enc.emit(&[0x49, 0x8D, 0x7C, 0x24, 0x08]); // lea rdi, [r12+8]
+    enc.emit_xor_esi_esi(); // FUTEX_WAIT = 0
+    enc.emit(&[0x45, 0x31, 0xD2]); // xor r10d, r10d (timeout = NULL)
+    enc.emit(&[0x45, 0x31, 0xC0]); // xor r8d, r8d
+    enc.emit(&[0x45, 0x31, 0xC9]); // xor r9d, r9d
+    enc.emit_mov_eax_imm32(202); // SYS_futex
+    enc.emit_syscall();
+    // Retry on 0, -EAGAIN (-11), -EINTR (-4)
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x74, ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8]); // je .wait_loop
+    enc.emit(&[0x48, 0x83, 0xF8, 0xF5]); // cmp rax, -11 (EAGAIN)
+    enc.emit(&[0x74, ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8]); // je .wait_loop
+    enc.emit(&[0x48, 0x83, 0xF8, 0xFC]); // cmp rax, -4 (EINTR)
+    enc.emit(&[0x74, ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8]); // je .wait_loop
+    // Unexpected futex error -> Err(-rax)
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // tag = 0
+    enc.emit(&[0x41, 0x5C]); // pop r12
+    enc.emit_ret();
+
+    // .done_wait: read result and stack_base, munmap stack, return Ok(result)
+    let done_lbl = enc.len();
+    enc.code[je_done] = ((done_lbl as isize) - ((je_done + 1) as isize)) as u8;
+    enc.emit(&[0x49, 0x8B, 0x7C, 0x24, 0x00]); // mov rdi, [r12] (stack_base)
+    enc.emit(&[0x4D, 0x8B, 0x64, 0x24, 0x10]); // mov r12, [r12+16] (save result)
+    enc.emit_mov_esi_imm32(THREAD_STACK_BYTES as u32);
+    enc.emit_mov_eax_imm32(11); // SYS_munmap
+    enc.emit_syscall();
+    enc.emit(&[0x4C, 0x89, 0xE2]); // mov rdx, r12 (result)
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+    enc.emit(&[0x41, 0x5C]); // pop r12
+    enc.emit_ret();
+}

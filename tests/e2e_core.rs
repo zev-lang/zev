@@ -1009,6 +1009,233 @@ fn main() -> i64 {
 }
 
 #[test]
+fn sys_epoll_wait_batched_multiple_clients() {
+    let src = r#"
+fn main() -> i64 {
+    let port = 19850
+    let eres = sys_epoll_create()
+    if !is_ok(eres) { return 1 }
+    let epfd = unwrap_or(eres, -1)
+
+    let lres = sys_tcp_listen(port)
+    if !is_ok(lres) {
+        sys_close(epfd)
+        return 2
+    }
+    let lfd = unwrap_or(lres, -1)
+    sys_set_nonblock(lfd)
+
+    region r {
+        // Start with cap=1 to exercise auto-grow inside sys_epoll_wait.
+        var events = vec_new[i64](r, 1)
+
+        // max_events <= 0 returns Ok(0) without touching out.
+        let zres = sys_epoll_wait(epfd, mut events, 0, 10)
+        if !is_ok(zres) || unwrap_or(zres, -1) != 0 || vec_len(ref events) != 0 {
+            sys_close(lfd)
+            sys_close(epfd)
+            return 3
+        }
+
+        // Connect two clients and accept both before watching them together.
+        let c1 = unwrap_or(sys_tcp_connect(port), -1)
+        let c2 = unwrap_or(sys_tcp_connect(port), -1)
+        if c1 < 0 || c2 < 0 {
+            sys_close(lfd)
+            sys_close(epfd)
+            return 4
+        }
+        let a1 = unwrap_or(sys_tcp_accept(lfd), -1)
+        let a2 = unwrap_or(sys_tcp_accept(lfd), -1)
+        if a1 < 0 || a2 < 0 {
+            sys_close(c1)
+            sys_close(c2)
+            sys_close(lfd)
+            sys_close(epfd)
+            return 5
+        }
+        sys_epoll_ctl(epfd, 1, a1)
+        sys_epoll_ctl(epfd, 1, a2)
+
+        // Idle wait must time out returning Ok(0).
+        let idle = sys_epoll_wait(epfd, mut events, 16, 0)
+        if !is_ok(idle) || unwrap_or(idle, -1) != 0 {
+            sys_close(a1)
+            sys_close(a2)
+            sys_close(c1)
+            sys_close(c2)
+            sys_close(lfd)
+            sys_close(epfd)
+            return 6
+        }
+
+        // Make both accepted sockets readable at the same time.
+        sys_write_fd(c1, "one")
+        sys_write_fd(c2, "two")
+        sys_sleep_ms(5)
+
+        let wres = sys_epoll_wait(epfd, mut events, 16, 100)
+        let count = unwrap_or(wres, -1)
+        if !is_ok(wres) || count != 2 || vec_len(ref events) != 2 {
+            sys_close(a1)
+            sys_close(a2)
+            sys_close(c1)
+            sys_close(c2)
+            sys_close(lfd)
+            sys_close(epfd)
+            return 7
+        }
+        let f0 = vec_get(ref events, 0)
+        let f1 = vec_get(ref events, 1)
+        let seen_both = (f0 == a1 && f1 == a2) || (f0 == a2 && f1 == a1)
+        if !seen_both {
+            sys_close(a1)
+            sys_close(a2)
+            sys_close(c1)
+            sys_close(c2)
+            sys_close(lfd)
+            sys_close(epfd)
+            return 8
+        }
+
+        // Also test unified alias sys_ev_wait after vec_clear.
+        vec_clear(mut events)
+        let wres2 = sys_ev_wait(epfd, mut events, 16, 100)
+        if !is_ok(wres2) || unwrap_or(wres2, -1) != 2 || vec_len(ref events) != 2 {
+            sys_close(a1)
+            sys_close(a2)
+            sys_close(c1)
+            sys_close(c2)
+            sys_close(lfd)
+            sys_close(epfd)
+            return 9
+        }
+
+        sys_close(a1)
+        sys_close(a2)
+        sys_close(c1)
+        sys_close(c2)
+    }
+
+    sys_close(lfd)
+    sys_close(epfd)
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
+fn sys_thread_spawn_and_join_parallel() {
+    let src = r#"
+fn worker(id: i64) -> i64 {
+    region r {
+        var v = vec_new[i64](r, 4)
+        vec_push(mut v, id * 10)
+        vec_push(mut v, id * 5)
+        sys_sleep_ms(5)
+        return vec_get(ref v, 0) + vec_get(ref v, 1)
+    }
+    return -1
+}
+
+fn main() -> i64 {
+    // Joining null handle must fail with Err(EINVAL=22).
+    let bad = sys_thread_join(0)
+    if is_ok(bad) {
+        return 1
+    }
+
+    let t1 = sys_thread_spawn(worker, 1)
+    let t2 = sys_thread_spawn(worker, 2)
+    let t3 = sys_thread_spawn(worker, 3)
+    let t4 = sys_thread_spawn(worker, 4)
+    if !is_ok(t1) || !is_ok(t2) || !is_ok(t3) || !is_ok(t4) {
+        return 2
+    }
+
+    let r1 = sys_thread_join(unwrap_or(t1, 0))
+    let r2 = sys_thread_join(unwrap_or(t2, 0))
+    let r3 = sys_thread_join(unwrap_or(t3, 0))
+    let r4 = sys_thread_join(unwrap_or(t4, 0))
+    if !is_ok(r1) || !is_ok(r2) || !is_ok(r3) || !is_ok(r4) {
+        return 3
+    }
+
+    let sum = unwrap_or(r1, 0) + unwrap_or(r2, 0) + unwrap_or(r3, 0) + unwrap_or(r4, 0)
+    // (15 + 30 + 45 + 60) = 150
+    if sum != 150 {
+        return 4
+    }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
+fn sys_atomic_multi_thread_counter_and_cas() {
+    let src = r#"
+fn bump(counter: i64) -> i64 {
+    var i = 0
+    while i < 10000 {
+        sys_atomic_add(counter, 1)
+        i = i + 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    let ares = sys_atomic_new(0)
+    if !is_ok(ares) {
+        return 1
+    }
+    let counter = unwrap_or(ares, 0)
+
+    let t1 = sys_thread_spawn(bump, counter)
+    let t2 = sys_thread_spawn(bump, counter)
+    let t3 = sys_thread_spawn(bump, counter)
+    let t4 = sys_thread_spawn(bump, counter)
+    if !is_ok(t1) || !is_ok(t2) || !is_ok(t3) || !is_ok(t4) {
+        sys_atomic_free(counter)
+        return 2
+    }
+
+    sys_thread_join(unwrap_or(t1, 0))
+    sys_thread_join(unwrap_or(t2, 0))
+    sys_thread_join(unwrap_or(t3, 0))
+    sys_thread_join(unwrap_or(t4, 0))
+
+    let final_val = sys_atomic_load(counter)
+    if final_val != 40000 {
+        sys_atomic_free(counter)
+        return 3
+    }
+
+    // CAS mismatch leaves value unchanged, returns old value (40000).
+    let prev_miss = sys_atomic_cas(counter, 123, 999)
+    if prev_miss != 40000 || sys_atomic_load(counter) != 40000 {
+        sys_atomic_free(counter)
+        return 4
+    }
+
+    // CAS match updates value to 999, returns old value (40000).
+    let prev_hit = sys_atomic_cas(counter, 40000, 999)
+    if prev_hit != 40000 || sys_atomic_load(counter) != 999 {
+        sys_atomic_free(counter)
+        return 5
+    }
+
+    if sys_atomic_free(counter) != 0 {
+        return 6
+    }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
 fn extern_c_calls_compiled_c_object() {
     use std::fs;
     use std::process::Command;

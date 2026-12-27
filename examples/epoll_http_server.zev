@@ -21,6 +21,7 @@ fn handle_client(cfd: i64) -> bool {
         }
         let req = sbuf_as_str(ref req_buf)
         let path = http_path(req)
+        let ka = http_keep_alive(req)
 
         var json = sbuf_new(req_arena, 256)
         var resp = sbuf_new(req_arena, 512)
@@ -30,23 +31,31 @@ fn handle_client(cfd: i64) -> bool {
             json_kv_str(mut json, "status", "ok", false)
             json_kv_str(mut json, "runtime", "zev-epoll", true)
             sbuf_push_byte(mut json, 125) // '}'
-            http_write_json(mut resp, 200, "OK", sbuf_as_str(ref json))
+            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(ref json), ka)
+        } else if http_route_match("/users/:id", path) {
+            let uid = http_route_param("/users/:id", path, "id")
+            let fmt = http_query_param(http_query(req), "format")
+            sbuf_push_byte(mut json, 123)
+            json_kv_str(mut json, "id", uid, false)
+            json_kv_str(mut json, "format", fmt, true)
+            sbuf_push_byte(mut json, 125)
+            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(ref json), ka)
         } else if str_eq(path, "/") {
             sbuf_push_byte(mut json, 123)
             json_kv_str(mut json, "message", "hello from zev epoll server", false)
             json_kv_bool(mut json, "zero_deps", true, true)
             sbuf_push_byte(mut json, 125)
-            http_write_json(mut resp, 200, "OK", sbuf_as_str(ref json))
+            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(ref json), ka)
         } else {
             sbuf_push_byte(mut json, 123)
             json_kv_str(mut json, "error", "not found", false)
             json_kv_str(mut json, "path", path, true)
             sbuf_push_byte(mut json, 125)
-            http_write_json(mut resp, 404, "Not Found", sbuf_as_str(ref json))
+            http_write_json_ka(mut resp, 404, "Not Found", sbuf_as_str(ref json), ka)
         }
 
         sys_write_fd(cfd, sbuf_as_str(ref resp))
-        return true
+        return ka
     }
     return false
 }
@@ -72,26 +81,34 @@ fn main() -> i64 {
 
     write_str("zev epoll http server listening on http://127.0.0.1:3001\n")
 
-    while true {
-        let wres = sys_epoll_wait_one(epfd, 1000)
-        if !is_ok(wres) {
-            continue
-        }
-        let ready_fd = unwrap_or(wres, -1)
-        if ready_fd < 0 {
-            continue
-        }
-        if ready_fd == lfd {
-            let cres = sys_tcp_accept(lfd)
-            if is_ok(cres) {
-                let cfd = unwrap_or(cres, -1)
-                sys_set_nonblock(cfd)
-                sys_epoll_ctl(epfd, 1, cfd)
+    region loop_arena {
+        var events = vec_new[i64](loop_arena, 64)
+        while true {
+            vec_clear(mut events)
+            let wres = sys_epoll_wait(epfd, mut events, 64, 1000)
+            if !is_ok(wres) {
+                continue
             }
-        } else {
-            let _ok = handle_client(ready_fd)
-            sys_epoll_ctl(epfd, 2, ready_fd) // EPOLL_CTL_DEL = 2
-            sys_close(ready_fd)
+            let n = unwrap_or(wres, 0)
+            var i = 0
+            while i < n {
+                let ready_fd = vec_get(ref events, i)
+                if ready_fd == lfd {
+                    let cres = sys_tcp_accept(lfd)
+                    if is_ok(cres) {
+                        let cfd = unwrap_or(cres, -1)
+                        sys_set_nonblock(cfd)
+                        sys_epoll_ctl(epfd, 1, cfd)
+                    }
+                } else {
+                    let keep = handle_client(ready_fd)
+                    if !keep {
+                        sys_epoll_ctl(epfd, 2, ready_fd) // EPOLL_CTL_DEL = 2
+                        sys_close(ready_fd)
+                    }
+                }
+                i = i + 1
+            }
         }
     }
 

@@ -207,6 +207,47 @@ pub enum Inst {
         epfd: VReg,
         timeout_ms: VReg,
     },
+    /// Wait for up to `max_events` (clamped to 64) ready fds and append them into `vec_ptr` (`Vec[i64]`).
+    SysEpollWait {
+        dst_tag: VReg,
+        dst_val: VReg,
+        epfd: VReg,
+        vec_ptr: VReg,
+        max_events: VReg,
+        timeout_ms: VReg,
+    },
+    /// Spawn a native OS thread running `entry(arg)` -> `(tag, handle_or_errno)`.
+    SysThreadSpawn {
+        dst_tag: VReg,
+        dst_val: VReg,
+        entry: VReg,
+        arg: VReg,
+    },
+    /// Join a native OS thread handle -> `(tag, entry_return_or_errno)`.
+    SysThreadJoin {
+        dst_tag: VReg,
+        dst_val: VReg,
+        handle: VReg,
+    },
+    /// Allocate a page-backed shared atomic `i64` slot initialized to `init` -> `(tag, ptr_or_errno)`.
+    SysAtomicNew {
+        dst_tag: VReg,
+        dst_val: VReg,
+        init: VReg,
+    },
+    /// Atomic sequentially-consistent load of `i64` at `ptr`.
+    SysAtomicLoad { dst: VReg, ptr: VReg },
+    /// Atomic fetch-add (`lock xadd`) on `i64` at `ptr`, returning the previous value.
+    SysAtomicAdd { dst: VReg, ptr: VReg, delta: VReg },
+    /// Atomic compare-exchange (`lock cmpxchg`) on `i64` at `ptr`, returning the previous value.
+    SysAtomicCas {
+        dst: VReg,
+        ptr: VReg,
+        expected: VReg,
+        desired: VReg,
+    },
+    /// Free a shared atomic `i64` slot previously allocated by `SysAtomicNew`.
+    SysAtomicFree { dst: VReg, ptr: VReg },
     SysUnlink {
         dst_tag: VReg,
         dst_val: VReg,

@@ -232,6 +232,60 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_epoll_wait" || callee == "sys_ev_wait" =>
+            {
+                let epfd = self.lower_expr(&args[0]);
+                let vec_ptr = self.lower_expr(&args[1]);
+                let max_events = self.lower_expr(&args[2]);
+                let timeout_ms = self.lower_expr(&args[3]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysEpollWait {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    vec_ptr,
+                    max_events,
+                    timeout_ms,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_thread_spawn" => {
+                let entry = self.lower_expr(&args[0]);
+                let arg = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysThreadSpawn {
+                    dst_tag,
+                    dst_val,
+                    entry,
+                    arg,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_thread_join" => {
+                let handle = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysThreadJoin {
+                    dst_tag,
+                    dst_val,
+                    handle,
+                });
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_atomic_new" => {
+                let init = self.lower_expr(&args[0]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysAtomicNew {
+                    dst_tag,
+                    dst_val,
+                    init,
+                });
+                (dst_tag, dst_val)
+            }
             ExprKind::Call { callee, args, .. } if callee == "sys_unlink" => {
                 let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
                 let dst_tag = self.new_vreg();

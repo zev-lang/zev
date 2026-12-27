@@ -1,7 +1,7 @@
 use crate::ir::*;
 use crate::Target;
 
-use super::super::super::encoder::Reg;
+use super::super::super::encoder::{Encoder, Reg};
 use super::super::super::FixupTarget;
 use super::super::EmitCtx;
 
@@ -371,6 +371,206 @@ impl<'a> EmitCtx<'a> {
                         ((done_lbl as isize) - ((jmp_done2 + 1) as isize)) as u8;
                     self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
                 }
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysEpollWait {
+                dst_tag,
+                dst_val,
+                epfd,
+                vec_ptr,
+                max_events,
+                timeout_ms,
+            } => {
+                if self.abi.target != Target::LinuxX86_64
+                    && self.abi.target != Target::MacosX86_64
+                {
+                    self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                    self.enc.emit(&[0xBA, 38, 0, 0, 0]); // ENOSYS = 38
+                    self.emit_store_pair(*dst_tag, *dst_val, false);
+                    return true;
+                }
+                let is_macos = self.abi.target == Target::MacosX86_64;
+                // Stack layout (16-byte aligned before call __zev_vec_grow):
+                //   Linux x86-64:  [rsp+0..768]   = 64 * epoll_event (12 bytes each: u32 events, u64 data at +4)
+                //                  [rsp+768..800] = saved { vec_ptr, count, idx, pad }
+                //   macOS x86-64:  [rsp+0..2048]  = 64 * kevent (32 bytes each: u64 ident at +0)
+                //                  [rsp+2048..2064] = timespec { tv_sec, tv_nsec }
+                //                  [rsp+2064..2096] = saved { vec_ptr, count, idx, pad }
+                let ev_size: i32 = if is_macos { 32 } else { 12 };
+                let ev_data_off: i32 = if is_macos { 0 } else { 4 };
+                let buf_bytes: i32 = ev_size * 64;
+                let save_base: i32 = if is_macos { buf_bytes + 16 } else { buf_bytes };
+                let frame_bytes: i32 = save_base + 32; // multiple of 16 (800 or 2096)
+
+                let ep_loc = self.resolve(*epfd);
+                let vp_loc = self.resolve(*vec_ptr);
+                let me_loc = self.resolve(*max_events);
+                let t_loc = self.resolve(*timeout_ms);
+
+                self.enc.emit_sub_rsp_imm32(frame_bytes);
+                let store_rsp_rax = |enc: &mut Encoder, disp: i32| {
+                    enc.emit(&[0x48, 0x89, 0x84, 0x24]);
+                    enc.emit_i32(disp);
+                };
+                let store_rsp_rcx = |enc: &mut Encoder, disp: i32| {
+                    enc.emit(&[0x48, 0x89, 0x8C, 0x24]);
+                    enc.emit_i32(disp);
+                };
+                let load_rsp_rax = |enc: &mut Encoder, disp: i32| {
+                    enc.emit(&[0x48, 0x8B, 0x84, 0x24]);
+                    enc.emit_i32(disp);
+                };
+                let load_rsp_rcx = |enc: &mut Encoder, disp: i32| {
+                    enc.emit(&[0x48, 0x8B, 0x8C, 0x24]);
+                    enc.emit_i32(disp);
+                };
+                let emit_jcc32 = |enc: &mut Encoder, op2: u8| -> usize {
+                    enc.emit(&[0x0F, op2, 0, 0, 0, 0]);
+                    enc.len() - 4
+                };
+                let emit_jmp32 = |enc: &mut Encoder| -> usize {
+                    enc.emit(&[0xE9, 0, 0, 0, 0]);
+                    enc.len() - 4
+                };
+                let patch32 = |enc: &mut Encoder, pos: usize, target: usize| {
+                    let rel = (target as isize) - ((pos + 4) as isize);
+                    enc.code[pos..pos + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+                };
+
+                // Load max_events into rax; if <= 0 return Ok(0); clamp to 64.
+                self.load_into(Reg::Rax, me_loc);
+                self.enc.emit_test_rax_rax();
+                let jle_zero = emit_jcc32(self.enc, 0x8E); // jle .ret_zero
+                self.enc.emit_cmp_reg_imm32(Reg::Rax, 64);
+                let jle_cap = emit_jcc32(self.enc, 0x8E); // jle .cap_ok
+                self.enc.emit_mov_eax_imm32(64);
+                let cap_ok = self.enc.len();
+                patch32(self.enc, jle_cap, cap_ok);
+                store_rsp_rax(self.enc, save_base + 16); // temp store clamped max_events
+
+                // Save vec_ptr into [rsp + save_base + 0]
+                self.load_into(Reg::Rax, vp_loc);
+                store_rsp_rax(self.enc, save_base);
+
+                // Invoke OS wait syscall
+                let j_err: usize;
+                if is_macos {
+                    self.load_into(Reg::Rax, t_loc);
+                    self.enc.emit_mov_r_imm64(Reg::Rcx, 1000);
+                    self.enc.emit_cqo();
+                    self.enc.emit_idiv_rcx(); // rax = tv_sec, rdx = rem_ms
+                    store_rsp_rax(self.enc, buf_bytes); // tv_sec
+                    self.enc.emit_mov_r_imm64(Reg::Rcx, 1_000_000);
+                    self.enc.emit_mov_rr(Reg::Rax, Reg::Rdx);
+                    self.enc.emit_imul_rax_rcx();
+                    store_rsp_rax(self.enc, buf_bytes + 8); // tv_nsec
+                    self.load_into(Reg::Rdi, ep_loc);
+                    load_rsp_rax(self.enc, save_base + 16); // max_events
+                    self.enc.emit(&[0x49, 0x89, 0xC0]); // mov r8, rax (nevents)
+                    self.enc.emit_xor_esi_esi(); // changelist = NULL
+                    self.enc.emit_xor_edx_edx(); // nchanges = 0
+                    self.enc.emit(&[0x49, 0x89, 0xE2]); // mov r10, rsp (eventlist)
+                    self.enc.emit(&[0x4C, 0x8D, 0x8C, 0x24]); // lea r9, [rsp + buf_bytes]
+                    self.enc.emit_i32(buf_bytes);
+                    self.enc.emit_mov_eax_imm32(0x200_016B); // SYS_kevent (363)
+                    self.enc.emit_syscall();
+                    j_err = emit_jcc32(self.enc, 0x82); // jc .err_macos
+                } else {
+                    self.load_into(Reg::Rax, t_loc);
+                    self.enc.emit(&[0x49, 0x89, 0xC2]); // mov r10, rax (timeout_ms)
+                    self.load_into(Reg::Rdi, ep_loc);
+                    load_rsp_rax(self.enc, save_base + 16); // max_events
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // maxevents
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp (&events)
+                    self.enc.emit_mov_eax_imm32(232); // SYS_epoll_wait
+                    self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    j_err = emit_jcc32(self.enc, 0x88); // js .err_linux
+                }
+
+                // If rax == 0 -> Ok(0)
+                self.enc.emit_test_rax_rax();
+                let je_zero = emit_jcc32(self.enc, 0x84); // je .ret_zero
+
+                // Save count = rax, idx = 0
+                store_rsp_rax(self.enc, save_base + 8); // count
+                self.enc.emit_xor_edx_edx();
+                self.enc.emit(&[0x48, 0x89, 0x94, 0x24]); // mov [rsp + save_base + 16], rdx (idx = 0)
+                self.enc.emit_i32(save_base + 16);
+
+                // Loop: for i in 0..count
+                let loop_hdr = self.enc.len();
+                load_rsp_rax(self.enc, save_base + 16); // idx
+                load_rsp_rcx(self.enc, save_base + 8); // count
+                self.enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                let jge_loop_done = emit_jcc32(self.enc, 0x8D); // jge .loop_done
+
+                // Ensure out.len < out.cap, else call __zev_vec_grow(vec_ptr)
+                load_rsp_rax(self.enc, save_base); // vec_ptr
+                self.enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
+                self.enc.emit_load_rax_mem_to(Reg::Rdx, 16); // cap
+                self.enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
+                let jb_fast = emit_jcc32(self.enc, 0x82); // jb .fast_push
+                self.enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                let fast_push = self.enc.len();
+                patch32(self.enc, jb_fast, fast_push);
+
+                // Load fd from events[idx]
+                load_rsp_rax(self.enc, save_base + 16); // idx
+                self.enc.emit_mov_r_imm64(Reg::Rcx, ev_size as i64);
+                self.enc.emit_imul_rax_rcx(); // rax = idx * ev_size
+                if ev_data_off == 0 {
+                    self.enc.emit(&[0x48, 0x8B, 0x34, 0x04]); // mov rsi, [rsp + rax]
+                } else {
+                    self.enc.emit(&[0x48, 0x8B, 0x74, 0x04, ev_data_off as u8]); // mov rsi, [rsp + rax + 4]
+                }
+
+                // Append rsi to vec_ptr
+                load_rsp_rax(self.enc, save_base); // vec_ptr
+                self.enc.emit_load_rax_mem_to(Reg::Rcx, 8); // len
+                self.enc.emit_load_rax_mem_to(Reg::Rdx, 0); // data_ptr
+                self.enc.emit(&[0x48, 0x89, 0x34, 0xCA]); // mov [rdx + rcx*8], rsi
+                self.enc.emit_add_reg_imm32(Reg::Rcx, 1);
+                self.enc.emit(&[0x48, 0x89, 0x48, 8]); // vec_ptr.len = len + 1
+
+                // idx++
+                load_rsp_rcx(self.enc, save_base + 16);
+                self.enc.emit_add_reg_imm32(Reg::Rcx, 1);
+                store_rsp_rcx(self.enc, save_base + 16);
+                let jmp_loop = emit_jmp32(self.enc);
+                patch32(self.enc, jmp_loop, loop_hdr);
+
+                // .loop_done -> Ok(count)
+                let loop_done = self.enc.len();
+                patch32(self.enc, jge_loop_done, loop_done);
+                load_rsp_rcx(self.enc, save_base + 8);
+                self.enc.emit_mov_rr(Reg::Rdx, Reg::Rcx); // val = count
+                self.enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+                let jmp_done1 = emit_jmp32(self.enc);
+
+                // .ret_zero -> Ok(0)
+                let ret_zero = self.enc.len();
+                patch32(self.enc, jle_zero, ret_zero);
+                patch32(self.enc, je_zero, ret_zero);
+                self.enc.emit_xor_edx_edx();
+                self.enc.emit_mov_eax_imm32(1);
+                let jmp_done2 = emit_jmp32(self.enc);
+
+                // .err -> Err(errno)
+                let err_lbl = self.enc.len();
+                patch32(self.enc, j_err, err_lbl);
+                if !is_macos {
+                    self.enc.emit_neg_rax();
+                }
+                self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+
+                let done_lbl = self.enc.len();
+                patch32(self.enc, jmp_done1, done_lbl);
+                patch32(self.enc, jmp_done2, done_lbl);
+                self.enc.emit_add_reg_imm32(Reg::Rsp, frame_bytes);
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
             _ => return false,

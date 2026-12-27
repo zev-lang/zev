@@ -6,6 +6,8 @@ pub enum BuiltinParam {
     Str,
     RefStrBuf,
     MutStrBuf,
+    MutVecI64,
+    FnI64I64,
 }
 
 impl BuiltinParam {
@@ -15,6 +17,8 @@ impl BuiltinParam {
             Self::Str => Type::Str,
             Self::RefStrBuf => Type::Ref(Box::new(Type::StrBuf)),
             Self::MutStrBuf => Type::Mut(Box::new(Type::StrBuf)),
+            Self::MutVecI64 => Type::Mut(Box::new(Type::Vec(Box::new(Type::I64)))),
+            Self::FnI64I64 => Type::Fn(vec![Type::I64], Box::new(Type::I64)),
         }
     }
 }
@@ -67,6 +71,14 @@ const P_MUT_SBUF_STR: &[BuiltinParam] = &[BuiltinParam::MutStrBuf, BuiltinParam:
 const P_MUT_SBUF_I64: &[BuiltinParam] = &[BuiltinParam::MutStrBuf, BuiltinParam::I64];
 const P_STR_MUT_SBUF: &[BuiltinParam] = &[BuiltinParam::Str, BuiltinParam::MutStrBuf];
 const P_I64_MUT_SBUF: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::MutStrBuf];
+const P_I64_MUT_VEC_I64_I64_I64: &[BuiltinParam] = &[
+    BuiltinParam::I64,
+    BuiltinParam::MutVecI64,
+    BuiltinParam::I64,
+    BuiltinParam::I64,
+];
+const P_FN_I64_I64_I64: &[BuiltinParam] = &[BuiltinParam::FnI64I64, BuiltinParam::I64];
+const P_I64_I64_I64_ATOMIC: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64, BuiltinParam::I64];
 
 /// Canonical catalog of all Zev built-in functions shared across sema, IR lowering, and LSP.
 pub const ALL: &[BuiltinDef] = &[
@@ -309,6 +321,12 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::ResultI64I64),
     },
     BuiltinDef {
+        name: "sys_epoll_wait",
+        signature: "fn sys_epoll_wait(epfd: i64, out: mut Vec[i64], max_events: i64, timeout_ms: i64) -> Result[i64, i64]",
+        params: Some(P_I64_MUT_VEC_I64_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
         name: "sys_ev_create",
         signature: "fn sys_ev_create() -> Result[i64, i64]",
         params: Some(P_EMPTY),
@@ -324,6 +342,12 @@ pub const ALL: &[BuiltinDef] = &[
         name: "sys_ev_wait_one",
         signature: "fn sys_ev_wait_one(evfd: i64, timeout_ms: i64) -> Result[i64, i64]",
         params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_ev_wait",
+        signature: "fn sys_ev_wait(evfd: i64, out: mut Vec[i64], max_events: i64, timeout_ms: i64) -> Result[i64, i64]",
+        params: Some(P_I64_MUT_VEC_I64_I64_I64),
         ret: Some(BuiltinRet::ResultI64I64),
     },
     BuiltinDef {
@@ -383,6 +407,48 @@ pub const ALL: &[BuiltinDef] = &[
     BuiltinDef {
         name: "sys_sleep_ms",
         signature: "fn sys_sleep_ms(ms: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_thread_spawn",
+        signature: "fn sys_thread_spawn(entry: fn(i64) -> i64, arg: i64) -> Result[i64, i64]",
+        params: Some(P_FN_I64_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_thread_join",
+        signature: "fn sys_thread_join(handle: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_atomic_new",
+        signature: "fn sys_atomic_new(init: i64) -> Result[i64, i64]",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_atomic_load",
+        signature: "fn sys_atomic_load(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_atomic_add",
+        signature: "fn sys_atomic_add(ptr: i64, delta: i64) -> i64",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_atomic_cas",
+        signature: "fn sys_atomic_cas(ptr: i64, expected: i64, desired: i64) -> i64",
+        params: Some(P_I64_I64_I64_ATOMIC),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_atomic_free",
+        signature: "fn sys_atomic_free(ptr: i64) -> i64",
         params: Some(P_I64),
         ret: Some(BuiltinRet::I64),
     },

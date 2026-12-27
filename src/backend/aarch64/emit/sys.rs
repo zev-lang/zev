@@ -469,6 +469,183 @@ impl<'a> EmitCtx<'a> {
                     self.store_vreg( X0, *dst_tag);
                     self.store_vreg( X1, *dst_val);
                 }
+                Inst::SysEpollWait {
+                    dst_tag,
+                    dst_val,
+                    epfd,
+                    vec_ptr,
+                    max_events,
+                    timeout_ms,
+                } => {
+                    // Stack layout (16-byte aligned):
+                    //   Linux ARM64:  [sp+0..1024]     = 64 * epoll_event (16 bytes each: u32 events, u64 data at +8)
+                    //                 [sp+1024..1056]  = saved { vec_ptr, count, idx, pad }
+                    //   macOS ARM64:  [sp+0..2048]     = 64 * kevent (32 bytes each: u64 ident at +0)
+                    //                 [sp+2048..2064]  = timespec { tv_sec, tv_nsec }
+                    //                 [sp+2064..2096]  = saved { vec_ptr, count, idx, pad }
+                    let is_macos = self.abi.is_macos;
+                    const X14: u32 = 14;
+                    const X15: u32 = 15;
+                    const COND_CC: u32 = 3; // ARM64 unsigned lower / carry clear
+                    let ev_size_words: u32 = if is_macos { 4 } else { 2 };
+                    let ev_data_word_off: u32 = if is_macos { 0 } else { 1 };
+                    let buf_bytes: i64 = if is_macos { 2048 } else { 1024 };
+                    let save_bytes: i64 = if is_macos { 2064 } else { 1024 };
+                    let save_w: u32 = (save_bytes / 8) as u32;
+                    let ts_w: u32 = (buf_bytes / 8) as u32;
+                    let frame_bytes: i64 = save_bytes + 32;
+
+                    let pc = |enc: &mut Encoder, pos: usize, cond: u32, tgt: usize| {
+                        let rel = (tgt as i32) - (pos as i32);
+                        let insn = 0x5400_0000u32 | (((rel as u32) & 0x7FFFF) << 5) | cond;
+                        enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                    };
+                    let pb = |enc: &mut Encoder, pos: usize, tgt: usize| {
+                        let rel = (tgt as i32) - (pos as i32);
+                        let insn = 0x1400_0000u32 | ((rel as u32) & 0x03FF_FFFF);
+                        enc.code[pos * 4..pos * 4 + 4].copy_from_slice(&insn.to_le_bytes());
+                    };
+
+                    self.load_vreg(X9, *epfd);
+                    self.load_vreg(X10, *vec_ptr);
+                    self.load_vreg(X11, *max_events);
+                    self.load_vreg(X12, *timeout_ms);
+
+                    self.enc.emit_sub_sp(frame_bytes);
+                    self.enc.emit_str_uimm(X10, SP, save_w); // save vec_ptr
+
+                    // If max_events <= 0 -> Ok(0); clamp to 64.
+                    self.enc.emit_cmp_reg_imm0(X11);
+                    let b_le_zero = self.enc.word_len();
+                    self.enc.emit_bcond_imm(COND_LE, 0);
+                    self.enc.emit_mov_imm64(X13, 64);
+                    self.enc.emit_cmp_rr(X11, X13);
+                    let b_cap_ok = self.enc.word_len();
+                    self.enc.emit_bcond_imm(COND_LE, 0);
+                    self.enc.emit_mov_imm64(X11, 64);
+                    let cap_ok_lbl = self.enc.word_len();
+                    pc(self.enc, b_cap_ok, COND_LE, cap_ok_lbl);
+
+                    let b_err: usize;
+                    if is_macos {
+                        self.enc.emit_mov_imm64(X13, 1000);
+                        self.enc.emit_sdiv(X14, X12, X13); // tv_sec
+                        self.enc.emit_msub(X15, X14, X13, X12); // rem ms
+                        self.enc.emit_mov_imm64(X13, 1_000_000);
+                        self.enc.emit_mul(X15, X15, X13); // tv_nsec
+                        self.enc.emit_str_uimm(X14, SP, ts_w);
+                        self.enc.emit_str_uimm(X15, SP, ts_w + 1);
+                        self.enc.emit_mov_rr(X0, X9);
+                        self.enc.emit_mov_imm64(X1, 0);
+                        self.enc.emit_mov_imm64(X2, 0);
+                        self.enc.emit_add_imm12(X3, SP, 0); // eventlist
+                        self.enc.emit_mov_rr(X4, X11); // nevents
+                        self.enc.emit_add_imm12(X5, SP, buf_bytes as u32); // timeout
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 363); // SYS_kevent
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        b_err = self.enc.word_len();
+                        self.enc.emit_bcond_imm(COND_CS, 0);
+                    } else {
+                        self.enc.emit_mov_rr(X0, X9);
+                        self.enc.emit_add_imm12(X1, SP, 0);
+                        self.enc.emit_mov_rr(X2, X11);
+                        self.enc.emit_mov_rr(X3, X12);
+                        self.enc.emit_mov_imm64(X4, 0);
+                        self.enc.emit_mov_imm64(X5, 8);
+                        self.enc.emit_mov_imm64(self.abi.sys_reg, 22); // SYS_epoll_pwait
+                        self.enc.emit_svc(self.abi.svc_imm);
+                        self.enc.emit_cmp_reg_imm0(X0);
+                        b_err = self.enc.word_len();
+                        self.enc.emit_bcond_imm(COND_LT, 0);
+                    }
+
+                    // If x0 == 0 -> Ok(0)
+                    self.enc.emit_cmp_reg_imm0(X0);
+                    let b_eq_zero = self.enc.word_len();
+                    self.enc.emit_bcond_imm(COND_EQ, 0);
+
+                    // Save count = x0, idx = 0
+                    self.enc.emit_str_uimm(X0, SP, save_w + 1);
+                    self.enc.emit_mov_imm64(X11, 0);
+                    self.enc.emit_str_uimm(X11, SP, save_w + 2);
+
+                    let loop_hdr = self.enc.word_len();
+                    self.enc.emit_ldr_uimm(X11, SP, save_w + 2); // idx
+                    self.enc.emit_ldr_uimm(X12, SP, save_w + 1); // count
+                    self.enc.emit_cmp_rr(X11, X12);
+                    let b_loop_done = self.enc.word_len();
+                    self.enc.emit_bcond_imm(COND_GE, 0);
+
+                    // Grow vec if len >= cap
+                    self.enc.emit_ldr_uimm(X9, SP, save_w); // vec_ptr
+                    self.enc.emit_ldr_uimm(X10, X9, 1); // len
+                    self.enc.emit_ldr_uimm(X13, X9, 2); // cap
+                    self.enc.emit_cmp_rr(X10, X13);
+                    let b_fast = self.enc.word_len();
+                    self.enc.emit_bcond_imm(COND_CC, 0);
+                    self.enc.emit_mov_rr(X0, X9);
+                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                    let fast_lbl = self.enc.word_len();
+                    pc(self.enc, b_fast, COND_CC, fast_lbl);
+
+                    // Load fd from events[idx]
+                    self.enc.emit_ldr_uimm(X11, SP, save_w + 2); // idx
+                    self.enc.emit_mov_imm64(X13, (ev_size_words * 8) as i64);
+                    self.enc.emit_mul(X14, X11, X13); // byte offset
+                    self.enc.emit_add_imm12(X15, SP, 0);
+                    self.enc.emit_add_rr(X15, X15, X14);
+                    self.enc.emit_ldr_uimm(X12, X15, ev_data_word_off); // fd
+
+                    // Push fd to vec_ptr
+                    self.enc.emit_ldr_uimm(X9, SP, save_w); // vec_ptr
+                    self.enc.emit_ldr_uimm(X10, X9, 1); // len
+                    self.enc.emit_ldr_uimm(X13, X9, 0); // data_ptr
+                    self.enc.emit_u32(0xF820_7800 | (X10 << 16) | (X13 << 5) | X12); // str x12, [x13, x10, lsl #3]
+                    self.enc.emit_add_imm12(X10, X10, 1);
+                    self.enc.emit_str_uimm(X10, X9, 1);
+
+                    // idx++
+                    self.enc.emit_add_imm12(X11, X11, 1);
+                    self.enc.emit_str_uimm(X11, SP, save_w + 2);
+                    let b_back = self.enc.word_len();
+                    self.enc.emit_b_imm(0);
+                    pb(self.enc, b_back, loop_hdr);
+
+                    // .loop_done -> Ok(count)
+                    let loop_done = self.enc.word_len();
+                    pc(self.enc, b_loop_done, COND_GE, loop_done);
+                    self.enc.emit_ldr_uimm(X1, SP, save_w + 1);
+                    self.enc.emit_mov_imm64(X0, 1);
+                    let b_done1 = self.enc.word_len();
+                    self.enc.emit_b_imm(0);
+
+                    // .ret_zero -> Ok(0)
+                    let ret_zero = self.enc.word_len();
+                    pc(self.enc, b_le_zero, COND_LE, ret_zero);
+                    pc(self.enc, b_eq_zero, COND_EQ, ret_zero);
+                    self.enc.emit_mov_imm64(X1, 0);
+                    self.enc.emit_mov_imm64(X0, 1);
+                    let b_done2 = self.enc.word_len();
+                    self.enc.emit_b_imm(0);
+
+                    // .err -> Err(errno)
+                    let err_lbl = self.enc.word_len();
+                    if is_macos {
+                        pc(self.enc, b_err, COND_CS, err_lbl);
+                        self.enc.emit_mov_rr(X1, X0);
+                    } else {
+                        pc(self.enc, b_err, COND_LT, err_lbl);
+                        self.enc.emit_u32(0xCB00_03E0 | (X0 << 16) | X1); // neg x1, x0
+                    }
+                    self.enc.emit_mov_imm64(X0, 0);
+
+                    let done_lbl = self.enc.word_len();
+                    pb(self.enc, b_done1, done_lbl);
+                    pb(self.enc, b_done2, done_lbl);
+                    self.enc.emit_add_sp(frame_bytes);
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
+                }
                 Inst::SysUnlink {
                     dst_tag,
                     dst_val,
@@ -501,12 +678,28 @@ impl<'a> EmitCtx<'a> {
                 }
                 | Inst::SysSpawn {
                     dst_tag, dst_val, ..
+                }
+                | Inst::SysThreadSpawn {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysThreadJoin {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysAtomicNew {
+                    dst_tag, dst_val, ..
                 } => {
-                    // stat/readdir/spawn helpers remain x86-64 POSIX for now.
+                    // stat/readdir/spawn/thread/atomic_new stubs on AArch64 for now.
                     self.enc.emit_mov_imm64(X0, 0);
                     self.enc.emit_mov_imm64(X1, 38);
                     self.store_vreg( X0, *dst_tag);
                     self.store_vreg( X1, *dst_val);
+                }
+                Inst::SysAtomicLoad { dst, .. }
+                | Inst::SysAtomicAdd { dst, .. }
+                | Inst::SysAtomicCas { dst, .. }
+                | Inst::SysAtomicFree { dst, .. } => {
+                    self.enc.emit_mov_imm64(X0, -38);
+                    self.store_vreg(X0, *dst);
                 }
                 Inst::SysEnvGet {
                     dst_tag,
