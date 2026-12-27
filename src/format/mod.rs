@@ -1,6 +1,7 @@
 pub mod elf;
 pub(crate) mod elf_obj;
 pub(crate) mod macho;
+pub(crate) mod macho_obj;
 pub(crate) mod obj;
 pub(crate) mod pe;
 

@@ -201,3 +201,65 @@ fn main() -> i64 {
     assert_eq!(u16::from_le_bytes([b[18], b[19]]), 0xB7); // EM_AARCH64
     assert!(b.windows(5).any(|w| w == b"c_add"));
 }
+
+#[test]
+fn macos_aarch64_extern_c_emits_valid_macho64_object() {
+    let src = r#"
+extern "C" fn c_add(a: i64, b: i64) -> i64
+
+fn main() -> i64 {
+    return c_add(19, 23)
+}
+"#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            target: Target::MacosAarch64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("macos-aarch64 extern C object emission must succeed");
+    assert!(bin.is_object);
+    let b = &bin.bytes;
+    assert_eq!(u32::from_le_bytes(b[0..4].try_into().unwrap()), 0xFEED_FACF);
+    assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()), 0x0100_000C); // CPU_TYPE_ARM64
+    assert_eq!(u32::from_le_bytes(b[12..16].try_into().unwrap()), 1); // MH_OBJECT
+    assert!(b.windows(b"_main".len()).any(|w| w == b"_main"));
+    assert!(b.windows(b"_c_add".len()).any(|w| w == b"_c_add"));
+    // __TEXT,__text nreloc field sits at header(32) + seg_hdr(72) + sect_offset(60) = 164
+    let nreloc = u32::from_le_bytes(b[164..168].try_into().unwrap());
+    assert!(nreloc >= 1, "expected at least one extern call relocation");
+}
+
+#[test]
+fn macos_x86_64_extern_c_emits_valid_macho64_object() {
+    let src = r#"
+extern "C" fn c_add(a: i64, b: i64) -> i64
+
+fn main() -> i64 {
+    let _ = write_str("hi")
+    return c_add(19, 23)
+}
+"#;
+    let bin = compile_source(
+        src,
+        CompileOptions {
+            target: Target::MacosX86_64,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("macos-x86_64 extern C object emission must succeed");
+    assert!(bin.is_object);
+    let b = &bin.bytes;
+    assert_eq!(u32::from_le_bytes(b[0..4].try_into().unwrap()), 0xFEED_FACF);
+    assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()), 0x0100_0007); // CPU_TYPE_X86_64
+    assert_eq!(u32::from_le_bytes(b[12..16].try_into().unwrap()), 1); // MH_OBJECT
+    assert!(b.windows(b"__const".len()).any(|w| w == b"__const"));
+    assert!(b.windows(b"_main".len()).any(|w| w == b"_main"));
+    assert!(b.windows(b"_c_add".len()).any(|w| w == b"_c_add"));
+    let nreloc = u32::from_le_bytes(b[164..168].try_into().unwrap());
+    assert!(
+        nreloc >= 2,
+        "expected both rodata and extern call relocations"
+    );
+}

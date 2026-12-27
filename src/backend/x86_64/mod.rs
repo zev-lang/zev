@@ -399,13 +399,20 @@ pub fn compile_module_for_target(
 }
 
 /// Compile an IR module containing `extern "C"` declarations into a relocatable
-/// Linux x86-64 ELF64 `.o` payload (`.text` + `.rodata` + relocations).
+/// x86-64 object payload (`.text` + `.rodata` + relocations) for Linux or macOS.
 pub fn compile_module_object(
     module: &IrModule,
 ) -> Result<crate::format::elf_obj::ObjInput, Vec<Diagnostic>> {
+    compile_module_object_for_target(module, Target::LinuxX86_64)
+}
+
+pub fn compile_module_object_for_target(
+    module: &IrModule,
+    target: Target,
+) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
     use crate::format::elf_obj::{ObjInput, ObjReloc, R_X86_64_64, R_X86_64_PLT32};
 
-    let abi = SysAbi::for_target(Target::LinuxX86_64);
+    let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
     let mut diags = Vec::new();
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
@@ -499,7 +506,7 @@ pub fn compile_module_object(
     }
     if needs_open_write {
         func_offsets.insert("__zev_open_write".to_string(), enc.len());
-        emit_open_helper(&mut enc, abi, 0x241, 0o644);
+        emit_open_helper(&mut enc, abi, abi.o_wronly_creat_trunc, 0o644);
     }
     if needs_unlink {
         func_offsets.insert("__zev_unlink".to_string(), enc.len());
