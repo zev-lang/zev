@@ -329,6 +329,38 @@ fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Strin
                 b'\\' => out.push('\\'),
                 b'"' => out.push('"'),
                 b'0' => out.push('\0'),
+                b'x' => {
+                    if pos + 2 < bytes.len() {
+                        let h1 = (bytes[pos + 1] as char).to_digit(16);
+                        let h2 = (bytes[pos + 2] as char).to_digit(16);
+                        if let (Some(a), Some(b)) = (h1, h2) {
+                            let val = (a * 16 + b) as u8;
+                            if val <= 0x7f {
+                                out.push(val as char);
+                            } else {
+                                diags.push(Diagnostic::new(
+                                    "Z0004",
+                                    format!("non-ASCII hex escape '\\x{:02x}'", val),
+                                    Span::new(pos - 1, pos + 3),
+                                ));
+                            }
+                            pos += 2;
+                        } else {
+                            diags.push(Diagnostic::new(
+                                "Z0004",
+                                "invalid '\\x' hex escape (expected two hex digits)",
+                                Span::new(pos - 1, pos + 3),
+                            ));
+                            pos += 2;
+                        }
+                    } else {
+                        diags.push(Diagnostic::new(
+                            "Z0004",
+                            "incomplete '\\x' hex escape (expected two hex digits)",
+                            Span::new(pos - 1, bytes.len()),
+                        ));
+                    }
+                }
                 other => {
                     diags.push(Diagnostic::new(
                         "Z0004",

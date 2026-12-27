@@ -982,3 +982,38 @@ fn e2e_vec_str_and_option_elements() {
     // 10 + 0 + 32 = 42
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn test_bare_struct_sret_return() {
+    let src = r#"
+    struct LowerMeta {
+        uses_serve: bool
+        uses_resp_dyn: bool
+        fetch_tok: i64
+    }
+    fn make_meta() -> LowerMeta {
+        return LowerMeta { uses_serve: true, uses_resp_dyn: false, fetch_tok: 42 }
+    }
+    fn main() -> i64 {
+        let m = make_meta()
+        if !m.uses_serve { return 1 }
+        if m.uses_resp_dyn { return 2 }
+        return m.fetch_tok
+    }
+    "#;
+    assert_eq!(run_zev(src), 42);
+}
+
+#[test]
+fn test_string_hex_escape() {
+    let src = r#"
+    fn main() -> i64 {
+        let s = "\x1b[31mhi\x1b[0m"
+        if str_len(s) != 11 { return 1 }
+        if str_byte_at(s, 0) != 27 { return 2 }
+        if str_byte_at(s, 7) != 27 { return 3 }
+        return 0
+    }
+    "#;
+    assert_eq!(run_zev(src), 0);
+}
