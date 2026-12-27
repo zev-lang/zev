@@ -1,0 +1,931 @@
+// Pure-Zev RFC 8032 Ed25519 signature verification + SHA-512 (v0.1.0, pre-alpha).
+// Reuses TweetNaCl 16-limb field arithmetic (`gf_*`) from `x25519.zev`.
+// WARNING: UNAUDITED — do not use for production secrets.
+
+fn u64_shr(x: i64, n: i64) -> i64 {
+    if n <= 0 {
+        return x
+    }
+    if n >= 64 {
+        return 0
+    }
+    let mask = (1 << (64 - n)) - 1
+    return (x >> n) & mask
+}
+
+fn u64_rotr(x: i64, n: i64) -> i64 {
+    return u64_shr(x, n) | (x << (64 - n))
+}
+
+fn sha512_init_k(k: mut Vec[i64]) {
+    vec_push(k, 4794697086780616226)
+    vec_push(k, 8158064640168781261)
+    vec_push(k, -5349999486874862801)
+    vec_push(k, -1606136188198331460)
+    vec_push(k, 4131703408338449720)
+    vec_push(k, 6480981068601479193)
+    vec_push(k, -7908458776815382629)
+    vec_push(k, -6116909921290321640)
+    vec_push(k, -2880145864133508542)
+    vec_push(k, 1334009975649890238)
+    vec_push(k, 2608012711638119052)
+    vec_push(k, 6128411473006802146)
+    vec_push(k, 8268148722764581231)
+    vec_push(k, -9160688886553864527)
+    vec_push(k, -7215885187991268811)
+    vec_push(k, -4495734319001033068)
+    vec_push(k, -1973867731355612462)
+    vec_push(k, -1171420211273849373)
+    vec_push(k, 1135362057144423861)
+    vec_push(k, 2597628984639134821)
+    vec_push(k, 3308224258029322869)
+    vec_push(k, 5365058923640841347)
+    vec_push(k, 6679025012923562964)
+    vec_push(k, 8573033837759648693)
+    vec_push(k, -7476448914759557205)
+    vec_push(k, -6327057829258317296)
+    vec_push(k, -5763719355590565569)
+    vec_push(k, -4658551843659510044)
+    vec_push(k, -4116276920077217854)
+    vec_push(k, -3051310485924567259)
+    vec_push(k, 489312712824947311)
+    vec_push(k, 1452737877330783856)
+    vec_push(k, 2861767655752347644)
+    vec_push(k, 3322285676063803686)
+    vec_push(k, 5560940570517711597)
+    vec_push(k, 5996557281743188959)
+    vec_push(k, 7280758554555802590)
+    vec_push(k, 8532644243296465576)
+    vec_push(k, -9096487096722542874)
+    vec_push(k, -7894198246740708037)
+    vec_push(k, -6719396339535248540)
+    vec_push(k, -6333637450476146687)
+    vec_push(k, -4446306890439682159)
+    vec_push(k, -4076793802049405392)
+    vec_push(k, -3345356375505022440)
+    vec_push(k, -2983346525034927856)
+    vec_push(k, -860691631967231958)
+    vec_push(k, 1182934255886127544)
+    vec_push(k, 1847814050463011016)
+    vec_push(k, 2177327727835720531)
+    vec_push(k, 2830643537854262169)
+    vec_push(k, 3796741975233480872)
+    vec_push(k, 4115178125766777443)
+    vec_push(k, 5681478168544905931)
+    vec_push(k, 6601373596472566643)
+    vec_push(k, 7507060721942968483)
+    vec_push(k, 8399075790359081724)
+    vec_push(k, 8693463985226723168)
+    vec_push(k, -8878714635349349518)
+    vec_push(k, -8302665154208450068)
+    vec_push(k, -8016688836872298968)
+    vec_push(k, -6606660893046293015)
+    vec_push(k, -4685533653050689259)
+    vec_push(k, -4147400797238176981)
+    vec_push(k, -3880063495543823972)
+    vec_push(k, -3348786107499101689)
+    vec_push(k, -1523767162380948706)
+    vec_push(k, -757361751448694408)
+    vec_push(k, 500013540394364858)
+    vec_push(k, 748580250866718886)
+    vec_push(k, 1242879168328830382)
+    vec_push(k, 1977374033974150939)
+    vec_push(k, 2944078676154940804)
+    vec_push(k, 3659926193048069267)
+    vec_push(k, 4368137639120453308)
+    vec_push(k, 4836135668995329356)
+    vec_push(k, 5532061633213252278)
+    vec_push(k, 6448918945643986474)
+    vec_push(k, 6902733635092675308)
+    vec_push(k, 7801388544844847127)
+}
+
+fn sha512_load_be64(buf: ref Vec[i64], off: i64) -> i64 {
+    var w = 0
+    var i = 0
+    while i < 8 {
+        w = (w << 8) | (vec_get(buf, off + i) & 255)
+        i = i + 1
+    }
+    return w
+}
+
+fn sha512_store_be64(out: mut Vec[i64], w: i64) {
+    var i = 7
+    while i >= 0 {
+        vec_push(out, u64_shr(w, i * 8) & 255)
+        i = i - 1
+    }
+}
+
+// FIPS 180-4 SHA-512 digest (64 bytes written to `digest`).
+fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+    region r {
+        var k = vec_new[i64](r, 80)
+        sha512_init_k(mut k)
+
+        let orig_len = vec_len(data)
+        var padded = vec_new[i64](r, orig_len + 144)
+        var i = 0
+        while i < orig_len {
+            vec_push(mut padded, vec_get(data, i) & 255)
+            i = i + 1
+        }
+        vec_push(mut padded, 128) // 0x80
+        while (vec_len(ref padded) % 128) != 112 {
+            vec_push(mut padded, 0)
+        }
+        // 128-bit big-endian bit length (high 64 bits = 0 for messages < 2^61 bytes)
+        sha512_store_be64(mut padded, 0)
+        sha512_store_be64(mut padded, orig_len * 8)
+
+        var h0 = 7640891576956012808
+        var h1 = -4942790177534073029
+        var h2 = 4354685564936845355
+        var h3 = -6534734903238641935
+        var h4 = 5840696475078001361
+        var h5 = -7276294671716946913
+        var h6 = 2270897969802886507
+        var h7 = 6620516959819538809
+
+        var w = vec_new[i64](r, 80)
+        i = 0
+        while i < 80 {
+            vec_push(mut w, 0)
+            i = i + 1
+        }
+
+        let plen = vec_len(ref padded)
+        var blk = 0
+        while blk < plen {
+            i = 0
+            while i < 16 {
+                vec_set(mut w, i, sha512_load_be64(ref padded, blk + i * 8))
+                i = i + 1
+            }
+            i = 16
+            while i < 80 {
+                let w15 = vec_get(ref w, i - 15)
+                let w2 = vec_get(ref w, i - 2)
+                let s0 = u64_rotr(w15, 1) ^ u64_rotr(w15, 8) ^ u64_shr(w15, 7)
+                let s1 = u64_rotr(w2, 19) ^ u64_rotr(w2, 61) ^ u64_shr(w2, 6)
+                vec_set(mut w, i, vec_get(ref w, i - 16) + s0 + vec_get(ref w, i - 7) + s1)
+                i = i + 1
+            }
+
+            var a = h0
+            var b = h1
+            var c = h2
+            var d = h3
+            var e = h4
+            var f = h5
+            var g = h6
+            var h = h7
+
+            i = 0
+            while i < 80 {
+                let big_s1 = u64_rotr(e, 14) ^ u64_rotr(e, 18) ^ u64_rotr(e, 41)
+                let ch = (e & f) ^ ((e ^ (-1)) & g)
+                let temp1 = h + big_s1 + ch + vec_get(ref k, i) + vec_get(ref w, i)
+                let big_s0 = u64_rotr(a, 28) ^ u64_rotr(a, 34) ^ u64_rotr(a, 39)
+                let maj = (a & b) ^ (a & c) ^ (b & c)
+                let temp2 = big_s0 + maj
+                h = g
+                g = f
+                f = e
+                e = d + temp1
+                d = c
+                c = b
+                b = a
+                a = temp1 + temp2
+                i = i + 1
+            }
+
+            h0 = h0 + a
+            h1 = h1 + b
+            h2 = h2 + c
+            h3 = h3 + d
+            h4 = h4 + e
+            h5 = h5 + f
+            h6 = h6 + g
+            h7 = h7 + h
+            blk = blk + 128
+        }
+
+        sha512_store_be64(digest, h0)
+        sha512_store_be64(digest, h1)
+        sha512_store_be64(digest, h2)
+        sha512_store_be64(digest, h3)
+        sha512_store_be64(digest, h4)
+        sha512_store_be64(digest, h5)
+        sha512_store_be64(digest, h6)
+        sha512_store_be64(digest, h7)
+    }
+}
+
+fn ed_gf_init_zeros(v: mut Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        vec_push(v, 0)
+        i = i + 1
+    }
+}
+
+fn ed_gf_set_16(
+v: mut Vec[i64],
+l0: i64, l1: i64, l2: i64, l3: i64,
+l4: i64, l5: i64, l6: i64, l7: i64,
+l8: i64, l9: i64, l10: i64, l11: i64,
+l12: i64, l13: i64, l14: i64, l15: i64,
+) {
+    vec_set(v, 0, l0)
+    vec_set(v, 1, l1)
+    vec_set(v, 2, l2)
+    vec_set(v, 3, l3)
+    vec_set(v, 4, l4)
+    vec_set(v, 5, l5)
+    vec_set(v, 6, l6)
+    vec_set(v, 7, l7)
+    vec_set(v, 8, l8)
+    vec_set(v, 9, l9)
+    vec_set(v, 10, l10)
+    vec_set(v, 11, l11)
+    vec_set(v, 12, l12)
+    vec_set(v, 13, l13)
+    vec_set(v, 14, l14)
+    vec_set(v, 15, l15)
+}
+
+fn ed_gf_eq(a: ref Vec[i64], b: ref Vec[i64]) -> bool {
+    region r {
+        var pa = vec_new[i64](r, 32)
+        var pb = vec_new[i64](r, 32)
+        gf_pack(mut pa, a)
+        gf_pack(mut pb, b)
+        var diff = 0
+        var i = 0
+        while i < 32 {
+            diff = diff | (vec_get(ref pa, i) ^ vec_get(ref pb, i))
+            i = i + 1
+        }
+        return diff == 0
+    }
+    return false
+}
+
+fn ed_par25519(a: ref Vec[i64]) -> i64 {
+    region r {
+        var d = vec_new[i64](r, 32)
+        gf_pack(mut d, a)
+        return vec_get(ref d, 0) & 1
+    }
+    return 0
+}
+
+fn ed_pow2523(o: mut Vec[i64], inp: ref Vec[i64]) {
+    region r {
+        var c = vec_new[i64](r, 16)
+        var t = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut c)
+        ed_gf_init_zeros(mut t)
+        gf_copy(mut c, inp)
+        var a = 250
+        while a >= 0 {
+            gf_sqr(mut t, ref c)
+            if a != 1 {
+                gf_mul(mut c, ref t, inp)
+            } else {
+                gf_copy(mut c, ref t)
+            }
+            a = a - 1
+        }
+        gf_copy(o, ref c)
+    }
+}
+
+// Extended Edwards point addition: P = P + Q (mod p = 2^255 - 19).
+// Uses TweetNaCl's unified formula with `D2 = 2 * d`.
+fn ed_add(
+px: mut Vec[i64], py: mut Vec[i64], pz: mut Vec[i64], pt: mut Vec[i64],
+qx: ref Vec[i64], qy: ref Vec[i64], qz: ref Vec[i64], qt: ref Vec[i64],
+) {
+    region r {
+        var a = vec_new[i64](r, 16)
+        var b = vec_new[i64](r, 16)
+        var c = vec_new[i64](r, 16)
+        var d = vec_new[i64](r, 16)
+        var e = vec_new[i64](r, 16)
+        var f = vec_new[i64](r, 16)
+        var g = vec_new[i64](r, 16)
+        var h = vec_new[i64](r, 16)
+        var t = vec_new[i64](r, 16)
+        var d2 = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut a)
+        ed_gf_init_zeros(mut b)
+        ed_gf_init_zeros(mut c)
+        ed_gf_init_zeros(mut d)
+        ed_gf_init_zeros(mut e)
+        ed_gf_init_zeros(mut f)
+        ed_gf_init_zeros(mut g)
+        ed_gf_init_zeros(mut h)
+        ed_gf_init_zeros(mut t)
+        ed_gf_init_zeros(mut d2)
+        ed_gf_set_16(mut d2, 61785, 9906, 39828, 60374, 45398, 33411, 5274, 224, 53552, 61171, 33010, 6542, 64743, 22239, 55772, 9222)
+
+        var u = vec_new[i64](r, 16)
+        var lx = vec_new[i64](r, 16)
+        var ly = vec_new[i64](r, 16)
+        var lz = vec_new[i64](r, 16)
+        var lt = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut u)
+        ed_gf_init_zeros(mut lx)
+        ed_gf_init_zeros(mut ly)
+        ed_gf_init_zeros(mut lz)
+        ed_gf_init_zeros(mut lt)
+        var ci = 0
+        while ci < 16 {
+            vec_set(mut lx, ci, vec_get(px, ci))
+            vec_set(mut ly, ci, vec_get(py, ci))
+            vec_set(mut lz, ci, vec_get(pz, ci))
+            vec_set(mut lt, ci, vec_get(pt, ci))
+            ci = ci + 1
+        }
+
+        gf_sub(mut u, ref ly, ref lx)
+        gf_sub(mut t, qy, qx)
+        gf_mul(mut a, ref u, ref t)
+        gf_add(mut u, ref lx, ref ly)
+        gf_add(mut t, qx, qy)
+        gf_mul(mut b, ref u, ref t)
+        gf_mul(mut u, ref lt, qt)
+        gf_mul(mut c, ref u, ref d2)
+        gf_mul(mut u, ref lz, qz)
+        gf_add(mut d, ref u, ref u)
+        gf_sub(mut e, ref b, ref a)
+        gf_sub(mut f, ref d, ref c)
+        gf_add(mut g, ref d, ref c)
+        gf_add(mut h, ref b, ref a)
+
+        gf_mul(px, ref e, ref f)
+        gf_mul(py, ref h, ref g)
+        gf_mul(pz, ref g, ref f)
+        gf_mul(pt, ref e, ref h)
+    }
+}
+
+// Scalar multiplication: (rx, ry, rz, rt) = s * (qx, qy, qz, qt), `s` is 32 bytes LE.
+fn ed_scalarmult(
+rx: mut Vec[i64], ry: mut Vec[i64], rz: mut Vec[i64], rt: mut Vec[i64],
+qx: ref Vec[i64], qy: ref Vec[i64], qz: ref Vec[i64], qt: ref Vec[i64],
+s: ref Vec[i64],
+) {
+    region r {
+        var px = vec_new[i64](r, 16)
+        var py = vec_new[i64](r, 16)
+        var pz = vec_new[i64](r, 16)
+        var pt = vec_new[i64](r, 16)
+        var qx2 = vec_new[i64](r, 16)
+        var qy2 = vec_new[i64](r, 16)
+        var qz2 = vec_new[i64](r, 16)
+        var qt2 = vec_new[i64](r, 16)
+        var tx = vec_new[i64](r, 16)
+        var ty = vec_new[i64](r, 16)
+        var tz = vec_new[i64](r, 16)
+        var tt = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut px)
+        ed_gf_init_zeros(mut py)
+        ed_gf_init_zeros(mut pz)
+        ed_gf_init_zeros(mut pt)
+        ed_gf_init_zeros(mut qx2)
+        ed_gf_init_zeros(mut qy2)
+        ed_gf_init_zeros(mut qz2)
+        ed_gf_init_zeros(mut qt2)
+        ed_gf_init_zeros(mut tx)
+        ed_gf_init_zeros(mut ty)
+        ed_gf_init_zeros(mut tz)
+        ed_gf_init_zeros(mut tt)
+        gf_copy(mut qx2, qx)
+        gf_copy(mut qy2, qy)
+        gf_copy(mut qz2, qz)
+        gf_copy(mut qt2, qt)
+        vec_set(mut py, 0, 1)
+        vec_set(mut pz, 0, 1)
+
+        var i = 255
+        while i >= 0 {
+            let b = (vec_get(s, i >> 3) >> (i & 7)) & 1
+            gf_cswap(mut px, mut qx2, b)
+            gf_cswap(mut py, mut qy2, b)
+            gf_cswap(mut pz, mut qz2, b)
+            gf_cswap(mut pt, mut qt2, b)
+            ed_add(mut qx2, mut qy2, mut qz2, mut qt2, ref px, ref py, ref pz, ref pt)
+            gf_copy(mut tx, ref px)
+            gf_copy(mut ty, ref py)
+            gf_copy(mut tz, ref pz)
+            gf_copy(mut tt, ref pt)
+            ed_add(mut px, mut py, mut pz, mut pt, ref tx, ref ty, ref tz, ref tt)
+            gf_cswap(mut px, mut qx2, b)
+            gf_cswap(mut py, mut qy2, b)
+            gf_cswap(mut pz, mut qz2, b)
+            gf_cswap(mut pt, mut qt2, b)
+            i = i - 1
+        }
+        gf_copy(rx, ref px)
+        gf_copy(ry, ref py)
+        gf_copy(rz, ref pz)
+        gf_copy(rt, ref pt)
+    }
+}
+
+// Reduce 64-byte little-endian integer `x` modulo Ed25519 group order L.
+// Overwrites `x[0..32]` with canonical little-endian result and zeros `x[32..64]`.
+fn ed_mod_l(x: mut Vec[i64]) {
+    region r {
+        var l = vec_new[i64](r, 32)
+        vec_push(mut l, 237)
+        vec_push(mut l, 211)
+        vec_push(mut l, 245)
+        vec_push(mut l, 92)
+        vec_push(mut l, 26)
+        vec_push(mut l, 99)
+        vec_push(mut l, 18)
+        vec_push(mut l, 88)
+        vec_push(mut l, 214)
+        vec_push(mut l, 156)
+        vec_push(mut l, 247)
+        vec_push(mut l, 162)
+        vec_push(mut l, 222)
+        vec_push(mut l, 249)
+        vec_push(mut l, 222)
+        vec_push(mut l, 20)
+        var zi = 16
+        while zi < 31 {
+            vec_push(mut l, 0)
+            zi = zi + 1
+        }
+        vec_push(mut l, 16)
+
+        var i = 63
+        while i >= 32 {
+            var carry = 0
+            var j = i - 32
+            let k = i - 12
+            while j < k {
+                let cur = vec_get(x, j) + carry - 16 * vec_get(x, i) * vec_get(ref l, j - (i - 32))
+                carry = (cur + 128) >> 8
+                vec_set(x, j, cur - (carry << 8))
+                j = j + 1
+            }
+            vec_set(x, j, vec_get(x, j) + carry)
+            vec_set(x, i, 0)
+            i = i - 1
+        }
+
+        var carry = 0
+        var j = 0
+        while j < 32 {
+            let cur = vec_get(x, j) + carry - (vec_get(x, 31) >> 4) * vec_get(ref l, j)
+            carry = cur >> 8
+            vec_set(x, j, cur & 255)
+            j = j + 1
+        }
+        j = 0
+        while j < 32 {
+            vec_set(x, j, vec_get(x, j) - carry * vec_get(ref l, j))
+            j = j + 1
+        }
+        var i2 = 0
+        while i2 < 32 {
+            let v = vec_get(x, i2)
+            let next_add = v >> 8
+            if i2 + 1 < 32 {
+                vec_set(x, i2 + 1, vec_get(x, i2 + 1) + next_add)
+            }
+            vec_set(x, i2, v & 255)
+            i2 = i2 + 1
+        }
+    }
+}
+
+// Decompress an Ed25519 public key `pk` (32 bytes) into extended point `(-x, y, 1, -x*y)`.
+fn ed_unpackneg(
+rx: mut Vec[i64], ry: mut Vec[i64], rz: mut Vec[i64], rt: mut Vec[i64],
+pk: ref Vec[i64],
+) -> bool {
+    region r {
+        var d_const = vec_new[i64](r, 16)
+        var i_const = vec_new[i64](r, 16)
+        var t = vec_new[i64](r, 16)
+        var chk = vec_new[i64](r, 16)
+        var num = vec_new[i64](r, 16)
+        var den = vec_new[i64](r, 16)
+        var den2 = vec_new[i64](r, 16)
+        var den4 = vec_new[i64](r, 16)
+        var den6 = vec_new[i64](r, 16)
+        var zero = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut d_const)
+        ed_gf_init_zeros(mut i_const)
+        ed_gf_init_zeros(mut t)
+        ed_gf_init_zeros(mut chk)
+        ed_gf_init_zeros(mut num)
+        ed_gf_init_zeros(mut den)
+        ed_gf_init_zeros(mut den2)
+        ed_gf_init_zeros(mut den4)
+        ed_gf_init_zeros(mut den6)
+        ed_gf_init_zeros(mut zero)
+        var ox = vec_new[i64](r, 16)
+        var oy = vec_new[i64](r, 16)
+        var oz = vec_new[i64](r, 16)
+        var ot = vec_new[i64](r, 16)
+        var tmp = vec_new[i64](r, 16)
+        var num0 = vec_new[i64](r, 16)
+        var den0 = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut ox)
+        ed_gf_init_zeros(mut oy)
+        ed_gf_init_zeros(mut oz)
+        ed_gf_init_zeros(mut ot)
+        ed_gf_init_zeros(mut tmp)
+        ed_gf_init_zeros(mut num0)
+        ed_gf_init_zeros(mut den0)
+        ed_gf_set_16(mut d_const, 30883, 4953, 19914, 30187, 55467, 16705, 2637, 112, 59544, 30585, 16505, 36039, 65139, 11119, 27886, 20995)
+        ed_gf_set_16(mut i_const, 41136, 18958, 6951, 50414, 58488, 44335, 6150, 12099, 55207, 15867, 153, 11085, 57099, 20417, 9344, 11139)
+
+        vec_set(mut oz, 0, 1)
+        gf_unpack(mut oy, pk)
+        gf_sqr(mut num0, ref oy)
+        gf_mul(mut den0, ref num0, ref d_const)
+        gf_sub(mut num, ref num0, ref oz) // y^2 - 1
+        gf_add(mut den, ref oz, ref den0) // d*y^2 + 1
+
+        gf_sqr(mut den2, ref den)
+        gf_sqr(mut den4, ref den2)
+        gf_mul(mut den6, ref den4, ref den2)
+        gf_mul(mut tmp, ref den6, ref num)
+        gf_mul(mut t, ref tmp, ref den)
+
+        ed_pow2523(mut tmp, ref t)
+        gf_mul(mut t, ref tmp, ref num)
+        gf_mul(mut tmp, ref t, ref den)
+        gf_mul(mut t, ref tmp, ref den)
+        gf_mul(mut ox, ref t, ref den)
+
+        gf_sqr(mut tmp, ref ox)
+        gf_mul(mut chk, ref tmp, ref den)
+        if !ed_gf_eq(ref chk, ref num) {
+            gf_copy(mut tmp, ref ox)
+            gf_mul(mut ox, ref tmp, ref i_const)
+        }
+
+        gf_sqr(mut tmp, ref ox)
+        gf_mul(mut chk, ref tmp, ref den)
+        if !ed_gf_eq(ref chk, ref num) {
+            return false
+        }
+
+        if ed_par25519(ref ox) == ((vec_get(pk, 31) >> 7) & 1) {
+            gf_copy(mut tmp, ref ox)
+            gf_sub(mut ox, ref zero, ref tmp)
+        }
+        gf_mul(mut ot, ref ox, ref oy)
+        gf_copy(rx, ref ox)
+        gf_copy(ry, ref oy)
+        gf_copy(rz, ref oz)
+        gf_copy(rt, ref ot)
+        return true
+    }
+    return false
+}
+
+fn ed_pack_point(out: mut Vec[i64], px: ref Vec[i64], py: ref Vec[i64], pz: ref Vec[i64]) {
+    region r {
+        var zi = vec_new[i64](r, 16)
+        var tx = vec_new[i64](r, 16)
+        var ty = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut zi)
+        ed_gf_init_zeros(mut tx)
+        ed_gf_init_zeros(mut ty)
+        gf_inv(mut zi, pz)
+        gf_mul(mut tx, px, ref zi)
+        gf_mul(mut ty, py, ref zi)
+        gf_pack(out, ref ty)
+        let last = vec_get(ref out, 31) ^ (ed_par25519(ref tx) << 7)
+        vec_set(out, 31, last)
+    }
+}
+
+// RFC 8032 §5.1.7 Ed25519 signature verification.
+// `pk`: 32-byte public key, `sig`: 64-byte signature, `msg`: arbitrary bytes.
+fn ed25519_verify(pk: ref Vec[i64], sig: ref Vec[i64], msg: ref Vec[i64]) -> bool {
+    if vec_len(pk) != 32 || vec_len(sig) != 64 {
+        return false
+    }
+    region r {
+        var ax = vec_new[i64](r, 16)
+        var ay = vec_new[i64](r, 16)
+        var az = vec_new[i64](r, 16)
+        var at = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut ax)
+        ed_gf_init_zeros(mut ay)
+        ed_gf_init_zeros(mut az)
+        ed_gf_init_zeros(mut at)
+        if !ed_unpackneg(mut ax, mut ay, mut az, mut at, pk) {
+            return false
+        }
+
+        // h = SHA-512(R || A || M) mod L
+        var hash_in = vec_new[i64](r, 64 + vec_len(msg))
+        var i = 0
+        while i < 32 {
+            vec_push(mut hash_in, vec_get(sig, i) & 255)
+            i = i + 1
+        }
+        i = 0
+        while i < 32 {
+            vec_push(mut hash_in, vec_get(pk, i) & 255)
+            i = i + 1
+        }
+        i = 0
+        while i < vec_len(msg) {
+            vec_push(mut hash_in, vec_get(msg, i) & 255)
+            i = i + 1
+        }
+        var h = vec_new[i64](r, 64)
+        sha512_bytes_into(ref hash_in, mut h)
+        ed_mod_l(mut h)
+
+        var s_bytes = vec_new[i64](r, 32)
+        i = 0
+        while i < 32 {
+            vec_push(mut s_bytes, vec_get(sig, 32 + i) & 255)
+            i = i + 1
+        }
+
+        // Base point B
+        var bx = vec_new[i64](r, 16)
+        var by = vec_new[i64](r, 16)
+        var bz = vec_new[i64](r, 16)
+        var bt = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut bx)
+        ed_gf_init_zeros(mut by)
+        ed_gf_init_zeros(mut bz)
+        ed_gf_init_zeros(mut bt)
+        ed_gf_set_16(mut bx, 54554, 36645, 11616, 51542, 42930, 38181, 51040, 26924, 56412, 64982, 57905, 49316, 21502, 52590, 14035, 8553)
+        ed_gf_set_16(mut by, 26200, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214)
+        vec_set(mut bz, 0, 1)
+        gf_mul(mut bt, ref bx, ref by)
+
+        // Compute R' = [s]B + [h](-A)
+        var px = vec_new[i64](r, 16)
+        var py = vec_new[i64](r, 16)
+        var pz = vec_new[i64](r, 16)
+        var pt = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut px)
+        ed_gf_init_zeros(mut py)
+        ed_gf_init_zeros(mut pz)
+        ed_gf_init_zeros(mut pt)
+        ed_scalarmult(mut px, mut py, mut pz, mut pt, ref ax, ref ay, ref az, ref at, ref h)
+
+        var qx = vec_new[i64](r, 16)
+        var qy = vec_new[i64](r, 16)
+        var qz = vec_new[i64](r, 16)
+        var qt = vec_new[i64](r, 16)
+        ed_gf_init_zeros(mut qx)
+        ed_gf_init_zeros(mut qy)
+        ed_gf_init_zeros(mut qz)
+        ed_gf_init_zeros(mut qt)
+        ed_scalarmult(mut qx, mut qy, mut qz, mut qt, ref bx, ref by, ref bz, ref bt, ref s_bytes)
+
+        ed_add(mut px, mut py, mut pz, mut pt, ref qx, ref qy, ref qz, ref qt)
+
+        var r_bytes = vec_new[i64](r, 32)
+        ed_pack_point(mut r_bytes, ref px, ref py, ref pz)
+        var diff = 0
+        i = 0
+        while i < 32 {
+            diff = diff | ((vec_get(ref r_bytes, i) ^ vec_get(sig, i)) & 255)
+            i = i + 1
+        }
+        return diff == 0
+    }
+    return false
+}
+
+@test
+fn test_ed25519_rfc8032() -> i64 {
+    region r {
+        // RFC 8032 §7.1 TEST 1 (empty message)
+        var pk1 = vec_new[i64](r, 32)
+        vec_push(mut pk1, 215)
+        vec_push(mut pk1, 90)
+        vec_push(mut pk1, 152)
+        vec_push(mut pk1, 1)
+        vec_push(mut pk1, 130)
+        vec_push(mut pk1, 177)
+        vec_push(mut pk1, 10)
+        vec_push(mut pk1, 183)
+        vec_push(mut pk1, 213)
+        vec_push(mut pk1, 75)
+        vec_push(mut pk1, 254)
+        vec_push(mut pk1, 211)
+        vec_push(mut pk1, 201)
+        vec_push(mut pk1, 100)
+        vec_push(mut pk1, 7)
+        vec_push(mut pk1, 58)
+        vec_push(mut pk1, 14)
+        vec_push(mut pk1, 225)
+        vec_push(mut pk1, 114)
+        vec_push(mut pk1, 243)
+        vec_push(mut pk1, 218)
+        vec_push(mut pk1, 166)
+        vec_push(mut pk1, 35)
+        vec_push(mut pk1, 37)
+        vec_push(mut pk1, 175)
+        vec_push(mut pk1, 2)
+        vec_push(mut pk1, 26)
+        vec_push(mut pk1, 104)
+        vec_push(mut pk1, 247)
+        vec_push(mut pk1, 7)
+        vec_push(mut pk1, 81)
+        vec_push(mut pk1, 26)
+        var sig1 = vec_new[i64](r, 64)
+        vec_push(mut sig1, 229)
+        vec_push(mut sig1, 86)
+        vec_push(mut sig1, 67)
+        vec_push(mut sig1, 0)
+        vec_push(mut sig1, 195)
+        vec_push(mut sig1, 96)
+        vec_push(mut sig1, 172)
+        vec_push(mut sig1, 114)
+        vec_push(mut sig1, 144)
+        vec_push(mut sig1, 134)
+        vec_push(mut sig1, 226)
+        vec_push(mut sig1, 204)
+        vec_push(mut sig1, 128)
+        vec_push(mut sig1, 110)
+        vec_push(mut sig1, 130)
+        vec_push(mut sig1, 138)
+        vec_push(mut sig1, 132)
+        vec_push(mut sig1, 135)
+        vec_push(mut sig1, 127)
+        vec_push(mut sig1, 30)
+        vec_push(mut sig1, 184)
+        vec_push(mut sig1, 229)
+        vec_push(mut sig1, 217)
+        vec_push(mut sig1, 116)
+        vec_push(mut sig1, 216)
+        vec_push(mut sig1, 115)
+        vec_push(mut sig1, 224)
+        vec_push(mut sig1, 101)
+        vec_push(mut sig1, 34)
+        vec_push(mut sig1, 73)
+        vec_push(mut sig1, 1)
+        vec_push(mut sig1, 85)
+        vec_push(mut sig1, 95)
+        vec_push(mut sig1, 184)
+        vec_push(mut sig1, 130)
+        vec_push(mut sig1, 21)
+        vec_push(mut sig1, 144)
+        vec_push(mut sig1, 163)
+        vec_push(mut sig1, 59)
+        vec_push(mut sig1, 172)
+        vec_push(mut sig1, 198)
+        vec_push(mut sig1, 30)
+        vec_push(mut sig1, 57)
+        vec_push(mut sig1, 112)
+        vec_push(mut sig1, 28)
+        vec_push(mut sig1, 249)
+        vec_push(mut sig1, 180)
+        vec_push(mut sig1, 107)
+        vec_push(mut sig1, 210)
+        vec_push(mut sig1, 91)
+        vec_push(mut sig1, 245)
+        vec_push(mut sig1, 240)
+        vec_push(mut sig1, 89)
+        vec_push(mut sig1, 91)
+        vec_push(mut sig1, 190)
+        vec_push(mut sig1, 36)
+        vec_push(mut sig1, 101)
+        vec_push(mut sig1, 81)
+        vec_push(mut sig1, 65)
+        vec_push(mut sig1, 67)
+        vec_push(mut sig1, 142)
+        vec_push(mut sig1, 122)
+        vec_push(mut sig1, 16)
+        vec_push(mut sig1, 11)
+        var msg1 = vec_new[i64](r, 1)
+        if !ed25519_verify(ref pk1, ref sig1, ref msg1) {
+            return 1
+        }
+        // Flip one bit in signature -> must reject
+        vec_set(mut sig1, 0, vec_get(ref sig1, 0) ^ 1)
+        if ed25519_verify(ref pk1, ref sig1, ref msg1) {
+            return 2
+        }
+
+        // RFC 8032 §7.1 TEST 2 (1-byte message 0x72)
+        var pk2 = vec_new[i64](r, 32)
+        vec_push(mut pk2, 61)
+        vec_push(mut pk2, 64)
+        vec_push(mut pk2, 23)
+        vec_push(mut pk2, 195)
+        vec_push(mut pk2, 232)
+        vec_push(mut pk2, 67)
+        vec_push(mut pk2, 137)
+        vec_push(mut pk2, 90)
+        vec_push(mut pk2, 146)
+        vec_push(mut pk2, 183)
+        vec_push(mut pk2, 10)
+        vec_push(mut pk2, 167)
+        vec_push(mut pk2, 77)
+        vec_push(mut pk2, 27)
+        vec_push(mut pk2, 126)
+        vec_push(mut pk2, 188)
+        vec_push(mut pk2, 156)
+        vec_push(mut pk2, 152)
+        vec_push(mut pk2, 44)
+        vec_push(mut pk2, 207)
+        vec_push(mut pk2, 46)
+        vec_push(mut pk2, 196)
+        vec_push(mut pk2, 150)
+        vec_push(mut pk2, 140)
+        vec_push(mut pk2, 192)
+        vec_push(mut pk2, 205)
+        vec_push(mut pk2, 85)
+        vec_push(mut pk2, 241)
+        vec_push(mut pk2, 42)
+        vec_push(mut pk2, 244)
+        vec_push(mut pk2, 102)
+        vec_push(mut pk2, 12)
+        var sig2 = vec_new[i64](r, 64)
+        vec_push(mut sig2, 146)
+        vec_push(mut sig2, 160)
+        vec_push(mut sig2, 9)
+        vec_push(mut sig2, 169)
+        vec_push(mut sig2, 240)
+        vec_push(mut sig2, 212)
+        vec_push(mut sig2, 202)
+        vec_push(mut sig2, 184)
+        vec_push(mut sig2, 114)
+        vec_push(mut sig2, 14)
+        vec_push(mut sig2, 130)
+        vec_push(mut sig2, 11)
+        vec_push(mut sig2, 95)
+        vec_push(mut sig2, 100)
+        vec_push(mut sig2, 37)
+        vec_push(mut sig2, 64)
+        vec_push(mut sig2, 162)
+        vec_push(mut sig2, 178)
+        vec_push(mut sig2, 123)
+        vec_push(mut sig2, 84)
+        vec_push(mut sig2, 22)
+        vec_push(mut sig2, 80)
+        vec_push(mut sig2, 63)
+        vec_push(mut sig2, 143)
+        vec_push(mut sig2, 179)
+        vec_push(mut sig2, 118)
+        vec_push(mut sig2, 34)
+        vec_push(mut sig2, 35)
+        vec_push(mut sig2, 235)
+        vec_push(mut sig2, 219)
+        vec_push(mut sig2, 105)
+        vec_push(mut sig2, 218)
+        vec_push(mut sig2, 8)
+        vec_push(mut sig2, 90)
+        vec_push(mut sig2, 193)
+        vec_push(mut sig2, 228)
+        vec_push(mut sig2, 62)
+        vec_push(mut sig2, 21)
+        vec_push(mut sig2, 153)
+        vec_push(mut sig2, 110)
+        vec_push(mut sig2, 69)
+        vec_push(mut sig2, 143)
+        vec_push(mut sig2, 54)
+        vec_push(mut sig2, 19)
+        vec_push(mut sig2, 208)
+        vec_push(mut sig2, 241)
+        vec_push(mut sig2, 29)
+        vec_push(mut sig2, 140)
+        vec_push(mut sig2, 56)
+        vec_push(mut sig2, 123)
+        vec_push(mut sig2, 46)
+        vec_push(mut sig2, 174)
+        vec_push(mut sig2, 180)
+        vec_push(mut sig2, 48)
+        vec_push(mut sig2, 42)
+        vec_push(mut sig2, 238)
+        vec_push(mut sig2, 176)
+        vec_push(mut sig2, 13)
+        vec_push(mut sig2, 41)
+        vec_push(mut sig2, 22)
+        vec_push(mut sig2, 18)
+        vec_push(mut sig2, 187)
+        vec_push(mut sig2, 12)
+        vec_push(mut sig2, 0)
+        var msg2 = vec_new[i64](r, 1)
+        vec_push(mut msg2, 114) // 0x72
+        if !ed25519_verify(ref pk2, ref sig2, ref msg2) {
+            return 3
+        }
+    }
+    return 0
+}

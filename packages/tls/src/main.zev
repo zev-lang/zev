@@ -3,6 +3,7 @@
 // are in progress — do NOT use for production TLS connections.
 
 import x25519
+import ed25519
 import keyschedule
 import handshake
 import x509

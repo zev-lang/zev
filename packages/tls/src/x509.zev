@@ -121,6 +121,37 @@ fn x509_slice_to_sbuf(buf: ref Vec[i64], off: i64, len: i64, out: mut StrBuf) {
     }
 }
 
+// Extract a 32-byte Ed25519 SubjectPublicKeyInfo key from a leaf X.509 DER certificate.
+// Looks for OID 1.3.101.112 (`06 03 2b 65 70`) followed by BIT STRING of 33 bytes (0x00 unused + 32-byte key).
+fn x509_extract_ed25519_pubkey(cert_der: ref Vec[i64], pk_out: mut Vec[i64]) -> bool {
+    let n = vec_len(cert_der)
+    var i = 0
+    while i + 40 <= n {
+        if (vec_get(cert_der, i) & 255) == 6
+            && (vec_get(cert_der, i + 1) & 255) == 3
+            && (vec_get(cert_der, i + 2) & 255) == 43
+            && (vec_get(cert_der, i + 3) & 255) == 101
+            && (vec_get(cert_der, i + 4) & 255) == 112
+        {
+            var p = i + 5
+            // Check for BIT STRING (0x03), length 33 (0x21), unused bits 0x00
+            if (vec_get(cert_der, p) & 255) == 3
+                && (vec_get(cert_der, p + 1) & 255) == 33
+                && (vec_get(cert_der, p + 2) & 255) == 0
+            {
+                var k = 0
+                while k < 32 {
+                    vec_push(pk_out, vec_get(cert_der, p + 3 + k) & 255)
+                    k = k + 1
+                }
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
 // Verify `host` against a leaf X.509 DER certificate's Subject Alternative Name
 // (`2.5.29.17` dNSName entries) or, if no SAN extension is present, its subject CN (`2.5.4.3`).
 // Note: does NOT yet verify certificate cryptographic signatures against a CA bundle.
