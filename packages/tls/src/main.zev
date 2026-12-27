@@ -1,7 +1,8 @@
-// Pure-Zev TLS 1.3 record framing & protocol constants (RFC 8446).
-// WARNING: PRE-ALPHA / UNAUDITED. Handshake cryptography (X25519,
-// ChaCha20-Poly1305, X.509 validation) is in progress — do NOT use for
-// production TLS connections.
+// Pure-Zev TLS 1.3 record framing, X25519 key exchange & protocol constants (RFC 8446 / RFC 7748).
+// WARNING: PRE-ALPHA / UNAUDITED. Handshake state machine & X.509 validation
+// are in progress — do NOT use for production TLS connections.
+
+import x25519
 
 // Content types (RFC 8446 §5.1)
 fn tls_ct_change_cipher_spec() -> i64 { return 20 }

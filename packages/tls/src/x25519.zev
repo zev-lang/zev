@@ -1,0 +1,367 @@
+// Pure-Zev RFC 7748 X25519 Elliptic-Curve Diffie-Hellman (v0.1.0, pre-alpha).
+// Uses TweetNaCl's constant-time 16-limb field arithmetic mod 2^255 - 19.
+// Overflow-free in signed 64-bit i64 (max intermediate sum ~ 2^42 << 2^63).
+// UNAUDITED — do not use for production secrets.
+
+fn gf_zero(o: mut Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        vec_set(o, i, 0)
+        i = i + 1
+    }
+}
+
+fn gf_copy(dst: mut Vec[i64], src: ref Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        vec_set(dst, i, vec_get(src, i))
+        i = i + 1
+    }
+}
+
+fn gf_carry(o: mut Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        let v = vec_get(ref o, i) + 65536
+        let c = v >> 16
+        let next_i = (i + 1) % 16
+        var add = c - 1
+        if i == 15 {
+            add = 38 * (c - 1)
+        }
+        vec_set(o, next_i, vec_get(ref o, next_i) + add)
+        vec_set(o, i, v - (c << 16))
+        i = i + 1
+    }
+}
+
+fn gf_add(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        vec_set(o, i, vec_get(a, i) + vec_get(b, i))
+        i = i + 1
+    }
+}
+
+fn gf_sub(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        vec_set(o, i, vec_get(a, i) - vec_get(b, i))
+        i = i + 1
+    }
+}
+
+fn gf_mul(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
+    region r {
+        var t = vec_new[i64](r, 31)
+        var i = 0
+        while i < 31 {
+            vec_push(mut t, 0)
+            i = i + 1
+        }
+        i = 0
+        while i < 16 {
+            let ai = vec_get(a, i)
+            var j = 0
+            while j < 16 {
+                let idx = i + j
+                vec_set(mut t, idx, vec_get(ref t, idx) + ai * vec_get(b, j))
+                j = j + 1
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < 15 {
+            vec_set(mut t, i, vec_get(ref t, i) + 38 * vec_get(ref t, i + 16))
+            i = i + 1
+        }
+        i = 0
+        while i < 16 {
+            vec_set(o, i, vec_get(ref t, i))
+            i = i + 1
+        }
+        gf_carry(o)
+        gf_carry(o)
+    }
+}
+
+fn gf_sqr(o: mut Vec[i64], a: ref Vec[i64]) {
+    gf_mul(o, a, a)
+}
+
+fn gf_cswap(p: mut Vec[i64], q: mut Vec[i64], b: i64) {
+    let mask = 0 - (b & 1)
+    var i = 0
+    while i < 16 {
+        let pv = vec_get(ref p, i)
+        let qv = vec_get(ref q, i)
+        let t = mask & (pv ^ qv)
+        vec_set(p, i, pv ^ t)
+        vec_set(q, i, qv ^ t)
+        i = i + 1
+    }
+}
+
+fn gf_inv(o: mut Vec[i64], inp: ref Vec[i64]) {
+    region r {
+        var c = vec_new[i64](r, 16)
+        var t = vec_new[i64](r, 16)
+        var i = 0
+        while i < 16 {
+            vec_push(mut c, vec_get(inp, i))
+            vec_push(mut t, 0)
+            i = i + 1
+        }
+        var a = 253
+        while a >= 0 {
+            gf_sqr(mut t, ref c)
+            if a != 2 && a != 4 {
+                gf_mul(mut c, ref t, inp)
+            } else {
+                gf_copy(mut c, ref t)
+            }
+            a = a - 1
+        }
+        gf_copy(o, ref c)
+    }
+}
+
+fn gf_unpack(o: mut Vec[i64], n: ref Vec[i64]) {
+    var i = 0
+    while i < 16 {
+        let lo = vec_get(n, 2 * i) & 255
+        let hi = vec_get(n, 2 * i + 1) & 255
+        vec_set(o, i, lo + (hi << 8))
+        i = i + 1
+    }
+    vec_set(o, 15, vec_get(ref o, 15) & 32767)
+}
+
+fn gf_pack(o: mut Vec[i64], n: ref Vec[i64]) {
+    region r {
+        var t = vec_new[i64](r, 16)
+        var m = vec_new[i64](r, 16)
+        var i = 0
+        while i < 16 {
+            vec_push(mut t, vec_get(n, i))
+            vec_push(mut m, 0)
+            i = i + 1
+        }
+        gf_carry(mut t)
+        gf_carry(mut t)
+        gf_carry(mut t)
+        var j = 0
+        while j < 2 {
+            vec_set(mut m, 0, vec_get(ref t, 0) - 65517) // 0xffed
+            i = 1
+            while i < 15 {
+                let borrow = (vec_get(ref m, i - 1) >> 16) & 1
+                vec_set(mut m, i, vec_get(ref t, i) - 65535 - borrow)
+                vec_set(mut m, i - 1, vec_get(ref m, i - 1) & 65535)
+                i = i + 1
+            }
+            let b14 = (vec_get(ref m, 14) >> 16) & 1
+            vec_set(mut m, 15, vec_get(ref t, 15) - 32767 - b14)
+            let sw = 1 - ((vec_get(ref m, 15) >> 16) & 1)
+            vec_set(mut m, 14, vec_get(ref m, 14) & 65535)
+            gf_cswap(mut t, mut m, sw)
+            j = j + 1
+        }
+        i = 0
+        while i < 16 {
+            let v = vec_get(ref t, i)
+            vec_push(o, v & 255)
+            vec_push(o, (v >> 8) & 255)
+            i = i + 1
+        }
+    }
+}
+
+fn gf_new16(v0: i64) -> i64 {
+    return v0
+}
+
+// RFC 7748 §5 X25519 scalar multiplication:
+// `scalar`: 32 bytes (clamped internally per RFC 7748 §5)
+// `u_coord`: 32 bytes little-endian u-coordinate
+// `out`: receives 32-byte little-endian shared secret / public key
+fn x25519_into(scalar: ref Vec[i64], u_coord: ref Vec[i64], out: mut Vec[i64]) {
+    region r {
+        var z = vec_new[i64](r, 32)
+        var i = 0
+        while i < 32 {
+            vec_push(mut z, vec_get(scalar, i) & 255)
+            i = i + 1
+        }
+        vec_set(mut z, 0, vec_get(ref z, 0) & 248)
+        vec_set(mut z, 31, (vec_get(ref z, 31) & 127) | 64)
+
+        var x = vec_new[i64](r, 16)
+        var a = vec_new[i64](r, 16)
+        var b = vec_new[i64](r, 16)
+        var c = vec_new[i64](r, 16)
+        var d = vec_new[i64](r, 16)
+        var e = vec_new[i64](r, 16)
+        var f = vec_new[i64](r, 16)
+        var a24 = vec_new[i64](r, 16)
+        var tmp = vec_new[i64](r, 16)
+        i = 0
+        while i < 16 {
+            vec_push(mut x, 0)
+            vec_push(mut a, 0)
+            vec_push(mut b, 0)
+            vec_push(mut c, 0)
+            vec_push(mut d, 0)
+            vec_push(mut e, 0)
+            vec_push(mut f, 0)
+            vec_push(mut a24, 0)
+            vec_push(mut tmp, 0)
+            i = i + 1
+        }
+        vec_set(mut a24, 0, 56129) // 121665 = 0x1db41 -> 0xdb41 (56129)
+        vec_set(mut a24, 1, 1) // 1 << 16
+
+        gf_unpack(mut x, u_coord)
+        gf_copy(mut b, ref x)
+        vec_set(mut a, 0, 1)
+        vec_set(mut d, 0, 1)
+
+        var bit_idx = 254
+        while bit_idx >= 0 {
+            let kt = (vec_get(ref z, bit_idx >> 3) >> (bit_idx & 7)) & 1
+            gf_cswap(mut a, mut b, kt)
+            gf_cswap(mut c, mut d, kt)
+
+            gf_add(mut e, ref a, ref c)
+            gf_sub(mut tmp, ref a, ref c)
+            gf_copy(mut a, ref tmp)
+            gf_add(mut c, ref b, ref d)
+            gf_sub(mut tmp, ref b, ref d)
+            gf_copy(mut b, ref tmp)
+            gf_sqr(mut d, ref e)
+            gf_sqr(mut f, ref a)
+            gf_mul(mut tmp, ref c, ref a)
+            gf_copy(mut a, ref tmp)
+            gf_mul(mut tmp, ref b, ref e)
+            gf_copy(mut c, ref tmp)
+            gf_add(mut e, ref a, ref c)
+            gf_sub(mut tmp, ref a, ref c)
+            gf_copy(mut a, ref tmp)
+            gf_sqr(mut b, ref a)
+            gf_sub(mut c, ref d, ref f)
+            gf_mul(mut a, ref c, ref a24)
+            gf_add(mut tmp, ref a, ref d)
+            gf_copy(mut a, ref tmp)
+            gf_mul(mut tmp, ref c, ref a)
+            gf_copy(mut c, ref tmp)
+            gf_mul(mut tmp, ref d, ref f)
+            gf_copy(mut a, ref tmp)
+            gf_mul(mut tmp, ref b, ref x)
+            gf_copy(mut d, ref tmp)
+            gf_sqr(mut b, ref e)
+
+            gf_cswap(mut a, mut b, kt)
+            gf_cswap(mut c, mut d, kt)
+            bit_idx = bit_idx - 1
+        }
+        gf_inv(mut tmp, ref c)
+        gf_mul(mut c, ref a, ref tmp)
+        gf_pack(out, ref c)
+    }
+}
+
+fn x25519_push_hex_byte(b: i64, out: mut StrBuf) {
+    let hex = "0123456789abcdef"
+    sbuf_push_byte(out, str_byte_at(hex, (b >> 4) & 15))
+    sbuf_push_byte(out, str_byte_at(hex, b & 15))
+}
+
+@test
+fn test_x25519_rfc7748() -> i64 {
+    region r {
+        // RFC 7748 §5.2 Test Vector 1:
+        // scalar = a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4
+        // u      = e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c
+        // out    = c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552
+        var sc = vec_new[i64](r, 32)
+        vec_push(mut sc, 165)
+        vec_push(mut sc, 70)
+        vec_push(mut sc, 227)
+        vec_push(mut sc, 107)
+        vec_push(mut sc, 240)
+        vec_push(mut sc, 82)
+        vec_push(mut sc, 124)
+        vec_push(mut sc, 157)
+        vec_push(mut sc, 59)
+        vec_push(mut sc, 22)
+        vec_push(mut sc, 21)
+        vec_push(mut sc, 75)
+        vec_push(mut sc, 130)
+        vec_push(mut sc, 70)
+        vec_push(mut sc, 94)
+        vec_push(mut sc, 221)
+        vec_push(mut sc, 98)
+        vec_push(mut sc, 20)
+        vec_push(mut sc, 76)
+        vec_push(mut sc, 10)
+        vec_push(mut sc, 193)
+        vec_push(mut sc, 252)
+        vec_push(mut sc, 90)
+        vec_push(mut sc, 24)
+        vec_push(mut sc, 80)
+        vec_push(mut sc, 106)
+        vec_push(mut sc, 34)
+        vec_push(mut sc, 68)
+        vec_push(mut sc, 186)
+        vec_push(mut sc, 68)
+        vec_push(mut sc, 154)
+        vec_push(mut sc, 196)
+
+        var uc = vec_new[i64](r, 32)
+        vec_push(mut uc, 230)
+        vec_push(mut uc, 219)
+        vec_push(mut uc, 104)
+        vec_push(mut uc, 103)
+        vec_push(mut uc, 88)
+        vec_push(mut uc, 48)
+        vec_push(mut uc, 48)
+        vec_push(mut uc, 219)
+        vec_push(mut uc, 53)
+        vec_push(mut uc, 148)
+        vec_push(mut uc, 193)
+        vec_push(mut uc, 164)
+        vec_push(mut uc, 36)
+        vec_push(mut uc, 177)
+        vec_push(mut uc, 95)
+        vec_push(mut uc, 124)
+        vec_push(mut uc, 114)
+        vec_push(mut uc, 102)
+        vec_push(mut uc, 36)
+        vec_push(mut uc, 236)
+        vec_push(mut uc, 38)
+        vec_push(mut uc, 179)
+        vec_push(mut uc, 53)
+        vec_push(mut uc, 59)
+        vec_push(mut uc, 16)
+        vec_push(mut uc, 169)
+        vec_push(mut uc, 3)
+        vec_push(mut uc, 166)
+        vec_push(mut uc, 208)
+        vec_push(mut uc, 171)
+        vec_push(mut uc, 28)
+        vec_push(mut uc, 76)
+
+        var out = vec_new[i64](r, 32)
+        x25519_into(ref sc, ref uc, mut out)
+        var hex = sbuf_new(r, 64)
+        var i = 0
+        while i < 32 {
+            x25519_push_hex_byte(vec_get(ref out, i), mut hex)
+            i = i + 1
+        }
+        if !str_eq(sbuf_as_str(ref hex), "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552") {
+            return 1
+        }
+    }
+    return 0
+}
