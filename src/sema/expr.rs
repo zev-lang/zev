@@ -498,6 +498,7 @@ impl Checker {
                         if !matches!(
                             t,
                             Type::I64
+                                | Type::U8
                                 | Type::F64
                                 | Type::Bool
                                 | Type::Str
@@ -508,7 +509,7 @@ impl Checker {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "Vec[T] supports scalar (i64, f64, bool) and 2-word (str, Option, Result, enum) types, found '{}'",
+                                    "Vec[T] supports scalar (i64, u8, f64, bool) and 2-word (str, Option, Result, enum) types, found '{}'",
                                     t.name()
                                 ),
                                 expr.span,

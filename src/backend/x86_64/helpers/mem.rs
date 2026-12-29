@@ -2,7 +2,11 @@ use crate::format::pe;
 use crate::Target;
 
 use super::super::encoder::{Encoder, Reg};
-use super::super::{FixupTarget, REGION_BYTES, SysAbi};
+use super::super::{BSS_VADDR, FixupTarget, REGION_BYTES, SysAbi};
+
+pub(in crate::backend::x86_64) const REGION_CACHE_SLOTS: usize = 4;
+pub(in crate::backend::x86_64) const REGION_CACHE_STD: u64 = BSS_VADDR + 0x18; // 4 * 8 = 32 bytes
+pub(in crate::backend::x86_64) const REGION_CACHE_LARGE: u64 = BSS_VADDR + 0x38; // 4 * 8 = 32 bytes
 
 /// Emit `__zev_str_eq(rdi: a_ptr, rsi: a_len, rdx: b_ptr, rcx: b_len) -> rax: 0|1`.
 /// Uses an x86-64-v3 AVX2 32-byte chunk fast path with 8-byte and 1-byte scalar tails.
@@ -90,7 +94,7 @@ pub(in crate::backend::x86_64) fn emit_str_eq_helper(enc: &mut Encoder) {
 /// Emit `__zev_region_grow(rdi: state_ptr, rsi: need_bytes) -> rax: alloc_ptr`.
 /// Allocates a new anonymous mmap chunk of size `max(REGION_BYTES, align_4k(need_bytes + 16))`,
 /// links `[new+0] = old_base`, `[new+8] = chunk_size`, updates `[state_ptr+0]` and `[state_ptr+8]`.
-pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
+pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi, use_cache: bool) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
@@ -106,6 +110,58 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi
     enc.emit(&[0x73, 0x05]); // jae +5
     enc.emit_mov_eax_imm32(REGION_BYTES as u32);
     enc.emit(&[0x48, 0x89, 0x45, 0xE8]); // [rbp - 24] = chunk_size
+
+    let mut have_jumps: Vec<usize> = Vec::new();
+    if use_cache && abi.target == Target::LinuxX86_64 {
+        // Choose lock-free 4-slot cache: REGION_CACHE_STD for 1 MiB, REGION_CACHE_LARGE otherwise.
+        enc.emit_cmp_reg_imm32(Reg::Rax, REGION_BYTES);
+        enc.emit(&[0x75, 0x00]); // jne .large_slot
+        let jne_large = enc.len() - 1;
+        enc.emit_mov_r_imm64(Reg::Rcx, REGION_CACHE_STD as i64);
+        enc.emit(&[0xEB, 0x00]); // jmp .try_pop
+        let jmp_try_pop = enc.len() - 1;
+        let large_slot = enc.len();
+        enc.code[jne_large] = (large_slot - (jne_large + 1)) as u8;
+        enc.emit_mov_r_imm64(Reg::Rcx, REGION_CACHE_LARGE as i64);
+        let try_pop = enc.len();
+        enc.code[jmp_try_pop] = (try_pop - (jmp_try_pop + 1)) as u8;
+
+        // Scan up to REGION_CACHE_SLOTS entries for a chunk >= chunk_size.
+        for slot_i in 0..REGION_CACHE_SLOTS {
+            enc.emit(&[0x31, 0xC0]); // xor eax, eax
+            if slot_i == 0 {
+                enc.emit(&[0x48, 0x87, 0x01]); // xchg [rcx], rax
+            } else {
+                enc.emit(&[0x48, 0x87, 0x41, (slot_i * 8) as u8]); // xchg [rcx + slot_i*8], rax
+            }
+            enc.emit_test_rax_rax();
+            enc.emit(&[0x74, 0x00]); // jz .next_slot
+            let jz_next = enc.len() - 1;
+
+            enc.emit(&[0x48, 0x8B, 0x50, 0x08]); // mov rdx, [rax + 8] (cached_size)
+            enc.emit(&[0x48, 0x3B, 0x55, 0xE8]); // cmp rdx, [rbp - 24]
+            enc.emit(&[0x72, 0x00]); // jb .munmap_small
+            let jb_small = enc.len() - 1;
+            // Cached chunk fits! Preserve its real size in [rbp - 24].
+            enc.emit(&[0x48, 0x89, 0x55, 0xE8]); // mov [rbp - 24], rdx
+            enc.emit(&[0xE9, 0, 0, 0, 0]); // jmp rel32 .have_chunk
+            have_jumps.push(enc.len() - 4);
+
+            let munmap_small = enc.len();
+            enc.code[jb_small] = (munmap_small - (jb_small + 1)) as u8;
+            enc.emit(&[0x51]); // push rcx
+            enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+            enc.emit_mov_rr(Reg::Rsi, Reg::Rdx);
+            enc.emit_mov_eax_imm32(abi.sys_munmap);
+            enc.emit_syscall();
+            enc.emit(&[0x59]); // pop rcx
+
+            let next_slot = enc.len();
+            enc.code[jz_next] = (next_slot - (jz_next + 1)) as u8;
+        }
+        // Cache miss: restore chunk_size into rax and fall through to mmap.
+        enc.emit(&[0x48, 0x8B, 0x45, 0xE8]); // mov rax, [rbp - 24] (chunk_size)
+    }
 
     // Allocate new chunk (VirtualAlloc on Windows, mmap on POSIX)
     if abi.target == Target::WindowsX86_64 {
@@ -132,6 +188,14 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi
     enc.emit_test_rax_rax();
     enc.emit_jle_fixup(FixupTarget::Trap);
 
+    if !have_jumps.is_empty() {
+        let have_chunk = enc.len();
+        for patch in have_jumps {
+            let rel = (have_chunk as isize - (patch as isize + 4)) as i32;
+            enc.code[patch..patch + 4].copy_from_slice(&rel.to_le_bytes());
+        }
+    }
+
     // Link chunk header: [new + 0] = old_base, [new + 8] = chunk_size
     enc.emit(&[0x48, 0x8B, 0x4D, 0xF8]); // rcx = state_ptr
     enc.emit(&[0x48, 0x8B, 0x11]); // rdx = [rcx] (old_base)
@@ -153,7 +217,7 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi
 }
 
 /// Emit `__zev_region_free(rdi: head_chunk)` — releases every linked chunk (`VirtualFree` / `SYS_munmap`).
-pub(in crate::backend::x86_64) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
+pub(in crate::backend::x86_64) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi, use_cache: bool) {
     if abi.target == Target::WindowsX86_64 {
         enc.emit_push_rbp();
         enc.emit_mov_rbp_rsp();
@@ -187,9 +251,44 @@ pub(in crate::backend::x86_64) fn emit_region_free_helper(enc: &mut Encoder, abi
     let jz_done = enc.len() - 1;
     enc.emit(&[0x48, 0x8B, 0x07]); // mov rax, [rdi + 0] (prev)
     enc.emit(&[0x48, 0x8B, 0x77, 0x08]); // mov rsi, [rdi + 8] (size)
-    enc.emit(&[0x50]); // push rax (save prev across syscall)
-    enc.emit_mov_eax_imm32(abi.sys_munmap);
-    enc.emit_syscall();
+    enc.emit(&[0x50]); // push rax (save prev across cache/syscall)
+    if use_cache && abi.target == Target::LinuxX86_64 {
+        // Atomically park chunk in lock-free 4-slot cache; munmap only if all 4 slots are full.
+        enc.emit_cmp_reg_imm32(Reg::Rsi, REGION_BYTES);
+        enc.emit(&[0x75, 0x00]); // jne .large_slot
+        let jne_large = enc.len() - 1;
+        enc.emit_mov_r_imm64(Reg::Rcx, REGION_CACHE_STD as i64);
+        enc.emit(&[0xEB, 0x00]); // jmp .swap
+        let jmp_swap = enc.len() - 1;
+        let large_slot = enc.len();
+        enc.code[jne_large] = (large_slot - (jne_large + 1)) as u8;
+        enc.emit_mov_r_imm64(Reg::Rcx, REGION_CACHE_LARGE as i64);
+        let swap = enc.len();
+        enc.code[jmp_swap] = (swap - (jmp_swap + 1)) as u8;
+
+        let mut jz_nexts = Vec::with_capacity(REGION_CACHE_SLOTS);
+        for slot_i in 0..REGION_CACHE_SLOTS {
+            if slot_i == 0 {
+                enc.emit(&[0x48, 0x87, 0x39]); // xchg [rcx], rdi
+            } else {
+                enc.emit(&[0x48, 0x87, 0x79, (slot_i * 8) as u8]); // xchg [rcx + slot_i*8], rdi
+            }
+            enc.emit(&[0x48, 0x85, 0xFF]); // test rdi, rdi
+            enc.emit(&[0x74, 0x00]); // jz .next
+            jz_nexts.push(enc.len() - 1);
+        }
+        // All slots occupied: unmap the final displaced chunk.
+        enc.emit(&[0x48, 0x8B, 0x77, 0x08]); // mov rsi, [rdi + 8] (displaced size)
+        enc.emit_mov_eax_imm32(abi.sys_munmap);
+        enc.emit_syscall();
+        let next = enc.len();
+        for jz in jz_nexts {
+            enc.code[jz] = (next - (jz + 1)) as u8;
+        }
+    } else {
+        enc.emit_mov_eax_imm32(abi.sys_munmap);
+        enc.emit_syscall();
+    }
     enc.emit(&[0x5F]); // pop rdi (prev)
     let rel = (loop_top as isize) - ((enc.len() + 2) as isize);
     enc.emit(&[0xEB, rel as i8 as u8]); // jmp loop_top

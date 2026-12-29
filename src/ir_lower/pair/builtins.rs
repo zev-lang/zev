@@ -130,11 +130,13 @@ impl<'a> FuncLowerer<'a> {
                     dst: a,
                     vec_ptr,
                     idx: idx0,
+                    is_u8: false,
                 });
                 self.emit(Inst::VecGet {
                     dst: b,
                     vec_ptr,
                     idx: idx1,
+                    is_u8: false,
                 });
                 (a, b)
             }
@@ -142,8 +144,8 @@ impl<'a> FuncLowerer<'a> {
                 let vec_ptr = self.lower_expr(&args[0]);
                 let b = self.new_vreg();
                 let a = self.new_vreg();
-                self.emit(Inst::VecPop { dst: b, vec_ptr });
-                self.emit(Inst::VecPop { dst: a, vec_ptr });
+                self.emit(Inst::VecPop { dst: b, vec_ptr, is_u8: false });
+                self.emit(Inst::VecPop { dst: a, vec_ptr, is_u8: false });
                 (a, b)
             }
             ExprKind::Call { callee, args, .. } if callee == "sys_tcp_listen" => {

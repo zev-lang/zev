@@ -33,7 +33,8 @@ pub(super) fn compute_vreg_liveness(func: &IrFunc) -> (HashMap<VReg, usize>, Has
 }
 
 /// Promote hot non-address-taken 1-word slots into callee-saved registers,
-/// and return `(slot_to_reg, used_regs, remaining_free_regs)`.
+/// weighted by loop nesting depth so inner-loop variables win over outer-loop setup.
+/// Returns `(slot_to_reg, used_regs, remaining_free_regs)`.
 pub(super) fn allocate_slot_regs<R: Copy>(
     func: &IrFunc,
     callee_saved: &[R],
@@ -41,7 +42,35 @@ pub(super) fn allocate_slot_regs<R: Copy>(
     let mut pinned: HashSet<SlotId> = HashSet::new();
     let mut uses: HashMap<SlotId, usize> = HashMap::new();
 
-    for bb in &func.blocks {
+    // Estimate loop nesting depth per block using back-edges in layout order.
+    let bb_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let mut loop_depth: Vec<u32> = vec![0; func.blocks.len()];
+    for (from_pos, bb) in func.blocks.iter().enumerate() {
+        let targets: [Option<BlockId>; 2] = match bb.term {
+            Terminator::Br(t) => [Some(t), None],
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => [Some(then_bb), Some(else_bb)],
+            _ => [None, None],
+        };
+        for t in targets.into_iter().flatten() {
+            if let Some(&to_pos) = bb_pos.get(&t)
+                && to_pos <= from_pos
+            {
+                for d in &mut loop_depth[to_pos..=from_pos] {
+                    *d = (*d + 1).min(4);
+                }
+            }
+        }
+    }
+
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        let weight = 1usize << (loop_depth[pos] * 4); // 1, 16, 256, 4096, 65536
         for inst in &bb.insts {
             match inst {
                 Inst::AddrOfSlot { slot, .. } => {
@@ -55,7 +84,7 @@ pub(super) fn allocate_slot_regs<R: Copy>(
                     pinned.insert(*state_slot);
                 }
                 Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
-                    *uses.entry(*slot).or_insert(0) += 1;
+                    *uses.entry(*slot).or_insert(0) += weight;
                 }
                 _ => {}
             }

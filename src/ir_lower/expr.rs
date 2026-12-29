@@ -18,6 +18,14 @@ fn is_pair_vec_ty(ty: &Type) -> bool {
     )
 }
 
+fn is_u8_vec_ty(ty: &Type) -> bool {
+    let inner = match ty {
+        Type::Ref(t) | Type::Mut(t) => t.as_ref(),
+        other => other,
+    };
+    matches!(inner, Type::Vec(elem) if matches!(elem.as_ref(), Type::U8))
+}
+
 impl<'a> FuncLowerer<'a> {
     pub(super) fn lower_expr(&mut self, expr: &Expr) -> VReg {
         match &expr.kind {
@@ -609,38 +617,47 @@ impl<'a> FuncLowerer<'a> {
                         });
                         cap = doubled;
                     }
+                    let is_u8 = type_args
+                        .first()
+                        .is_some_and(|t| matches!(t, Type::U8));
                     let dst = self.new_vreg();
                     self.emit(Inst::VecNew {
                         dst,
                         state_slot,
                         cap,
+                        is_u8,
                     });
                     return dst;
                 }
                 if callee == "vec_push" {
-                    let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
+                    let vty = self.infer_expr_type(&args[0]);
+                    let is_pair = is_pair_vec_ty(&vty);
+                    let is_u8 = is_u8_vec_ty(&vty);
                     let vec_ptr = self.lower_expr(&args[0]);
                     if is_pair {
                         let (a, b) = self.lower_pair_expr(&args[1]);
-                        self.emit(Inst::VecPush { vec_ptr, val: a });
-                        self.emit(Inst::VecPush { vec_ptr, val: b });
+                        self.emit(Inst::VecPush { vec_ptr, val: a, is_u8: false });
+                        self.emit(Inst::VecPush { vec_ptr, val: b, is_u8: false });
                     } else {
                         let val = self.lower_expr(&args[1]);
-                        self.emit(Inst::VecPush { vec_ptr, val });
+                        self.emit(Inst::VecPush { vec_ptr, val, is_u8 });
                     }
                     let dummy = self.new_vreg();
                     self.emit(Inst::ConstInt { dst: dummy, val: 0 });
                     return dummy;
                 }
                 if callee == "vec_get" {
+                    let is_u8 = is_u8_vec_ty(&self.infer_expr_type(&args[0]));
                     let vec_ptr = self.lower_expr(&args[0]);
                     let idx = self.lower_expr(&args[1]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::VecGet { dst, vec_ptr, idx });
+                    self.emit(Inst::VecGet { dst, vec_ptr, idx, is_u8 });
                     return dst;
                 }
                 if callee == "vec_set" {
-                    let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
+                    let vty = self.infer_expr_type(&args[0]);
+                    let is_pair = is_pair_vec_ty(&vty);
+                    let is_u8 = is_u8_vec_ty(&vty);
                     let vec_ptr = self.lower_expr(&args[0]);
                     let idx = self.lower_expr(&args[1]);
                     if is_pair {
@@ -664,15 +681,17 @@ impl<'a> FuncLowerer<'a> {
                             vec_ptr,
                             idx: idx0,
                             val: a,
+                            is_u8: false,
                         });
                         self.emit(Inst::VecSet {
                             vec_ptr,
                             idx: idx1,
                             val: b,
+                            is_u8: false,
                         });
                     } else {
                         let val = self.lower_expr(&args[2]);
-                        self.emit(Inst::VecSet { vec_ptr, idx, val });
+                        self.emit(Inst::VecSet { vec_ptr, idx, val, is_u8 });
                     }
                     let dummy = self.new_vreg();
                     self.emit(Inst::ConstInt { dst: dummy, val: 0 });
@@ -722,9 +741,10 @@ impl<'a> FuncLowerer<'a> {
                     return dummy;
                 }
                 if callee == "vec_pop" {
+                    let is_u8 = is_u8_vec_ty(&self.infer_expr_type(&args[0]));
                     let vec_ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::VecPop { dst, vec_ptr });
+                    self.emit(Inst::VecPop { dst, vec_ptr, is_u8 });
                     return dst;
                 }
 

@@ -413,25 +413,29 @@ pub enum Inst {
     RegionExit {
         state_slot: SlotId,
     },
-    /// Allocates a Vec[i64] header (24 bytes) + backing buffer (cap * 8 bytes) in `state_slot`.
+    /// Allocates a Vec[T] header (32 bytes) + backing buffer (cap * (1 if is_u8 else 8) bytes) in `state_slot`.
     VecNew {
         dst: VReg,
         state_slot: SlotId,
         cap: VReg,
+        is_u8: bool,
     },
     VecPush {
         vec_ptr: VReg,
         val: VReg,
+        is_u8: bool,
     },
     VecGet {
         dst: VReg,
         vec_ptr: VReg,
         idx: VReg,
+        is_u8: bool,
     },
     VecSet {
         vec_ptr: VReg,
         idx: VReg,
         val: VReg,
+        is_u8: bool,
     },
     VecLen {
         dst: VReg,
@@ -447,6 +451,7 @@ pub enum Inst {
     VecPop {
         dst: VReg,
         vec_ptr: VReg,
+        is_u8: bool,
     },
     Neg {
         dst: VReg,

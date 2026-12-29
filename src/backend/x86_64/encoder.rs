@@ -59,6 +59,35 @@ impl Encoder {
         self.code.extend_from_slice(&v.to_le_bytes());
     }
 
+    /// `movsd xmm_dst, xmm_src`
+    pub(super) fn emit_movsd_xx(&mut self, dst: u8, src: u8) {
+        if dst == src {
+            return;
+        }
+        self.code.push(0xF2);
+        let rex = 0x40 | (if dst >= 8 { 4 } else { 0 }) | (if src >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.code.push(rex);
+        }
+        self.code.extend_from_slice(&[0x0F, 0x10, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
+    }
+
+    /// `movq xmm_dst, gpr_src`
+    pub(super) fn emit_movq_xmm_gpr(&mut self, xmm: u8, gpr: Reg) {
+        self.code.push(0x66);
+        let rex = 0x48 | (if xmm >= 8 { 4 } else { 0 }) | (if gpr.hi() { 1 } else { 0 });
+        self.code.push(rex);
+        self.code.extend_from_slice(&[0x0F, 0x6E, 0xC0 | ((xmm & 7) << 3) | gpr.low()]);
+    }
+
+    /// `movq gpr_dst, xmm_src`
+    pub(super) fn emit_movq_gpr_xmm(&mut self, gpr: Reg, xmm: u8) {
+        self.code.push(0x66);
+        let rex = 0x48 | (if xmm >= 8 { 4 } else { 0 }) | (if gpr.hi() { 1 } else { 0 });
+        self.code.push(rex);
+        self.code.extend_from_slice(&[0x0F, 0x7E, 0xC0 | ((xmm & 7) << 3) | gpr.low()]);
+    }
+
     pub(super) fn rex_w(&mut self, reg: Reg, rm: Reg) {
         let mut rex = 0x48;
         if reg.hi() {

@@ -106,13 +106,20 @@ impl<'a> EmitCtx<'a> {
                     dst,
                     state_slot,
                     cap,
+                    is_u8,
                 } => {
                     let base_disp = self.slot_disp(*state_slot);
                     self.load_vreg( X10, *cap);
                     self.enc.emit_cmp_reg_imm0(X10);
                     self.enc.emit_bcond_fixup(COND_LT, FixupTarget::Trap);
-                    // bytes = cap * 8 + 32
-                    self.enc.emit_u32(0xD37D_F000 | (X10 << 5) | X11); // lsl x11, x10, #3
+                    if *is_u8 {
+                        // bytes = ((cap + 7) & !7) + 32
+                        self.enc.emit_add_imm12(X11, X10, 7);
+                        self.enc.emit_u32(0x927D_F000 | (X11 << 5) | X11); // and x11, x11, #~7
+                    } else {
+                        // bytes = cap * 8 + 32
+                        self.enc.emit_u32(0xD37D_F000 | (X10 << 5) | X11); // lsl x11, x10, #3
+                    }
                     self.enc.emit_add_imm12(X11, X11, 32);
                     self.enc.emit_load_fp(X9, base_disp + 8); // cursor
                     self.enc.emit_load_fp(X13, base_disp); // base
@@ -137,34 +144,47 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_str_uimm(X12, X9, 3);
                     self.store_vreg( X9, *dst);
                 }
-                Inst::VecPush { vec_ptr, val } => {
+                Inst::VecPush { vec_ptr, val, is_u8 } => {
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.enc.emit_ldr_uimm(X11, X9, 2); // cap
                     self.enc.emit_cmp_rr(X10, X11);
                     self.enc.emit_bcond_imm(COND_CS, 2); // slow path if len >= cap
-                    self.enc.emit_b_imm(5); // skip slow path (4 insns)
+                    self.enc.emit_b_imm(if *is_u8 { 6 } else { 5 }); // skip slow path
                     self.enc.emit_mov_rr(X0, X9);
-                    self.enc.emit_bl_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                    if *is_u8 {
+                        self.enc.emit_add_imm12(X1, X10, 1);
+                        self.enc.emit_bl_fixup(FixupTarget::Func("__zev_sbuf_grow".to_string()));
+                    } else {
+                        self.enc.emit_bl_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                    }
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_ldr_uimm(X10, X9, 1); // reload len
                     self.enc.emit_ldr_uimm(X11, X9, 0); // data_ptr
                     self.load_vreg( X12, *val);
-                    self.enc.emit_u32(0xF820_7800 | (X10 << 16) | (X11 << 5) | X12); // str x12, [x11, x10, lsl #3]
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3820_6800 | (X10 << 16) | (X11 << 5) | X12); // strb w12, [x11, x10]
+                    } else {
+                        self.enc.emit_u32(0xF820_7800 | (X10 << 16) | (X11 << 5) | X12); // str x12, [x11, x10, lsl #3]
+                    }
                     self.enc.emit_add_imm12(X10, X10, 1);
                     self.enc.emit_str_uimm(X10, X9, 1);
                 }
-                Inst::VecGet { dst, vec_ptr, idx } => {
+                Inst::VecGet { dst, vec_ptr, idx, is_u8 } => {
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.load_vreg( X11, *idx);
                     self.enc.emit_cmp_rr(X11, X10);
                     self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
                     self.enc.emit_ldr_uimm(X10, X9, 0); // data_ptr
-                    self.enc.emit_u32(0xF860_7800 | (X11 << 16) | (X10 << 5) | X9); // ldr x9, [x10, x11, lsl #3]
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3860_6800 | (X11 << 16) | (X10 << 5) | X9); // ldrb w9, [x10, x11]
+                    } else {
+                        self.enc.emit_u32(0xF860_7800 | (X11 << 16) | (X10 << 5) | X9); // ldr x9, [x10, x11, lsl #3]
+                    }
                     self.store_vreg( X9, *dst);
                 }
-                Inst::VecSet { vec_ptr, idx, val } => {
+                Inst::VecSet { vec_ptr, idx, val, is_u8 } => {
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.load_vreg( X11, *idx);
@@ -172,7 +192,11 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
                     self.enc.emit_ldr_uimm(X10, X9, 0); // data_ptr
                     self.load_vreg( X12, *val);
-                    self.enc.emit_u32(0xF820_7800 | (X11 << 16) | (X10 << 5) | X12); // str x12, [x10, x11, lsl #3]
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3820_6800 | (X11 << 16) | (X10 << 5) | X12); // strb w12, [x10, x11]
+                    } else {
+                        self.enc.emit_u32(0xF820_7800 | (X11 << 16) | (X10 << 5) | X12); // str x12, [x10, x11, lsl #3]
+                    }
                 }
                 Inst::VecLen { dst, vec_ptr } => {
                     self.load_vreg( X9, *vec_ptr);
@@ -188,7 +212,7 @@ impl<'a> EmitCtx<'a> {
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_str_uimm(XZR, X9, 1);
                 }
-                Inst::VecPop { dst, vec_ptr } => {
+                Inst::VecPop { dst, vec_ptr, is_u8 } => {
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.enc.emit_cmp_reg_imm0(X10);
@@ -196,7 +220,11 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_sub_imm12(X10, X10, 1);
                     self.enc.emit_str_uimm(X10, X9, 1);
                     self.enc.emit_ldr_uimm(X11, X9, 0); // data_ptr
-                    self.enc.emit_u32(0xF860_7800 | (X10 << 16) | (X11 << 5) | X9); // ldr x9, [x11, x10, lsl #3]
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3860_6800 | (X10 << 16) | (X11 << 5) | X9); // ldrb w9, [x11, x10]
+                    } else {
+                        self.enc.emit_u32(0xF860_7800 | (X10 << 16) | (X11 << 5) | X9); // ldr x9, [x11, x10, lsl #3]
+                    }
                     self.store_vreg( X9, *dst);
                 }
                 Inst::SBufNew {

@@ -7,7 +7,13 @@ use super::super::{FixupTarget, REGION_BYTES};
 use super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {
-    pub(super) fn emit_region_or_vec(&mut self, inst: &Inst) {
+    pub(super) fn emit_region_or_vec(
+        &mut self,
+        inst: &Inst,
+        bb: &BasicBlock,
+        inst_idx: usize,
+        inst_count: usize,
+    ) {
         match inst {
             Inst::RegionEnter { state_slot } => {
                 let base_disp = self.slot_disp(*state_slot);
@@ -23,6 +29,24 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0xFF, 0x10]);
                     self.enc.emit_add_reg_imm32(Reg::Rsp, 0x28);
                 } else {
+                    let mut jnz_cached: Vec<usize> = Vec::new();
+                    if self.use_region_cache && self.abi.target == Target::LinuxX86_64 {
+                        self.enc.emit_mov_r_imm64(
+                            Reg::Rcx,
+                            super::super::helpers::REGION_CACHE_STD as i64,
+                        );
+                        for slot_i in 0..4 {
+                            self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                            if slot_i == 0 {
+                                self.enc.emit(&[0x48, 0x87, 0x01]); // xchg [rcx], rax
+                            } else {
+                                self.enc.emit(&[0x48, 0x87, 0x41, (slot_i * 8) as u8]);
+                            }
+                            self.enc.emit_test_rax_rax();
+                            self.enc.emit(&[0x75, 0x00]); // jnz .have_chunk
+                            jnz_cached.push(self.enc.len() - 1);
+                        }
+                    }
                     self.enc.emit_mov_eax_imm32(self.abi.sys_mmap);
                     self.enc.emit_xor_edi_edi();
                     self.enc.emit_mov_esi_imm32(REGION_BYTES as u32);
@@ -31,9 +55,19 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_mov_r8_imm64(-1);
                     self.enc.emit_xor_r9d_r9d();
                     self.enc.emit_syscall();
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit_jle_fixup(FixupTarget::Trap);
+                    if !jnz_cached.is_empty() {
+                        let have_chunk = self.enc.len();
+                        for jnz in jnz_cached {
+                            self.enc.code[jnz] = (have_chunk - (jnz + 1)) as u8;
+                        }
+                    }
                 }
-                self.enc.emit_test_rax_rax();
-                self.enc.emit_jle_fixup(FixupTarget::Trap);
+                if !(self.use_region_cache && self.abi.target == Target::LinuxX86_64) {
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit_jle_fixup(FixupTarget::Trap);
+                }
                 // Init linked-chunk header: [rax+0] = prev (0), [rax+8] = chunk_size
                 self.enc.emit(&[0x48, 0xC7, 0x00, 0, 0, 0, 0]);
                 self.enc.emit(&[0x48, 0xC7, 0x40, 0x08]);
@@ -81,13 +115,22 @@ impl<'a> EmitCtx<'a> {
                 dst,
                 state_slot,
                 cap,
+                is_u8,
             } => {
                 let base_disp = self.slot_disp(*state_slot);
                 let cap_loc = self.resolve(*cap);
                 self.load_into(Reg::Rcx, cap_loc);
                 self.enc.emit(&[0x48, 0x85, 0xC9]);
                 self.enc.emit_jcc_fixup(CmpOp::Lt, FixupTarget::Trap);
-                self.enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 32, 0, 0, 0]);
+                if *is_u8 {
+                    // rsi = ((cap + 7) & !7) + 32
+                    self.enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
+                    self.enc.emit_add_reg_imm32(Reg::Rsi, 7);
+                    self.enc.emit(&[0x48, 0x83, 0xE6, 0xF8]); // and rsi, -8
+                    self.enc.emit_add_reg_imm32(Reg::Rsi, 32);
+                } else {
+                    self.enc.emit(&[0x48, 0x8D, 0x34, 0xCD, 32, 0, 0, 0]);
+                }
                 self.enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
                 self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
                 self.enc.emit_add_rr(Reg::Rdx, Reg::Rsi);
@@ -121,7 +164,7 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x48, 0x89, 0x50, 24]);
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
-            Inst::VecPush { vec_ptr, val } => {
+            Inst::VecPush { vec_ptr, val, is_u8 } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let val_loc = self.resolve(*val);
                 self.load_into(Reg::Rax, vp_loc);
@@ -132,8 +175,15 @@ impl<'a> EmitCtx<'a> {
                 let jb_fast = self.enc.len() - 1;
                 self.enc.emit(&[0x50]); // push rax
                 self.enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
-                self.enc
-                    .emit_call_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                if *is_u8 {
+                    self.enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
+                    self.enc.emit_add_reg_imm32(Reg::Rsi, 1);
+                    self.enc
+                        .emit_call_fixup(FixupTarget::Func("__zev_sbuf_grow".to_string()));
+                } else {
+                    self.enc
+                        .emit_call_fixup(FixupTarget::Func("__zev_vec_grow".to_string()));
+                }
                 self.enc.emit(&[0x58]); // pop rax
                 self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
                 let fast_ok = self.enc.len();
@@ -141,34 +191,56 @@ impl<'a> EmitCtx<'a> {
                     ((fast_ok as isize) - ((jb_fast + 1) as isize)) as i8 as u8;
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
                 self.load_into(Reg::Rsi, val_loc);
-                self.enc.emit(&[0x48, 0x89, 0x34, 0xCA]);
+                if *is_u8 {
+                    self.enc.emit(&[0x40, 0x88, 0x34, 0x0A]); // mov [rdx + rcx], sil
+                } else {
+                    self.enc.emit(&[0x48, 0x89, 0x34, 0xCA]); // mov [rdx + rcx*8], rsi
+                }
                 self.enc.emit_add_reg_imm32(Reg::Rcx, 1);
                 self.enc.emit(&[0x48, 0x89, 0x48, 8]);
             }
-            Inst::VecGet { dst, vec_ptr, idx } => {
+            Inst::VecGet {
+                dst,
+                vec_ptr,
+                idx,
+                is_u8,
+            } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let idx_loc = self.resolve(*idx);
+                self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
-                self.load_into(Reg::Rsi, idx_loc);
                 self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                 self.enc.emit_jae_fixup(FixupTarget::Trap);
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
-                self.enc.emit(&[0x48, 0x8B, 0x04, 0xF2]);
-                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                if *is_u8 {
+                    self.enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
+                } else {
+                    self.enc.emit(&[0x48, 0x8B, 0x04, 0xF2]); // mov rax, [rdx + rsi*8]
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
-            Inst::VecSet { vec_ptr, idx, val } => {
+            Inst::VecSet {
+                vec_ptr,
+                idx,
+                val,
+                is_u8,
+            } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let idx_loc = self.resolve(*idx);
                 let val_loc = self.resolve(*val);
+                self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
-                self.load_into(Reg::Rsi, idx_loc);
                 self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                 self.enc.emit_jae_fixup(FixupTarget::Trap);
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
                 self.load_into(Reg::Rcx, val_loc);
-                self.enc.emit(&[0x48, 0x89, 0x0C, 0xF2]);
+                if *is_u8 {
+                    self.enc.emit(&[0x88, 0x0C, 0x32]); // mov [rdx + rsi], cl
+                } else {
+                    self.enc.emit(&[0x48, 0x89, 0x0C, 0xF2]); // mov [rdx + rsi*8], rcx
+                }
             }
             Inst::VecLen { dst, vec_ptr } => {
                 let vp_loc = self.resolve(*vec_ptr);
@@ -187,7 +259,11 @@ impl<'a> EmitCtx<'a> {
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit(&[0x48, 0xC7, 0x40, 0x08, 0, 0, 0, 0]);
             }
-            Inst::VecPop { dst, vec_ptr } => {
+            Inst::VecPop {
+                dst,
+                vec_ptr,
+                is_u8,
+            } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
@@ -196,7 +272,11 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_sub_reg_imm32(Reg::Rcx, 1);
                 self.enc.emit_store_mem_rcx(8);
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
-                self.enc.emit(&[0x48, 0x8B, 0x04, 0xCA]);
+                if *is_u8 {
+                    self.enc.emit(&[0x0F, 0xB6, 0x04, 0x0A]); // movzx eax, byte ptr [rdx + rcx]
+                } else {
+                    self.enc.emit(&[0x48, 0x8B, 0x04, 0xCA]); // mov rax, [rdx + rcx*8]
+                }
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
             _ => unreachable!("non-region/vec instruction passed to emit_region_or_vec"),

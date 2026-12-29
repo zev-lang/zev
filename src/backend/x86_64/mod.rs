@@ -209,6 +209,7 @@ pub fn compile_module_for_target(
             &empty_externs,
             &mut block_offsets,
             &mut diags,
+            true,
         );
     }
 
@@ -323,9 +324,9 @@ pub fn compile_module_for_target(
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());
-        emit_region_grow_helper(&mut enc, abi);
+        emit_region_grow_helper(&mut enc, abi, true);
         func_offsets.insert("__zev_region_free".to_string(), enc.len());
-        emit_region_free_helper(&mut enc, abi);
+        emit_region_free_helper(&mut enc, abi, true);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.len());
         emit_vec_grow_helper(&mut enc);
         func_offsets.insert("__zev_sbuf_grow".to_string(), enc.len());
@@ -445,6 +446,7 @@ pub fn compile_module_object_for_target(
             &extern_syms_set,
             &mut block_offsets,
             &mut diags,
+            false,
         );
     }
 
@@ -570,9 +572,9 @@ pub fn compile_module_object_for_target(
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());
-        emit_region_grow_helper(&mut enc, abi);
+        emit_region_grow_helper(&mut enc, abi, false);
         func_offsets.insert("__zev_region_free".to_string(), enc.len());
-        emit_region_free_helper(&mut enc, abi);
+        emit_region_free_helper(&mut enc, abi, false);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.len());
         emit_vec_grow_helper(&mut enc);
         func_offsets.insert("__zev_sbuf_grow".to_string(), enc.len());

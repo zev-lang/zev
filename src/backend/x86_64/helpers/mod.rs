@@ -8,8 +8,8 @@ pub(super) use io::{
     emit_readdir_helper, emit_stat_helper,
 };
 pub(super) use mem::{
-    emit_region_free_helper, emit_region_grow_helper, emit_sbuf_grow_helper, emit_str_eq_helper,
-    emit_vec_grow_helper,
+    REGION_CACHE_STD, emit_region_free_helper, emit_region_grow_helper, emit_sbuf_grow_helper,
+    emit_str_eq_helper, emit_vec_grow_helper,
 };
 pub(super) use net::{
     emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,

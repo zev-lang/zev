@@ -18,7 +18,20 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             continue;
         }
         let bb = &f.blocks[0];
-        if bb.insts.len() > 10 || !matches!(bb.term, Terminator::Ret(Some(_))) {
+        let real_ops = bb
+            .insts
+            .iter()
+            .filter(|inst| {
+                !matches!(
+                    inst,
+                    Inst::ConstInt { .. }
+                        | Inst::ConstBool { .. }
+                        | Inst::LoadSlot { .. }
+                        | Inst::StoreSlot { .. }
+                )
+            })
+            .count();
+        if bb.insts.len() > 28 || real_ops > 12 || !matches!(bb.term, Terminator::Ret(Some(_))) {
             continue;
         }
         let pure = bb.insts.iter().all(|inst| {
@@ -108,20 +121,68 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                                 let map_slot = |s: SlotId| SlotId(slot_base + s.0);
                                 let map_vreg = |v: VReg| VReg(vreg_base + v.0);
 
-                                // Copy call args into remapped param slots.
+                                // Map read-only param slots directly to caller argument VRegs
+                                // (avoids spilling/reloading every inlined argument through the stack!).
+                                let mut ro_param_args: HashMap<SlotId, VReg> = HashMap::new();
                                 for ((_, pslot), &arg_v) in leaf.params.iter().zip(args.iter()) {
-                                    new_insts.push(Inst::StoreSlot {
-                                        slot: map_slot(*pslot),
-                                        src: arg_v,
+                                    let mutated = leaf.blocks[0].insts.iter().any(|i| {
+                                        matches!(i, Inst::StoreSlot { slot, .. } if slot == pslot)
                                     });
+                                    if !mutated {
+                                        ro_param_args.insert(*pslot, arg_v);
+                                    } else {
+                                        new_insts.push(Inst::StoreSlot {
+                                            slot: map_slot(*pslot),
+                                            src: arg_v,
+                                        });
+                                    }
                                 }
 
-                                let ret_v = match leaf.blocks[0].term {
+                                let mut ret_v = match leaf.blocks[0].term {
                                     Terminator::Ret(Some(rv)) => map_vreg(rv),
                                     _ => unreachable!(),
                                 };
+                                let is_identity_ret = leaf.blocks[0].insts.iter().all(|li| {
+                                    matches!(li, Inst::LoadSlot { slot, .. } if ro_param_args.contains_key(slot))
+                                });
+                                if is_identity_ret {
+                                    // Pure pass-through (e.g. `identity(x)`): emit `LoadSlot` from caller's arg
+                                    // so `call_dst` is always defined properly.
+                                    for ((_, pslot), &arg_v) in leaf.params.iter().zip(args.iter()) {
+                                        if ro_param_args.contains_key(pslot) {
+                                            new_insts.push(Inst::StoreSlot {
+                                                slot: map_slot(*pslot),
+                                                src: arg_v,
+                                            });
+                                        }
+                                    }
+                                    for li in &leaf.blocks[0].insts {
+                                        let mut remapped = remap_inst(li, &map_slot, &map_vreg);
+                                        rewrite_inst_dst_if(&mut remapped, ret_v, call_dst);
+                                        new_insts.push(remapped);
+                                    }
+                                    continue;
+                                }
+                                let mut copies: HashMap<VReg, VReg> = HashMap::new();
                                 for li in &leaf.blocks[0].insts {
+                                    if let Inst::LoadSlot { dst, slot } = *li
+                                        && let Some(&arg_v) = ro_param_args.get(&slot)
+                                    {
+                                        let mapped_dst = map_vreg(dst);
+                                        copies.insert(mapped_dst, arg_v);
+                                        if ret_v == mapped_dst {
+                                            ret_v = arg_v;
+                                        }
+                                        continue;
+                                    }
                                     let mut remapped = remap_inst(li, &map_slot, &map_vreg);
+                                    if !copies.is_empty() {
+                                        remapped.for_each_use_mut(|u| {
+                                            if let Some(&orig) = copies.get(u) {
+                                                *u = orig;
+                                            }
+                                        });
+                                    }
                                     // Direct last-def rewrite to `call_dst` when possible.
                                     rewrite_inst_dst_if(&mut remapped, ret_v, call_dst);
                                     new_insts.push(remapped);

@@ -4,7 +4,68 @@ use super::super::encoder::Reg;
 use super::super::{ARG_REGS, Fixup, FixupTarget};
 use super::{EmitCtx, ValLoc, fits_i32};
 
+struct SignedMagic {
+    magic: i64,
+    shift: u8,
+}
+
+/// Hacker's Delight (Ch. 10, Fig. 10-1) signed 64-bit magic multiplier for `d >= 2`.
+fn signed_magic_i64(d: i64) -> Option<SignedMagic> {
+    if d < 2 || (d & (d - 1)) == 0 {
+        return None;
+    }
+    let ad = d as u64;
+    let t: u64 = 1u64 << 63;
+    let anc: u64 = t - 1 - (t % ad);
+    let mut p: u32 = 63;
+    let mut q1: u64 = t / anc;
+    let mut r1: u64 = t - q1 * anc;
+    let mut q2: u64 = t / ad;
+    let mut r2: u64 = t - q2 * ad;
+    loop {
+        p += 1;
+        q1 = q1.wrapping_mul(2);
+        r1 = r1.wrapping_mul(2);
+        if r1 >= anc {
+            q1 = q1.wrapping_add(1);
+            r1 = r1.wrapping_sub(anc);
+        }
+        q2 = q2.wrapping_mul(2);
+        r2 = r2.wrapping_mul(2);
+        if r2 >= ad {
+            q2 = q2.wrapping_add(1);
+            r2 = r2.wrapping_sub(ad);
+        }
+        let delta = ad - r2;
+        if q1 < delta || (q1 == delta && r1 == 0) {
+            continue;
+        }
+        break;
+    }
+    Some(SignedMagic {
+        magic: q2.wrapping_add(1) as i64,
+        shift: (p - 64) as u8,
+    })
+}
+
 impl<'a> EmitCtx<'a> {
+    /// Emit `q = rax / d` into `rdx` using a signed magic multiplier. Clobbers `rax, rcx, rdx, r8, r9`.
+    fn emit_magic_div_i64(&mut self, d: i64, m: SignedMagic) {
+        // Save original n in r9 for later rem or sign fixup.
+        self.enc.emit(&[0x49, 0x89, 0xC1]); // mov r9, rax
+        self.enc.emit_mov_r_imm64(Reg::Rcx, m.magic);
+        self.enc.emit(&[0x48, 0xF7, 0xE9]); // imul rcx (rdx:rax = n * magic)
+        if m.magic < 0 {
+            self.enc.emit(&[0x4C, 0x01, 0xCA]); // add rdx, r9
+        }
+        if m.shift > 0 {
+            self.enc.emit(&[0x48, 0xC1, 0xFA, m.shift]); // sar rdx, shift
+        }
+        self.enc.emit(&[0x4D, 0x89, 0xC8]); // mov r8, r9
+        self.enc.emit(&[0x49, 0xC1, 0xE8, 63]); // shr r8, 63 (sign bit of n)
+        self.enc.emit(&[0x4C, 0x01, 0xC2]); // add rdx, r8 (rdx = q)
+        let _ = d;
+    }
     pub(super) fn emit_alu_or_call(
         &mut self,
         inst: &Inst,
@@ -201,33 +262,129 @@ impl<'a> EmitCtx<'a> {
                 rhs,
                 check_overflow,
             } => {
-                self.load_pair_rax_rcx(*lhs, *rhs);
-                self.enc.emit_imul_rax_rcx();
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if let ValLoc::Imm(imm) = rl
+                    && let Some(i32v) = fits_i32(imm)
+                {
+                    self.load_into(Reg::Rax, ll);
+                    self.enc.emit(&[0x48, 0x69, 0xC0]); // imul rax, rax, imm32
+                    self.enc.emit_i32(i32v);
+                } else if let ValLoc::Imm(imm) = ll
+                    && let Some(i32v) = fits_i32(imm)
+                {
+                    self.load_into(Reg::Rax, rl);
+                    self.enc.emit(&[0x48, 0x69, 0xC0]); // imul rax, rax, imm32
+                    self.enc.emit_i32(i32v);
+                } else {
+                    self.load_pair_rax_rcx(*lhs, *rhs);
+                    self.enc.emit_imul_rax_rcx();
+                }
                 if *check_overflow {
                     self.enc.emit_jo_fixup(FixupTarget::Trap);
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::Div { dst, lhs, rhs } => {
-                self.load_pair_rax_rcx(*lhs, *rhs);
-                self.enc.emit_cqo();
-                self.enc.emit_idiv_rcx();
-                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if let ValLoc::Imm(d) = rl
+                    && d > 0
+                    && (d & (d - 1)) == 0
+                {
+                    let k = d.trailing_zeros() as u8;
+                    self.load_into(Reg::Rax, ll);
+                    if k == 1 {
+                        self.enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                        self.enc.emit(&[0x48, 0xC1, 0xE9, 63]); // shr rcx, 63
+                        self.enc.emit_add_rr(Reg::Rax, Reg::Rcx);
+                        self.enc.emit_sar_rax_imm8(1);
+                    } else {
+                        self.enc.emit_cqo();
+                        let mask = d - 1;
+                        if let Some(m32) = fits_i32(mask) {
+                            self.enc.emit(&[0x48, 0x81, 0xE2]); // and rdx, imm32
+                            self.enc.emit_i32(m32);
+                        } else {
+                            self.enc.emit_mov_r_imm64(Reg::Rcx, mask);
+                            self.enc.emit(&[0x48, 0x21, 0xCA]); // and rdx, rcx
+                        }
+                        self.enc.emit_add_rr(Reg::Rax, Reg::Rdx);
+                        self.enc.emit_sar_rax_imm8(k);
+                    }
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                } else if let ValLoc::Imm(d) = rl
+                    && let Some(m) = signed_magic_i64(d)
+                {
+                    self.load_into(Reg::Rax, ll);
+                    self.emit_magic_div_i64(d, m);
+                    self.enc.emit_mov_rr(Reg::Rax, Reg::Rdx);
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                } else {
+                    self.load_pair_rax_rcx(*lhs, *rhs);
+                    self.enc.emit_cqo();
+                    self.enc.emit_idiv_rcx();
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                }
             }
             Inst::Rem { dst, lhs, rhs } => {
-                self.load_pair_rax_rcx(*lhs, *rhs);
-                self.enc.emit_cqo();
-                self.enc.emit_idiv_rcx();
-                self.enc.emit_store_rbp_rdx(self.vreg_disp(*dst));
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if let ValLoc::Imm(d) = rl
+                    && d > 0
+                    && (d & (d - 1)) == 0
+                {
+                    let k = d.trailing_zeros() as u8;
+                    let mask = d - 1;
+                    self.load_into(Reg::Rax, ll);
+                    // Branchless exact signed x % 2^k:
+                    // rcx = (x >> 63) >> (64 - k)   (0 if x >= 0, 2^k - 1 if x < 0)
+                    // rax = ((x + rcx) & (2^k - 1)) - rcx
+                    self.enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                    self.enc.emit(&[0x48, 0xC1, 0xF9, 63]); // sar rcx, 63
+                    self.enc.emit(&[0x48, 0xC1, 0xE9, 64 - k]); // shr rcx, 64 - k
+                    self.enc.emit_add_rr(Reg::Rax, Reg::Rcx);
+                    if let Some(m32) = fits_i32(mask) {
+                        self.enc.emit(&[0x48, 0x25]); // and rax, imm32
+                        self.enc.emit_i32(m32);
+                    } else {
+                        self.enc.emit_mov_r_imm64(Reg::Rdx, mask);
+                        self.enc.emit(&[0x48, 0x21, 0xD0]); // and rax, rdx
+                    }
+                    self.enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                } else if let ValLoc::Imm(d) = rl
+                    && let Some(m) = signed_magic_i64(d)
+                {
+                    self.load_into(Reg::Rax, ll);
+                    self.emit_magic_div_i64(d, m);
+                    // r = n_orig (r9) - q (rdx) * d
+                    if let Some(d32) = fits_i32(d) {
+                        self.enc.emit(&[0x48, 0x69, 0xD2]); // imul rdx, rdx, imm32
+                        self.enc.emit_i32(d32);
+                    } else {
+                        self.enc.emit_mov_r_imm64(Reg::Rcx, d);
+                        self.enc.emit(&[0x48, 0x0F, 0xAF, 0xD1]); // imul rdx, rcx
+                    }
+                    self.enc.emit(&[0x4C, 0x89, 0xC8]); // mov rax, r9
+                    self.enc.emit(&[0x48, 0x29, 0xD0]); // sub rax, rdx
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                } else {
+                    self.load_pair_rax_rcx(*lhs, *rhs);
+                    self.enc.emit_cqo();
+                    self.enc.emit_idiv_rcx();
+                    self.enc.emit_mov_rr(Reg::Rax, Reg::Rdx);
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                }
             }
             Inst::BitAnd { dst, lhs, rhs } => {
-                self.emit_bit_bin([0x48, 0x21, 0xC8], *dst, *lhs, *rhs, bb, inst_idx, inst_count);
+                self.emit_bit_bin([0x48, 0x21, 0xC8], 0x25, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::BitOr { dst, lhs, rhs } => {
-                self.emit_bit_bin([0x48, 0x09, 0xC8], *dst, *lhs, *rhs, bb, inst_idx, inst_count);
+                self.emit_bit_bin([0x48, 0x09, 0xC8], 0x0D, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::BitXor { dst, lhs, rhs } => {
-                self.emit_bit_bin([0x48, 0x31, 0xC8], *dst, *lhs, *rhs, bb, inst_idx, inst_count);
+                self.emit_bit_bin([0x48, 0x31, 0xC8], 0x35, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::Shl { dst, lhs, rhs } => {
                 let ll = self.resolve(*lhs);
@@ -303,9 +460,18 @@ impl<'a> EmitCtx<'a> {
                 self.emit_fbin(0x5E, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::FCmp { dst, op, lhs, rhs } => {
-                self.load_pair_rax_rcx(*lhs, *rhs);
-                self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
-                self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]);
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if matches!(rl, ValLoc::Xmm(0)) {
+                    self.enc.emit_movsd_xx(1, 0);
+                    self.load_into_xmm(0, ll);
+                } else if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                    self.enc.emit_movq_xmm_gpr(1, Reg::Rax);
+                    self.load_into_xmm(0, ll);
+                } else {
+                    self.load_into_xmm(0, ll);
+                    self.load_into_xmm(1, rl);
+                }
                 self.enc.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
                 let cc = match op {
                     CmpOp::Eq => 0x94,
@@ -431,6 +597,7 @@ impl<'a> EmitCtx<'a> {
     fn emit_bit_bin(
         &mut self,
         op: [u8; 3],
+        imm_op: u8,
         dst: VReg,
         lhs: VReg,
         rhs: VReg,
@@ -438,8 +605,24 @@ impl<'a> EmitCtx<'a> {
         inst_idx: usize,
         inst_count: usize,
     ) {
-        self.load_pair_rax_rcx(lhs, rhs);
-        self.enc.emit(&op);
+        let ll = self.resolve(lhs);
+        let rl = self.resolve(rhs);
+        if let ValLoc::Imm(imm) = rl
+            && let Some(i32v) = fits_i32(imm)
+        {
+            self.load_into(Reg::Rax, ll);
+            self.enc.emit(&[0x48, imm_op]);
+            self.enc.emit_i32(i32v);
+        } else if let ValLoc::Imm(imm) = ll
+            && let Some(i32v) = fits_i32(imm)
+        {
+            self.load_into(Reg::Rax, rl);
+            self.enc.emit(&[0x48, imm_op]);
+            self.enc.emit_i32(i32v);
+        } else {
+            self.load_pair_rax_rcx(lhs, rhs);
+            self.enc.emit(&op);
+        }
         self.store_rax_if_needed(dst, bb, inst_idx, inst_count);
     }
 
@@ -454,11 +637,67 @@ impl<'a> EmitCtx<'a> {
         inst_idx: usize,
         inst_count: usize,
     ) {
-        self.load_pair_rax_rcx(lhs, rhs);
-        self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
-        self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+        let ll = self.resolve(lhs);
+        let rl = self.resolve(rhs);
+        if matches!(rl, ValLoc::Xmm(0)) {
+            self.enc.emit_movsd_xx(1, 0);
+            self.load_into_xmm(0, ll);
+        } else if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+            self.enc.emit_movq_xmm_gpr(1, Reg::Rax);
+            self.load_into_xmm(0, ll);
+        } else {
+            self.load_into_xmm(0, ll);
+            self.load_into_xmm(1, rl);
+        }
         self.enc.emit(&[0xF2, 0x0F, sse_op, 0xC1]); // {add,sub,mul,div}sd xmm0, xmm1
-        self.enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+        // Direct store to an XMM-promoted slot without GPR round-trip.
+        if inst_idx + 1 < inst_count
+            && self.vreg_uses.get(&dst).copied().unwrap_or(0) == 1
+            && !self.cross_block_vregs.contains(&dst)
+            && let Inst::StoreSlot { slot, src } = &bb.insts[inst_idx + 1]
+            && *src == dst
+            && let Some(&k) = self.xmm_slots.get(slot)
+        {
+            self.enc.emit_movsd_xx(k, 0);
+            self.val_cache.insert(dst, ValLoc::Xmm(k));
+            return;
+        }
+        // Keep in xmm0 if immediately consumed by another FP op or fused FCmp.
+        if self.vreg_uses.get(&dst).copied().unwrap_or(0) == 1
+            && !self.cross_block_vregs.contains(&dst)
+        {
+            let mut ni = inst_idx + 1;
+            while ni < inst_count {
+                match &bb.insts[ni] {
+                    Inst::ConstInt { .. } | Inst::ConstBool { .. } => ni += 1,
+                    Inst::LoadSlot { slot, .. }
+                        if self.slot_regs.contains_key(slot)
+                            || self.xmm_slots.contains_key(slot) =>
+                    {
+                        ni += 1;
+                    }
+                    _ => break,
+                }
+            }
+            let fp_next = if ni < inst_count {
+                matches!(
+                    &bb.insts[ni],
+                    Inst::FAdd { lhs, rhs, .. }
+                        | Inst::FSub { lhs, rhs, .. }
+                        | Inst::FMul { lhs, rhs, .. }
+                        | Inst::FDiv { lhs, rhs, .. }
+                        | Inst::FCmp { lhs, rhs, .. }
+                        if (*lhs == dst && *rhs != dst) || (*rhs == dst && *lhs != dst)
+                )
+            } else {
+                matches!(bb.insts.last(), Some(Inst::FCmp { lhs, rhs, .. }) if (*lhs == dst && *rhs != dst) || (*rhs == dst && *lhs != dst))
+            };
+            if fp_next {
+                self.val_cache.insert(dst, ValLoc::Xmm(0));
+                return;
+            }
+        }
+        self.enc.emit_movq_gpr_xmm(Reg::Rax, 0);
         self.store_rax_if_needed(dst, bb, inst_idx, inst_count);
     }
 

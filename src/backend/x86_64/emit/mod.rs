@@ -15,6 +15,7 @@ use super::{ARG_REGS, FixupTarget, SysAbi};
 pub(super) enum ValLoc {
     Imm(i64),
     Reg(Reg),
+    Xmm(u8),
     Stack(i32),
 }
 
@@ -24,12 +25,14 @@ pub(super) struct EmitCtx<'a> {
     pub(super) abi: SysAbi,
     pub(super) extern_syms: &'a HashSet<String>,
     pub(super) slot_regs: &'a HashMap<SlotId, Reg>,
+    pub(super) xmm_slots: &'a HashMap<SlotId, u8>,
     pub(super) slot_disps: &'a [i32],
     pub(super) vreg_regs: &'a HashMap<VReg, Reg>,
     pub(super) vreg_disps: &'a HashMap<VReg, i32>,
     pub(super) vreg_uses: &'a HashMap<VReg, usize>,
     pub(super) cross_block_vregs: &'a HashSet<VReg>,
     pub(super) val_cache: HashMap<VReg, ValLoc>,
+    pub(super) use_region_cache: bool,
 }
 
 impl<'a> EmitCtx<'a> {
@@ -59,7 +62,23 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_mov_rr(reg, src);
                 }
             }
+            ValLoc::Xmm(xmm) => self.enc.emit_movq_gpr_xmm(reg, xmm),
             ValLoc::Stack(disp) => self.enc.emit_load_reg_rbp(reg, disp),
+        }
+    }
+
+    pub(super) fn load_into_xmm(&mut self, xmm: u8, loc: ValLoc) {
+        match loc {
+            ValLoc::Xmm(src) => self.enc.emit_movsd_xx(xmm, src),
+            ValLoc::Reg(src) => self.enc.emit_movq_xmm_gpr(xmm, src),
+            ValLoc::Imm(imm) => {
+                self.enc.emit_mov_r_imm64(Reg::Rax, imm);
+                self.enc.emit_movq_xmm_gpr(xmm, Reg::Rax);
+            }
+            ValLoc::Stack(disp) => {
+                self.enc.emit_load_reg_rbp(Reg::Rax, disp);
+                self.enc.emit_movq_xmm_gpr(xmm, Reg::Rax);
+            }
         }
     }
 
@@ -146,17 +165,29 @@ fn is_used_only_next(
     }
     let next = &bb.insts[ni];
     match next {
-        Inst::StoreSlot { src, .. } | Inst::Neg { src, .. } | Inst::Not { src, .. } => *src == d,
+        Inst::StoreSlot { src, .. }
+        | Inst::Neg { src, .. }
+        | Inst::Not { src, .. }
+        | Inst::Cast { src, .. } => *src == d,
         Inst::Call { args, .. } => args.len() == 1 && args[0] == d,
         Inst::Add { lhs, rhs, .. }
         | Inst::Sub { lhs, rhs, .. }
         | Inst::Mul { lhs, rhs, .. }
+        | Inst::Div { lhs, rhs, .. }
+        | Inst::Rem { lhs, rhs, .. }
+        | Inst::BitAnd { lhs, rhs, .. }
+        | Inst::BitOr { lhs, rhs, .. }
+        | Inst::BitXor { lhs, rhs, .. }
+        | Inst::Shl { lhs, rhs, .. }
+        | Inst::Shr { lhs, rhs, .. }
+        | Inst::UShr { lhs, rhs, .. }
         | Inst::Cmp { lhs, rhs, .. }
         | Inst::FAdd { lhs, rhs, .. }
         | Inst::FSub { lhs, rhs, .. }
         | Inst::FMul { lhs, rhs, .. }
         | Inst::FDiv { lhs, rhs, .. }
         | Inst::FCmp { lhs, rhs, .. } => (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d),
+        Inst::VecGet { idx, vec_ptr, .. } => (*idx == d && *vec_ptr != d) || (*vec_ptr == d && *idx != d),
         _ => false,
     }
 }
@@ -173,8 +204,19 @@ pub(super) fn compile_func(
     extern_syms: &HashSet<String>,
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     _diags: &mut Vec<Diagnostic>,
+    use_region_cache: bool,
 ) {
-    let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
+    let has_call = func_has_call(func);
+    let (mut slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
+    let xmm_slots: HashMap<SlotId, u8> = if !has_call {
+        let xs = allocate_xmm_slots(func);
+        for s in xs.keys() {
+            slot_regs.remove(s);
+        }
+        xs
+    } else {
+        HashMap::new()
+    };
 
     // Count global vreg uses and detect cross-block vregs (must be spilled to stack slot).
     let (vreg_uses, cross_block_vregs) = crate::backend::regalloc::compute_vreg_liveness(func);
@@ -191,7 +233,7 @@ pub(super) fn compile_func(
     let mut needs_stack_slots = false;
     for (i, &words) in func.slot_words.iter().enumerate() {
         let sid = SlotId(i as u32);
-        if slot_regs.contains_key(&sid) {
+        if slot_regs.contains_key(&sid) || xmm_slots.contains_key(&sid) {
             slot_disps.push(0);
         } else {
             needs_stack_slots = true;
@@ -203,13 +245,13 @@ pub(super) fn compile_func(
     let (vreg_disps, needs_vreg_spills) = compute_vreg_spills(
         func,
         &slot_regs,
+        &xmm_slots,
         &vreg_regs,
         &vreg_uses,
         &cross_block_vregs,
         &mut total_words,
     );
 
-    let has_call = func_has_call(func);
     let raw_bytes = total_words * 8;
     let pushed_bytes = used_callee_regs.len() * 8;
     let omit_rbp = !needs_stack_slots && !needs_vreg_spills && func.params.len() <= ARG_REGS.len();
@@ -244,7 +286,9 @@ pub(super) fn compile_func(
     // Incoming SysV AMD64 parameter registers (0..6) and stack arguments (6..)
     for (i, &(_, slot)) in func.params.iter().enumerate() {
         if i < ARG_REGS.len() {
-            if let Some(&r) = slot_regs.get(&slot) {
+            if let Some(&xmm) = xmm_slots.get(&slot) {
+                enc.emit_movq_xmm_gpr(xmm, ARG_REGS[i]);
+            } else if let Some(&r) = slot_regs.get(&slot) {
                 if r != ARG_REGS[i] {
                     enc.emit_mov_rr(r, ARG_REGS[i]);
                 }
@@ -253,7 +297,10 @@ pub(super) fn compile_func(
             }
         } else {
             let arg_disp = 16 + ((i - ARG_REGS.len()) as i32 * 8);
-            if let Some(&r) = slot_regs.get(&slot) {
+            if let Some(&xmm) = xmm_slots.get(&slot) {
+                enc.emit_load_reg_rbp(Reg::Rax, arg_disp);
+                enc.emit_movq_xmm_gpr(xmm, Reg::Rax);
+            } else if let Some(&r) = slot_regs.get(&slot) {
                 enc.emit_load_reg_rbp(r, arg_disp);
             } else {
                 enc.emit_load_reg_rbp(Reg::Rax, arg_disp);
@@ -291,12 +338,14 @@ pub(super) fn compile_func(
         abi,
         extern_syms,
         slot_regs: &slot_regs,
+        xmm_slots: &xmm_slots,
         slot_disps: &slot_disps,
         vreg_regs: &vreg_regs,
         vreg_disps: &vreg_disps,
         vreg_uses: &vreg_uses,
         cross_block_vregs: &cross_block_vregs,
         val_cache: HashMap::new(),
+        use_region_cache,
     };
 
     for (bb_pos, bb) in func.blocks.iter().enumerate() {
@@ -307,12 +356,17 @@ pub(super) fn compile_func(
         let next_bb_id = func.blocks.get(bb_pos + 1).map(|b| b.id);
         ctx.val_cache.clear();
 
-        // Check if last instruction is `Cmp` fused directly into `CondBr`
-        let fused_cmp: Option<(CmpOp, VReg, VReg)> = match (&bb.term, bb.insts.last()) {
+        // Check if last instruction is `Cmp` or `FCmp` fused directly into `CondBr`
+        let fused_cmp: Option<(CmpOp, VReg, VReg, bool)> = match (&bb.term, bb.insts.last()) {
             (Terminator::CondBr { cond, .. }, Some(Inst::Cmp { dst, op, lhs, rhs }))
                 if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
             {
-                Some((*op, *lhs, *rhs))
+                Some((*op, *lhs, *rhs, false))
+            }
+            (Terminator::CondBr { cond, .. }, Some(Inst::FCmp { dst, op, lhs, rhs }))
+                if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
+            {
+                Some((*op, *lhs, *rhs, true))
             }
             _ => None,
         };
@@ -359,7 +413,14 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
             Inst::LoadSlot { dst, slot } => {
-                if let Some(&r) = self.slot_regs.get(slot) {
+                if let Some(&xmm) = self.xmm_slots.get(slot) {
+                    if self.cross_block_vregs.contains(dst) {
+                        self.enc.emit_movq_gpr_xmm(Reg::Rax, xmm);
+                        self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                    } else {
+                        self.val_cache.insert(*dst, ValLoc::Xmm(xmm));
+                    }
+                } else if let Some(&r) = self.slot_regs.get(slot) {
                     if self.cross_block_vregs.contains(dst) {
                         self.enc.emit_mov_rr(Reg::Rax, r);
                         self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
@@ -373,7 +434,9 @@ impl<'a> EmitCtx<'a> {
             }
             Inst::StoreSlot { slot, src } => {
                 let loc = self.resolve(*src);
-                if let Some(&r) = self.slot_regs.get(slot) {
+                if let Some(&xmm) = self.xmm_slots.get(slot) {
+                    self.load_into_xmm(xmm, loc);
+                } else if let Some(&r) = self.slot_regs.get(slot) {
                     self.load_into(r, loc);
                 } else {
                     self.load_into(Reg::Rax, loc);
@@ -453,7 +516,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::VecLen { .. }
             | Inst::VecCap { .. }
             | Inst::VecClear { .. }
-            | Inst::VecPop { .. } => self.emit_region_or_vec(inst),
+            | Inst::VecPop { .. } => self.emit_region_or_vec(inst, bb, inst_idx, inst_count),
             // ALU, bitwise, comparisons, floats, casts, and calls
             _ => self.emit_alu_or_call(inst, bb, inst_idx, inst_count),
         }
@@ -464,7 +527,7 @@ impl<'a> EmitCtx<'a> {
         term: &Terminator,
         func_idx: usize,
         next_bb_id: Option<BlockId>,
-        fused_cmp: Option<(CmpOp, VReg, VReg)>,
+        fused_cmp: Option<(CmpOp, VReg, VReg, bool)>,
         emit_restore_and_ret: &impl Fn(&mut Encoder),
     ) {
         match term {
@@ -507,37 +570,78 @@ impl<'a> EmitCtx<'a> {
                 then_bb,
                 else_bb,
             } => {
-                if let Some((op, lhs, rhs)) = fused_cmp {
-                    let ll = self.resolve(lhs);
-                    let rl = self.resolve(rhs);
-                    let lhs_reg = match ll {
-                        ValLoc::Reg(r) => r,
-                        other => {
-                            self.load_into(Reg::Rax, other);
-                            Reg::Rax
+                if let Some((op, lhs, rhs, is_float)) = fused_cmp {
+                    if is_float {
+                        let ll = self.resolve(lhs);
+                        let rl = self.resolve(rhs);
+                        if matches!(rl, ValLoc::Xmm(0)) {
+                            self.enc.emit_movsd_xx(1, 0);
+                            self.load_into_xmm(0, ll);
+                        } else if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                            self.enc.emit_movq_xmm_gpr(1, Reg::Rax);
+                            self.load_into_xmm(0, ll);
+                        } else {
+                            self.load_into_xmm(0, ll);
+                            self.load_into_xmm(1, rl);
                         }
-                    };
-                    match rl {
-                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
-                            self.enc.emit_cmp_reg_imm32(lhs_reg, imm as i32);
+                        self.enc.emit(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                        let cc = |c: CmpOp| match c {
+                            CmpOp::Eq => 0x84,
+                            CmpOp::NotEq => 0x85,
+                            CmpOp::Lt => 0x82,
+                            CmpOp::LtEq => 0x86,
+                            CmpOp::Gt => 0x87,
+                            CmpOp::GtEq => 0x83,
+                        };
+                        let emit_fjcc = |enc: &mut Encoder, c: CmpOp, tgt: FixupTarget| {
+                            enc.emit(&[0x0F, cc(c)]);
+                            enc.fixups.push(super::Fixup {
+                                patch_offset: enc.len(),
+                                is_abs64: false,
+                                target: tgt,
+                            });
+                            enc.emit_i32(0);
+                        };
+                        if next_bb_id == Some(*then_bb) {
+                            emit_fjcc(self.enc, invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
+                        } else if next_bb_id == Some(*else_bb) {
+                            emit_fjcc(self.enc, op, FixupTarget::Block(func_idx, *then_bb));
+                        } else {
+                            emit_fjcc(self.enc, op, FixupTarget::Block(func_idx, *then_bb));
+                            self.enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
                         }
-                        ValLoc::Reg(r) => self.enc.emit_cmp_rr(lhs_reg, r),
-                        other => {
-                            self.load_into(Reg::Rcx, other);
-                            self.enc.emit_cmp_rr(lhs_reg, Reg::Rcx);
-                        }
-                    }
-                    if next_bb_id == Some(*then_bb) {
-                        self.enc
-                            .emit_jcc_fixup(invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
-                    } else if next_bb_id == Some(*else_bb) {
-                        self.enc
-                            .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
                     } else {
-                        self.enc
-                            .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
-                        self.enc
-                            .emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
+                        let ll = self.resolve(lhs);
+                        let rl = self.resolve(rhs);
+                        let lhs_reg = match ll {
+                            ValLoc::Reg(r) => r,
+                            other => {
+                                self.load_into(Reg::Rax, other);
+                                Reg::Rax
+                            }
+                        };
+                        match rl {
+                            ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                                self.enc.emit_cmp_reg_imm32(lhs_reg, imm as i32);
+                            }
+                            ValLoc::Reg(r) => self.enc.emit_cmp_rr(lhs_reg, r),
+                            other => {
+                                self.load_into(Reg::Rcx, other);
+                                self.enc.emit_cmp_rr(lhs_reg, Reg::Rcx);
+                            }
+                        }
+                        if next_bb_id == Some(*then_bb) {
+                            self.enc
+                                .emit_jcc_fixup(invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
+                        } else if next_bb_id == Some(*else_bb) {
+                            self.enc
+                                .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
+                        } else {
+                            self.enc
+                                .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
+                            self.enc
+                                .emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
+                        }
                     }
                 } else {
                     let loc = self.resolve(*cond);
@@ -561,6 +665,7 @@ impl<'a> EmitCtx<'a> {
 fn compute_vreg_spills(
     func: &IrFunc,
     slot_regs: &HashMap<SlotId, Reg>,
+    xmm_slots: &HashMap<SlotId, u8>,
     vreg_regs: &HashMap<VReg, Reg>,
     vreg_uses: &HashMap<VReg, usize>,
     cross_block_vregs: &HashSet<VReg>,
@@ -574,6 +679,7 @@ fn compute_vreg_spills(
     for bb in &func.blocks {
         let fused_cmp_dst: Option<VReg> = match (&bb.term, bb.insts.last()) {
             (Terminator::CondBr { cond, .. }, Some(Inst::Cmp { dst, .. }))
+            | (Terminator::CondBr { cond, .. }, Some(Inst::FCmp { dst, .. }))
                 if dst == cond && vreg_uses.get(dst).copied().unwrap_or(0) == 1 =>
             {
                 Some(*dst)
@@ -609,7 +715,7 @@ fn compute_vreg_spills(
                     cached_only.insert(*dst);
                 }
                 Inst::LoadSlot { dst, slot }
-                    if slot_regs.contains_key(slot) && {
+                    if (slot_regs.contains_key(slot) || xmm_slots.contains_key(slot)) && {
                         let start = inst_idx + 1;
                         let end = last_use_in_bb.get(dst).copied().unwrap_or(inst_idx).min(bb.insts.len());
                         start >= end || !bb.insts[start..end]
@@ -621,7 +727,9 @@ fn compute_vreg_spills(
                 }
                 Inst::Add { dst, .. }
                 | Inst::Sub { dst, .. }
+                | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
+                | Inst::Rem { dst, .. }
                 | Inst::BitAnd { dst, .. }
                 | Inst::BitOr { dst, .. }
                 | Inst::BitXor { dst, .. }
@@ -634,6 +742,7 @@ fn compute_vreg_spills(
                 | Inst::FMul { dst, .. }
                 | Inst::FDiv { dst, .. }
                 | Inst::Cast { dst, .. }
+                | Inst::VecGet { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }
@@ -661,13 +770,11 @@ fn compute_vreg_spills(
                 | Inst::RegionAlloc { dst, .. }
                 | Inst::VecNew { dst, .. }
                 | Inst::SBufNew { dst, .. }
-                | Inst::VecGet { dst, .. }
                 | Inst::VecLen { dst, .. }
                 | Inst::VecCap { dst, .. }
                 | Inst::VecPop { dst, .. }
                 | Inst::Cmp { dst, .. }
-                | Inst::FCmp { dst, .. }
-                | Inst::Rem { dst, .. } => {
+                | Inst::FCmp { dst, .. } => {
                     always_spill.insert(*dst);
                 }
                 Inst::Call3 {
@@ -983,4 +1090,95 @@ fn invert_cmp(op: CmpOp) -> CmpOp {
         CmpOp::Gt => CmpOp::LtEq,
         CmpOp::GtEq => CmpOp::Lt,
     }
+}
+
+/// Promote up to 14 non-address-taken 1-word float-only slots into `xmm2..xmm15`
+/// inside leaf functions (no calls, so caller-saved XMM registers stay live).
+fn allocate_xmm_slots(func: &IrFunc) -> HashMap<SlotId, u8> {
+    let n = func.slot_words.len();
+    let mut eligible: Vec<bool> = func.slot_words.iter().map(|&w| w == 1).collect();
+    let mut seen_fp: Vec<bool> = vec![false; n];
+    let mut fp_vregs: HashSet<VReg> = HashSet::new();
+
+    // Mark slots whose address is taken as ineligible.
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::AddrOfSlot { slot, .. } = inst {
+                eligible[slot.0 as usize] = false;
+            }
+            match inst {
+                Inst::FAdd { dst, .. }
+                | Inst::FSub { dst, .. }
+                | Inst::FMul { dst, .. }
+                | Inst::FDiv { dst, .. }
+                | Inst::FNeg { dst, .. } => {
+                    fp_vregs.insert(*dst);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Track VRegs loaded from each slot; promote only if every use is an FP op
+    // and every store is an FP result (or zero float constant).
+    let mut vreg_origin: HashMap<VReg, SlotId> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::LoadSlot { dst, slot } = inst {
+                vreg_origin.insert(*dst, *slot);
+            }
+        }
+    }
+
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                Inst::FAdd { lhs, rhs, .. }
+                | Inst::FSub { lhs, rhs, .. }
+                | Inst::FMul { lhs, rhs, .. }
+                | Inst::FDiv { lhs, rhs, .. }
+                | Inst::FCmp { lhs, rhs, .. } => {
+                    if let Some(&s) = vreg_origin.get(lhs) {
+                        seen_fp[s.0 as usize] = true;
+                    }
+                    if let Some(&s) = vreg_origin.get(rhs) {
+                        seen_fp[s.0 as usize] = true;
+                    }
+                }
+                Inst::FNeg { src, .. } => {
+                    if let Some(&s) = vreg_origin.get(src) {
+                        seen_fp[s.0 as usize] = true;
+                    }
+                }
+                Inst::StoreSlot { slot, src } => {
+                    if fp_vregs.contains(src) {
+                        seen_fp[slot.0 as usize] = true;
+                    }
+                }
+                Inst::LoadSlot { .. } | Inst::ConstInt { .. } | Inst::ConstBool { .. } => {}
+                other => {
+                    other.for_each_use(|u| {
+                        if let Some(&s) = vreg_origin.get(&u) {
+                            eligible[s.0 as usize] = false;
+                        }
+                    });
+                }
+            }
+        }
+        bb.term.for_each_use(|u| {
+            if let Some(&s) = vreg_origin.get(&u) {
+                eligible[s.0 as usize] = false;
+            }
+        });
+    }
+
+    let mut map: HashMap<SlotId, u8> = HashMap::new();
+    let mut next_xmm: u8 = 2; // xmm0, xmm1 are scratch registers
+    for i in 0..n {
+        if eligible[i] && seen_fp[i] && next_xmm <= 15 {
+            map.insert(SlotId(i as u32), next_xmm);
+            next_xmm += 1;
+        }
+    }
+    map
 }

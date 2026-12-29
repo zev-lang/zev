@@ -629,7 +629,7 @@ impl Inst {
                 }
             }
             Inst::VecNew { cap, .. } => f(*cap),
-            Inst::VecPush { vec_ptr, val } => {
+            Inst::VecPush { vec_ptr, val, .. } => {
                 f(*vec_ptr);
                 f(*val);
             }
@@ -637,7 +637,7 @@ impl Inst {
                 f(*vec_ptr);
                 f(*idx);
             }
-            Inst::VecSet { vec_ptr, idx, val } => {
+            Inst::VecSet { vec_ptr, idx, val, .. } => {
                 f(*vec_ptr);
                 f(*idx);
                 f(*val);
@@ -895,7 +895,7 @@ impl Inst {
                 }
             }
             Inst::VecNew { cap, .. } => f(cap),
-            Inst::VecPush { vec_ptr, val } => {
+            Inst::VecPush { vec_ptr, val, .. } => {
                 f(vec_ptr);
                 f(val);
             }
@@ -903,7 +903,7 @@ impl Inst {
                 f(vec_ptr);
                 f(idx);
             }
-            Inst::VecSet { vec_ptr, idx, val } => {
+            Inst::VecSet { vec_ptr, idx, val, .. } => {
                 f(vec_ptr);
                 f(idx);
                 f(val);
