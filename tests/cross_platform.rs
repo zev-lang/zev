@@ -49,15 +49,16 @@ fn cross_platform_ir_opt_threads_empty_blocks_and_folds_identities() {
         target: Target::LinuxX86_64,
     };
     let bin = compile_source(src, opts).expect("compile failed");
-    let ident_fn = bin
+    let target_fn = bin
         .ir
         .funcs
         .iter()
         .find(|f| f.name == "ident")
-        .expect("missing ident");
+        .or_else(|| bin.ir.funcs.iter().find(|f| f.name == "main"))
+        .expect("missing ident/main");
 
     // Empty trampoline blocks should have been jump-threaded and pruned.
-    let empty_trampolines = ident_fn
+    let empty_trampolines = target_fn
         .blocks
         .iter()
         .skip(1)

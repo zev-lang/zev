@@ -218,6 +218,11 @@ pub(super) fn compile_func(
     let allow_r8_r9 = is_pure_leaf && func.params.len() <= 4 && !func_has_div_rem(func);
     let (mut slot_regs, mut used_callee_regs, free_callee_regs) =
         allocate_slot_regs(func, is_pure_leaf, allow_r8_r9);
+    // In non-leaf functions, promote up to 2 extra loop-hot slots into r10/r11
+    // when no call/syscall/helper can execute between their first and last block.
+    if !is_pure_leaf {
+        promote_call_free_slots_to_r10_r11(func, &mut slot_regs);
+    }
     let xmm_slots: HashMap<SlotId, u8> = if !has_call {
         let xs = allocate_xmm_slots(func);
         for s in xs.keys() {
@@ -1224,6 +1229,118 @@ fn func_has_div_rem(func: &IrFunc) -> bool {
             .iter()
             .any(|inst| matches!(inst, Inst::Div { .. } | Inst::Rem { .. }))
     })
+}
+
+/// Promote up to 2 unallocated 1-word non-address-taken slots in non-leaf functions
+/// into `r10`/`r11` if every block between their first and last use is call/syscall-free.
+fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut HashMap<SlotId, Reg>) {
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+    let mut first_use: HashMap<SlotId, usize> = HashMap::new();
+    let mut last_use: HashMap<SlotId, usize> = HashMap::new();
+    let mut use_count: HashMap<SlotId, usize> = HashMap::new();
+    let mut block_has_clobber: Vec<bool> = Vec::with_capacity(func.blocks.len());
+
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        let mut clobbers = false;
+        for inst in &bb.insts {
+            match inst {
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(*slot);
+                }
+                Inst::RegionEnter { state_slot }
+                | Inst::RegionAlloc { state_slot, .. }
+                | Inst::RegionExit { state_slot }
+                | Inst::VecNew { state_slot, .. }
+                | Inst::SBufNew { state_slot, .. } => {
+                    pinned.insert(*state_slot);
+                    clobbers = true;
+                }
+                Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
+                    first_use.entry(*slot).or_insert(pos);
+                    last_use.insert(*slot, pos);
+                    *use_count.entry(*slot).or_insert(0) += 1;
+                }
+                Inst::Call { .. }
+                | Inst::Call2 { .. }
+                | Inst::Call3 { .. }
+                | Inst::CallIndirect { .. }
+                | Inst::PrintI64 { .. }
+                | Inst::WriteStr { .. }
+                | Inst::Exit { .. }
+                | Inst::VecPush { .. }
+                | Inst::SBufPushStr { .. }
+                | Inst::SBufPushByte { .. }
+                | Inst::StrEq { .. } => {
+                    clobbers = true;
+                }
+                other => {
+                    if !matches!(
+                        other,
+                        Inst::ConstInt { .. }
+                            | Inst::ConstBool { .. }
+                            | Inst::ConstStrPtr { .. }
+                            | Inst::LoadMem { .. }
+                            | Inst::StoreMem { .. }
+                            | Inst::Neg { .. }
+                            | Inst::Not { .. }
+                            | Inst::Add { .. }
+                            | Inst::Sub { .. }
+                            | Inst::Mul { .. }
+                            | Inst::Div { .. }
+                            | Inst::Rem { .. }
+                            | Inst::BitAnd { .. }
+                            | Inst::BitOr { .. }
+                            | Inst::BitXor { .. }
+                            | Inst::Shl { .. }
+                            | Inst::Shr { .. }
+                            | Inst::UShr { .. }
+                            | Inst::RotR32 { .. }
+                            | Inst::Cmp { .. }
+                            | Inst::Cast { .. }
+                            | Inst::FNeg { .. }
+                            | Inst::FAdd { .. }
+                            | Inst::FSub { .. }
+                            | Inst::FMul { .. }
+                            | Inst::FDiv { .. }
+                            | Inst::FCmp { .. }
+                            | Inst::VecGet { .. }
+                            | Inst::VecSet { .. }
+                            | Inst::LoadIdx { .. }
+                            | Inst::StoreIdx { .. }
+                            | Inst::BoundsCheck { .. }
+                            | Inst::VecLen { .. }
+                            | Inst::VecCap { .. }
+                            | Inst::VecClear { .. }
+                    ) {
+                        clobbers = true;
+                    }
+                }
+            }
+        }
+        block_has_clobber.push(clobbers);
+    }
+
+    let mut cands: Vec<(SlotId, usize)> = func
+        .slot_words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &w)| {
+            let sid = SlotId(i as u32);
+            if w != 1 || pinned.contains(&sid) || slot_regs.contains_key(&sid) {
+                return None;
+            }
+            let (&lo, &hi) = (first_use.get(&sid)?, last_use.get(&sid)?);
+            if lo > hi || block_has_clobber[lo..=hi].iter().any(|&c| c) {
+                return None;
+            }
+            Some((sid, *use_count.get(&sid).unwrap_or(&0)))
+        })
+        .collect();
+    cands.sort_by_key(|a| std::cmp::Reverse(a.1));
+
+    for (reg, (sid, _)) in [Reg::R10, Reg::R11].into_iter().zip(cands.into_iter()) {
+        slot_regs.insert(sid, reg);
+    }
 }
 
 /// True when a leaf function executes no calls, syscalls, or runtime helpers that
