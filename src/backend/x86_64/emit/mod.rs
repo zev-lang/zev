@@ -1235,6 +1235,10 @@ fn func_has_div_rem(func: &IrFunc) -> bool {
 /// into `r10`/`r11` if every block between their first and last use is call/syscall-free.
 fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut HashMap<SlotId, Reg>) {
     let mut pinned: HashSet<SlotId> = HashSet::new();
+    // Function parameters are implicitly written at block 0 (entry) before any LoadSlot.
+    for &(_, pslot) in &func.params {
+        pinned.insert(pslot);
+    }
     let mut first_use: HashMap<SlotId, usize> = HashMap::new();
     let mut last_use: HashMap<SlotId, usize> = HashMap::new();
     let mut use_count: HashMap<SlotId, usize> = HashMap::new();
