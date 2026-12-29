@@ -199,6 +199,7 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
                                 | Inst::Shl { .. }
                                 | Inst::Shr { .. }
                                 | Inst::UShr { .. }
+                                | Inst::RotR32 { .. }
                         )
                     })
             });

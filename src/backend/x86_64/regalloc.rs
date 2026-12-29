@@ -3,12 +3,20 @@ use std::collections::{HashMap, HashSet};
 use crate::ir::*;
 
 use super::encoder::Reg;
-use super::CALLEE_SAVED;
+use super::{CALLEE_SAVED, LEAF_ALLOC_REGS};
 
-/// Promote up to 5 non-address-taken 1-word slots into callee-saved registers,
-/// and return the remaining free callee-saved registers for linear-scan VReg allocation.
-pub(super) fn allocate_slot_regs(func: &IrFunc) -> (HashMap<SlotId, Reg>, Vec<Reg>, Vec<Reg>) {
-    crate::backend::regalloc::allocate_slot_regs(func, &CALLEE_SAVED)
+/// Promote up to 5 (or 7 in pure leaf functions with `r10`, `r11`) non-address-taken
+/// 1-word slots into hardware registers, and return remaining free registers.
+pub(super) fn allocate_slot_regs(
+    func: &IrFunc,
+    is_pure_leaf: bool,
+) -> (HashMap<SlotId, Reg>, Vec<Reg>, Vec<Reg>) {
+    let pool: &[Reg] = if is_pure_leaf {
+        &LEAF_ALLOC_REGS
+    } else {
+        &CALLEE_SAVED
+    };
+    crate::backend::regalloc::allocate_slot_regs(func, pool)
 }
 
 /// Classic Poletto-Sarkar linear-scan register allocator for single-block scalar VRegs

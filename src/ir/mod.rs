@@ -430,12 +430,14 @@ pub enum Inst {
         vec_ptr: VReg,
         idx: VReg,
         is_u8: bool,
+        checked: bool,
     },
     VecSet {
         vec_ptr: VReg,
         idx: VReg,
         val: VReg,
         is_u8: bool,
+        checked: bool,
     },
     VecLen {
         dst: VReg,
@@ -519,6 +521,12 @@ pub enum Inst {
         dst: VReg,
         lhs: VReg,
         rhs: VReg,
+    },
+    /// Zero-extended 32-bit rotate right: `dst = (src as u32).rotate_right(bits as u32) as u64`.
+    RotR32 {
+        dst: VReg,
+        src: VReg,
+        bits: u8,
     },
     Cmp {
         dst: VReg,

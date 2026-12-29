@@ -170,12 +170,14 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_add_imm12(X10, X10, 1);
                     self.enc.emit_str_uimm(X10, X9, 1);
                 }
-                Inst::VecGet { dst, vec_ptr, idx, is_u8 } => {
+                Inst::VecGet { dst, vec_ptr, idx, is_u8, checked } => {
                     self.load_vreg( X9, *vec_ptr);
-                    self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.load_vreg( X11, *idx);
-                    self.enc.emit_cmp_rr(X11, X10);
-                    self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    if *checked {
+                        self.enc.emit_ldr_uimm(X10, X9, 1); // len
+                        self.enc.emit_cmp_rr(X11, X10);
+                        self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    }
                     self.enc.emit_ldr_uimm(X10, X9, 0); // data_ptr
                     if *is_u8 {
                         self.enc.emit_u32(0x3860_6800 | (X11 << 16) | (X10 << 5) | X9); // ldrb w9, [x10, x11]
@@ -184,12 +186,14 @@ impl<'a> EmitCtx<'a> {
                     }
                     self.store_vreg( X9, *dst);
                 }
-                Inst::VecSet { vec_ptr, idx, val, is_u8 } => {
+                Inst::VecSet { vec_ptr, idx, val, is_u8, checked } => {
                     self.load_vreg( X9, *vec_ptr);
-                    self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.load_vreg( X11, *idx);
-                    self.enc.emit_cmp_rr(X11, X10);
-                    self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    if *checked {
+                        self.enc.emit_ldr_uimm(X10, X9, 1); // len
+                        self.enc.emit_cmp_rr(X11, X10);
+                        self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    }
                     self.enc.emit_ldr_uimm(X10, X9, 0); // data_ptr
                     self.load_vreg( X12, *val);
                     if *is_u8 {

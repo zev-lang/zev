@@ -26,6 +26,7 @@ pub(super) struct EmitCtx<'a> {
     pub(super) extern_syms: &'a HashSet<String>,
     pub(super) slot_regs: &'a HashMap<SlotId, Reg>,
     pub(super) xmm_slots: &'a HashMap<SlotId, u8>,
+    pub(super) xmm_consts: &'a HashMap<i64, u8>,
     pub(super) slot_disps: &'a [i32],
     pub(super) vreg_regs: &'a HashMap<VReg, Reg>,
     pub(super) vreg_disps: &'a HashMap<VReg, i32>,
@@ -168,7 +169,8 @@ fn is_used_only_next(
         Inst::StoreSlot { src, .. }
         | Inst::Neg { src, .. }
         | Inst::Not { src, .. }
-        | Inst::Cast { src, .. } => *src == d,
+        | Inst::Cast { src, .. }
+        | Inst::RotR32 { src, .. } => *src == d,
         Inst::Call { args, .. } => args.len() == 1 && args[0] == d,
         Inst::Add { lhs, rhs, .. }
         | Inst::Sub { lhs, rhs, .. }
@@ -207,13 +209,21 @@ pub(super) fn compile_func(
     use_region_cache: bool,
 ) {
     let has_call = func_has_call(func);
-    let (mut slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
+    let is_pure_leaf = !has_call && func_is_pure_leaf(func);
+    let (mut slot_regs, mut used_callee_regs, free_callee_regs) =
+        allocate_slot_regs(func, is_pure_leaf);
     let xmm_slots: HashMap<SlotId, u8> = if !has_call {
         let xs = allocate_xmm_slots(func);
         for s in xs.keys() {
             slot_regs.remove(s);
         }
         xs
+    } else {
+        HashMap::new()
+    };
+    let xmm_consts: HashMap<i64, u8> = if !has_call {
+        let next_xmm = xmm_slots.values().copied().max().map_or(2, |m| m + 1);
+        allocate_xmm_consts(func, next_xmm)
     } else {
         HashMap::new()
     };
@@ -225,6 +235,11 @@ pub(super) fn compile_func(
     let (vreg_regs, vreg_callee_used) =
         linear_scan_vregs(func, &cross_block_vregs, &vreg_uses, &free_callee_regs);
     used_callee_regs.extend(vreg_callee_used);
+    // Drop callee-saved regs promoted to XMM (no longer in slot_regs) and R10/R11 (caller-saved).
+    used_callee_regs.retain(|r| {
+        !matches!(r, Reg::R10 | Reg::R11)
+            && (slot_regs.values().any(|sr| sr == r) || vreg_regs.values().any(|vr| vr == r))
+    });
 
     // Reserve space for saved callee-saved registers at [rbp - 8*K .. rbp - 8]
     // before allocating non-promoted stack slots and spilled vregs.
@@ -309,6 +324,12 @@ pub(super) fn compile_func(
         }
     }
 
+    // Materialize hoisted f64 constants once in the leaf prologue.
+    for (&bits, &xmm) in &xmm_consts {
+        enc.emit_mov_r_imm64(Reg::Rax, bits);
+        enc.emit_movq_xmm_gpr(xmm, Reg::Rax);
+    }
+
     let emit_restore_and_ret = |enc: &mut Encoder| {
         if !omit_rbp {
             if !used_callee_regs.is_empty() {
@@ -339,6 +360,7 @@ pub(super) fn compile_func(
         extern_syms,
         slot_regs: &slot_regs,
         xmm_slots: &xmm_slots,
+        xmm_consts: &xmm_consts,
         slot_disps: &slot_disps,
         vreg_regs: &vreg_regs,
         vreg_disps: &vreg_disps,
@@ -391,6 +413,8 @@ impl<'a> EmitCtx<'a> {
                 if self.cross_block_vregs.contains(dst) {
                     self.enc.emit_mov_r_imm64(Reg::Rax, *val);
                     self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                } else if let Some(&xmm) = self.xmm_consts.get(val) {
+                    self.val_cache.insert(*dst, ValLoc::Xmm(xmm));
                 } else {
                     self.val_cache.insert(*dst, ValLoc::Imm(*val));
                 }
@@ -736,6 +760,7 @@ fn compute_vreg_spills(
                 | Inst::Shl { dst, .. }
                 | Inst::Shr { dst, .. }
                 | Inst::UShr { dst, .. }
+                | Inst::RotR32 { dst, .. }
                 | Inst::FNeg { dst, .. }
                 | Inst::FAdd { dst, .. }
                 | Inst::FSub { dst, .. }
@@ -1177,6 +1202,108 @@ fn allocate_xmm_slots(func: &IrFunc) -> HashMap<SlotId, u8> {
     for i in 0..n {
         if eligible[i] && seen_fp[i] && next_xmm <= 15 {
             map.insert(SlotId(i as u32), next_xmm);
+            next_xmm += 1;
+        }
+    }
+    map
+}
+
+/// True when a leaf function executes no calls, syscalls, or runtime helpers that
+/// could clobber `r10`/`r11`.
+fn func_is_pure_leaf(func: &IrFunc) -> bool {
+    func.blocks.iter().all(|bb| {
+        bb.insts.iter().all(|inst| {
+            matches!(
+                inst,
+                Inst::ConstInt { .. }
+                    | Inst::ConstBool { .. }
+                    | Inst::LoadSlot { .. }
+                    | Inst::StoreSlot { .. }
+                    | Inst::LoadMem { .. }
+                    | Inst::StoreMem { .. }
+                    | Inst::AddrOfSlot { .. }
+                    | Inst::Neg { .. }
+                    | Inst::Not { .. }
+                    | Inst::Add { .. }
+                    | Inst::Sub { .. }
+                    | Inst::Mul { .. }
+                    | Inst::Div { .. }
+                    | Inst::Rem { .. }
+                    | Inst::BitAnd { .. }
+                    | Inst::BitOr { .. }
+                    | Inst::BitXor { .. }
+                    | Inst::Shl { .. }
+                    | Inst::Shr { .. }
+                    | Inst::UShr { .. }
+                    | Inst::RotR32 { .. }
+                    | Inst::Cmp { .. }
+                    | Inst::Cast { .. }
+                    | Inst::FNeg { .. }
+                    | Inst::FAdd { .. }
+                    | Inst::FSub { .. }
+                    | Inst::FMul { .. }
+                    | Inst::FDiv { .. }
+                    | Inst::FCmp { .. }
+                    | Inst::VecGet { .. }
+                    | Inst::VecSet { .. }
+                    | Inst::VecLen { .. }
+                    | Inst::VecCap { .. }
+                    | Inst::VecClear { .. }
+            )
+        })
+    })
+}
+
+/// Hoist distinct `f64` constants used directly in FP ops into remaining `xmm` registers.
+fn allocate_xmm_consts(func: &IrFunc, start_xmm: u8) -> HashMap<i64, u8> {
+    let mut const_bits: HashMap<VReg, i64> = HashMap::new();
+    let mut fp_const_uses: HashMap<i64, usize> = HashMap::new();
+    let mut non_fp_consts: HashSet<i64> = HashSet::new();
+
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::ConstInt { dst, val } = *inst {
+                const_bits.insert(dst, val);
+            }
+        }
+    }
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                Inst::FAdd { lhs, rhs, .. }
+                | Inst::FSub { lhs, rhs, .. }
+                | Inst::FMul { lhs, rhs, .. }
+                | Inst::FDiv { lhs, rhs, .. }
+                | Inst::FCmp { lhs, rhs, .. } => {
+                    if let Some(&b) = const_bits.get(lhs) {
+                        *fp_const_uses.entry(b).or_insert(0) += 1;
+                    }
+                    if let Some(&b) = const_bits.get(rhs) {
+                        *fp_const_uses.entry(b).or_insert(0) += 1;
+                    }
+                }
+                Inst::ConstInt { .. } | Inst::ConstBool { .. } => {}
+                other => {
+                    other.for_each_use(|u| {
+                        if let Some(&b) = const_bits.get(&u) {
+                            non_fp_consts.insert(b);
+                        }
+                    });
+                }
+            }
+        }
+        bb.term.for_each_use(|u| {
+            if let Some(&b) = const_bits.get(&u) {
+                non_fp_consts.insert(b);
+            }
+        });
+    }
+
+    let mut map = HashMap::new();
+    let mut next_xmm = start_xmm;
+    for (bits, _count) in fp_const_uses {
+        if !non_fp_consts.contains(&bits) && next_xmm <= 15 {
+            map.insert(bits, next_xmm);
             next_xmm += 1;
         }
     }

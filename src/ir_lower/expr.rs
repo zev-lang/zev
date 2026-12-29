@@ -651,7 +651,7 @@ impl<'a> FuncLowerer<'a> {
                     let vec_ptr = self.lower_expr(&args[0]);
                     let idx = self.lower_expr(&args[1]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::VecGet { dst, vec_ptr, idx, is_u8 });
+                    self.emit(Inst::VecGet { dst, vec_ptr, idx, is_u8, checked: true });
                     return dst;
                 }
                 if callee == "vec_set" {
@@ -682,16 +682,18 @@ impl<'a> FuncLowerer<'a> {
                             idx: idx0,
                             val: a,
                             is_u8: false,
+                            checked: true,
                         });
                         self.emit(Inst::VecSet {
                             vec_ptr,
                             idx: idx1,
                             val: b,
                             is_u8: false,
+                            checked: true,
                         });
                     } else {
                         let val = self.lower_expr(&args[2]);
-                        self.emit(Inst::VecSet { vec_ptr, idx, val, is_u8 });
+                        self.emit(Inst::VecSet { vec_ptr, idx, val, is_u8, checked: true });
                     }
                     let dummy = self.new_vreg();
                     self.emit(Inst::ConstInt { dst: dummy, val: 0 });

@@ -59,6 +59,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     | Inst::Shl { .. }
                     | Inst::Shr { .. }
                     | Inst::UShr { .. }
+                    | Inst::RotR32 { .. }
                     | Inst::Cmp { .. }
                     | Inst::FCmp { .. }
             )

@@ -415,4 +415,77 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
             bb.term = Terminator::Br(if b { then_bb } else { else_bb });
         }
     }
+
+    // Match `((x >> n) | (x << (32 - n))) & 0xFFFF_FFFF` -> `RotR32 { dst, src: x, bits: n }`.
+    // Track slot versions so two `LoadSlot`s of the same unmodified slot match.
+    for bb in &mut func.blocks {
+        let mut consts: HashMap<VReg, i64> = HashMap::new();
+        let mut shr_defs: HashMap<VReg, (VReg, u8)> = HashMap::new();
+        let mut shl_defs: HashMap<VReg, (VReg, u8)> = HashMap::new();
+        let mut or_rotr: HashMap<VReg, (VReg, u8)> = HashMap::new();
+        let mut slot_ver: HashMap<SlotId, u32> = HashMap::new();
+        let mut vreg_origin: HashMap<VReg, (SlotId, u32)> = HashMap::new();
+
+        for inst in &mut bb.insts {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    consts.insert(dst, val);
+                }
+                Inst::LoadSlot { dst, slot } => {
+                    let ver = *slot_ver.entry(slot).or_insert(0);
+                    vreg_origin.insert(dst, (slot, ver));
+                }
+                Inst::StoreSlot { slot, .. } => {
+                    *slot_ver.entry(slot).or_insert(0) += 1;
+                }
+                Inst::Shr { dst, lhs, rhs } | Inst::UShr { dst, lhs, rhs } => {
+                    if let Some(&n) = consts.get(&rhs)
+                        && (1..=31).contains(&n)
+                    {
+                        shr_defs.insert(dst, (lhs, n as u8));
+                    }
+                }
+                Inst::Shl { dst, lhs, rhs } => {
+                    if let Some(&m) = consts.get(&rhs)
+                        && (1..=31).contains(&m)
+                    {
+                        shl_defs.insert(dst, (lhs, m as u8));
+                    }
+                }
+                Inst::BitOr { dst, lhs, rhs } => {
+                    let pair = shr_defs
+                        .get(&lhs)
+                        .and_then(|&(x1, n)| shl_defs.get(&rhs).map(|&(x2, m)| (x1, n, x2, m)))
+                        .or_else(|| {
+                            shr_defs
+                                .get(&rhs)
+                                .and_then(|&(x1, n)| shl_defs.get(&lhs).map(|&(x2, m)| (x1, n, x2, m)))
+                        });
+                    if let Some((x1, n, x2, m)) = pair {
+                        let same = x1 == x2
+                            || matches!(
+                                (vreg_origin.get(&x1), vreg_origin.get(&x2)),
+                                (Some(a), Some(b)) if a == b
+                            );
+                        if same && n + m == 32 {
+                            or_rotr.insert(dst, (x1, n));
+                        }
+                    }
+                }
+                Inst::BitAnd { dst, lhs, rhs } => {
+                    let hit = if consts.get(&rhs) == Some(&0xFFFF_FFFF) {
+                        or_rotr.get(&lhs).copied()
+                    } else if consts.get(&lhs) == Some(&0xFFFF_FFFF) {
+                        or_rotr.get(&rhs).copied()
+                    } else {
+                        None
+                    };
+                    if let Some((src, bits)) = hit {
+                        *inst = Inst::RotR32 { dst, src, bits };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }

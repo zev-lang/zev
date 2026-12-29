@@ -163,6 +163,13 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_u32(0x9AC0_2400 | (X10 << 16) | (X9 << 5) | X9); // lsrv
                     self.store_vreg( X9, *dst);
                 }
+                Inst::RotR32 { dst, src, bits } => {
+                    let b = (*bits as u32) & 31;
+                    self.load_vreg(X9, *src);
+                    // extr w9, w9, w9, #b (ROR w9, w9, #b)
+                    self.enc.emit_u32(0x1380_0000 | (X9 << 16) | (b << 10) | (X9 << 5) | X9);
+                    self.store_vreg(X9, *dst);
+                }
                 Inst::Cmp { dst, op, lhs, rhs } => {
                     self.load_vreg( X9, *lhs);
                     self.load_vreg( X10, *rhs);

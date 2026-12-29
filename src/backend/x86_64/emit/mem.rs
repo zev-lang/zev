@@ -204,14 +204,17 @@ impl<'a> EmitCtx<'a> {
                 vec_ptr,
                 idx,
                 is_u8,
+                checked,
             } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let idx_loc = self.resolve(*idx);
                 self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
-                self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
-                self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
-                self.enc.emit_jae_fixup(FixupTarget::Trap);
+                if *checked {
+                    self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
+                    self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                    self.enc.emit_jae_fixup(FixupTarget::Trap);
+                }
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
                 if *is_u8 {
                     self.enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
@@ -225,15 +228,18 @@ impl<'a> EmitCtx<'a> {
                 idx,
                 val,
                 is_u8,
+                checked,
             } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let idx_loc = self.resolve(*idx);
                 let val_loc = self.resolve(*val);
                 self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
-                self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
-                self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
-                self.enc.emit_jae_fixup(FixupTarget::Trap);
+                if *checked {
+                    self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
+                    self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                    self.enc.emit_jae_fixup(FixupTarget::Trap);
+                }
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
                 self.load_into(Reg::Rcx, val_loc);
                 if *is_u8 {

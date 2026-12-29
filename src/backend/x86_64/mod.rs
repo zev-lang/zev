@@ -28,6 +28,15 @@ const REGION_BYTES: i32 = 1024 * 1024; // 1 MiB lexical bump arena
 
 const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
 const CALLEE_SAVED: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+const LEAF_ALLOC_REGS: [Reg; 7] = [
+    Reg::Rbx,
+    Reg::R12,
+    Reg::R13,
+    Reg::R14,
+    Reg::R15,
+    Reg::R10,
+    Reg::R11,
+];
 
 pub(super) enum FixupTarget {
     Func(String),

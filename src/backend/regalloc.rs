@@ -196,6 +196,9 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                     record(*lhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
                     record(*rhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
                 }
+                Inst::RotR32 { src, .. } => {
+                    record(*src, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
                 Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                     for a in args {
                         record(*a, &defs, &mut last_use, &mut has_call_between, &calls_seen);
@@ -224,7 +227,8 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::BitXor { dst, .. }
                 | Inst::Shl { dst, .. }
                 | Inst::Shr { dst, .. }
-                | Inst::UShr { dst, .. } => Some(*dst),
+                | Inst::UShr { dst, .. }
+                | Inst::RotR32 { dst, .. } => Some(*dst),
                 _ => None,
             };
             if let Some(d) = def

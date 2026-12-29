@@ -16,6 +16,7 @@ impl Inst {
             | Inst::Shl { dst, .. }
             | Inst::Shr { dst, .. }
             | Inst::UShr { dst, .. }
+            | Inst::RotR32 { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::FAdd { dst, .. }
@@ -84,6 +85,7 @@ impl Inst {
             | Inst::Shl { dst, .. }
             | Inst::Shr { dst, .. }
             | Inst::UShr { dst, .. }
+            | Inst::RotR32 { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
@@ -261,6 +263,7 @@ impl Inst {
             | Inst::Shl { dst, .. }
             | Inst::Shr { dst, .. }
             | Inst::UShr { dst, .. }
+            | Inst::RotR32 { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
@@ -615,6 +618,7 @@ impl Inst {
                 f(*lhs);
                 f(*rhs);
             }
+            Inst::RotR32 { src, .. } => f(*src),
             Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                 for a in args {
                     f(*a);
@@ -881,6 +885,7 @@ impl Inst {
                 f(lhs);
                 f(rhs);
             }
+            Inst::RotR32 { src, .. } => f(src),
             Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                 for a in args {
                     f(a);

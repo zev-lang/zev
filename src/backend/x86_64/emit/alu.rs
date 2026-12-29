@@ -422,6 +422,12 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::RotR32 { dst, src, bits } => {
+                let loc = self.resolve(*src);
+                self.load_into(Reg::Rax, loc);
+                self.enc.emit(&[0xC1, 0xC8, bits & 31]); // ror eax, imm8 (zero-extends to rax!)
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::Cmp { dst, op, lhs, rhs } => {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);

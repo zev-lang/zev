@@ -131,12 +131,14 @@ impl<'a> FuncLowerer<'a> {
                     vec_ptr,
                     idx: idx0,
                     is_u8: false,
+                    checked: true,
                 });
                 self.emit(Inst::VecGet {
                     dst: b,
                     vec_ptr,
                     idx: idx1,
                     is_u8: false,
+                    checked: true,
                 });
                 (a, b)
             }
