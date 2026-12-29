@@ -215,8 +215,9 @@ pub(super) fn compile_func(
 ) {
     let has_call = func_has_call(func);
     let is_pure_leaf = !has_call && func_is_pure_leaf(func);
+    let allow_r8_r9 = is_pure_leaf && func.params.len() <= 4 && !func_has_div_rem(func);
     let (mut slot_regs, mut used_callee_regs, free_callee_regs) =
-        allocate_slot_regs(func, is_pure_leaf);
+        allocate_slot_regs(func, is_pure_leaf, allow_r8_r9);
     let xmm_slots: HashMap<SlotId, u8> = if !has_call {
         let xs = allocate_xmm_slots(func);
         for s in xs.keys() {
@@ -240,9 +241,9 @@ pub(super) fn compile_func(
     let (vreg_regs, vreg_callee_used) =
         linear_scan_vregs(func, &cross_block_vregs, &vreg_uses, &free_callee_regs);
     used_callee_regs.extend(vreg_callee_used);
-    // Drop callee-saved regs promoted to XMM (no longer in slot_regs) and R10/R11 (caller-saved).
+    // Drop callee-saved regs promoted to XMM and caller-saved leaf scratch regs (R8..R11).
     used_callee_regs.retain(|r| {
-        !matches!(r, Reg::R10 | Reg::R11)
+        !matches!(r, Reg::R8 | Reg::R9 | Reg::R10 | Reg::R11)
             && (slot_regs.values().any(|sr| sr == r) || vreg_regs.values().any(|vr| vr == r))
     });
 
@@ -1215,6 +1216,14 @@ fn allocate_xmm_slots(func: &IrFunc) -> HashMap<SlotId, u8> {
         }
     }
     map
+}
+
+fn func_has_div_rem(func: &IrFunc) -> bool {
+    func.blocks.iter().any(|bb| {
+        bb.insts
+            .iter()
+            .any(|inst| matches!(inst, Inst::Div { .. } | Inst::Rem { .. }))
+    })
 }
 
 /// True when a leaf function executes no calls, syscalls, or runtime helpers that

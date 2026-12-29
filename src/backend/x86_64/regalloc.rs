@@ -3,15 +3,18 @@ use std::collections::{HashMap, HashSet};
 use crate::ir::*;
 
 use super::encoder::Reg;
-use super::{CALLEE_SAVED, LEAF_ALLOC_REGS};
+use super::{CALLEE_SAVED, LEAF_ALLOC_REGS, LEAF_ALLOC_REGS_NO_DIV};
 
-/// Promote up to 5 (or 7 in pure leaf functions with `r10`, `r11`) non-address-taken
-/// 1-word slots into hardware registers, and return remaining free registers.
+/// Promote up to 5 (7 in pure leaves, 9 in pure leaves without div/rem and <=4 params)
+/// non-address-taken 1-word slots into hardware registers, and return remaining free registers.
 pub(super) fn allocate_slot_regs(
     func: &IrFunc,
     is_pure_leaf: bool,
+    allow_r8_r9: bool,
 ) -> (HashMap<SlotId, Reg>, Vec<Reg>, Vec<Reg>) {
-    let pool: &[Reg] = if is_pure_leaf {
+    let pool: &[Reg] = if is_pure_leaf && allow_r8_r9 {
+        &LEAF_ALLOC_REGS_NO_DIV
+    } else if is_pure_leaf {
         &LEAF_ALLOC_REGS
     } else {
         &CALLEE_SAVED

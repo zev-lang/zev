@@ -37,6 +37,17 @@ const LEAF_ALLOC_REGS: [Reg; 7] = [
     Reg::R10,
     Reg::R11,
 ];
+const LEAF_ALLOC_REGS_NO_DIV: [Reg; 9] = [
+    Reg::Rbx,
+    Reg::R12,
+    Reg::R13,
+    Reg::R14,
+    Reg::R15,
+    Reg::R10,
+    Reg::R11,
+    Reg::R8,
+    Reg::R9,
+];
 
 pub(super) enum FixupTarget {
     Func(String),

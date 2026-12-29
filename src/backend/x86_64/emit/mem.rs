@@ -313,6 +313,32 @@ impl<'a> EmitCtx<'a> {
                 let base_loc = self.resolve(*base);
                 let idx_loc = self.resolve(*idx);
                 let val_loc = self.resolve(*val);
+                if let (ValLoc::Reg(br), ValLoc::Reg(ir)) = (base_loc, idx_loc)
+                    && br != Reg::Rsp
+                    && ir != Reg::Rsp
+                {
+                    self.load_into(Reg::Rcx, val_loc);
+                    let rex = 0x40
+                        | (if !*is_u8 { 8 } else { 0 })
+                        | (if ir.hi() { 2 } else { 0 })
+                        | (if br.hi() { 1 } else { 0 });
+                    let need_disp0 = br.low() == 5;
+                    let modrm = if need_disp0 { 0x44 } else { 0x04 };
+                    let sib_scale = if *is_u8 { 0x00 } else { 0xC0 };
+                    let sib = sib_scale | (ir.low() << 3) | br.low();
+                    if *is_u8 {
+                        if rex != 0x40 {
+                            self.enc.emit(&[rex]);
+                        }
+                        self.enc.emit(&[0x88, modrm, sib]); // mov [base+idx], cl
+                    } else {
+                        self.enc.emit(&[rex, 0x89, modrm, sib]); // mov [base+idx*8], rcx
+                    }
+                    if need_disp0 {
+                        self.enc.emit(&[0x00]);
+                    }
+                    return;
+                }
                 self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rdx, base_loc);
                 self.load_into(Reg::Rcx, val_loc);
