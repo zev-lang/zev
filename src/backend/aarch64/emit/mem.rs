@@ -202,6 +202,32 @@ impl<'a> EmitCtx<'a> {
                         self.enc.emit_u32(0xF820_7800 | (X11 << 16) | (X10 << 5) | X12); // str x12, [x10, x11, lsl #3]
                     }
                 }
+                Inst::BoundsCheck { idx, len } => {
+                    self.load_vreg(X11, *idx);
+                    self.load_vreg(X10, *len);
+                    self.enc.emit_cmp_rr(X11, X10);
+                    self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                }
+                Inst::LoadIdx { dst, base, idx, is_u8 } => {
+                    self.load_vreg(X10, *base);
+                    self.load_vreg(X11, *idx);
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3860_6800 | (X11 << 16) | (X10 << 5) | X9); // ldrb w9, [x10, x11]
+                    } else {
+                        self.enc.emit_u32(0xF860_7800 | (X11 << 16) | (X10 << 5) | X9); // ldr x9, [x10, x11, lsl #3]
+                    }
+                    self.store_vreg(X9, *dst);
+                }
+                Inst::StoreIdx { base, idx, val, is_u8 } => {
+                    self.load_vreg(X10, *base);
+                    self.load_vreg(X11, *idx);
+                    self.load_vreg(X12, *val);
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3820_6800 | (X11 << 16) | (X10 << 5) | X12); // strb w12, [x10, x11]
+                    } else {
+                        self.enc.emit_u32(0xF820_7800 | (X11 << 16) | (X10 << 5) | X12); // str x12, [x10, x11, lsl #3]
+                    }
+                }
                 Inst::VecLen { dst, vec_ptr } => {
                     self.load_vreg( X9, *vec_ptr);
                     self.enc.emit_ldr_uimm(X9, X9, 1);

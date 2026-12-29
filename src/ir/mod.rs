@@ -439,6 +439,25 @@ pub enum Inst {
         is_u8: bool,
         checked: bool,
     },
+    /// Traps if unsigned `idx >= len`.
+    BoundsCheck {
+        idx: VReg,
+        len: VReg,
+    },
+    /// Raw indexed load from a hoisted base pointer: `dst = *(base + idx * (1 if is_u8 else 8))`.
+    LoadIdx {
+        dst: VReg,
+        base: VReg,
+        idx: VReg,
+        is_u8: bool,
+    },
+    /// Raw indexed store to a hoisted base pointer: `*(base + idx * (1 if is_u8 else 8)) = val`.
+    StoreIdx {
+        base: VReg,
+        idx: VReg,
+        val: VReg,
+        is_u8: bool,
+    },
     VecLen {
         dst: VReg,
         vec_ptr: VReg,

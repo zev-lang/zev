@@ -189,7 +189,12 @@ fn is_used_only_next(
         | Inst::FMul { lhs, rhs, .. }
         | Inst::FDiv { lhs, rhs, .. }
         | Inst::FCmp { lhs, rhs, .. } => (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d),
-        Inst::VecGet { idx, vec_ptr, .. } => (*idx == d && *vec_ptr != d) || (*vec_ptr == d && *idx != d),
+        Inst::VecGet { idx, vec_ptr, .. }
+        | Inst::LoadIdx {
+            idx,
+            base: vec_ptr,
+            ..
+        } => (*idx == d && *vec_ptr != d) || (*vec_ptr == d && *idx != d),
         _ => false,
     }
 }
@@ -537,6 +542,9 @@ impl<'a> EmitCtx<'a> {
             | Inst::VecPush { .. }
             | Inst::VecGet { .. }
             | Inst::VecSet { .. }
+            | Inst::LoadIdx { .. }
+            | Inst::StoreIdx { .. }
+            | Inst::BoundsCheck { .. }
             | Inst::VecLen { .. }
             | Inst::VecCap { .. }
             | Inst::VecClear { .. }
@@ -768,6 +776,7 @@ fn compute_vreg_spills(
                 | Inst::FDiv { dst, .. }
                 | Inst::Cast { dst, .. }
                 | Inst::VecGet { dst, .. }
+                | Inst::LoadIdx { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }
@@ -1246,6 +1255,9 @@ fn func_is_pure_leaf(func: &IrFunc) -> bool {
                     | Inst::FCmp { .. }
                     | Inst::VecGet { .. }
                     | Inst::VecSet { .. }
+                    | Inst::LoadIdx { .. }
+                    | Inst::StoreIdx { .. }
+                    | Inst::BoundsCheck { .. }
                     | Inst::VecLen { .. }
                     | Inst::VecCap { .. }
                     | Inst::VecClear { .. }

@@ -69,6 +69,7 @@ impl Inst {
             | Inst::RegionAlloc { dst, .. }
             | Inst::VecNew { dst, .. }
             | Inst::VecGet { dst, .. }
+            | Inst::LoadIdx { dst, .. }
             | Inst::VecLen { dst, .. }
             | Inst::VecCap { dst, .. }
             | Inst::VecPop { dst, .. }
@@ -214,6 +215,8 @@ impl Inst {
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
             | Inst::VecSet { .. }
+            | Inst::StoreIdx { .. }
+            | Inst::BoundsCheck { .. }
             | Inst::VecClear { .. }
             | Inst::Call { dst: None, .. }
             | Inst::CallIndirect { dst: None, .. } => {}
@@ -247,6 +250,7 @@ impl Inst {
             | Inst::RegionAlloc { dst, .. }
             | Inst::VecNew { dst, .. }
             | Inst::VecGet { dst, .. }
+            | Inst::LoadIdx { dst, .. }
             | Inst::VecLen { dst, .. }
             | Inst::VecCap { dst, .. }
             | Inst::VecPop { dst, .. }
@@ -392,6 +396,8 @@ impl Inst {
             | Inst::RegionExit { .. }
             | Inst::VecPush { .. }
             | Inst::VecSet { .. }
+            | Inst::StoreIdx { .. }
+            | Inst::BoundsCheck { .. }
             | Inst::VecClear { .. }
             | Inst::Call { dst: None, .. }
             | Inst::CallIndirect { dst: None, .. } => {}
@@ -637,11 +643,26 @@ impl Inst {
                 f(*vec_ptr);
                 f(*val);
             }
-            Inst::VecGet { vec_ptr, idx, .. } => {
+            Inst::BoundsCheck { idx, len } => {
+                f(*idx);
+                f(*len);
+            }
+            Inst::VecGet { vec_ptr, idx, .. }
+            | Inst::LoadIdx {
+                base: vec_ptr, idx, ..
+            } => {
                 f(*vec_ptr);
                 f(*idx);
             }
-            Inst::VecSet { vec_ptr, idx, val, .. } => {
+            Inst::VecSet {
+                vec_ptr, idx, val, ..
+            }
+            | Inst::StoreIdx {
+                base: vec_ptr,
+                idx,
+                val,
+                ..
+            } => {
                 f(*vec_ptr);
                 f(*idx);
                 f(*val);
@@ -904,11 +925,26 @@ impl Inst {
                 f(vec_ptr);
                 f(val);
             }
-            Inst::VecGet { vec_ptr, idx, .. } => {
+            Inst::BoundsCheck { idx, len } => {
+                f(idx);
+                f(len);
+            }
+            Inst::VecGet { vec_ptr, idx, .. }
+            | Inst::LoadIdx {
+                base: vec_ptr, idx, ..
+            } => {
                 f(vec_ptr);
                 f(idx);
             }
-            Inst::VecSet { vec_ptr, idx, val, .. } => {
+            Inst::VecSet {
+                vec_ptr, idx, val, ..
+            }
+            | Inst::StoreIdx {
+                base: vec_ptr,
+                idx,
+                val,
+                ..
+            } => {
                 f(vec_ptr);
                 f(idx);
                 f(val);
