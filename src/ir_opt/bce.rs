@@ -435,3 +435,323 @@ pub(super) fn hoist_vec_data_ptrs(func: &mut IrFunc) {
         bb.insts = new_insts;
     }
 }
+
+/// Optimize `v = vec_new(r, n); i = 0; while i < n { vec_push(v, x); i += 1 }`:
+/// 1. Replace `VecPush` inside the fill loop with unchecked `StoreIdx(data_ptr, i, x)`
+///    (since `cap == n` and `0 <= i < n` is proven), and write `v.len = n` once on exit.
+/// 2. Any subsequent `k = 0; while k < n { ... vec_get(v, k) ... }` loop (with no further
+///    resizes of `v`) is rewritten to unchecked `LoadIdx(data_ptr, k)` / `StoreIdx`.
+pub(super) fn optimize_counted_vec_fill(func: &mut IrFunc) {
+    let bb_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+
+    let mut slot_origin: HashMap<VReg, SlotId> = HashMap::new();
+    let mut const_ints: HashMap<VReg, i64> = HashMap::new();
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+    let mut store_counts: HashMap<SlotId, usize> = HashMap::new();
+    let mut push_counts: HashMap<SlotId, usize> = HashMap::new();
+    let mut bad_vecs: HashSet<SlotId> = HashSet::new();
+    let mut vec_new_defs: HashMap<VReg, (SlotId, bool)> = HashMap::new(); // dst -> (cap_slot, is_u8)
+    let mut vec_new_slots: Vec<(usize, SlotId, SlotId, bool)> = Vec::new(); // (bb_pos, vec_slot, cap_slot, is_u8)
+
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        for inst in &bb.insts {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    const_ints.insert(dst, val);
+                }
+                Inst::LoadSlot { dst, slot } => {
+                    slot_origin.insert(dst, slot);
+                }
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(slot);
+                }
+                Inst::VecNew { dst, cap, is_u8, .. } => {
+                    if let Some(&cap_slot) = slot_origin.get(&cap) {
+                        vec_new_defs.insert(dst, (cap_slot, is_u8));
+                    }
+                }
+                Inst::StoreSlot { slot, src } => {
+                    *store_counts.entry(slot).or_insert(0) += 1;
+                    if let Some(&(cap_slot, is_u8)) = vec_new_defs.get(&src) {
+                        vec_new_slots.push((pos, slot, cap_slot, is_u8));
+                    }
+                }
+                Inst::VecPush { vec_ptr, .. } => {
+                    if let Some(&s) = slot_origin.get(&vec_ptr) {
+                        *push_counts.entry(s).or_insert(0) += 1;
+                    }
+                }
+                Inst::VecPop { vec_ptr, .. } | Inst::VecClear { vec_ptr } => {
+                    if let Some(&s) = slot_origin.get(&vec_ptr) {
+                        bad_vecs.insert(s);
+                    }
+                }
+                Inst::Call { ref args, .. }
+                | Inst::Call2 { ref args, .. }
+                | Inst::Call3 { ref args, .. }
+                | Inst::CallIndirect { ref args, .. } => {
+                    for a in args {
+                        if let Some(&s) = slot_origin.get(a) {
+                            bad_vecs.insert(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for (init_pos, vslot, cap_slot, is_u8) in vec_new_slots {
+        if pinned.contains(&vslot)
+            || pinned.contains(&cap_slot)
+            || bad_vecs.contains(&vslot)
+            || store_counts.get(&vslot).copied().unwrap_or(0) != 1
+            || store_counts.get(&cap_slot).copied().unwrap_or(0) != 1
+            || push_counts.get(&vslot).copied().unwrap_or(0) != 1
+        {
+            continue;
+        }
+        // Check `init_bb` falls straight into a loop header `hdr_bb`.
+        let Terminator::Br(hdr_id) = func.blocks[init_pos].term else {
+            continue;
+        };
+        let Some(&hdr_pos) = bb_pos.get(&hdr_id) else {
+            continue;
+        };
+        if hdr_pos <= init_pos {
+            continue;
+        }
+        let Terminator::CondBr {
+            cond,
+            then_bb: body_id,
+            else_bb: after_id,
+        } = func.blocks[hdr_pos].term
+        else {
+            continue;
+        };
+        let (Some(&body_pos), Some(&after_pos)) = (bb_pos.get(&body_id), bb_pos.get(&after_id))
+        else {
+            continue;
+        };
+        if !matches!(func.blocks[body_pos].term, Terminator::Br(t) if t == hdr_id) {
+            continue;
+        }
+        let Some(Inst::Cmp {
+            op: CmpOp::Lt,
+            lhs,
+            rhs,
+            ..
+        }) = func.blocks[hdr_pos]
+            .insts
+            .iter()
+            .rev()
+            .find(|i| matches!(i, Inst::Cmp { dst, .. } if *dst == cond))
+        else {
+            continue;
+        };
+        let Some(&i_slot) = slot_origin.get(lhs) else {
+            continue;
+        };
+        if slot_origin.get(rhs) != Some(&cap_slot) || pinned.contains(&i_slot) {
+            continue;
+        }
+        // Verify `i_slot` is initialized to 0 in `init_bb`.
+        let init_zero = func.blocks[init_pos].insts.iter().any(|i| {
+            matches!(i, Inst::StoreSlot { slot, src } if *slot == i_slot && const_ints.get(src) == Some(&0))
+        });
+        if !init_zero || store_counts.get(&i_slot).copied().unwrap_or(0) != 2 {
+            continue;
+        }
+        // Verify `body_bb` has exactly one VecPush(vslot, val) before `i_slot = i_slot + 1`,
+        // and no other Vec access on `vslot`.
+        let mut push_idx: Option<(usize, VReg)> = None;
+        let mut body_ok = true;
+        let mut inc_idx: Option<usize> = None;
+        let mut add_defs: HashMap<VReg, (VReg, VReg)> = HashMap::new();
+        for (idx, inst) in func.blocks[body_pos].insts.iter().enumerate() {
+            match *inst {
+                Inst::Add { dst, lhs, rhs, .. } => {
+                    add_defs.insert(dst, (lhs, rhs));
+                }
+                Inst::VecPush { vec_ptr, val, .. } => {
+                    if slot_origin.get(&vec_ptr) == Some(&vslot) {
+                        if push_idx.is_some() || inc_idx.is_some() {
+                            body_ok = false;
+                        }
+                        push_idx = Some((idx, val));
+                    }
+                }
+                Inst::VecGet { vec_ptr, .. }
+                | Inst::VecSet { vec_ptr, .. }
+                | Inst::VecLen { vec_ptr, .. }
+                | Inst::VecCap { vec_ptr, .. } => {
+                    if slot_origin.get(&vec_ptr) == Some(&vslot) {
+                        body_ok = false;
+                    }
+                }
+                Inst::StoreSlot { slot, src } if slot == i_slot => {
+                    let is_inc = add_defs.get(&src).is_some_and(|&(a, b)| {
+                        (slot_origin.get(&a) == Some(&i_slot) && const_ints.get(&b) == Some(&1))
+                            || (slot_origin.get(&b) == Some(&i_slot)
+                                && const_ints.get(&a) == Some(&1))
+                    });
+                    if !is_inc || inc_idx.is_some() {
+                        body_ok = false;
+                    }
+                    inc_idx = Some(idx);
+                }
+                _ => {}
+            }
+        }
+        let Some((p_i, push_val)) = push_idx else {
+            continue;
+        };
+        if !body_ok || inc_idx.is_none() {
+            continue;
+        }
+
+        // Allocate `data_slot` and hoist `data_ptr = [v + 0]` in `init_bb`.
+        let data_slot = SlotId(func.slot_words.len() as u32);
+        func.slot_words.push(1);
+        let vp_v = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let dp_v = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let mut init_tail = vec![
+            Inst::LoadSlot {
+                dst: vp_v,
+                slot: vslot,
+            },
+            Inst::LoadMem {
+                dst: dp_v,
+                ptr: vp_v,
+                offset: 0,
+            },
+            Inst::StoreSlot {
+                slot: data_slot,
+                src: dp_v,
+            },
+        ];
+        func.blocks[init_pos].insts.append(&mut init_tail);
+
+        // Replace `VecPush` in `body_bb` with `StoreIdx(data_ptr, i, val, is_u8)`.
+        let dp_b = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let i_b = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        func.blocks[body_pos].insts.splice(
+            p_i..=p_i,
+            [
+                Inst::LoadSlot {
+                    dst: dp_b,
+                    slot: data_slot,
+                },
+                Inst::LoadSlot {
+                    dst: i_b,
+                    slot: i_slot,
+                },
+                Inst::StoreIdx {
+                    base: dp_b,
+                    idx: i_b,
+                    val: push_val,
+                    is_u8,
+                },
+            ],
+        );
+
+        // Set `v.len = n` once on exit in `after_bb`.
+        let vp_a = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let n_a = VReg(func.next_vreg);
+        func.next_vreg += 1;
+        let mut after_head = vec![
+            Inst::LoadSlot {
+                dst: vp_a,
+                slot: vslot,
+            },
+            Inst::LoadSlot {
+                dst: n_a,
+                slot: cap_slot,
+            },
+            Inst::StoreMem {
+                ptr: vp_a,
+                offset: 8,
+                src: n_a,
+            },
+        ];
+        after_head.append(&mut func.blocks[after_pos].insts);
+        func.blocks[after_pos].insts = after_head;
+
+        // Also optimize an immediate follow-up read loop `k = 0; while k < n { ... vec_get(v, k) ... }`
+        // in `after_bb` -> `hdr2` -> `body2`.
+        if let Terminator::Br(hdr2_id) = func.blocks[after_pos].term
+            && let Some(&hdr2_pos) = bb_pos.get(&hdr2_id)
+            && hdr2_pos > after_pos
+            && let Terminator::CondBr {
+                cond: cond2,
+                then_bb: body2_id,
+                ..
+            } = func.blocks[hdr2_pos].term
+            && let Some(&body2_pos) = bb_pos.get(&body2_id)
+            && matches!(func.blocks[body2_pos].term, Terminator::Br(t) if t == hdr2_id)
+            && let Some(Inst::Cmp {
+                op: CmpOp::Lt,
+                lhs: l2,
+                rhs: r2,
+                ..
+            }) = func.blocks[hdr2_pos]
+                .insts
+                .iter()
+                .rev()
+                .find(|i| matches!(i, Inst::Cmp { dst, .. } if *dst == cond2))
+            && let Some(&k_slot) = slot_origin.get(l2)
+            && slot_origin.get(r2) == Some(&cap_slot)
+            && !pinned.contains(&k_slot)
+            && store_counts.get(&k_slot).copied().unwrap_or(0) == 2
+            && func.blocks[after_pos].insts.iter().any(|i| {
+                matches!(i, Inst::StoreSlot { slot, src } if *slot == k_slot && const_ints.get(src) == Some(&0))
+            })
+        {
+            let mut new_b2 = Vec::with_capacity(func.blocks[body2_pos].insts.len());
+            let mut k_mod = false;
+            for inst in func.blocks[body2_pos].insts.drain(..) {
+                match inst {
+                    Inst::StoreSlot { slot, src } if slot == k_slot => {
+                        k_mod = true;
+                        new_b2.push(Inst::StoreSlot { slot, src });
+                    }
+                    Inst::VecGet {
+                        dst,
+                        vec_ptr,
+                        idx,
+                        is_u8: g_u8,
+                        ..
+                    } if !k_mod
+                        && slot_origin.get(&vec_ptr) == Some(&vslot)
+                        && slot_origin.get(&idx) == Some(&k_slot) =>
+                    {
+                        let dp_r = VReg(func.next_vreg);
+                        func.next_vreg += 1;
+                        new_b2.push(Inst::LoadSlot {
+                            dst: dp_r,
+                            slot: data_slot,
+                        });
+                        new_b2.push(Inst::LoadIdx {
+                            dst,
+                            base: dp_r,
+                            idx,
+                            is_u8: g_u8,
+                        });
+                    }
+                    other => new_b2.push(other),
+                }
+            }
+            func.blocks[body2_pos].insts = new_b2;
+        }
+    }
+}
