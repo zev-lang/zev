@@ -196,21 +196,26 @@ fn cross_target_compile_matrix_all_5_targets() {
     }
 }
 
-/// Deterministic seeded fuzzing of lexer, parser, sema, and formatter (1,500 inputs):
-/// guarantees zero compiler panics and valid diagnostics on arbitrary/malformed source.
+/// Deterministic seeded fuzzing of lexer, parser, sema, and formatter (5,000 token-soup
+/// inputs + 500 structured mutations + 500 arbitrary UTF-8 strings): guarantees zero
+/// compiler panics, formatter idempotence, and valid diagnostics.
 #[test]
 fn fuzz_frontend_no_panics_1500_inputs() {
     let tokens = [
         "fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "region",
-        "struct", "enum", "ref", "mut", "move", "true", "false", "main", "x", "y", "i64", "bool",
-        "str", "u8", "f64", "Vec", "Option", "Result", "(", ")", "{", "}", "[", "]", ":", ";",
-        ",", ".", "->", "=>", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "==", "!=",
-        "<", "<=", ">", ">=", "&&", "||", "!", "=", "?", "0", "1", "42", "3.14", "\"hi\"",
-        "\"\\n\"", "//c\n", "/*b*/", "@test", "as", "break", "continue",
+        "struct", "enum", "trait", "impl", "import", "extern", "\"C\"", "ref", "mut", "move",
+        "true", "false", "main", "x", "y", "i64", "i32", "u64", "bool", "str", "u8", "f64",
+        "Vec", "StrBuf", "Option", "Result", "filled", "from", "with_cap", "new", "print",
+        "println", "eprintln", "(", ")", "{", "}", "[", "]", ":", ";", ",", ".", "..", "..=",
+        "->", "=>", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "+=", "-=",
+        "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "==", "!=", "<", "<=", ">", ">=",
+        "&&", "||", "!", "=", "?", "0", "1", "42", "0xFF", "0b1010", "3.14", "\"hi\"",
+        "\"\\n\"", "\"a=$x\"", "\"${1+2}\"", "\"${\"", "//c\n", "/*b*/", "@test", "as",
+        "break", "continue", "unsafe",
     ];
     let mut rng = 0xDEAD_BEEF_CAFE_BABEu64;
-    for case in 0..1500usize {
-        let len = (lcg_next(&mut rng) % 24) as usize;
+    for case in 0..5000usize {
+        let len = (lcg_next(&mut rng) % 28) as usize;
         let mut src = String::new();
         for _ in 0..len {
             let tok = tokens[(lcg_next(&mut rng) as usize) % tokens.len()];
@@ -234,6 +239,60 @@ fn fuzz_frontend_no_panics_1500_inputs() {
                 let human = render_diagnostics(&diags, "fuzz.zev", &src, ErrorFormat::Human);
                 assert!(!human.is_empty());
             }
+        }
+    }
+
+    // Structured mutations of valid modern Zev snippets (hits deeper parser/sema paths).
+    let seeds = [
+        "trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }\nstruct P { x: i64 }\nimpl Eq for P { fn eq(self: ref P, other: ref P) -> bool { return self.x == other.x } }\nfn main() -> i64 { let a = P { x: 1 }\n return 0 }",
+        "fn main() -> i64 { region r { var v = Vec[i64].from(r, [1, 2, 3])\n var w = Vec[i64].filled(r, 4, 0)\n w[0] += v[1]\n println(\"${w[0]}\") }\n return 0 }",
+        "enum E { A, B(i64) }\nfn f(e: E) -> i64 { match e { E.A => { return 0 }\n E.B(x) => { return x } } }\nfn main() -> i64 { return f(E.B(7)) }",
+    ];
+    for case in 0..500usize {
+        let base = seeds[case % seeds.len()];
+        let mut chars: Vec<char> = base.chars().collect();
+        let edits = 1 + (lcg_next(&mut rng) % 4) as usize;
+        for _ in 0..edits {
+            if chars.is_empty() {
+                break;
+            }
+            let idx = (lcg_next(&mut rng) as usize) % chars.len();
+            match lcg_next(&mut rng) % 3 {
+                0 => {
+                    chars.remove(idx);
+                }
+                1 => {
+                    let tok = tokens[(lcg_next(&mut rng) as usize) % tokens.len()];
+                    let ins: Vec<char> = tok.chars().collect();
+                    chars.splice(idx..idx, ins);
+                }
+                _ => {
+                    let repl = b"()[]{}\"\\$;:~+=<>!&|.,0a_"[(lcg_next(&mut rng) as usize) % 24] as char;
+                    chars[idx] = repl;
+                }
+            }
+        }
+        let src: String = chars.into_iter().collect();
+        let _ = format_source(&src);
+        if let Err(diags) = check_source_with(&src, CompileOptions::default()) {
+            assert!(!diags.is_empty(), "empty diag list on mutation {}", case);
+            let _ = render_diagnostics(&diags, "mut.zev", &src, ErrorFormat::Json);
+        }
+    }
+
+    // Raw arbitrary byte-derived strings (unterminated quotes, comments, control chars).
+    let alphabet: Vec<char> = "fn let var {}[](),.:;=+-*/%&|^~<>!?\"'$\\@# \t\n\r01239aAzZ_\u{00e9}\u{1f600}"
+        .chars()
+        .collect();
+    for case in 0..500usize {
+        let len = (lcg_next(&mut rng) % 80) as usize;
+        let mut src = String::new();
+        for _ in 0..len {
+            src.push(alphabet[(lcg_next(&mut rng) as usize) % alphabet.len()]);
+        }
+        let _ = format_source(&src);
+        if let Err(diags) = check_source_with(&src, CompileOptions::default()) {
+            assert!(!diags.is_empty(), "empty diag list on raw case {}", case);
         }
     }
 }

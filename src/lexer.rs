@@ -469,7 +469,13 @@ fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Token
                                 "invalid '\\x' hex escape (expected two hex digits)",
                                 Span::new(pos - 1, pos + 3),
                             ));
-                            pos += 2;
+                            // Only advance past ASCII bytes so we never split a UTF-8 char.
+                            if bytes[pos + 1] < 0x80 {
+                                pos += 1;
+                                if bytes[pos + 1] < 0x80 {
+                                    pos += 1;
+                                }
+                            }
                         }
                     } else {
                         diags.push(Diagnostic::new(
@@ -479,12 +485,15 @@ fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Token
                         ));
                     }
                 }
-                other => {
+                _ => {
+                    let ch = source[pos..].chars().next().unwrap_or('\0');
                     diags.push(Diagnostic::new(
                         "Z0004",
-                        format!("unknown escape sequence '\\{}'", other as char),
-                        Span::new(pos - 1, pos + 1),
+                        format!("unknown escape sequence '\\{}'", ch),
+                        Span::new(pos - 1, pos + ch.len_utf8()),
                     ));
+                    pos += ch.len_utf8();
+                    continue;
                 }
             }
             pos += 1;
