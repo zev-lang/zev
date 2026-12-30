@@ -37,7 +37,7 @@ const LEAF_ALLOC_REGS: [Reg; 7] = [
     Reg::R10,
     Reg::R11,
 ];
-const LEAF_ALLOC_REGS_NO_DIV: [Reg; 9] = [
+const LEAF_ALLOC_REGS_NO_DIV: [Reg; 10] = [
     Reg::Rbx,
     Reg::R12,
     Reg::R13,
@@ -47,6 +47,7 @@ const LEAF_ALLOC_REGS_NO_DIV: [Reg; 9] = [
     Reg::R11,
     Reg::R8,
     Reg::R9,
+    Reg::Rdi,
 ];
 
 pub(super) enum FixupTarget {

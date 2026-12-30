@@ -246,9 +246,9 @@ pub(super) fn compile_func(
     let (vreg_regs, vreg_callee_used) =
         linear_scan_vregs(func, &cross_block_vregs, &vreg_uses, &free_callee_regs);
     used_callee_regs.extend(vreg_callee_used);
-    // Drop callee-saved regs promoted to XMM and caller-saved leaf scratch regs (R8..R11).
+    // Drop callee-saved regs promoted to XMM and caller-saved leaf scratch regs (Rdi, R8..R11).
     used_callee_regs.retain(|r| {
-        !matches!(r, Reg::R8 | Reg::R9 | Reg::R10 | Reg::R11)
+        !matches!(r, Reg::Rdi | Reg::R8 | Reg::R9 | Reg::R10 | Reg::R11)
             && (slot_regs.values().any(|sr| sr == r) || vreg_regs.values().any(|vr| vr == r))
     });
 
