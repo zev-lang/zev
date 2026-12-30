@@ -544,9 +544,11 @@ impl Checker {
                 }
 
                 // Built-in region Vec allocation: vec_new[T](region_name, cap: i64) -> Vec[T]
-                // and vec_filled[T](region_name, count: i64, val: T) -> Vec[T]
-                if callee == "vec_new" || callee == "vec_filled" {
+                // vec_filled[T](region_name, count: i64, val: T) -> Vec[T]
+                // and vec_from[T](region_name, elem1, elem2, ...) -> Vec[T]
+                if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" {
                     let is_filled = callee == "vec_filled";
+                    let is_from = callee == "vec_from";
                     let elem_ty = if type_args.is_empty() {
                         Type::I64
                     } else if type_args.len() == 1 {
@@ -580,19 +582,30 @@ impl Checker {
                         ));
                         Type::I64
                     };
-                    let expected_args = if is_filled { 3 } else { 2 };
-                    if args.len() != expected_args {
-                        self.diags.push(Diagnostic::new(
-                            "Z1006",
-                            format!(
-                                "'{}' expects {} arguments, found {}",
-                                callee,
-                                expected_args,
-                                args.len()
-                            ),
-                            expr.span,
-                        ));
-                        return None;
+                    if is_from {
+                        if args.is_empty() {
+                            self.diags.push(Diagnostic::new(
+                                "Z1006",
+                                "'vec_from' expects at least 1 argument (region)",
+                                expr.span,
+                            ));
+                            return None;
+                        }
+                    } else {
+                        let expected_args = if is_filled { 3 } else { 2 };
+                        if args.len() != expected_args {
+                            self.diags.push(Diagnostic::new(
+                                "Z1006",
+                                format!(
+                                    "'{}' expects {} arguments, found {}",
+                                    callee,
+                                    expected_args,
+                                    args.len()
+                                ),
+                                expr.span,
+                            ));
+                            return None;
+                        }
                     }
                     match &args[0].kind {
                         ExprKind::Ident(rname) => {
@@ -609,6 +622,25 @@ impl Checker {
                             format!("first argument to '{}' must be a region name", callee),
                             args[0].span,
                         )),
+                    }
+                    if is_from {
+                        for elem in &args[1..] {
+                            if let Some(vt) = self.check_expr(elem)
+                                && elem_ty != vt
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "'Vec[{}].from' element expected '{}', found '{}'",
+                                        elem_ty.name(),
+                                        elem_ty.name(),
+                                        vt.name()
+                                    ),
+                                    elem.span,
+                                ));
+                            }
+                        }
+                        return Some(Type::Vec(Box::new(elem_ty)));
                     }
                     if let Some(ct) = self.check_expr(&args[1])
                         && ct != Type::I64

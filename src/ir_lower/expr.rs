@@ -782,6 +782,84 @@ impl<'a> FuncLowerer<'a> {
                     return dst;
                 }
 
+                if callee == "vec_from" {
+                    let rname = match &args[0].kind {
+                        ExprKind::Ident(n) => n.clone(),
+                        _ => unreachable!(),
+                    };
+                    let state_slot = self.lookup_region_slot(&rname);
+                    let is_pair = type_args.first().is_some_and(|t| {
+                        matches!(
+                            t,
+                            Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                        )
+                    });
+                    let is_u8 = type_args
+                        .first()
+                        .is_some_and(|t| matches!(t, Type::U8));
+                    let count = args.len() - 1;
+                    let cap_words = if is_pair { count * 2 } else { count.max(1) };
+                    let cap = self.new_vreg();
+                    self.emit(Inst::ConstInt {
+                        dst: cap,
+                        val: cap_words as i64,
+                    });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VecNew {
+                        dst,
+                        state_slot,
+                        cap,
+                        is_u8,
+                    });
+                    let vec_slot = self.new_slot(1);
+                    self.emit(Inst::StoreSlot {
+                        slot: vec_slot,
+                        src: dst,
+                    });
+                    for elem in &args[1..] {
+                        if is_pair {
+                            let (t, v) = self.lower_pair_expr(elem);
+                            let vp1 = self.new_vreg();
+                            self.emit(Inst::LoadSlot {
+                                dst: vp1,
+                                slot: vec_slot,
+                            });
+                            self.emit(Inst::VecPush {
+                                vec_ptr: vp1,
+                                val: t,
+                                is_u8: false,
+                            });
+                            let vp2 = self.new_vreg();
+                            self.emit(Inst::LoadSlot {
+                                dst: vp2,
+                                slot: vec_slot,
+                            });
+                            self.emit(Inst::VecPush {
+                                vec_ptr: vp2,
+                                val: v,
+                                is_u8: false,
+                            });
+                        } else {
+                            let val = self.lower_expr(elem);
+                            let vp = self.new_vreg();
+                            self.emit(Inst::LoadSlot {
+                                dst: vp,
+                                slot: vec_slot,
+                            });
+                            self.emit(Inst::VecPush {
+                                vec_ptr: vp,
+                                val,
+                                is_u8,
+                            });
+                        }
+                    }
+                    let out_v = self.new_vreg();
+                    self.emit(Inst::LoadSlot {
+                        dst: out_v,
+                        slot: vec_slot,
+                    });
+                    return out_v;
+                }
                 if callee == "vec_new" || callee == "vec_filled" {
                     let is_filled = callee == "vec_filled";
                     let rname = match &args[0].kind {

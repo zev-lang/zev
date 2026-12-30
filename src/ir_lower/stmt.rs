@@ -118,7 +118,7 @@ impl<'a> FuncLowerer<'a> {
                 callee,
                 type_args,
                 args,
-            } if callee == "vec_new" || callee == "vec_filled" => {
+            } if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" => {
                 let elem = type_args.first().cloned().unwrap_or(Type::I64);
                 Type::Vec(Box::new(elem))
             }
@@ -277,7 +277,7 @@ impl<'a> FuncLowerer<'a> {
                         let slot = self.new_slot(1);
                         self.define_var_ext(name.clone(), slot, Type::StrBuf, true);
                         self.emit(Inst::StoreSlot { slot, src: ptr });
-                    } else if callee == "vec_new" || callee == "vec_filled" {
+                    } else if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" {
                         let ptr = self.lower_expr(init);
                         let elem = self.infer_expr_type(init);
                         let slot = self.new_slot(1);

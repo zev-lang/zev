@@ -242,6 +242,12 @@ pub const ALL: &[BuiltinDef] = &[
         ret: None,
     },
     BuiltinDef {
+        name: "vec_from",
+        signature: "fn vec_from[T](r: region, elems: [T, ...]) -> Vec[T]",
+        params: None,
+        ret: None,
+    },
+    BuiltinDef {
         name: "vec_push",
         signature: "fn vec_push[T](v: mut Vec[T], val: T) -> ()",
         params: None,

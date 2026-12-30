@@ -354,8 +354,35 @@ impl Parser {
                         // Generic enum variant init: `Maybe[i64].Just(42)` or `Maybe[i64].Nothing`
                         self.advance(); // '.'
                         let (variant, mut end) = self.expect_ident("variant name")?;
-                        if name == "Vec" && matches!(variant.as_str(), "new" | "with_cap" | "filled") {
+                        if name == "Vec" && matches!(variant.as_str(), "new" | "with_cap" | "filled" | "from") {
                             self.expect(&TokenKind::LParen, "'('")?;
+                            if variant == "from" {
+                                let region_arg = self.parse_expr(0)?;
+                                self.expect(&TokenKind::Comma, "','")?;
+                                self.expect(&TokenKind::LBracket, "'['")?;
+                                let mut args = vec![region_arg];
+                                while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                                    args.push(self.parse_expr(0)?);
+                                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                                        self.advance();
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                self.expect(&TokenKind::RBracket, "']'")?;
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                }
+                                let close = self.expect(&TokenKind::RParen, "')'")?;
+                                return Ok(Expr {
+                                    kind: ExprKind::Call {
+                                        callee: "vec_from".to_string(),
+                                        type_args,
+                                        args,
+                                    },
+                                    span: tok.span.merge(close.span),
+                                });
+                            }
                             let mut args = Vec::new();
                             while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
                                 args.push(self.parse_expr(0)?);
