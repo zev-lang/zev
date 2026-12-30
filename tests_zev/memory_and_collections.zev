@@ -282,6 +282,35 @@ fn test_string_interpolation() -> i64 {
     return 0
 }
 
+@test
+fn test_vec_filled_and_from() -> i64 {
+    region r {
+        var a = Vec[i64].filled(r, 10, 7)
+        if vec_len(a) != 10 || a[0] != 7 || a[9] != 7 { return 1 }
+        a[4] = 100
+        if a[4] != 100 || a[3] != 7 { return 2 }
+
+        var b = Vec[u8].filled(r, 4, 65 as u8)
+        if vec_len(b) != 4 || (b[0] as i64) != 65 || (b[3] as i64) != 65 { return 3 }
+
+        var s = Vec[str].filled(r, 3, "hi")
+        if vec_len(s) != 3 || !str_eq(s[0], "hi") || !str_eq(s[2], "hi") { return 4 }
+
+        let nums = Vec[i64].from(r, [10, 20, 30,])
+        if vec_len(nums) != 3 || nums[0] + nums[1] + nums[2] != 60 { return 5 }
+
+        let bytes = Vec[u8].from(r, [65 as u8, 66 as u8])
+        if vec_len(bytes) != 2 || (bytes[1] as i64) != 66 { return 6 }
+
+        let words = Vec[str].from(r, ["zev", "lang"])
+        if vec_len(words) != 2 || !str_eq(words[0], "zev") || !str_eq(words[1], "lang") { return 7 }
+
+        let empty = Vec[i64].from(r, [])
+        if vec_len(empty) != 0 { return 8 }
+    }
+    return 0
+}
+
 fn main() -> i64 {
     return 0
 }
