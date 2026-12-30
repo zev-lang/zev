@@ -254,13 +254,17 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     continue;
                 };
                 let leaf = &multi_leaves[&callee];
-                // Don't inline a Vec-reading loop into a caller that resizes Vecs
-                // (e.g. `VecPush`), which prevents `hoist_vec_data_ptrs` and AVX2
-                // `vectorize_vec_sum` from proving backing-buffer invariance.
-                let leaf_reads_vec_len = leaf
-                    .blocks
-                    .iter()
-                    .any(|b| b.insts.iter().any(|i| matches!(i, Inst::VecLen { .. })));
+                // Don't inline a Vec-accessing loop into a caller that resizes Vecs
+                // (e.g. `VecPush`), which prevents `hoist_vec_data_ptrs`, range-guard
+                // hoisting, and AVX2 `vectorize_vec_sum` from proving backing-buffer invariance.
+                let leaf_touches_vec = leaf.blocks.iter().any(|b| {
+                    b.insts.iter().any(|i| {
+                        matches!(
+                            i,
+                            Inst::VecLen { .. } | Inst::VecGet { .. } | Inst::VecSet { .. }
+                        )
+                    })
+                });
                 let leaf_has_backedge = {
                     let pos: HashMap<BlockId, usize> = leaf
                         .blocks
@@ -290,7 +294,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                         )
                     })
                 });
-                if leaf_reads_vec_len && leaf_has_backedge && caller_resizes_vec {
+                if leaf_touches_vec && leaf_has_backedge && caller_resizes_vec {
                     bi += 1;
                     continue;
                 }

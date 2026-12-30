@@ -172,7 +172,29 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
         .map(|(i, bb)| (bb.id, i))
         .collect();
 
+    // Estimate loop nesting depth per block from back-edges so inner-loop vars win r10/r11.
+    let mut loop_depth: Vec<u32> = vec![0; func.blocks.len()];
+    for (from_pos, bb) in func.blocks.iter().enumerate() {
+        let targets: [Option<BlockId>; 2] = match bb.term {
+            Terminator::Br(t) => [Some(t), None],
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => [Some(then_bb), Some(else_bb)],
+            _ => [None, None],
+        };
+        for t in targets.into_iter().flatten() {
+            if let Some(&to_pos) = id_to_pos.get(&t)
+                && to_pos <= from_pos
+            {
+                for d in &mut loop_depth[to_pos..=from_pos] {
+                    *d = (*d + 1).min(4);
+                }
+            }
+        }
+    }
+
     for (pos, bb) in func.blocks.iter().enumerate() {
+        let weight = 1usize << (loop_depth[pos] * 4);
         let mut clobbers = false;
         for inst in &bb.insts {
             match inst {
@@ -189,12 +211,12 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
                 }
                 Inst::LoadSlot { slot, .. } => {
                     use_blocks.entry(*slot).or_default().push(pos);
-                    *use_count.entry(*slot).or_insert(0) += 1;
+                    *use_count.entry(*slot).or_insert(0) += weight;
                 }
                 Inst::StoreSlot { slot, .. } => {
                     def_blocks.entry(*slot).or_default().push(pos);
                     use_blocks.entry(*slot).or_default().push(pos);
-                    *use_count.entry(*slot).or_insert(0) += 1;
+                    *use_count.entry(*slot).or_insert(0) += weight;
                 }
                 Inst::Call { .. }
                 | Inst::Call2 { .. }
