@@ -2,6 +2,38 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CapSource {
+    Slot(SlotId),
+    Const(i64),
+}
+
+fn cap_matches(
+    cap: CapSource,
+    v: VReg,
+    slot_origin: &HashMap<VReg, SlotId>,
+    const_ints: &HashMap<VReg, i64>,
+    slot_copies: &HashMap<SlotId, SlotId>,
+) -> bool {
+    match cap {
+        CapSource::Const(c) => const_ints.get(&v) == Some(&c),
+        CapSource::Slot(cs) => slot_origin.get(&v).is_some_and(|&s| {
+            s == cs || slot_copies.get(&s).copied() == Some(cs)
+        }),
+    }
+}
+
+fn emit_load_cap(cap: CapSource, next_vreg: &mut u32) -> Inst {
+    let dst = VReg(*next_vreg);
+    *next_vreg += 1;
+    match cap {
+        CapSource::Const(val) => Inst::ConstInt { dst, val },
+        CapSource::Slot(slot) => Inst::LoadSlot { dst, slot },
+    }
+}
+
+/// 1. Replace counted `i = 0; while i < cap { vec_push(v, val); i += 1 }` loops (when
+///    `v = vec_new(r, cap)` with matching `cap`) with unchecked `StoreIdx(data_ptr, i, val)`
 ///    (since `cap == n` and `0 <= i < n` is proven), and write `v.len = n` once on exit.
 /// 2. Any subsequent `k = 0; while k < n { ... vec_get(v, k) ... }` loop (with no further
 ///    resizes of `v`) is rewritten to unchecked `LoadIdx(data_ptr, k)` / `StoreIdx`.
@@ -13,14 +45,16 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
         .map(|(i, b)| (b.id, i))
         .collect();
 
+    let param_slots: HashSet<SlotId> = func.params.iter().map(|&(_, s)| s).collect();
     let mut slot_origin: HashMap<VReg, SlotId> = HashMap::new();
+    let mut slot_copies: HashMap<SlotId, SlotId> = HashMap::new();
     let mut const_ints: HashMap<VReg, i64> = HashMap::new();
     let mut pinned: HashSet<SlotId> = HashSet::new();
     let mut store_counts: HashMap<SlotId, usize> = HashMap::new();
     let mut push_counts: HashMap<SlotId, usize> = HashMap::new();
     let mut bad_vecs: HashSet<SlotId> = HashSet::new();
-    let mut vec_new_defs: HashMap<VReg, (SlotId, bool)> = HashMap::new(); // dst -> (cap_slot, is_u8)
-    let mut vec_new_slots: Vec<(usize, SlotId, SlotId, bool)> = Vec::new(); // (bb_pos, vec_slot, cap_slot, is_u8)
+    let mut vec_new_defs: HashMap<VReg, (CapSource, bool)> = HashMap::new();
+    let mut vec_new_slots: Vec<(usize, SlotId, CapSource, bool)> = Vec::new();
 
     for (pos, bb) in func.blocks.iter().enumerate() {
         for inst in &bb.insts {
@@ -36,13 +70,20 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
                 }
                 Inst::VecNew { dst, cap, is_u8, .. } => {
                     if let Some(&cap_slot) = slot_origin.get(&cap) {
-                        vec_new_defs.insert(dst, (cap_slot, is_u8));
+                        vec_new_defs.insert(dst, (CapSource::Slot(cap_slot), is_u8));
+                    } else if let Some(&c) = const_ints.get(&cap)
+                        && c >= 0
+                    {
+                        vec_new_defs.insert(dst, (CapSource::Const(c), is_u8));
                     }
                 }
                 Inst::StoreSlot { slot, src } => {
                     *store_counts.entry(slot).or_insert(0) += 1;
-                    if let Some(&(cap_slot, is_u8)) = vec_new_defs.get(&src) {
-                        vec_new_slots.push((pos, slot, cap_slot, is_u8));
+                    if let Some(&src_slot) = slot_origin.get(&src) {
+                        slot_copies.insert(slot, src_slot);
+                    }
+                    if let Some(&(cap_src, is_u8)) = vec_new_defs.get(&src) {
+                        vec_new_slots.push((pos, slot, cap_src, is_u8));
                     }
                 }
                 Inst::VecPush { vec_ptr, .. } => {
@@ -70,12 +111,20 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
         }
     }
 
-    for (init_pos, vslot, cap_slot, is_u8) in vec_new_slots {
+    for (init_pos, vslot, cap_src, is_u8) in vec_new_slots {
+        let cap_ok = match cap_src {
+            CapSource::Const(_) => true,
+            CapSource::Slot(cs) => {
+                !pinned.contains(&cs)
+                    && (store_counts.get(&cs).copied().unwrap_or(0) == 1
+                        || (param_slots.contains(&cs)
+                            && store_counts.get(&cs).copied().unwrap_or(0) == 0))
+            }
+        };
         if pinned.contains(&vslot)
-            || pinned.contains(&cap_slot)
+            || !cap_ok
             || bad_vecs.contains(&vslot)
             || store_counts.get(&vslot).copied().unwrap_or(0) != 1
-            || store_counts.get(&cap_slot).copied().unwrap_or(0) != 1
             || push_counts.get(&vslot).copied().unwrap_or(0) != 1
         {
             continue;
@@ -121,7 +170,9 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
         let Some(&i_slot) = slot_origin.get(lhs) else {
             continue;
         };
-        if slot_origin.get(rhs) != Some(&cap_slot) || pinned.contains(&i_slot) {
+        if !cap_matches(cap_src, *rhs, &slot_origin, &const_ints, &slot_copies)
+            || pinned.contains(&i_slot)
+        {
             continue;
         }
         // Verify `i_slot` is initialized to 0 in `init_bb`.
@@ -231,17 +282,14 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
         // Set `v.len = n` once on exit in `after_bb`.
         let vp_a = VReg(func.next_vreg);
         func.next_vreg += 1;
-        let n_a = VReg(func.next_vreg);
-        func.next_vreg += 1;
+        let load_cap_inst = emit_load_cap(cap_src, &mut func.next_vreg);
+        let n_a = VReg(func.next_vreg - 1);
         let mut after_head = vec![
             Inst::LoadSlot {
                 dst: vp_a,
                 slot: vslot,
             },
-            Inst::LoadSlot {
-                dst: n_a,
-                slot: cap_slot,
-            },
+            load_cap_inst,
             Inst::StoreMem {
                 ptr: vp_a,
                 offset: 8,
@@ -274,7 +322,7 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
                 .rev()
                 .find(|i| matches!(i, Inst::Cmp { dst, .. } if *dst == cond2))
             && let Some(&k_slot) = slot_origin.get(l2)
-            && slot_origin.get(r2) == Some(&cap_slot)
+            && cap_matches(cap_src, *r2, &slot_origin, &const_ints, &slot_copies)
             && !pinned.contains(&k_slot)
             && store_counts.get(&k_slot).copied().unwrap_or(0) == 2
             && func.blocks[after_pos].insts.iter().any(|i| {
@@ -446,7 +494,7 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
             let Some(&idx_slot) = slot_origin.get(hl) else {
                 continue;
             };
-            if slot_origin.get(hr) != Some(&cap_slot)
+            if !cap_matches(cap_src, *hr, &slot_origin, &const_ints, &slot_copies)
                 || !slot_nonneg_var_step(&func.blocks, idx_slot)
             {
                 continue;
