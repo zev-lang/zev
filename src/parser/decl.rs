@@ -5,6 +5,20 @@ use crate::lexer::TokenKind;
 use super::Parser;
 
 impl Parser {
+    pub(super) fn parse_impl(&mut self) -> Result<Vec<FuncDecl>, ()> {
+        self.expect(&TokenKind::Impl, "'impl'")?;
+        let (type_name, _) = self.expect_ident("type name")?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let mut f = self.parse_func()?;
+            f.name = format!("{}__{}", type_name, f.name);
+            methods.push(f);
+        }
+        self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(methods)
+    }
+
     pub(super) fn parse_import(&mut self) -> Result<ImportDecl, ()> {
         let kw = self.expect(&TokenKind::Import, "'import'")?;
         let (first, mut end) = self.expect_ident("module path")?;

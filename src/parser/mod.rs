@@ -31,6 +31,10 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 Ok(e) => enums.push(e),
                 Err(()) => p.sync_to_top(),
             },
+            TokenKind::Impl => match p.parse_impl() {
+                Ok(mut methods) => functions.append(&mut methods),
+                Err(()) => p.sync_to_top(),
+            },
             TokenKind::Ident(s) if s == "extern" => match p.parse_extern_func() {
                 Ok(ef) => externs.push(ef),
                 Err(()) => p.sync_to_top(),
@@ -43,7 +47,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 let tok = p.peek().clone();
                 p.error(
                     "Z0101",
-                    format!("expected 'import', 'fn', 'extern', '@test', 'enum', or 'struct', found {:?}", tok.kind),
+                    format!("expected 'import', 'fn', 'extern', '@test', 'enum', 'struct', or 'impl', found {:?}", tok.kind),
                     tok.span,
                 );
                 p.advance();
@@ -133,7 +137,7 @@ impl Parser {
         while !self.is_eof() {
             if matches!(
                 self.peek_kind(),
-                TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Import | TokenKind::At
+                TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Import | TokenKind::At
             ) {
                 return;
             }

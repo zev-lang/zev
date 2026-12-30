@@ -843,6 +843,23 @@ impl<'a> FuncLowerer<'a> {
                     };
                 }
 
+                let mut resolved_callee = callee.clone();
+                if !self.func_param_tys.contains_key(callee)
+                    && let Some(a0) = args.first()
+                {
+                    let recv_ty = self.infer_expr_type(a0);
+                    let base = match recv_ty {
+                        Type::Ref(inner) | Type::Mut(inner) => *inner,
+                        other => other,
+                    };
+                    if let Type::Struct(tname) | Type::Enum(tname) = base {
+                        let mangled = format!("{}__{}", tname, callee);
+                        if self.func_param_tys.contains_key(&mangled) {
+                            resolved_callee = mangled;
+                        }
+                    }
+                }
+                let callee = &resolved_callee;
                 let mut arg_regs = Vec::with_capacity(args.len());
                 let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
                 for (i, a) in args.iter().enumerate() {

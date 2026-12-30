@@ -751,26 +751,54 @@ impl Checker {
                     return self.check_expr(&args[1]);
                 }
 
+                let mut resolved_callee = callee.clone();
                 let sig = match self.funcs.get(callee).cloned() {
                     Some(s) => s,
-                    None => match self.lookup_var(callee).map(|v| v.ty.clone()) {
-                        Some(Type::Fn(params, ret_ty)) => super::FuncSig {
-                            params,
-                            ret_ty: *ret_ty,
-                        },
-                        _ => {
-                            self.diags.push(Diagnostic::new(
-                                "Z1004",
-                                format!("unknown function '{}'", callee),
-                                expr.span,
-                            ));
-                            for a in args {
-                                self.check_expr(a);
+                    None => {
+                        let method_hit = args.first().and_then(|a0| {
+                            let recv_ty = match &a0.kind {
+                                ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
+                                    self.lookup_var(name).map(|v| v.ty.clone())
+                                }
+                                _ => None,
+                            }?;
+                            let base = match recv_ty {
+                                Type::Ref(inner) | Type::Mut(inner) => *inner,
+                                other => other,
+                            };
+                            let tname = match base {
+                                Type::Struct(s) | Type::Enum(s) => s,
+                                _ => return None,
+                            };
+                            let mangled = format!("{}__{}", tname, callee);
+                            let s = self.funcs.get(&mangled)?.clone();
+                            Some((mangled, s))
+                        });
+                        if let Some((mangled, s)) = method_hit {
+                            resolved_callee = mangled;
+                            s
+                        } else {
+                            match self.lookup_var(callee).map(|v| v.ty.clone()) {
+                                Some(Type::Fn(params, ret_ty)) => super::FuncSig {
+                                    params,
+                                    ret_ty: *ret_ty,
+                                },
+                                _ => {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1004",
+                                        format!("unknown function '{}'", callee),
+                                        expr.span,
+                                    ));
+                                    for a in args {
+                                        self.check_expr(a);
+                                    }
+                                    return None;
+                                }
                             }
-                            return None;
                         }
-                    },
+                    }
                 };
+                let callee = &resolved_callee;
                 if args.len() != sig.params.len() {
                     self.diags.push(Diagnostic::new(
                         "Z1006",
