@@ -44,6 +44,8 @@ fn keyword_kind(text: str) -> i64 {
     if str_eq(text, "as") { return 30 }
     if str_eq(text, "true") { return 31 }
     if str_eq(text, "false") { return 32 }
+    if str_eq(text, "trait") { return 33 }
+    if str_eq(text, "impl") { return 34 }
     return 1 // Ident
 }
 
@@ -62,6 +64,11 @@ fn two_char_kind(a: i64, b: i64) -> i64 {
     if a == 43 && b == 61 { return 51 } // +=
     if a == 45 && b == 61 { return 52 } // -=
     if a == 42 && b == 61 { return 53 } // *=
+    if a == 47 && b == 61 { return 54 } // /=
+    if a == 37 && b == 61 { return 55 } // %=
+    if a == 38 && b == 61 { return 56 } // &=
+    if a == 124 && b == 61 { return 57 } // |=
+    if a == 94 && b == 61 { return 58 } // ^=
     return 0
 }
 
@@ -91,6 +98,7 @@ fn one_char_kind(b: i64) -> i64 {
         38 => return 81, // &
         124 => return 82, // |
         94 => return 83, // ^
+        126 => return 84, // ~
         _ => return 99,
     }
 }
@@ -181,6 +189,26 @@ fn lex_into(src: str, kinds: mut Vec[i64], starts: mut Vec[i64], ends: mut Vec[i
             vec_push(starts, start)
             vec_push(ends, pos)
             continue
+        }
+
+        // Three-char operator (`<<=`, `>>=`)
+        if pos + 2 < n {
+            let c1 = str_byte_at(src, pos + 1)
+            let c2 = str_byte_at(src, pos + 2)
+            if b == 60 && c1 == 60 && c2 == 61 {
+                pos = pos + 3
+                vec_push(kinds, 59)
+                vec_push(starts, start)
+                vec_push(ends, pos)
+                continue
+            }
+            if b == 62 && c1 == 62 && c2 == 61 {
+                pos = pos + 3
+                vec_push(kinds, 600)
+                vec_push(starts, start)
+                vec_push(ends, pos)
+                continue
+            }
         }
 
         // Two-char operator

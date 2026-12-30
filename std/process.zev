@@ -16,7 +16,7 @@ fn proc_capture(cmd: str, out: mut StrBuf) -> Result[i64, i64] {
     let tmp = "/tmp/zev_proc_capture.out"
     let _ = sys_unlink(tmp)
     region r {
-        var full = sbuf_new(r, str_len(cmd) + 64)
+        var full = StrBuf.with_cap(r, str_len(cmd) + 64)
         sbuf_push_str(mut full, cmd)
         sbuf_push_str(mut full, " > ")
         sbuf_push_str(mut full, tmp)
@@ -60,7 +60,7 @@ fn test_std_process() -> i64 {
         return 2
     }
     region r {
-        var buf = sbuf_new(r, 64)
+        var buf = StrBuf.with_cap(r, 64)
         let res = proc_capture("printf hello", mut buf)
         if !is_ok(res) {
             return 3

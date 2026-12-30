@@ -869,21 +869,7 @@ impl Checker {
                                 }
                                 _ => None,
                             }?;
-                            let base = match recv_ty {
-                                Type::Ref(inner) | Type::Mut(inner) => *inner,
-                                other => other,
-                            };
-                            let tname = match base {
-                                Type::Struct(s) | Type::Enum(s) => s,
-                                Type::I64 => "i64".to_string(),
-                                Type::I32 => "i32".to_string(),
-                                Type::U64 => "u64".to_string(),
-                                Type::U8 => "u8".to_string(),
-                                Type::F64 => "f64".to_string(),
-                                Type::Bool => "bool".to_string(),
-                                Type::Str => "str".to_string(),
-                                _ => return None,
-                            };
+                            let tname = recv_ty.method_type_name()?;
                             let mangled = format!("{}__{}", tname, callee);
                             let s = self.funcs.get(&mangled)?.clone();
                             Some((mangled, s))

@@ -1017,22 +1017,7 @@ impl<'a> FuncLowerer<'a> {
                     && let Some(a0) = args.first()
                 {
                     let recv_ty = self.infer_expr_type(a0);
-                    let base = match recv_ty {
-                        Type::Ref(inner) | Type::Mut(inner) => *inner,
-                        other => other,
-                    };
-                    let tname_opt = match base {
-                        Type::Struct(s) | Type::Enum(s) => Some(s),
-                        Type::I64 => Some("i64".to_string()),
-                        Type::I32 => Some("i32".to_string()),
-                        Type::U64 => Some("u64".to_string()),
-                        Type::U8 => Some("u8".to_string()),
-                        Type::F64 => Some("f64".to_string()),
-                        Type::Bool => Some("bool".to_string()),
-                        Type::Str => Some("str".to_string()),
-                        _ => None,
-                    };
-                    if let Some(tname) = tname_opt {
+                    if let Some(tname) = recv_ty.method_type_name() {
                         let mangled = format!("{}__{}", tname, callee);
                         if self.func_param_tys.contains_key(&mangled) {
                             resolved_callee = mangled;

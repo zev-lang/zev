@@ -1,9 +1,3 @@
-fn println_i64(n: i64) -> i64 {
-    let n1 = print_i64(n)
-    let n2 = write_str("\n")
-    return n1 + n2
-}
-
 // Read one line (excluding trailing '\n') from `fd` into `buf`.
 // Returns Ok(bytes_read) (> 0 if data or newline seen), Ok(0) on immediate EOF, or Err(errno).
 fn read_line_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64] {
@@ -49,25 +43,25 @@ fn test_std_io_read_line_fd() -> i64 {
     }
     let rfd = unwrap_or(rr, -1)
     region r {
-        var b1 = sbuf_new(r, 64)
+        var b1 = StrBuf.with_cap(r, 64)
         let n1 = unwrap_or(read_line_fd(rfd, mut b1), -1)
         if n1 != 6 || !str_eq(sbuf_as_str(ref b1), "alpha") {
             sys_close(rfd)
             return 1
         }
-        var b2 = sbuf_new(r, 64)
+        var b2 = StrBuf.with_cap(r, 64)
         let n2 = unwrap_or(read_line_fd(rfd, mut b2), -1)
         if n2 != 5 || !str_eq(sbuf_as_str(ref b2), "beta") {
             sys_close(rfd)
             return 2
         }
-        var b3 = sbuf_new(r, 64)
+        var b3 = StrBuf.with_cap(r, 64)
         let n3 = unwrap_or(read_line_fd(rfd, mut b3), -1)
         if n3 != 5 || !str_eq(sbuf_as_str(ref b3), "gamma") {
             sys_close(rfd)
             return 3
         }
-        var b4 = sbuf_new(r, 64)
+        var b4 = StrBuf.with_cap(r, 64)
         let n4 = unwrap_or(read_line_fd(rfd, mut b4), -1)
         if n4 != 0 {
             sys_close(rfd)

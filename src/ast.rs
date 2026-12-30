@@ -50,6 +50,25 @@ impl Type {
         }
     }
 
+    /// Returns the base receiver type name used for `impl` method lookup (`TypeName__method`).
+    pub fn method_type_name(&self) -> Option<String> {
+        let base = match self {
+            Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
+            other => other,
+        };
+        match base {
+            Type::Struct(s) | Type::Enum(s) => Some(s.clone()),
+            Type::I64 => Some("i64".to_string()),
+            Type::I32 => Some("i32".to_string()),
+            Type::U64 => Some("u64".to_string()),
+            Type::U8 => Some("u8".to_string()),
+            Type::F64 => Some("f64".to_string()),
+            Type::Bool => Some("bool".to_string()),
+            Type::Str => Some("str".to_string()),
+            _ => None,
+        }
+    }
+
     pub fn is_int(&self) -> bool {
         matches!(self, Type::I64 | Type::I32 | Type::U64 | Type::U8)
     }

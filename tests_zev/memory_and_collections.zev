@@ -107,7 +107,7 @@ fn test_vec_u8_f64_bool_and_str() -> i64 {
 @test
 fn test_region_strbuf_and_str_slice() -> i64 {
     region r {
-        var sb = sbuf_new(r, 4)
+        var sb = StrBuf.with_cap(r, 4)
         sbuf_push_str(mut sb, "hello ")
         sbuf_push_str(mut sb, "world")
         sbuf_push_byte(mut sb, 33)
@@ -141,7 +141,7 @@ fn test_nested_regions() -> i64 {
 @test
 fn test_indexing_syntax_read_write_and_compound() -> i64 {
     region r {
-        var v = vec_new[i64](r, 4)
+        var v = Vec[i64].with_cap(r, 4)
         vec_push(mut v, 10)
         vec_push(mut v, 20)
         vec_push(mut v, 30)

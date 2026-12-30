@@ -91,20 +91,20 @@ pub const ALL: &[BuiltinDef] = &[
     // I/O & process
     BuiltinDef {
         name: "print",
-        signature: "fn print(s: str) -> i64",
-        params: Some(P_STR),
+        signature: "fn print(v: str | bool | i64 | i32 | u64 | u8) -> i64",
+        params: None,
         ret: Some(BuiltinRet::I64),
     },
     BuiltinDef {
         name: "println",
-        signature: "fn println(s: str) -> i64",
-        params: Some(P_STR),
+        signature: "fn println(v: str | bool | i64 | i32 | u64 | u8) -> i64",
+        params: None,
         ret: Some(BuiltinRet::I64),
     },
     BuiltinDef {
         name: "eprintln",
-        signature: "fn eprintln(s: str) -> i64",
-        params: Some(P_STR),
+        signature: "fn eprintln(v: str | bool | i64 | i32 | u64 | u8) -> i64",
+        params: None,
         ret: Some(BuiltinRet::I64),
     },
     BuiltinDef {
