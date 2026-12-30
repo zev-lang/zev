@@ -272,6 +272,3 @@ fn test_tar_validate_valid_and_malicious() -> i64 {
     return 0
 }
 
-fn main() -> i64 {
-    return 0
-}
