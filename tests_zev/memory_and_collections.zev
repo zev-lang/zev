@@ -1,0 +1,143 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Boxed[T] {
+    value: T,
+}
+
+fn move_point(p: mut Point, dx: i64, dy: i64) {
+    p.x = p.x + dx
+    p.y = p.y + dy
+}
+
+fn manhattan(p: ref Point) -> i64 {
+    let ax = if p.x < 0 { -p.x } else { p.x }
+    let ay = if p.y < 0 { -p.y } else { p.y }
+    return ax + ay
+}
+
+fn sum_vec(v: ref Vec[i64]) -> i64 {
+    var s = 0
+    let n = vec_len(v)
+    var i = 0
+    while i < n {
+        s = s + vec_get(v, i)
+        i = i + 1
+    }
+    return s
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+@test
+fn test_structs_borrows_and_generics() -> i64 {
+    var p = Point { x: 3, y: -4 }
+    if manhattan(ref p) != 7 { return 1 }
+    move_point(mut p, -5, 10)
+    if p.x != -2 || p.y != 6 { return 2 }
+    if manhattan(ref p) != 8 { return 3 }
+    let b = Boxed[i64] { value: 42 }
+    if b.value != 42 { return 4 }
+    if apply(inc, 41) != 42 { return 5 }
+    return 0
+}
+
+@test
+fn test_vec_operations_and_autogrow() -> i64 {
+    region r {
+        var v = vec_new[i64](r, 2)
+        var i = 0
+        while i < 100 {
+            vec_push(mut v, i)
+            i = i + 1
+        }
+        if vec_len(ref v) != 100 { return 1 }
+        if sum_vec(ref v) != 4950 { return 2 }
+        vec_set(mut v, 0, 100)
+        if vec_get(ref v, 0) != 100 { return 3 }
+        if vec_pop(mut v) != 99 { return 4 }
+        if vec_len(ref v) != 99 { return 5 }
+        vec_clear(mut v)
+        if vec_len(ref v) != 0 { return 6 }
+        if vec_cap(ref v) < 100 { return 7 }
+        return 0
+    }
+    return 99
+}
+
+@test
+fn test_vec_u8_f64_bool_and_str() -> i64 {
+    region r {
+        var bytes = vec_new[u8](r, 4)
+        vec_push(mut bytes, 65 as u8)
+        vec_push(mut bytes, 66 as u8)
+        vec_push(mut bytes, 255 as u8)
+        if (vec_get(ref bytes, 0) as i64) != 65 { return 1 }
+        if (vec_get(ref bytes, 2) as i64) != 255 { return 2 }
+
+        var floats = vec_new[f64](r, 2)
+        vec_push(mut floats, 1.5)
+        vec_push(mut floats, 2.5)
+        if vec_get(ref floats, 0) + vec_get(ref floats, 1) != 4.0 { return 3 }
+
+        var flags = vec_new[bool](r, 2)
+        vec_push(mut flags, true)
+        vec_push(mut flags, false)
+        if !vec_get(ref flags, 0) { return 4 }
+        if vec_get(ref flags, 1) { return 5 }
+
+        var words = vec_new[str](r, 2)
+        vec_push(mut words, "zev")
+        vec_push(mut words, "lang")
+        if !str_eq(vec_get(ref words, 0), "zev") { return 6 }
+        if !str_eq(vec_get(ref words, 1), "lang") { return 7 }
+        return 0
+    }
+    return 99
+}
+
+@test
+fn test_region_strbuf_and_str_slice() -> i64 {
+    region r {
+        var sb = sbuf_new(r, 4)
+        sbuf_push_str(mut sb, "hello ")
+        sbuf_push_str(mut sb, "world")
+        sbuf_push_byte(mut sb, 33)
+        let s = sbuf_as_str(ref sb)
+        if !str_eq(s, "hello world!") { return 1 }
+        if str_len(s) != 12 { return 2 }
+        if str_byte_at(s, 0) != 104 { return 3 }
+        if !str_eq(str_slice(s, 6, 11), "world") { return 4 }
+        return 0
+    }
+    return 99
+}
+
+@test
+fn test_nested_regions() -> i64 {
+    var total = 0
+    region outer {
+        var a = vec_new[i64](outer, 4)
+        vec_push(mut a, 10)
+        region inner {
+            var b = vec_new[i64](inner, 4)
+            vec_push(mut b, 32)
+            total = vec_get(ref a, 0) + vec_get(ref b, 0)
+        }
+        total = total + vec_get(ref a, 0)
+    }
+    if total != 52 { return 1 }
+    return 0
+}
+
+fn main() -> i64 {
+    return 0
+}

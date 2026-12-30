@@ -65,7 +65,12 @@ impl<'a> FuncLowerer<'a> {
                 | BinaryOp::Sub
                 | BinaryOp::Mul
                 | BinaryOp::Div
-                | BinaryOp::Rem => self.infer_expr_type(lhs),
+                | BinaryOp::Rem
+                | BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl
+                | BinaryOp::Shr => self.infer_expr_type(lhs),
                 _ => Type::Bool,
             },
             ExprKind::If { then_expr, .. } => self.infer_expr_type(then_expr),

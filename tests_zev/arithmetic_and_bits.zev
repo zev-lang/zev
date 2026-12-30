@@ -1,0 +1,121 @@
+fn id(x: i64) -> i64 {
+    return x
+}
+
+fn rotr32(x: i64, n: i64) -> i64 {
+    return ((x >> n) | (x << (32 - n))) & 4294967295
+}
+
+@test
+fn test_arithmetic_precedence_and_negation() -> i64 {
+    let a = 10 + 5 * 4
+    let b = (a - 6) / 2
+    let c = b % 10
+    if a != 30 { return 1 }
+    if b != 12 { return 2 }
+    if c != 2 { return 3 }
+    if -(-42) != 42 { return 4 }
+    if id(7) * 3 != 21 { return 5 }
+    if id(7) * 5 != 35 { return 6 }
+    if id(7) * 9 != 63 { return 7 }
+    if id(-7) * 3 != -21 { return 8 }
+    if id(-7) * 5 != -35 { return 9 }
+    if id(-7) * 9 != -63 { return 10 }
+    if id(123) * 0 != 0 { return 11 }
+    if id(123) * 1 != 123 { return 12 }
+    if id(123) * -1 != -123 { return 13 }
+    return 0
+}
+
+@test
+fn test_magic_div_and_rem_signed() -> i64 {
+    var d = 2
+    while d <= 64 {
+        let q1 = id(1000003) / d
+        let r1 = id(1000003) % d
+        if q1 * d + r1 != 1000003 { return 1 }
+        if r1 < 0 || r1 >= d { return 2 }
+
+        let q2 = id(-1000003) / d
+        let r2 = id(-1000003) % d
+        if q2 * d + r2 != -1000003 { return 3 }
+        if r2 > 0 || r2 <= -d { return 4 }
+
+        let q3 = id(0) / d
+        let r3 = id(0) % d
+        if q3 != 0 || r3 != 0 { return 5 }
+        d = d + 1
+    }
+    return 0
+}
+
+@test
+fn test_bitwise_shifts_and_rotr32() -> i64 {
+    var a = id(0x12345678)
+    var b = id(0x0F0F0F0F)
+    if (a & b) != 0x02040608 { return 1 }
+    if (a | b) != 0x1F3F5F7F { return 2 }
+    if (a ^ a) != 0 { return 3 }
+    if (a ^ 0) != a { return 4 }
+    if (id(1) << 10) != 1024 { return 5 }
+    if (id(1024) >> 10) != 1 { return 6 }
+    if (id(-8) >> 1) != -4 { return 7 }
+    if rotr32(0x12345678, 8) != 0x78123456 { return 8 }
+    if rotr32(0x00000001, 1) != 0x80000000 { return 9 }
+    // In-place slot_reg bitwise/shift updates
+    var s = 1
+    s = s << 4
+    s = s | 5
+    s = s ^ 1
+    s = s & 31
+    s = s >> 1
+    if s != 10 { return 10 }
+    return 0
+}
+
+@test
+fn test_u64_logical_shift() -> i64 {
+    let x: u64 = (-1) as u64
+    let y = x >> (60 as u64)
+    if (y as i64) != 15 { return 1 }
+    let z = (1 as u64) << (63 as u64)
+    if ((z >> (63 as u64)) as i64) != 1 { return 2 }
+    return 0
+}
+
+@test
+fn test_f64_arithmetic_and_compare() -> i64 {
+    let a = 3.5
+    let b = 2.0
+    if a + b != 5.5 { return 1 }
+    if a - b != 1.5 { return 2 }
+    if a * b != 7.0 { return 3 }
+    if a / b != 1.75 { return 4 }
+    if !(a > b) { return 5 }
+    if !(b < a) { return 6 }
+    if -a != -3.5 { return 7 }
+    if ((3.9 as i64)) != 3 { return 8 }
+    if ((4 as f64)) != 4.0 { return 9 }
+    return 0
+}
+
+@test
+fn test_comparisons_matrix() -> i64 {
+    var x = -5
+    while x <= 5 {
+        var y = -5
+        while y <= 5 {
+            if (x == y) && (x != y) { return 1 }
+            if (x < y) && (x >= y) { return 2 }
+            if (x > y) && (x <= y) { return 3 }
+            if (x == y) != ((x <= y) && (x >= y)) { return 4 }
+            y = y + 1
+        }
+        x = x + 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    return 0
+}
