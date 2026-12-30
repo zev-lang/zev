@@ -955,3 +955,288 @@ fn test_sha256_and_hmac_vectors() -> i64 {
     }
     return 0
 }
+
+// --- SHA-512 (FIPS 180-4 / RFC 6234) ---
+// Used for npm tarball SRI integrity (`sha512-<base64>`).
+
+fn u64_rotr(x: u64, n: u64) -> u64 {
+    return (x >> n) | (x << ((64 as u64) - n))
+}
+
+fn u64_from_hi_lo(hi: i64, lo: i64) -> u64 {
+    return ((hi as u64) << (32 as u64)) | ((lo as u64) & (4294967295 as u64))
+}
+
+fn sha512_init_k(k: mut Vec[i64]) {
+    // Store each 64-bit constant as `(hi_u32, lo_u32)` pairs in `Vec[i64]`
+    // so every literal stays well within signed `i64` range.
+    k.push(0x428a2f98) k.push(0xd728ae22)
+    k.push(0x71374491) k.push(0x23ef65cd)
+    k.push(0xb5c0fbcf) k.push(0xec4d3b2f)
+    k.push(0xe9b5dba5) k.push(0x8189dbbc)
+    k.push(0x3956c25b) k.push(0xf348b538)
+    k.push(0x59f111f1) k.push(0xb605d019)
+    k.push(0x923f82a4) k.push(0xaf194f9b)
+    k.push(0xab1c5ed5) k.push(0xda6d8118)
+    k.push(0xd807aa98) k.push(0xa3030242)
+    k.push(0x12835b01) k.push(0x45706fbe)
+    k.push(0x243185be) k.push(0x4ee4b28c)
+    k.push(0x550c7dc3) k.push(0xd5ffb4e2)
+    k.push(0x72be5d74) k.push(0xf27b896f)
+    k.push(0x80deb1fe) k.push(0x3b1696b1)
+    k.push(0x9bdc06a7) k.push(0x25c71235)
+    k.push(0xc19bf174) k.push(0xcf692694)
+    k.push(0xe49b69c1) k.push(0x9ef14ad2)
+    k.push(0xefbe4786) k.push(0x384f25e3)
+    k.push(0x0fc19dc6) k.push(0x8b8cd5b5)
+    k.push(0x240ca1cc) k.push(0x77ac9c65)
+    k.push(0x2de92c6f) k.push(0x592b0275)
+    k.push(0x4a7484aa) k.push(0x6ea6e483)
+    k.push(0x5cb0a9dc) k.push(0xbd41fbd4)
+    k.push(0x76f988da) k.push(0x831153b5)
+    k.push(0x983e5152) k.push(0xee66dfab)
+    k.push(0xa831c66d) k.push(0x2db43210)
+    k.push(0xb00327c8) k.push(0x98fb213f)
+    k.push(0xbf597fc7) k.push(0xbeef0ee4)
+    k.push(0xc6e00bf3) k.push(0x3da88fc2)
+    k.push(0xd5a79147) k.push(0x930aa725)
+    k.push(0x06ca6351) k.push(0xe003826f)
+    k.push(0x14292967) k.push(0x0a0e6e70)
+    k.push(0x27b70a85) k.push(0x46d22ffc)
+    k.push(0x2e1b2138) k.push(0x5c26c926)
+    k.push(0x4d2c6dfc) k.push(0x5ac42aed)
+    k.push(0x53380d13) k.push(0x9d95b3df)
+    k.push(0x650a7354) k.push(0x8baf63de)
+    k.push(0x766a0abb) k.push(0x3c77b2a8)
+    k.push(0x81c2c92e) k.push(0x47edaee6)
+    k.push(0x92722c85) k.push(0x1482353b)
+    k.push(0xa2bfe8a1) k.push(0x4cf10364)
+    k.push(0xa81a664b) k.push(0xbc423001)
+    k.push(0xc24b8b70) k.push(0xd0f89791)
+    k.push(0xc76c51a3) k.push(0x0654be30)
+    k.push(0xd192e819) k.push(0xd6ef5218)
+    k.push(0xd6990624) k.push(0x5565a910)
+    k.push(0xf40e3585) k.push(0x5771202a)
+    k.push(0x106aa070) k.push(0x32bbd1b8)
+    k.push(0x19a4c116) k.push(0xb8d2d0c8)
+    k.push(0x1e376c08) k.push(0x5141ab53)
+    k.push(0x2748774c) k.push(0xdf8eeb99)
+    k.push(0x34b0bcb5) k.push(0xe19b48a8)
+    k.push(0x391c0cb3) k.push(0xc5c95a63)
+    k.push(0x4ed8aa4a) k.push(0xe3418acb)
+    k.push(0x5b9cca4f) k.push(0x7763e373)
+    k.push(0x682e6ff3) k.push(0xd6b2b8a3)
+    k.push(0x748f82ee) k.push(0x5defb2fc)
+    k.push(0x78a5636f) k.push(0x43172f60)
+    k.push(0x84c87814) k.push(0xa1f0ab72)
+    k.push(0x8cc70208) k.push(0x1a6439ec)
+    k.push(0x90befffa) k.push(0x23631e28)
+    k.push(0xa4506ceb) k.push(0xde82bde9)
+    k.push(0xbef9a3f7) k.push(0xb2c67915)
+    k.push(0xc67178f2) k.push(0xe372532b)
+    k.push(0xca273ece) k.push(0xea26619c)
+    k.push(0xd186b8c7) k.push(0x21c0c207)
+    k.push(0xeada7dd6) k.push(0xcde0eb1e)
+    k.push(0xf57d4f7f) k.push(0xee6ed178)
+    k.push(0x06f067aa) k.push(0x72176fba)
+    k.push(0x0a637dc5) k.push(0xa2c898a6)
+    k.push(0x113f9804) k.push(0xbef90dae)
+    k.push(0x1b710b35) k.push(0x131c471b)
+    k.push(0x28db77f5) k.push(0x23047d84)
+    k.push(0x32caab7b) k.push(0x40c72493)
+    k.push(0x3c9ebe0a) k.push(0x15c9bebc)
+    k.push(0x431d67c4) k.push(0x9c100d4c)
+    k.push(0x4cc5d4be) k.push(0xcb3e42b6)
+    k.push(0x597f299c) k.push(0xfc657e2a)
+    k.push(0x5fcb6fab) k.push(0x3ad6faec)
+    k.push(0x6c44198c) k.push(0x4a475817)
+}
+
+fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+    region wr {
+        var k_words = Vec[i64].with_cap(wr, 160)
+        sha512_init_k(mut k_words)
+
+        var h0: u64 = u64_from_hi_lo(0x6a09e667, 0xf3bcc908)
+        var h1: u64 = u64_from_hi_lo(0xbb67ae85, 0x84caa73b)
+        var h2: u64 = u64_from_hi_lo(0x3c6ef372, 0xfe94f82b)
+        var h3: u64 = u64_from_hi_lo(0xa54ff53a, 0x5f1d36f1)
+        var h4: u64 = u64_from_hi_lo(0x510e527f, 0xade682d1)
+        var h5: u64 = u64_from_hi_lo(0x9b05688c, 0x2b3e6c1f)
+        var h6: u64 = u64_from_hi_lo(0x1f83d9ab, 0xfb41bd6b)
+        var h7: u64 = u64_from_hi_lo(0x5be0cd19, 0x137e2179)
+
+        let msg_len = data.len()
+        var padded_len = msg_len + 1 + 16
+        let rem = padded_len % 128
+        if rem != 0 {
+            padded_len = padded_len + (128 - rem)
+        }
+        var padded = Vec[i64].filled(wr, padded_len, 0)
+        var idx = 0
+        while idx < msg_len {
+            padded[idx] = data[idx] & 255
+            idx = idx + 1
+        }
+        padded[msg_len] = 128
+
+        let bit_len = msg_len * 8
+        var bi = 0
+        while bi < 8 {
+            padded[padded_len - 1 - bi] = (bit_len >> (bi * 8)) & 255
+            bi = bi + 1
+        }
+
+        var w_hi = Vec[i64].filled(wr, 80, 0)
+        var w_lo = Vec[i64].filled(wr, 80, 0)
+
+        var off = 0
+        while off < padded_len {
+            var i = 0
+            while i < 16 {
+                let p = off + i * 8
+                w_hi[i] = (padded[p] << 24) | (padded[p + 1] << 16) | (padded[p + 2] << 8) | padded[p + 3]
+                w_lo[i] = (padded[p + 4] << 24) | (padded[p + 5] << 16) | (padded[p + 6] << 8) | padded[p + 7]
+                i = i + 1
+            }
+            while i < 80 {
+                let w15 = u64_from_hi_lo(w_hi[i - 15], w_lo[i - 15])
+                let w2 = u64_from_hi_lo(w_hi[i - 2], w_lo[i - 2])
+                let s0 = u64_rotr(w15, 1 as u64) ^ u64_rotr(w15, 8 as u64) ^ (w15 >> (7 as u64))
+                let s1 = u64_rotr(w2, 19 as u64) ^ u64_rotr(w2, 61 as u64) ^ (w2 >> (6 as u64))
+                let w16 = u64_from_hi_lo(w_hi[i - 16], w_lo[i - 16])
+                let w7 = u64_from_hi_lo(w_hi[i - 7], w_lo[i - 7])
+                let sum = w16 + s0 + w7 + s1
+                w_hi[i] = ((sum >> (32 as u64)) as i64) & 4294967295
+                w_lo[i] = (sum as i64) & 4294967295
+                i = i + 1
+            }
+
+            var a: u64 = h0
+            var b: u64 = h1
+            var c: u64 = h2
+            var d: u64 = h3
+            var e: u64 = h4
+            var f: u64 = h5
+            var g: u64 = h6
+            var h: u64 = h7
+
+            i = 0
+            while i < 80 {
+                let cap_s1 = u64_rotr(e, 14 as u64) ^ u64_rotr(e, 18 as u64) ^ u64_rotr(e, 41 as u64)
+                let not_e = e ^ u64_from_hi_lo(4294967295, 4294967295)
+                let ch = (e & f) ^ (not_e & g)
+                let ki = u64_from_hi_lo(k_words[i * 2], k_words[i * 2 + 1])
+                let wi = u64_from_hi_lo(w_hi[i], w_lo[i])
+                let t1 = h + cap_s1 + ch + ki + wi
+                let cap_s0 = u64_rotr(a, 28 as u64) ^ u64_rotr(a, 34 as u64) ^ u64_rotr(a, 39 as u64)
+                let maj = (a & b) ^ (a & c) ^ (b & c)
+                let t2 = cap_s0 + maj
+
+                h = g
+                g = f
+                f = e
+                e = d + t1
+                d = c
+                c = b
+                b = a
+                a = t1 + t2
+                i = i + 1
+            }
+
+            h0 = h0 + a
+            h1 = h1 + b
+            h2 = h2 + c
+            h3 = h3 + d
+            h4 = h4 + e
+            h5 = h5 + f
+            h6 = h6 + g
+            h7 = h7 + h
+            off = off + 128
+        }
+
+        // Emit 64 big-endian digest bytes.
+        var words = Vec[i64].with_cap(wr, 16)
+        words.push(((h0 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h0 as i64) & 4294967295)
+        words.push(((h1 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h1 as i64) & 4294967295)
+        words.push(((h2 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h2 as i64) & 4294967295)
+        words.push(((h3 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h3 as i64) & 4294967295)
+        words.push(((h4 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h4 as i64) & 4294967295)
+        words.push(((h5 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h5 as i64) & 4294967295)
+        words.push(((h6 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h6 as i64) & 4294967295)
+        words.push(((h7 >> (32 as u64)) as i64) & 4294967295)
+        words.push((h7 as i64) & 4294967295)
+
+        var wi = 0
+        while wi < 16 {
+            let word = words[wi]
+            digest.push((word >> 24) & 255)
+            digest.push((word >> 16) & 255)
+            digest.push((word >> 8) & 255)
+            digest.push(word & 255)
+            wi = wi + 1
+        }
+    }
+}
+
+fn sha512_str_hex(s: str, out: mut StrBuf) {
+    region r {
+        var bytes = Vec[i64].with_cap(r, str_len(s) + 1)
+        var i = 0
+        while i < str_len(s) {
+            bytes.push(str_byte_at(s, i))
+            i = i + 1
+        }
+        var dig = Vec[i64].with_cap(r, 64)
+        sha512_bytes_into(ref bytes, mut dig)
+        i = 0
+        while i < 64 {
+            push_hex_byte(dig[i], mut out)
+            i = i + 1
+        }
+    }
+}
+
+@test
+fn test_sha512_fips180_4_vectors() -> i64 {
+    region r {
+        // Empty string
+        var h_empty = StrBuf.with_cap(r, 128)
+        sha512_str_hex("", mut h_empty)
+        if !str_eq(
+            h_empty.as_str(),
+            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+        ) {
+            return 1
+        }
+        // "abc"
+        var h_abc = StrBuf.with_cap(r, 128)
+        sha512_str_hex("abc", mut h_abc)
+        if !str_eq(
+            h_abc.as_str(),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        ) {
+            return 2
+        }
+        // Multi-block 112-byte vector (FIPS 180-4)
+        var h_long = StrBuf.with_cap(r, 128)
+        sha512_str_hex(
+            "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+            mut h_long
+        )
+        if !str_eq(
+            h_long.as_str(),
+            "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
+        ) {
+            return 3
+        }
+    }
+    return 0
+}
