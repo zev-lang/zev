@@ -298,6 +298,72 @@ call_targets: mut Vec[i64],
             }
             st[0] = p
             bs_emit_mov_rax_imm64(code, 16)
+            if rslot >= 0 {
+                bs_emit_vec_new(code, rslot + 1)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
+        } else if str_eq(mname, "filled") {
+            if p < n && kinds[p] == 67 {
+                p = p + 1 // skip `,`
+            }
+            st[0] = p
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            bs_emit_push_rax(code) // save n
+            if st[0] < n && kinds[st[0]] == 67 {
+                vec_set(st, 0, st[0] + 1) // skip `,`
+            }
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if st[0] < n && kinds[st[0]] == 61 {
+                vec_set(st, 0, st[0] + 1) // skip `)`
+            }
+            // r9 = val, r8 = n, rax = n
+            bs_u8(code, 0x49)
+            bs_u8(code, 0x89)
+            bs_u8(code, 0xC1) // mov r9, rax
+            bs_u8(code, 0x41)
+            bs_u8(code, 0x58) // pop r8 (n)
+            bs_u8(code, 0x4C)
+            bs_u8(code, 0x89)
+            bs_u8(code, 0xC0) // mov rax, r8 (cap = n)
+            if rslot >= 0 {
+                bs_u8(code, 0x41)
+                bs_u8(code, 0x50) // push r8
+                bs_u8(code, 0x41)
+                bs_u8(code, 0x51) // push r9
+                bs_emit_vec_new(code, rslot + 1)
+                bs_u8(code, 0x41)
+                bs_u8(code, 0x59) // pop r9
+                bs_u8(code, 0x41)
+                bs_u8(code, 0x58) // pop r8
+                // mov [rax + 8], r8 (len = n); mov rdx, [rax] (data_ptr); xor ecx, ecx
+                bs_u8(code, 0x4C)
+                bs_u8(code, 0x89)
+                bs_u8(code, 0x40)
+                bs_u8(code, 0x08)
+                bs_u8(code, 0x48)
+                bs_u8(code, 0x8B)
+                bs_u8(code, 0x10)
+                bs_u8(code, 0x31)
+                bs_u8(code, 0xC9)
+                // .loop: cmp rcx, r8; jge .done (rel8=+9); mov [rdx + rcx*8], r9; inc rcx; jmp .loop (rel8=-14)
+                bs_u8(code, 0x4C)
+                bs_u8(code, 0x39)
+                bs_u8(code, 0xC1)
+                bs_u8(code, 0x7D)
+                bs_u8(code, 0x09)
+                bs_u8(code, 0x4C)
+                bs_u8(code, 0x89)
+                bs_u8(code, 0x0C)
+                bs_u8(code, 0xCA)
+                bs_u8(code, 0x48)
+                bs_u8(code, 0xFF)
+                bs_u8(code, 0xC1)
+                bs_u8(code, 0xEB)
+                bs_u8(code, 0xF2)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
         } else {
             if p < n && kinds[p] == 67 {
                 p = p + 1 // skip `,`
@@ -307,11 +373,11 @@ call_targets: mut Vec[i64],
             if st[0] < n && kinds[st[0]] == 61 {
                 vec_set(st, 0, st[0] + 1) // skip `)`
             }
-        }
-        if rslot >= 0 {
-            bs_emit_vec_new(code, rslot + 1)
-        } else {
-            bs_emit_mov_rax_imm64(code, 0)
+            if rslot >= 0 {
+                bs_emit_vec_new(code, rslot + 1)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
         }
     } else if k == 1 && pos + 2 < n && kinds[pos + 1] == 68 && str_eq(bs_tok_text(src, starts, ends, pos), "StrBuf") && (str_eq(bs_tok_text(src, starts, ends, pos + 2), "with_cap") || str_eq(bs_tok_text(src, starts, ends, pos + 2), "new")) {
         // `StrBuf.with_cap(r, cap)` or `StrBuf.new(r)`
