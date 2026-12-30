@@ -1,5 +1,6 @@
 mod bce;
 mod cfg;
+mod cse;
 mod dce;
 mod fold;
 mod inline;
@@ -13,6 +14,7 @@ use crate::ir::{Inst, IrModule};
 use bce::{eliminate_bounds_checks, hoist_loop_range_guards, hoist_vec_data_ptrs, optimize_counted_vec_fill};
 
 use cfg::{merge_blocks, prune_unreachable_blocks, thread_empty_blocks};
+use cse::local_cse;
 use dce::dead_code_eliminate;
 use fold::fold_and_strength_reduce;
 use inline::inline_tiny_leaves;
@@ -73,6 +75,7 @@ pub fn optimize(module: &mut IrModule) {
         thread_empty_blocks(func);
         prune_unreachable_blocks(func);
         merge_blocks(func);
+        local_cse(func);
         dead_code_eliminate(func);
     }
 
@@ -90,6 +93,7 @@ pub fn optimize(module: &mut IrModule) {
         thread_empty_blocks(func);
         prune_unreachable_blocks(func);
         merge_blocks(func);
+        local_cse(func);
         dead_code_eliminate(func);
         eliminate_bounds_checks(func);
         hoist_loop_range_guards(func);
