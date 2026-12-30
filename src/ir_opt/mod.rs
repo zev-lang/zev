@@ -4,6 +4,7 @@ mod cse;
 mod dce;
 mod fold;
 mod inline;
+mod licm;
 mod tco;
 mod vec_avx2;
 
@@ -18,6 +19,7 @@ use cse::local_cse;
 use dce::dead_code_eliminate;
 use fold::fold_and_strength_reduce;
 use inline::inline_tiny_leaves;
+use licm::hoist_loop_invariants;
 use tco::optimize_tail_calls;
 use vec_avx2::vectorize_vec_sum;
 
@@ -100,6 +102,7 @@ pub fn optimize(module: &mut IrModule) {
         optimize_counted_vec_fill(func);
         hoist_vec_data_ptrs(func);
         vectorize_vec_sum(func);
+        hoist_loop_invariants(func);
         prune_unreachable_blocks(func);
         dead_code_eliminate(func);
     }

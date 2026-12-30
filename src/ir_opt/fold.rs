@@ -103,6 +103,11 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                         } else {
                             None
                         }
+                    } else if const_floats.get(&lhs) == Some(&2.0) {
+                        // IEEE 754: 2.0 * x is bit-for-bit identical to x + x (avoids mulsd + const load).
+                        Some(Inst::FAdd { dst, lhs: rhs, rhs })
+                    } else if const_floats.get(&rhs) == Some(&2.0) {
+                        Some(Inst::FAdd { dst, lhs, rhs: lhs })
                     } else {
                         None
                     }
