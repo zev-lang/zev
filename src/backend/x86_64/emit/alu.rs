@@ -96,13 +96,13 @@ impl<'a> EmitCtx<'a> {
                 let loc = self.resolve(*src);
                 self.load_into(Reg::Rax, loc);
                 self.enc.emit_neg_rax();
-                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::Not { dst, src } => {
                 let loc = self.resolve(*src);
                 self.load_into(Reg::Rax, loc);
                 self.enc.emit_xor_rax_1();
-                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::Add {
                 dst,
@@ -525,15 +525,21 @@ impl<'a> EmitCtx<'a> {
             Inst::Cmp { dst, op, lhs, rhs } => {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);
-                self.load_into(Reg::Rax, ll);
-                match rl {
-                    ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
-                        self.enc.emit_cmp_reg_imm32(Reg::Rax, imm as i32);
-                    }
-                    ValLoc::Reg(r) => self.enc.emit_cmp_rr(Reg::Rax, r),
-                    other => {
-                        self.load_into(Reg::Rcx, other);
-                        self.enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                    self.enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                    self.load_into(Reg::Rax, ll);
+                    self.enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                } else {
+                    self.load_into(Reg::Rax, ll);
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            self.enc.emit_cmp_reg_imm32(Reg::Rax, imm as i32);
+                        }
+                        ValLoc::Reg(r) => self.enc.emit_cmp_rr(Reg::Rax, r),
+                        other => {
+                            self.load_into(Reg::Rcx, other);
+                            self.enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                        }
                     }
                 }
                 self.enc.emit_setcc_al(*op);
