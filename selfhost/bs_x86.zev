@@ -311,8 +311,8 @@ fn bs_emit_exit_rax(code: mut Vec[i64]) {
     bs_u8(code, 0x05) // syscall
 }
 
-// Emit real runtime i64-to-decimal ASCII formatting loop + SYS_write(1, buf, len) for value in `rax`.
-fn bs_emit_print_rax(code: mut Vec[i64]) {
+// Emit real runtime i64-to-decimal ASCII formatting loop + SYS_write(fd, buf, len) for value in `rax`.
+fn bs_emit_print_rax_fd(code: mut Vec[i64], fd: i64, add_nl: bool) {
     bs_u8(code, 0x48)
     bs_u8(code, 0x83)
     bs_u8(code, 0xEC)
@@ -320,17 +320,27 @@ fn bs_emit_print_rax(code: mut Vec[i64]) {
     bs_u8(code, 0x48)
     bs_u8(code, 0x89)
     bs_u8(code, 0xE6) // mov rsi, rsp
-    bs_u8(code, 0x48)
-    bs_u8(code, 0x83)
-    bs_u8(code, 0xC6)
-    bs_u8(code, 0x1F) // add rsi, 31
-    bs_u8(code, 0xC6)
-    bs_u8(code, 0x06)
-    bs_u8(code, 0x0A) // mov byte [rsi], '\n'
-    bs_u8(code, 0x49)
-    bs_u8(code, 0xC7)
-    bs_u8(code, 0xC0)
-    bs_u32_le(code, 1) // mov r8, 1
+    if add_nl {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x83)
+        bs_u8(code, 0xC6)
+        bs_u8(code, 0x1F) // add rsi, 31
+        bs_u8(code, 0xC6)
+        bs_u8(code, 0x06)
+        bs_u8(code, 0x0A) // mov byte [rsi], '\n'
+        bs_u8(code, 0x49)
+        bs_u8(code, 0xC7)
+        bs_u8(code, 0xC0)
+        bs_u32_le(code, 1) // mov r8, 1
+    } else {
+        bs_u8(code, 0x48)
+        bs_u8(code, 0x83)
+        bs_u8(code, 0xC6)
+        bs_u8(code, 0x20) // add rsi, 32
+        bs_u8(code, 0x45)
+        bs_u8(code, 0x31)
+        bs_u8(code, 0xC0) // xor r8d, r8d
+    }
     bs_u8(code, 0x49)
     bs_u8(code, 0xC7)
     bs_u8(code, 0xC1)
@@ -388,7 +398,7 @@ fn bs_emit_print_rax(code: mut Vec[i64]) {
     bs_patch_rel32(code, je_minus_patch, vec_len(code))
 
     bs_u8(code, 0xBF)
-    bs_u32_le(code, 1) // mov edi, 1
+    bs_u32_le(code, fd) // mov edi, fd
     bs_u8(code, 0x4C)
     bs_u8(code, 0x89)
     bs_u8(code, 0xC2) // mov rdx, r8
@@ -401,6 +411,10 @@ fn bs_emit_print_rax(code: mut Vec[i64]) {
     bs_u8(code, 0x83)
     bs_u8(code, 0xC4)
     bs_u8(code, 0x20) // add rsp, 32
+}
+
+fn bs_emit_print_rax(code: mut Vec[i64]) {
+    bs_emit_print_rax_fd(code, 1, true)
 }
 
 // --- Lexical region bump arena (64 KiB anonymous mmap) + Vec[i64] helpers ---

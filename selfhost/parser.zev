@@ -158,34 +158,102 @@ fn parse_block(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut 
     return 0
 }
 
+fn parse_fn_decl(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64], require_body: bool) -> i64 {
+    p_expect(kinds, st, 10) // fn
+    let name_idx = p_expect(kinds, st, 1)
+    p_expect(kinds, st, 60) // (
+    var param_count = 0
+    while p_peek(kinds, ref st) != 61 && p_peek(kinds, ref st) != 0 {
+        p_expect(kinds, st, 1) // param name
+        p_expect(kinds, st, 66) // :
+        // Optional `ref` (25) / `mut` (26) qualifier
+        let qk = p_peek(kinds, ref st)
+        if qk == 25 || qk == 26 {
+            p_advance(kinds, st)
+        }
+        p_expect(kinds, st, 1) // param type
+        param_count = param_count + 1
+        if p_peek(kinds, ref st) == 67 {
+            p_advance(kinds, st) // ,
+        } else {
+            break
+        }
+    }
+    p_expect(kinds, st, 61) // )
+    if p_peek(kinds, ref st) == 40 {
+        p_advance(kinds, st) // ->
+        p_expect(kinds, st, 1) // ret type
+    }
+    ast_push(nk, na, nb, 9, name_idx, param_count)
+    if require_body || p_peek(kinds, ref st) == 62 {
+        parse_block(kinds, st, nk, na, nb)
+    }
+    return 1
+}
+
 fn parse_program(kinds: ref Vec[i64], st: mut Vec[i64], nk: mut Vec[i64], na: mut Vec[i64], nb: mut Vec[i64]) -> i64 {
     var fn_count = 0
     while p_peek(kinds, ref st) != 0 {
-        p_expect(kinds, st, 10) // fn
-        let name_idx = p_expect(kinds, st, 1)
-        p_expect(kinds, st, 60) // (
-        var param_count = 0
-        while p_peek(kinds, ref st) != 61 && p_peek(kinds, ref st) != 0 {
-            p_expect(kinds, st, 1) // param name
-            p_expect(kinds, st, 66) // :
-            p_expect(kinds, st, 1) // param type
-            param_count = param_count + 1
-            if p_peek(kinds, ref st) == 67 {
-                p_advance(kinds, st) // ,
-            } else {
-                break
+        let tk = p_peek(kinds, ref st)
+        if tk == 33 {
+            // trait Name { fn sig(...); ... }
+            p_advance(kinds, st)
+            let name_idx = p_expect(kinds, st, 1)
+            p_expect(kinds, st, 62) // {
+            var mcount = 0
+            while p_peek(kinds, ref st) != 63 && p_peek(kinds, ref st) != 0 {
+                mcount = mcount + parse_fn_decl(kinds, st, nk, na, nb, false)
             }
+            p_expect(kinds, st, 63) // }
+            ast_push(nk, na, nb, 14, name_idx, mcount)
+        } else if tk == 34 {
+            // impl [Trait for] Type { fn ... { ... } }
+            p_advance(kinds, st)
+            let target_idx = p_expect(kinds, st, 1)
+            if p_peek(kinds, ref st) == 18 {
+                p_advance(kinds, st) // for (18)
+                p_expect(kinds, st, 1) // target type
+            }
+            p_expect(kinds, st, 62) // {
+            var mcount = 0
+            while p_peek(kinds, ref st) != 63 && p_peek(kinds, ref st) != 0 {
+                mcount = mcount + parse_fn_decl(kinds, st, nk, na, nb, true)
+                fn_count = fn_count + 1
+            }
+            p_expect(kinds, st, 63) // }
+            ast_push(nk, na, nb, 15, target_idx, mcount)
+        } else {
+            fn_count = fn_count + parse_fn_decl(kinds, st, nk, na, nb, true)
         }
-        p_expect(kinds, st, 61) // )
-        if p_peek(kinds, ref st) == 40 {
-            p_advance(kinds, st) // ->
-            p_expect(kinds, st, 1) // ret type
-        }
-        ast_push(nk, na, nb, 9, name_idx, param_count)
-        parse_block(kinds, st, nk, na, nb)
-        fn_count = fn_count + 1
     }
     return fn_count
+}
+
+@test
+fn test_selfhost_parser_trait_and_impl() -> i64 {
+    region arena {
+        var kinds = Vec[i64].with_cap(arena, 256)
+        var starts = Vec[i64].with_cap(arena, 256)
+        var ends = Vec[i64].with_cap(arena, 256)
+        var st = Vec[i64].with_cap(arena, 4)
+        vec_push(mut st, 0)
+        vec_push(mut st, 0)
+        var nk = Vec[i64].with_cap(arena, 256)
+        var na = Vec[i64].with_cap(arena, 256)
+        var nb = Vec[i64].with_cap(arena, 256)
+
+        let src = "trait Eq { fn eq(self: ref Self, other: ref Self) -> i64 } impl Eq for Num { fn eq(self: ref Num, other: ref Num) -> i64 { return 1 } }"
+        lex_into(src, mut kinds, mut starts, mut ends)
+        let fns = parse_program(ref kinds, mut st, mut nk, mut na, mut nb)
+        if st[1] != 0 {
+            return 1
+        }
+        if fns != 1 {
+            return 2
+        }
+        return 0
+    }
+    return 3
 }
 
 @test

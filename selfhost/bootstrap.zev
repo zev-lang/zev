@@ -691,12 +691,97 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                             bs_emit_write_str_slot_fd(mut code, sslot, pfd)
                         }
                     } else {
-                        let cur_ro = sbuf_as_str(ref rodata)
-                        let roff = str_len(cur_ro)
-                        let slen = bs_append_str_rodata(src, starts[stok], ends[stok], mut rodata)
-                        let spatch = bs_emit_write_rodata_str_fd(mut code, slen, pfd)
-                        vec_push(mut str_patches, spatch)
-                        vec_push(mut str_offsets, roff)
+                        // Stream string literal chunks + `$ident` / `${expr}` interpolation directly to `pfd`.
+                        let s_start = starts[stok] + 1
+                        let s_end = ends[stok] - 1
+                        var sp = s_start
+                        var chunk_start = s_start
+                        while sp < s_end {
+                            let ch = str_byte_at(src, sp)
+                            if ch == 92 && sp + 1 < s_end {
+                                sp = sp + 2
+                            } else if ch == 36 && sp + 1 < s_end {
+                                // Flush preceding literal chunk
+                                if sp > chunk_start {
+                                    let cur_ro = sbuf_as_str(ref rodata)
+                                    let roff = str_len(cur_ro)
+                                    let slen = bs_append_str_rodata(src, chunk_start - 1, sp + 1, mut rodata)
+                                    let spatch = bs_emit_write_rodata_str_fd(mut code, slen, pfd)
+                                    vec_push(mut str_patches, spatch)
+                                    vec_push(mut str_offsets, roff)
+                                }
+                                sp = sp + 1
+                                let next_ch = str_byte_at(src, sp)
+                                if next_ch == 123 {
+                                    // `${expr}`: lex and evaluate inner slice
+                                    let expr_start = sp + 1
+                                    var ep = expr_start
+                                    while ep < s_end && str_byte_at(src, ep) != 125 {
+                                        ep = ep + 1
+                                    }
+                                    let esrc = str_slice(src, expr_start, ep)
+                                    var ek = Vec[i64].with_cap(r, 32)
+                                    var es = Vec[i64].with_cap(r, 32)
+                                    var ee = Vec[i64].with_cap(r, 32)
+                                    let en = lex_into(esrc, mut ek, mut es, mut ee)
+                                    if en > 0 {
+                                        var est = Vec[i64].with_cap(r, 6)
+                                        vec_push(mut est, 0)
+                                        vec_push(mut est, st[1])
+                                        vec_push(mut est, st[2])
+                                        vec_push(mut est, st[3])
+                                        vec_push(mut est, st[4])
+                                        vec_push(mut est, st[5])
+                                        // Remap sym token positions against outer `src` via direct slot lookup when single ident
+                                        if en == 1 && ek[0] == 1 {
+                                            let iname = str_slice(esrc, es[0], ee[0])
+                                            let islot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], iname)
+                                            if islot >= 0 {
+                                                bs_emit_load_slot(mut code, islot)
+                                                bs_emit_print_rax_fd(mut code, pfd, false)
+                                            }
+                                        } else {
+                                            bs_emit_expr(esrc, ref ek, ref es, ref ee, ref sym_toks, mut est, mut code, mut call_patches, mut call_targets)
+                                            bs_emit_print_rax_fd(mut code, pfd, false)
+                                        }
+                                    }
+                                    if ep < s_end {
+                                        sp = ep + 1
+                                    } else {
+                                        sp = s_end
+                                    }
+                                    chunk_start = sp
+                                } else {
+                                    // `$ident`
+                                    let id_start = sp
+                                    while sp < s_end {
+                                        let ic = str_byte_at(src, sp)
+                                        if is_ascii_alpha(ic) || is_ascii_digit(ic) || ic == 95 {
+                                            sp = sp + 1
+                                        } else {
+                                            break
+                                        }
+                                    }
+                                    let iname = str_slice(src, id_start, sp)
+                                    let islot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], iname)
+                                    if islot >= 0 {
+                                        bs_emit_load_slot(mut code, islot)
+                                        bs_emit_print_rax_fd(mut code, pfd, false)
+                                    }
+                                    chunk_start = sp
+                                }
+                            } else {
+                                sp = sp + 1
+                            }
+                        }
+                        if sp > chunk_start {
+                            let cur_ro = sbuf_as_str(ref rodata)
+                            let roff = str_len(cur_ro)
+                            let slen = bs_append_str_rodata(src, chunk_start - 1, sp + 1, mut rodata)
+                            let spatch = bs_emit_write_rodata_str_fd(mut code, slen, pfd)
+                            vec_push(mut str_patches, spatch)
+                            vec_push(mut str_offsets, roff)
+                        }
                     }
                     if add_nl {
                         bs_emit_write_newline_fd(mut code, pfd)
@@ -1262,7 +1347,7 @@ fn test_selfhost_stack_args_and_opt_calls() -> i64 {
 
 @test
 fn test_selfhost_print_println_eprintln() -> i64 {
-    let prog = "fn main() -> i64 { print(\"he\") println(\"llo\") eprintln(\"warn\") return 0 }"
+    let prog = "fn main() -> i64 { let x = 7 print(\"he\") println(\"llo x=\$x sum=\${20+22}\") eprintln(\"warn\") return 0 }"
     return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_print_out")
 }
 
