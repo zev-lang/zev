@@ -752,6 +752,7 @@ impl Checker {
                 }
 
                 let mut resolved_callee = callee.clone();
+                let mut is_method_call = false;
                 let sig = match self.funcs.get(callee).cloned() {
                     Some(s) => s,
                     None => {
@@ -776,6 +777,7 @@ impl Checker {
                         });
                         if let Some((mangled, s)) = method_hit {
                             resolved_callee = mangled;
+                            is_method_call = true;
                             s
                         } else {
                             match self.lookup_var(callee).map(|v| v.ty.clone()) {
@@ -859,6 +861,24 @@ impl Checker {
                             ).with_help("a variable cannot be borrowed as `ref` while also borrowed as `mut`"));
                         }
                         ref_borrows.insert(name.as_str());
+                    } else if is_method_call
+                        && i == 0
+                        && let ExprKind::Ident(name) = &arg.kind
+                        && matches!(sig.params.get(0), Some(Type::Mut(_)))
+                    {
+                        if mut_borrows.contains(name.as_str())
+                            || ref_borrows.contains(name.as_str())
+                        {
+                            self.diags.push(Diagnostic::new(
+                                "Z2004",
+                                format!(
+                                    "conflicting borrow of '{}' in call to '{}'",
+                                    name, callee
+                                ),
+                                arg.span,
+                            ));
+                        }
+                        mut_borrows.insert(name.as_str());
                     }
                 }
 
@@ -867,9 +887,50 @@ impl Checker {
                         && let Some(expected) = sig.params.get(i)
                     {
                         // Allow implicit read-only `ref` borrow at call site when passing an Ident.
+                        // For `impl` method calls, also allow auto-`mut` strictly on `var` / `mut` receivers.
+                        let auto_mut_recv = if is_method_call
+                            && i == 0
+                            && let ExprKind::Ident(name) = &arg.kind
+                            && let Type::Mut(inner) = expected
+                            && types_match(inner, &at)
+                        {
+                            if let Some(info) = self.lookup_var(name) {
+                                if info.mutable {
+                                    true
+                                } else {
+                                    let mut d = Diagnostic::new(
+                                        "Z2005",
+                                        format!("cannot call mutating method '{}' on immutable variable '{}'", callee, name),
+                                        arg.span,
+                                    )
+                                    .with_help(format!("declare '{}' with `var` instead of `let`", name));
+                                    if let Some(ds) = info.decl_span {
+                                        d = d.with_note(
+                                            None,
+                                            ds,
+                                            format!("immutable binding '{}' declared here", name),
+                                        );
+                                        if info.is_let && ds.end >= ds.start + 3 {
+                                            d = d.with_fix(
+                                                None,
+                                                crate::diag::Span::new(ds.start as usize, (ds.start + 3) as usize),
+                                                "var",
+                                            );
+                                        }
+                                    }
+                                    self.diags.push(d);
+                                    true // already reported Z2005; don't emit duplicate Z1005
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
                         let ok = types_match(expected, &at)
                             || (matches!(arg.kind, ExprKind::Ident(_))
-                                && matches!(expected, Type::Ref(inner) if types_match(inner, &at)));
+                                && matches!(expected, Type::Ref(inner) if types_match(inner, &at)))
+                            || auto_mut_recv;
                         if !ok {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",

@@ -844,6 +844,7 @@ impl<'a> FuncLowerer<'a> {
                 }
 
                 let mut resolved_callee = callee.clone();
+                let mut is_method_call = false;
                 if !self.func_param_tys.contains_key(callee)
                     && let Some(a0) = args.first()
                 {
@@ -856,6 +857,7 @@ impl<'a> FuncLowerer<'a> {
                         let mangled = format!("{}__{}", tname, callee);
                         if self.func_param_tys.contains_key(&mangled) {
                             resolved_callee = mangled;
+                            is_method_call = true;
                         }
                     }
                 }
@@ -876,7 +878,8 @@ impl<'a> FuncLowerer<'a> {
                             let (t, v) = self.lower_pair_expr(a);
                             arg_regs.push(t);
                             arg_regs.push(v);
-                        } else if matches!(pt, Type::Ref(_))
+                        } else if (matches!(pt, Type::Ref(_))
+                            || (is_method_call && i == 0 && matches!(pt, Type::Mut(_))))
                             && let ExprKind::Ident(name) = &a.kind
                         {
                             let (slot, ty, is_indirect) = self.lookup_var_ext(name);

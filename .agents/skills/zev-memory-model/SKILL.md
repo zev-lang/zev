@@ -28,13 +28,13 @@ Zev delivers **memory safety with zero GC and zero `'a` lifetime annotations** �
   3. **Aliasing rule (exclusivity):** While a `mut x` borrow is active in a call/block, no other `ref x` or `mut x` borrow of `x` (or overlapping field) is permitted.
 - Result: **zero `'a`, `'b`, `'static` syntax** and an airtight, simple checker with zero inference gaps.
 
-### 3. Explicit Call-Site Modifiers (Human + AI Clarity)
-Borrowed calls make mutations and ownership transfers unmistakable:
-- Read-only borrow: `distance(ref p, ref q)` (or default for `ref` params)
-- Exclusive mutable borrow: `scale(mut p, 2.0)` — **must** write `mut` at call site
-- Ownership transfer: `consume(move buf)` — **must** write `move` at call site
+### 3. Call-Site Borrow Modifiers (Human + AI Clarity)
+- **Read-only `ref` is implicit:** `distance(p, q)` or `vec_len(v)` (explicit `ref p` is still accepted).
+- **Exclusive `mut` on regular function calls is explicit:** `scale(mut p, 2.0)`.
+- **Method calls on `var` / `mut` receivers allow direct `v.push(x)` / `rc.scale(2)`:** compiler auto-borrows `mut` strictly for `var` bindings or `mut` parameters — calling a `mut self` method on an immutable `let` binding is a compile-time **`Z2005`** error (with `note` + `let` → `var` `fix`).
+- **Ownership transfer is explicit:** `consume(move buf)`.
 
-Both humans and AI agents can see at a single glance whether a call reads, mutates, or consumes a value.
+Both humans and AI agents can trust that a `let` binding is never mutated, while keeping everyday method calls (`v.push(x)`, `rc.scale(2)`) clean and ergonomic.
 
 ### 4. First-Class Lexical `region` Arenas
 For dynamic graphs, trees, ASTs, string building, and batch allocations:

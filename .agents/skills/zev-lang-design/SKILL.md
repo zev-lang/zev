@@ -85,7 +85,11 @@ fn main() -> i64 {
 ```
 
 ## Grammar Checklist for Lexer & Parser
-- Keywords: `fn`, `let`, `var`, `struct`, `enum`, `impl`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `region`, `ref`, `mut`, `move`, `requires`, `ensures`, `unsafe`, `import`, `pub`, `true`, `false`
+- Keywords: `fn`, `let`, `var`, `struct`, `enum`, `trait`, `impl`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `region`, `ref`, `mut`, `move`, `requires`, `ensures`, `unsafe`, `import`, `extern`, `as`, `true`, `false`
+- Operators: `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `~` (bitwise NOT), `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `?`
+- Indexing: `v[i]`, `v[i] = x`, `v[i] op= x` (desugars to `vec_get`/`vec_set`)
+- Explicit `return` statements (no implicit last-expression returns — keeps diffs and AI generation unambiguous).
+- Methods & static traits: `impl Type { ... }` and `impl Trait for Type { ... }` lowered to `Type__method`, generic bounds `[T: Trait]` (no `dyn Trait` / vtables, no free-form extension methods).
 - Comments: `//` line comments, `/* ... */` nestable block comments
 - Every AST node carries a `Span { start: u32, end: u32 }` for clear, source-accurate diagnostics.
 - Parse errors must include exact line/column, expected token, found token, and a concise fix hint.
@@ -108,7 +112,10 @@ Blood (`https://blood-lang.org/`, early pre-alpha) targets *"Rust without lifeti
 - **Byte-for-byte self-hosted bootstrap** (`stage2 == stage2b`).
 
 **High-leverage ideas worth adopting (when staying zero-dep):**
-1. **Content-addressed incremental check cache** (`.zev/store` or per-function hash cache) for sub-millisecond `zev check` on large codebases like `trex`.
-2. **Lightweight opt-in effect/capability annotations** (`needs fs, net`) paired with `requires`/`ensures` to make side effects auditable and mockable in `zev test`.
-3. **Property-based testing (`@prop` with shrinking)** in `zev test`.
-4. **Direct WebAssembly backend (`.wasm`)** as a 6th zero-dependency target (no LLVM).
+1. **Standard `std/` vs `packages/` split:** keep everyday batteries in `std/`, protocols/crypto/heavy libs (`http`, `crypto`, `regex`, `csv`, `tls`, `kv`, `ws`, `redis`, `gzip`, `tar`, `sqlite`) in `packages/`.
+2. **Clean collection constructors (target):** `Vec[i64].new(r)` / `Vec[i64].with_cap(r, 4)`, `Map[i64, i64].new(r)`, `StrBuf.with_cap(r, 64)`.
+3. **String interpolation (target):** `"$x\n"`.
+4. **Content-addressed incremental check cache** (`.zev/store` or per-function hash cache).
+5. **Lightweight opt-in effect/capability stubs** in `zev test` (no viral `needs { ... }` coloring on every signature).
+6. **Property-based testing (`@prop` with shrinking)** in `zev test`.
+7. **Direct WebAssembly backend (`.wasm`)** as a 6th zero-dependency target (no LLVM).
