@@ -30,29 +30,44 @@ description: >-
 - **No circular imports** — module graph must be a DAG; report a clear cycle diagnostic if violated.
 - Pure Rust `std` only for the bootstrap compiler (no external crates required to build `zev`).
 
-## 4. CLI Interface
+## 4. CLI Interface (Human + AI-Agent Optimized)
 ```text
-zev build <file.zev> [-o <out>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]
-zev run   <file.zev> [--release] [-- <args...>]
-zev check <file.zev> [--error-format=human|json]
-zev test  <file.zev> [--error-format=human|json]
+zev new     <dir> [--lib]
+zev build   [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json]
+zev run     [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--json] [-- <args...>]
+zev check   [file.zev] [--dump-ir] [--json]
+zev test    [file.zev|dir] [--target <triple>] [--release] [--json]
+zev fmt     [file.zev] [-w|--write] [--check] [--json]
+zev explain <Zxxxx> [--json]
+zev doc     [topic|std.<mod>] [--compact|--json]
+zev llms    [--full]
+zev lsp     (stdio JSON-RPC language server)
+zev upgrade | uninstall | --version
 ```
-- Default output binary path for `zev build`: basename without `.zev` (or `-o <out>`).
-- `zev run` compiles to a temp ELF64 binary, runs it directly, forwards exit code, and cleans up.
+- **Shorthand:** `--json` is an alias for `--error-format=json` across all commands. Clean `zev check --json` prints `[]` and exits `0`.
+- **Consistent exit codes:** `0` ok, `1` compile/test/fmt failure, `2` CLI usage error.
+- **Built-in zero-hunt agent docs:** `zev llms` prints a compact (~1–2 KB) syntax/ownership/CLI cheat-sheet embedded directly in the binary; `zev doc std.<mod> --compact` prints only public signatures + 1-line summaries (no prose bloat) so AI agents spend minimal tokens.
+- **Default output binary path for `zev build`:** basename without `.zev` (or `-o <out>`).
+- `zev run` compiles to a temp native binary, runs it directly, forwards exit code, and cleans up.
 
 ## 5. Stable Diagnostics (Human + AI Agent Friendly)
 Every diagnostic has:
 - **Stable code** (`Z0xxx` lex/parse, `Z1xxx` type/name, `Z2xxx` ownership/borrow/region, `Z3xxx` codegen/ABI)
-- `file`, `line`, `col`, `span: { start, end }`
-- Concise `message` and optional actionable `help` hint
+- **`severity`:** `"error"` or `"warning"` (never omitted in JSON)
+- **`file`, `line`, `col`, `span: { start, end }`**
+- **`snippet`:** the single offending source line (saves an extra file read for agents)
+- **Concise `message`**, optional actionable **`help`** hint
+- **Optional `notes`:** secondary spans (e.g. *moved here*, *borrow started here*, *region opened here*) for `Z2xxx` errors
+- **Optional `fix`:** machine-applicable edit `{ "file", "span": { "start", "end" }, "replacement" }`
 
-With `--error-format=json`, emit one structured JSON object per diagnostic (or JSON array) to `stderr` so AI agents and editors can parse and auto-fix deterministically without scraping prose.
+Example JSON payload (`--json`):
+```json
+[{"severity":"error","code":"Z2004","file":"src/main.zev","line":12,"col":14,"span":{"start":210,"end":213},"snippet":"    print_i64(buf)","message":"use of moved value 'buf'","help":"pass 'ref buf' to borrow instead of moving","notes":[{"file":"src/main.zev","line":10,"col":13,"label":"value moved here"}],"fix":{"file":"src/main.zev","span":{"start":180,"end":183},"replacement":"ref buf"}}]
+```
+With `--json` / `--error-format=json`, emit structured JSON array to `stderr` so AI agents and editors can parse and patch deterministically without scraping prose.
 
-## 6. Explicit v0.x Non-Goals (Do Not Over-Design Early)
-Deferred until `v0.1–v0.5` work end-to-end:
-- Traits / interfaces / dynamic dispatch
-- Closures / lambdas with captures
-- Async/await, threads, atomics
-- Macros / metaprogramming
-- ARM64, macOS Mach-O, Windows PE backends
-- Incremental build cache / LSP server
+## 6. Roadmap Boundaries (Do Not Over-Design Early)
+Keep **0.x / 1.x** focused on user-space systems safety, speed, `.wasm`, and tooling:
+- **2.x+:** Freestanding / bare-metal targets (`no_std`, custom linker scripts, panic handlers, kernel/ZevOS), RISC-V backend.
+- **3.x+:** GPU/NPU/accelerator backends, NUMA/heterogeneous scheduling.
+- **Avoid:** Mandatory GC, hidden heap allocations, premature syntax proliferation, or splitting Zev into separate safe/systems dialects.

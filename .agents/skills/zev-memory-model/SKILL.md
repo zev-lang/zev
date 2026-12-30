@@ -53,14 +53,22 @@ fn build_count(n: i64) -> i64 {
 - **Region escape rule:** A value allocated in `region r` carries region tag `r` statically. It may be returned/stored only within scope `r` or strictly inside nested sub-regions; escaping `r` is a compile-time error.
 
 ### 5. Gated `unsafe`, Effects & Lightweight Contracts
+- **Philosophy (Option A — Safe by default, minimal `unsafe`):** One unified language, never a split dialect. Normal application code is **100% memory safe** — no raw pointers, no unchecked dereferences.
+- Low-level hardware/systems primitives (raw pointers, pointer arithmetic, explicit alignment, `repr(C)` / packed layouts, volatile reads/writes, inline assembly, custom allocators, raw memory ordering) live strictly inside audited `std.sys` or explicit `unsafe { ... }` blocks with documented safety invariants.
 - **No viral effect coloring:** Unlike Blood's `needs Fs, Net` annotations on every function signature, Zev keeps OS/I/O access inside `std.sys` and passes explicit capability structs where mocking or deterministic testing is needed.
 - **No hidden global heap allocation:** Dynamic types (`Vec[T]`, `String`) always take an explicit `region` or allocator handle.
-- Normal application code is **100% memory safe** — no raw pointers, no unchecked dereferences.
-- Low-level syscalls, raw pointers, and inline memory intrinsics live strictly inside audited `std.sys` or explicit `unsafe { ... }` blocks.
 - Optional `requires` / `ensures` contracts:
   - Discharged statically when simple constant/range propagation proves them.
   - Otherwise emitted as configurable runtime trap checks in safe builds (never silently ignored).
   - Unlike Rattle, users are **never blocked** by writing manual mathematical proofs for ordinary code.
+
+## Formal Soundness Requirements
+To make Zev's core guarantees trustworthy, the compiler must enforce and adversarially test:
+- Unique ownership with definite use-after-move & double-free prevention.
+- Shared `ref T` / exclusive `mut T` aliasing rules (including overlapping struct fields).
+- Lexical `region` escape analysis across assignments, returns, and nested regions.
+- Compile-time data-race prevention across threads/tasks.
+- Explicit move semantics and zero uninitialized reads on all CFG paths.
 
 ## Anti-Patterns to Reject in Sema
 - Returning a `ref` or `mut` to a local variable.

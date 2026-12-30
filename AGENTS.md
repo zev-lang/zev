@@ -17,6 +17,8 @@ Zev is a memory-safe, high-performance systems programming language that **compi
 3. **Host vs Output:** This bootstrap compiler is written in Rust (`cargo`, `std` only — zero external crates); compiled Zev programs depend on neither Rust nor C.
 4. **One obvious way:** Keep syntax, IR, and diagnostics explicit, minimal, and patch-friendly for both humans and AI agents.
 5. **No hidden traps:** Never swallow errors, never allow dangling borrows or uninitialized reads, never silently allocate on the heap.
+6. **Safe by default, minimal `unsafe` (Option A):** One unified language — do **not** split Zev into two dialects. All low-level operations (raw pointers, pointer arithmetic, `repr(C)`/packed, volatile MMIO, inline asm, custom allocators) live inside explicit, audited `unsafe { ... }` blocks with documented invariants.
+7. **AI-native CLI & diagnostics:** Every diagnostic carries a stable `Zxxxx` code, `severity`, exact `file`/`line`/`col`/`span`, single-line source `snippet`, optional secondary `notes`, and optional machine-applicable `fix`. The CLI ships `--json` shorthands and zero-token-waste built-in docs (`zev explain`, `zev doc --compact`, `zev llms`) so humans and agents never hunt external docs.
 
 ## Project Skills (Load On Demand)
 - `.agents/skills/zev-lang-design/SKILL.md` — Locked-in syntax, types, errors, overflow, attributes.
