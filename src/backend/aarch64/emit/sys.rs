@@ -14,8 +14,9 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_svc(self.abi.svc_imm);
                     self.store_vreg( X0, *dst);
                 }
-                Inst::PrintI64 { dst, val } => {
+                Inst::PrintI64 { dst, val, fd } => {
                     self.load_vreg( X0, *val);
+                    self.enc.emit_mov_imm64(X1, *fd as i64);
                     self.enc.emit_bl_fixup(FixupTarget::Func("__zev_print_i64".to_string()));
                     self.store_vreg( X0, *dst);
                 }

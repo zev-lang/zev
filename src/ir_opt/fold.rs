@@ -488,4 +488,63 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
             }
         }
     }
+
+    // Simplify `(x % 2) == 0` / `(x % 2) != 0` to `(x & 1) == 0` / `(x & 1) != 0`.
+    // Exact for all signed i64 (including negative values and i64::MIN).
+    let mut use_counts: HashMap<VReg, usize> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            inst.for_each_use(|u| *use_counts.entry(u).or_insert(0) += 1);
+        }
+        bb.term.for_each_use(|u| *use_counts.entry(u).or_insert(0) += 1);
+    }
+    let mut next_temp = func.next_vreg;
+    for bb in &mut func.blocks {
+        let mut consts: HashMap<VReg, i64> = HashMap::new();
+        let mut rem2_idx: HashMap<VReg, (usize, VReg)> = HashMap::new();
+        let mut to_rewrite: Vec<(usize, VReg, VReg)> = Vec::new();
+        for (idx, inst) in bb.insts.iter().enumerate() {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    consts.insert(dst, val);
+                }
+                Inst::Rem { dst, lhs, rhs }
+                    if consts.get(&rhs) == Some(&2)
+                        && use_counts.get(&dst).copied().unwrap_or(0) == 1 =>
+                {
+                    rem2_idx.insert(dst, (idx, lhs));
+                }
+                Inst::Cmp {
+                    op: CmpOp::Eq | CmpOp::NotEq,
+                    lhs,
+                    rhs,
+                    ..
+                } => {
+                    if consts.get(&rhs) == Some(&0)
+                        && let Some(&(ridx, src_x)) = rem2_idx.get(&lhs)
+                    {
+                        to_rewrite.push((ridx, lhs, src_x));
+                    } else if consts.get(&lhs) == Some(&0)
+                        && let Some(&(ridx, src_x)) = rem2_idx.get(&rhs)
+                    {
+                        to_rewrite.push((ridx, rhs, src_x));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Apply in reverse index order so earlier insertion indices stay valid.
+        to_rewrite.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (ridx, dst, src_x) in to_rewrite {
+            let mask_v = VReg(next_temp);
+            next_temp += 1;
+            bb.insts[ridx] = Inst::BitAnd {
+                dst,
+                lhs: src_x,
+                rhs: mask_v,
+            };
+            bb.insts.insert(ridx, Inst::ConstInt { dst: mask_v, val: 1 });
+        }
+    }
+    func.next_vreg = next_temp;
 }

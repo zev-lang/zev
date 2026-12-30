@@ -155,12 +155,24 @@ fn is_used_only_next(
     let mut ni = inst_idx + 1;
     while ni < inst_count {
         match &bb.insts[ni] {
-            Inst::ConstInt { .. } | Inst::ConstBool { .. } => ni += 1,
+            Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. }
+                if !cross_block_vregs.contains(dst) =>
+            {
+                ni += 1
+            }
             Inst::LoadSlot { slot, .. } if slot_regs.contains_key(slot) => ni += 1,
             _ => break,
         }
     }
     if ni == inst_count {
+        if let Some(last) = bb.insts.get(inst_count) {
+            match last {
+                Inst::Cmp { lhs, rhs, .. } | Inst::FCmp { lhs, rhs, .. } => {
+                    return *lhs == d && *rhs != d;
+                }
+                _ => {}
+            }
+        }
         return matches!(&bb.term, Terminator::Ret(Some(v)) if *v == d)
             || matches!(&bb.term, Terminator::CondBr { cond, .. } if *cond == d);
     }
@@ -191,9 +203,7 @@ fn is_used_only_next(
         | Inst::FCmp { lhs, rhs, .. } => (*lhs == d && *rhs != d) || (*rhs == d && *lhs != d),
         Inst::VecGet { idx, vec_ptr, .. }
         | Inst::LoadIdx {
-            idx,
-            base: vec_ptr,
-            ..
+            idx, base: vec_ptr, ..
         } => (*idx == d && *vec_ptr != d) || (*vec_ptr == d && *idx != d),
         _ => false,
     }
@@ -295,7 +305,14 @@ pub(super) fn compile_func(
     }
 
     let mut skip_blocks: HashSet<BlockId> = HashSet::new();
-    emit_shrink_wrap_fast_path(enc, func_idx, func, &cross_block_vregs, block_offsets, &mut skip_blocks);
+    emit_shrink_wrap_fast_path(
+        enc,
+        func_idx,
+        func,
+        &cross_block_vregs,
+        block_offsets,
+        &mut skip_blocks,
+    );
 
     // Prologue
     if !omit_rbp {
@@ -409,11 +426,56 @@ pub(super) fn compile_func(
             bb.insts.len()
         };
 
+        // Branchless cmov for `if (s & 1) == 0 { s = s / 2 } else { s = s * 3 + 1 }`
+        // where `s` is promoted to a GPR (eliminates 50/50 mispredicted branch in collatz-like loops).
+        if let Some((op, lhs, rhs, false)) = fused_cmp
+            && let Terminator::CondBr {
+                then_bb, else_bb, ..
+            } = bb.term
+            && let Some((sr, join_bb)) = detect_parity_step_diamond(
+                func, &slot_regs, bb, inst_count, op, lhs, rhs, then_bb, else_bb,
+            )
+        {
+            // Compute then_val (exact signed sr / 2) in rdx, else_val (3*sr + 1) in rax.
+            ctx.enc.emit_mov_rr(Reg::Rdx, sr);
+            ctx.enc.emit_mov_rr(Reg::Rcx, sr);
+            ctx.enc.emit(&[0x48, 0xC1, 0xE9, 63]); // shr rcx, 63
+            ctx.enc.emit_add_rr(Reg::Rdx, Reg::Rcx);
+            ctx.enc.emit(&[0x48, 0xC1, 0xFA, 1]); // sar rdx, 1
+            if !ctx.enc.emit_lea_mul_359(Reg::Rax, sr, 1) {
+                ctx.enc.emit_mov_rr(Reg::Rax, sr);
+                ctx.enc.emit_imul_r_imm32(Reg::Rax, 3);
+            }
+            ctx.enc.emit_lea_reg_base_disp(Reg::Rax, Reg::Rax, 1);
+            ctx.enc.emit(&[
+                if sr.hi() { 0x41 } else { 0x40 },
+                0xF6,
+                0xC0 | sr.low(),
+                0x01,
+            ]); // test sr_lo8, 1
+            // `rdx` is always `sr / 2` (even), `rax` is always `3 * sr + 1` (odd).
+            ctx.enc.emit_cmovcc_rr(CmpOp::Eq, Reg::Rax, Reg::Rdx);
+            ctx.enc.emit_mov_rr(sr, Reg::Rax);
+            if next_bb_id != Some(join_bb) {
+                ctx.enc
+                    .emit_jmp_fixup(FixupTarget::Block(func_idx, join_bb));
+            }
+            skip_blocks.insert(then_bb);
+            skip_blocks.insert(else_bb);
+            continue;
+        }
+
         for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
             ctx.emit_inst(inst, bb, inst_idx, inst_count);
         }
 
-        ctx.emit_term(&bb.term, func_idx, next_bb_id, fused_cmp, &emit_restore_and_ret);
+        ctx.emit_term(
+            &bb.term,
+            func_idx,
+            next_bb_id,
+            fused_cmp,
+            &emit_restore_and_ret,
+        );
     }
 }
 
@@ -613,17 +675,23 @@ impl<'a> EmitCtx<'a> {
                     if is_float {
                         let ll = self.resolve(lhs);
                         let rl = self.resolve(rhs);
-                        if matches!(rl, ValLoc::Xmm(0)) {
+                        let rhs_xmm = if matches!(rl, ValLoc::Xmm(0)) {
                             self.enc.emit_movsd_xx(1, 0);
                             self.load_into_xmm(0, ll);
+                            1
                         } else if matches!(rl, ValLoc::Reg(Reg::Rax)) {
                             self.enc.emit_movq_xmm_gpr(1, Reg::Rax);
                             self.load_into_xmm(0, ll);
+                            1
+                        } else if let ValLoc::Xmm(rk) = rl {
+                            self.load_into_xmm(0, ll);
+                            rk
                         } else {
                             self.load_into_xmm(0, ll);
                             self.load_into_xmm(1, rl);
-                        }
-                        self.enc.emit(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                            1
+                        };
+                        self.enc.emit_ucomisd_xx(0, rhs_xmm); // ucomisd xmm0, rhs_xmm
                         let cc = |c: CmpOp| match c {
                             CmpOp::Eq => 0x84,
                             CmpOp::NotEq => 0x85,
@@ -642,12 +710,17 @@ impl<'a> EmitCtx<'a> {
                             enc.emit_i32(0);
                         };
                         if next_bb_id == Some(*then_bb) {
-                            emit_fjcc(self.enc, invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
+                            emit_fjcc(
+                                self.enc,
+                                invert_cmp(op),
+                                FixupTarget::Block(func_idx, *else_bb),
+                            );
                         } else if next_bb_id == Some(*else_bb) {
                             emit_fjcc(self.enc, op, FixupTarget::Block(func_idx, *then_bb));
                         } else {
                             emit_fjcc(self.enc, op, FixupTarget::Block(func_idx, *then_bb));
-                            self.enc.emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
+                            self.enc
+                                .emit_jmp_fixup(FixupTarget::Block(func_idx, *else_bb));
                         }
                     } else {
                         let ll = self.resolve(lhs);
@@ -670,8 +743,10 @@ impl<'a> EmitCtx<'a> {
                             }
                         }
                         if next_bb_id == Some(*then_bb) {
-                            self.enc
-                                .emit_jcc_fixup(invert_cmp(op), FixupTarget::Block(func_idx, *else_bb));
+                            self.enc.emit_jcc_fixup(
+                                invert_cmp(op),
+                                FixupTarget::Block(func_idx, *else_bb),
+                            );
                         } else if next_bb_id == Some(*else_bb) {
                             self.enc
                                 .emit_jcc_fixup(op, FixupTarget::Block(func_idx, *then_bb));
@@ -747,7 +822,15 @@ fn compute_vreg_spills(
 
         for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
             let is_reg_forwarded = |d: VReg| -> bool {
-                is_used_only_next(d, bb, inst_idx, inst_count, slot_regs, vreg_uses, cross_block_vregs)
+                is_used_only_next(
+                    d,
+                    bb,
+                    inst_idx,
+                    inst_count,
+                    slot_regs,
+                    vreg_uses,
+                    cross_block_vregs,
+                )
             };
             match inst {
                 Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. } => {
@@ -756,10 +839,15 @@ fn compute_vreg_spills(
                 Inst::LoadSlot { dst, slot }
                     if (slot_regs.contains_key(slot) || xmm_slots.contains_key(slot)) && {
                         let start = inst_idx + 1;
-                        let end = last_use_in_bb.get(dst).copied().unwrap_or(inst_idx).min(bb.insts.len());
-                        start >= end || !bb.insts[start..end]
-                            .iter()
-                            .any(|i| matches!(i, Inst::StoreSlot { slot: s, .. } if s == slot))
+                        let end = last_use_in_bb
+                            .get(dst)
+                            .copied()
+                            .unwrap_or(inst_idx)
+                            .min(bb.insts.len());
+                        start >= end
+                            || !bb.insts[start..end]
+                                .iter()
+                                .any(|i| matches!(i, Inst::StoreSlot { slot: s, .. } if s == slot))
                     } =>
                 {
                     cached_only.insert(*dst);
@@ -977,7 +1065,7 @@ fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::StrEq { .. }
                     | Inst::SysTcpListen { .. }
                     | Inst::SysTcpConnect { .. }
-            | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysTcpConnectIp { .. }
                     | Inst::SysUdpExchange { .. }
                     | Inst::RegionEnter { .. }
                     | Inst::RegionExit { .. }
@@ -1044,6 +1132,186 @@ fn emit_shrink_wrap_fast_path(
         skip_blocks.insert(then_bb);
     }
     block_offsets.insert((func_idx, func.blocks[0].id), 0);
+}
+
+/// Detect a branchless parity step diamond:
+/// `if (s & 1) == 0 { s = s / 2 } else { s = s * 3 + 1 }` (or inverted with `!= 0`).
+#[allow(clippy::too_many_arguments)]
+fn detect_parity_step_diamond(
+    func: &IrFunc,
+    slot_regs: &HashMap<SlotId, Reg>,
+    bb: &BasicBlock,
+    inst_count: usize,
+    op: CmpOp,
+    lhs: VReg,
+    rhs: VReg,
+    then_bb: BlockId,
+    else_bb: BlockId,
+) -> Option<(Reg, BlockId)> {
+    if !matches!(op, CmpOp::Eq | CmpOp::NotEq) || then_bb == else_bb {
+        return None;
+    }
+    // Check `bb.insts[..inst_count]` produces `lhs = slot & 1` and `rhs = 0`.
+    let mut consts: HashMap<VReg, i64> = HashMap::new();
+    let mut loaded_slot: HashMap<VReg, SlotId> = HashMap::new();
+    let mut bitand1_slot: HashMap<VReg, SlotId> = HashMap::new();
+    for inst in &bb.insts[..inst_count] {
+        match *inst {
+            Inst::ConstInt { dst, val } => {
+                consts.insert(dst, val);
+            }
+            Inst::LoadSlot { dst, slot } => {
+                loaded_slot.insert(dst, slot);
+            }
+            Inst::BitAnd {
+                dst,
+                lhs: a,
+                rhs: b,
+            } => {
+                if consts.get(&b) == Some(&1)
+                    && let Some(&s) = loaded_slot.get(&a)
+                {
+                    bitand1_slot.insert(dst, s);
+                } else if consts.get(&a) == Some(&1)
+                    && let Some(&s) = loaded_slot.get(&b)
+                {
+                    bitand1_slot.insert(dst, s);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let slot = if consts.get(&rhs) == Some(&0) {
+        *bitand1_slot.get(&lhs)?
+    } else if consts.get(&lhs) == Some(&0) {
+        *bitand1_slot.get(&rhs)?
+    } else {
+        return None;
+    };
+    let sr = *slot_regs.get(&slot)?;
+
+    // Ensure `then_bb` and `else_bb` are only entered from `bb`.
+    let (mut then_preds, mut else_preds) = (0usize, 0usize);
+    for b in &func.blocks {
+        match b.term {
+            Terminator::Br(t) => {
+                if t == then_bb {
+                    then_preds += 1;
+                }
+                if t == else_bb {
+                    else_preds += 1;
+                }
+            }
+            Terminator::CondBr {
+                then_bb: tb,
+                else_bb: eb,
+                ..
+            } => {
+                if tb == then_bb || eb == then_bb {
+                    then_preds += 1;
+                }
+                if tb == else_bb || eb == else_bb {
+                    else_preds += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if then_preds != 1 || else_preds != 1 {
+        return None;
+    }
+
+    let (even_id, odd_id) = if op == CmpOp::Eq {
+        (then_bb, else_bb)
+    } else {
+        (else_bb, then_bb)
+    };
+    let even_bb = func.blocks.iter().find(|b| b.id == even_id)?;
+    let odd_bb = func.blocks.iter().find(|b| b.id == odd_id)?;
+    let join_bb = match (&even_bb.term, &odd_bb.term) {
+        (Terminator::Br(j1), Terminator::Br(j2)) if j1 == j2 => *j1,
+        _ => return None,
+    };
+
+    // Match `even_bb`: `slot = slot / 2`.
+    let is_div2 = |b: &BasicBlock, s: SlotId| -> bool {
+        let mut c: HashMap<VReg, i64> = HashMap::new();
+        let mut ls: HashMap<VReg, SlotId> = HashMap::new();
+        let mut div2: HashMap<VReg, SlotId> = HashMap::new();
+        let mut stored = false;
+        for inst in &b.insts {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    c.insert(dst, val);
+                }
+                Inst::LoadSlot { dst, slot } => {
+                    ls.insert(dst, slot);
+                }
+                Inst::Div { dst, lhs, rhs }
+                    if c.get(&rhs) == Some(&2) && ls.get(&lhs) == Some(&s) =>
+                {
+                    div2.insert(dst, s);
+                }
+                Inst::StoreSlot { slot, src } if slot == s && div2.get(&src) == Some(&s) => {
+                    stored = true;
+                }
+                _ => return false,
+            }
+        }
+        stored
+    };
+
+    // Match `odd_bb`: `slot = slot * 3 + 1` (with `check_overflow: false`).
+    let is_3x1 = |b: &BasicBlock, s: SlotId| -> bool {
+        let mut c: HashMap<VReg, i64> = HashMap::new();
+        let mut ls: HashMap<VReg, SlotId> = HashMap::new();
+        let mut mul3: HashMap<VReg, SlotId> = HashMap::new();
+        let mut add1: HashMap<VReg, SlotId> = HashMap::new();
+        let mut stored = false;
+        for inst in &b.insts {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    c.insert(dst, val);
+                }
+                Inst::LoadSlot { dst, slot } => {
+                    ls.insert(dst, slot);
+                }
+                Inst::Mul {
+                    dst,
+                    lhs,
+                    rhs,
+                    check_overflow: false,
+                } if (c.get(&rhs) == Some(&3) && ls.get(&lhs) == Some(&s))
+                    || (c.get(&lhs) == Some(&3) && ls.get(&rhs) == Some(&s)) =>
+                {
+                    mul3.insert(dst, s);
+                }
+                Inst::Add {
+                    dst,
+                    lhs,
+                    rhs,
+                    check_overflow: false,
+                } if (c.get(&rhs) == Some(&1) && mul3.get(&lhs) == Some(&s))
+                    || (c.get(&lhs) == Some(&1) && mul3.get(&rhs) == Some(&s)) =>
+                {
+                    add1.insert(dst, s);
+                }
+                Inst::StoreSlot { slot, src } if slot == s && add1.get(&src) == Some(&s) => {
+                    stored = true;
+                }
+                _ => return false,
+            }
+        }
+        stored
+    };
+
+    if is_div2(even_bb, slot) && is_3x1(odd_bb, slot) {
+        Some((sr, join_bb))
+    } else {
+        None
+    }
 }
 
 /// Detect functions whose entry block is solely a parameter-vs-imm32 guard branching to

@@ -118,10 +118,11 @@ pub enum Inst {
         ptr: VReg,
         len: VReg,
     },
-    /// Formats a signed 64-bit integer onto stack and writes to stdout via SYS_write.
+    /// Formats a signed 64-bit integer onto stack and writes to `fd` (1 = stdout, 2 = stderr) via SYS_write.
     PrintI64 {
         dst: VReg,
         val: VReg,
+        fd: i32,
     },
     /// Exits process immediately via Linux SYS_exit.
     Exit {

@@ -9,34 +9,34 @@ fn digest(message: ref Vec[u8], k: ref Vec[i64], h: mut Vec[i64], w: mut Vec[i64
         var t = 0
         while t < 16 {
             let p = at + t * 4
-            let word = ((vec_get(message, p) as i64) << 24)
-                | ((vec_get(message, p + 1) as i64) << 16)
-                | ((vec_get(message, p + 2) as i64) << 8)
-                | (vec_get(message, p + 3) as i64)
-            vec_set(w, t, word)
-            t = t + 1
+            let word = ((message[p] as i64) << 24)
+                | ((message[p + 1] as i64) << 16)
+                | ((message[p + 2] as i64) << 8)
+                | (message[p + 3] as i64)
+            w[t] = word
+            t += 1
         }
         while t < 64 {
-            let x = vec_get(ref w, t - 15)
-            let y = vec_get(ref w, t - 2)
+            let x = w[t - 15]
+            let y = w[t - 2]
             let s0 = turned(x, 7) ^ turned(x, 18) ^ (x >> 3)
             let s1 = turned(y, 17) ^ turned(y, 19) ^ (y >> 10)
-            vec_set(w, t, (vec_get(ref w, t - 16) + s0 + vec_get(ref w, t - 7) + s1) & 4294967295)
-            t = t + 1
+            w[t] = (w[t - 16] + s0 + w[t - 7] + s1) & 4294967295
+            t += 1
         }
-        var a = vec_get(ref h, 0)
-        var b = vec_get(ref h, 1)
-        var c = vec_get(ref h, 2)
-        var d = vec_get(ref h, 3)
-        var e = vec_get(ref h, 4)
-        var f = vec_get(ref h, 5)
-        var g = vec_get(ref h, 6)
-        var l = vec_get(ref h, 7)
+        var a = h[0]
+        var b = h[1]
+        var c = h[2]
+        var d = h[3]
+        var e = h[4]
+        var f = h[5]
+        var g = h[6]
+        var l = h[7]
         t = 0
         while t < 64 {
             let s1 = turned(e, 6) ^ turned(e, 11) ^ turned(e, 25)
-            let ch = (e & f) ^ ((e ^ -1) & g)
-            let t1 = l + s1 + (ch & 4294967295) + vec_get(k, t) + vec_get(ref w, t)
+            let ch = (e & f) ^ (~e & g)
+            let t1 = l + s1 + (ch & 4294967295) + k[t] + w[t]
             let s0 = turned(a, 2) ^ turned(a, 13) ^ turned(a, 22)
             let t2 = s0 + ((a & b) ^ (a & c) ^ (b & c))
             l = g
@@ -47,35 +47,35 @@ fn digest(message: ref Vec[u8], k: ref Vec[i64], h: mut Vec[i64], w: mut Vec[i64
             c = b
             b = a
             a = (t1 + t2) & 4294967295
-            t = t + 1
+            t += 1
         }
-        vec_set(h, 0, (vec_get(ref h, 0) + a) & 4294967295)
-        vec_set(h, 1, (vec_get(ref h, 1) + b) & 4294967295)
-        vec_set(h, 2, (vec_get(ref h, 2) + c) & 4294967295)
-        vec_set(h, 3, (vec_get(ref h, 3) + d) & 4294967295)
-        vec_set(h, 4, (vec_get(ref h, 4) + e) & 4294967295)
-        vec_set(h, 5, (vec_get(ref h, 5) + f) & 4294967295)
-        vec_set(h, 6, (vec_get(ref h, 6) + g) & 4294967295)
-        vec_set(h, 7, (vec_get(ref h, 7) + l) & 4294967295)
-        at = at + 64
+        h[0] = (h[0] + a) & 4294967295
+        h[1] = (h[1] + b) & 4294967295
+        h[2] = (h[2] + c) & 4294967295
+        h[3] = (h[3] + d) & 4294967295
+        h[4] = (h[4] + e) & 4294967295
+        h[5] = (h[5] + f) & 4294967295
+        h[6] = (h[6] + g) & 4294967295
+        h[7] = (h[7] + l) & 4294967295
+        at += 64
     }
 }
 
 fn main() -> i64 {
     region r {
         let n = 33554432
-        var message = vec_new[u8](r, n)
+        var message = Vec[u8].with_cap(r, n)
         var i = 0
         while i < n {
             vec_push(mut message, 0 as u8)
-            i = i + 1
+            i += 1
         }
         var j = 0
         while j < n {
-            vec_set(mut message, j, 97 as u8)
-            j = j + 4099
+            message[j] = 97 as u8
+            j += 4099
         }
-        var k = vec_new[i64](r, 64)
+        var k = Vec[i64].with_cap(r, 64)
         vec_push(mut k, 1116352408)
         vec_push(mut k, 1899447441)
         vec_push(mut k, 3049323471)
@@ -140,7 +140,7 @@ fn main() -> i64 {
         vec_push(mut k, 2756734187)
         vec_push(mut k, 3204031479)
         vec_push(mut k, 3329325298)
-        var h = vec_new[i64](r, 8)
+        var h = Vec[i64].with_cap(r, 8)
         vec_push(mut h, 1779033703)
         vec_push(mut h, 3144134277)
         vec_push(mut h, 1013904242)
@@ -149,15 +149,14 @@ fn main() -> i64 {
         vec_push(mut h, 2600822924)
         vec_push(mut h, 528734635)
         vec_push(mut h, 1541459225)
-        var w = vec_new[i64](r, 64)
+        var w = Vec[i64].with_cap(r, 64)
         var wi = 0
         while wi < 64 {
             vec_push(mut w, 0)
-            wi = wi + 1
+            wi += 1
         }
-        digest(ref message, ref k, mut h, mut w)
-        print_i64(vec_get(ref h, 0) * 1000003 + vec_get(ref h, 7))
-        write_str("\n")
+        digest(message, k, mut h, mut w)
+        println("${h[0] * 1000003 + h[7]}")
         return 0
     }
     return 1

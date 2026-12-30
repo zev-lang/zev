@@ -382,6 +382,135 @@ impl<'a> FuncLowerer<'a> {
                     } else {
                         1
                     };
+                    // Zero-allocation streaming for `print` / `println` (fd = 1) and `eprintln` (fd = 2).
+                    if matches!(callee.as_str(), "print" | "println" | "eprintln") {
+                        let emit_write_lit = |this: &mut Self, s: &str| -> VReg {
+                            let (sid, slen) = this.intern_str(s);
+                            let ptr = this.new_vreg();
+                            this.emit(Inst::ConstStrPtr {
+                                dst: ptr,
+                                str_id: sid,
+                            });
+                            let len = this.new_vreg();
+                            this.emit(Inst::ConstInt {
+                                dst: len,
+                                val: slen,
+                            });
+                            let d = this.new_vreg();
+                            this.emit(Inst::WriteStr { dst: d, fd, ptr, len });
+                            d
+                        };
+                        let emit_bool = |this: &mut Self, e: &Expr| -> VReg {
+                            let cond = this.lower_expr(e);
+                            let out_slot = this.new_slot(1);
+                            let t_bb = this.new_block();
+                            let f_bb = this.new_block();
+                            let m_bb = this.new_block();
+                            this.set_term(Terminator::CondBr {
+                                cond,
+                                then_bb: t_bb,
+                                else_bb: f_bb,
+                            });
+                            this.cur_bb = t_bb;
+                            let dt = emit_write_lit(this, "true");
+                            this.emit(Inst::StoreSlot {
+                                slot: out_slot,
+                                src: dt,
+                            });
+                            this.set_term(Terminator::Br(m_bb));
+                            this.cur_bb = f_bb;
+                            let df = emit_write_lit(this, "false");
+                            this.emit(Inst::StoreSlot {
+                                slot: out_slot,
+                                src: df,
+                            });
+                            this.set_term(Terminator::Br(m_bb));
+                            this.cur_bb = m_bb;
+                            let res = this.new_vreg();
+                            this.emit(Inst::LoadSlot {
+                                dst: res,
+                                slot: out_slot,
+                            });
+                            res
+                        };
+                        let mut acc: Option<VReg> = None;
+                        let mut add_acc = |this: &mut Self, d: VReg| {
+                            acc = Some(match acc {
+                                None => d,
+                                Some(prev) => {
+                                    let sum = this.new_vreg();
+                                    this.emit(Inst::Add {
+                                        dst: sum,
+                                        lhs: prev,
+                                        rhs: d,
+                                        check_overflow: false,
+                                    });
+                                    sum
+                                }
+                            });
+                        };
+                        if let ExprKind::StrInterp(parts) = &args[0].kind {
+                            for part in parts {
+                                match part {
+                                    StrPart::Lit(s) if !s.is_empty() => {
+                                        let d = emit_write_lit(self, s);
+                                        add_acc(self, d);
+                                    }
+                                    StrPart::Lit(_) => {}
+                                    StrPart::Expr(e) => match self.infer_expr_type(e) {
+                                        Type::Str => {
+                                            let (ptr, len) = self.lower_pair_expr(e);
+                                            let d = self.new_vreg();
+                                            self.emit(Inst::WriteStr { dst: d, fd, ptr, len });
+                                            add_acc(self, d);
+                                        }
+                                        Type::Bool => {
+                                            let d = emit_bool(self, e);
+                                            add_acc(self, d);
+                                        }
+                                        _ => {
+                                            let v = self.lower_expr(e);
+                                            let d = self.new_vreg();
+                                            self.emit(Inst::PrintI64 { dst: d, val: v, fd });
+                                            add_acc(self, d);
+                                        }
+                                    },
+                                }
+                            }
+                            if callee == "println" || callee == "eprintln" {
+                                let d = emit_write_lit(self, "\n");
+                                add_acc(self, d);
+                            }
+                            return acc.unwrap_or_else(|| {
+                                let z = self.new_vreg();
+                                self.emit(Inst::ConstInt { dst: z, val: 0 });
+                                z
+                            });
+                        }
+                        let arg_ty = self.infer_expr_type(&args[0]);
+                        if arg_ty != Type::Str {
+                            let d = if arg_ty == Type::Bool {
+                                emit_bool(self, &args[0])
+                            } else {
+                                let v = self.lower_expr(&args[0]);
+                                let d = self.new_vreg();
+                                self.emit(Inst::PrintI64 { dst: d, val: v, fd });
+                                d
+                            };
+                            if callee == "println" || callee == "eprintln" {
+                                let nl = emit_write_lit(self, "\n");
+                                let total = self.new_vreg();
+                                self.emit(Inst::Add {
+                                    dst: total,
+                                    lhs: d,
+                                    rhs: nl,
+                                    check_overflow: false,
+                                });
+                                return total;
+                            }
+                            return d;
+                        }
+                    }
                     let (ptr, len) = self.lower_pair_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::WriteStr { dst, fd, ptr, len });
@@ -527,7 +656,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "print_i64" {
                     let val = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::PrintI64 { dst, val });
+                    self.emit(Inst::PrintI64 { dst, val, fd: 1 });
                     return dst;
                 }
                 if callee == "exit" {

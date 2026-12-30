@@ -7,18 +7,18 @@ fn cat_path(path: str) -> Result[i64, i64] {
 
 fn main() -> i64 {
     if argc() < 2 {
-        eprint_str("usage: cat <file>\n")
+        eprintln("usage: cat <file>")
         return 2
     }
     let path = arg_at(1)
     if str_eq(path, "--help") {
-        write_str("usage: cat <file>\n")
+        println("usage: cat <file>")
         return 0
     }
     let res = cat_path(path)
     if is_ok(res) {
         return 0
     }
-    eprint_str("cat: failed to open file\n")
+    eprintln("cat: failed to open file")
     return 1
 }

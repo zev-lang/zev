@@ -4,13 +4,14 @@ use crate::format::pe;
 use super::super::encoder::{Encoder, Reg};
 use super::super::{FixupTarget, SysAbi};
 
-/// Emit `__zev_print_i64(rdi: i64) -> rax: bytes_written` using a 32-byte stack buffer.
+/// Emit `__zev_print_i64(rdi: i64, rsi: fd) -> rax: bytes_written` using a 32-byte stack buffer.
 pub(in crate::backend::x86_64) fn emit_print_i64_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit_sub_rsp_imm32(32); // buf at [rbp-32 .. rbp)
 
-    // r8 = sign flag (0 = positive, 1 = negative); rax = unsigned magnitude
+    // r9 = target fd (1 = stdout, 2 = stderr), r8 = sign flag, rax = unsigned magnitude
+    enc.emit(&[0x49, 0x89, 0xF1]); // mov r9, rsi
     enc.emit(&[0x45, 0x31, 0xC0]); // xor r8d, r8d
     enc.emit_mov_rr(Reg::Rax, Reg::Rdi);
     enc.emit_test_rax_rax();
@@ -52,7 +53,10 @@ pub(in crate::backend::x86_64) fn emit_print_i64_helper(enc: &mut Encoder, abi: 
         enc.emit_sub_rsp_imm32(0x40);
         enc.emit(&[0x48, 0x89, 0x74, 0x24, 0x30]); // [rsp+0x30] = buf ptr
         enc.emit(&[0x48, 0x89, 0x54, 0x24, 0x38]); // [rsp+0x38] = len
-        enc.emit_mov_r_imm64(Reg::Rcx, -11); // STD_OUTPUT_HANDLE
+        // STD_OUTPUT_HANDLE (-11) for fd 1, STD_ERROR_HANDLE (-12) for fd 2: -10 - fd
+        enc.emit(&[0x48, 0xC7, 0xC1]); // mov rcx, -10
+        enc.emit_i32(-10);
+        enc.emit(&[0x4C, 0x29, 0xC9]); // sub rcx, r9
         enc.emit_mov_rax_iat_fixup(pe::IAT_GET_STD_HANDLE);
         enc.emit(&[0xFF, 0x10]); // call [rax]
         enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
@@ -65,7 +69,7 @@ pub(in crate::backend::x86_64) fn emit_print_i64_helper(enc: &mut Encoder, abi: 
         enc.emit(&[0x8B, 0x44, 0x24, 0x28]); // eax = written
         enc.emit_add_reg_imm32(Reg::Rsp, 0x40);
     } else {
-        enc.emit_mov_edi_imm32(1);
+        enc.emit(&[0x44, 0x89, 0xCF]); // mov edi, r9d
         enc.emit_mov_eax_imm32(abi.sys_write);
         enc.emit_syscall();
     }

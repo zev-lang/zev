@@ -736,6 +736,9 @@ impl<'a> EmitCtx<'a> {
             };
             if let Some(o) = other {
                 match o {
+                    ValLoc::Imm(imm) if rr_op == 0x21 && imm == 0xFFFF_FFFF => {
+                        self.enc.emit_mov_r32_r32(sr, sr);
+                    }
                     ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
                         self.enc.emit_bit_r_imm32(imm_ext, sr, imm as i32);
                     }
@@ -748,6 +751,20 @@ impl<'a> EmitCtx<'a> {
                 self.val_cache.insert(dst, ValLoc::Reg(sr));
                 return;
             }
+        }
+        if rr_op == 0x21
+            && (matches!(rl, ValLoc::Imm(0xFFFF_FFFF)) || matches!(ll, ValLoc::Imm(0xFFFF_FFFF)))
+        {
+            let src_loc = if matches!(rl, ValLoc::Imm(0xFFFF_FFFF)) { ll } else { rl };
+            match src_loc {
+                ValLoc::Reg(r) => self.enc.emit_mov_r32_r32(Reg::Rax, r),
+                other => {
+                    self.load_into(Reg::Rax, other);
+                    self.enc.emit_mov_r32_r32(Reg::Rax, Reg::Rax);
+                }
+            }
+            self.store_rax_if_needed(dst, bb, inst_idx, inst_count);
+            return;
         }
         if let ValLoc::Imm(imm) = rl
             && let Some(i32v) = fits_i32(imm)
@@ -779,25 +796,53 @@ impl<'a> EmitCtx<'a> {
     ) {
         let ll = self.resolve(lhs);
         let rl = self.resolve(rhs);
-        if matches!(rl, ValLoc::Xmm(0)) {
-            self.enc.emit_movsd_xx(1, 0);
-            self.load_into_xmm(0, ll);
-        } else if matches!(rl, ValLoc::Reg(Reg::Rax)) {
-            self.enc.emit_movq_xmm_gpr(1, Reg::Rax);
-            self.load_into_xmm(0, ll);
-        } else {
-            self.load_into_xmm(0, ll);
-            self.load_into_xmm(1, rl);
-        }
-        self.enc.emit(&[0xF2, 0x0F, sse_op, 0xC1]); // {add,sub,mul,div}sd xmm0, xmm1
-        // Direct store to an XMM-promoted slot without GPR round-trip.
-        if inst_idx + 1 < inst_count
+        // Fast path: direct store to an XMM-promoted slot without going through xmm0.
+        let direct_slot_xmm = if inst_idx + 1 < inst_count
             && self.vreg_uses.get(&dst).copied().unwrap_or(0) == 1
             && !self.cross_block_vregs.contains(&dst)
             && let Inst::StoreSlot { slot, src } = &bb.insts[inst_idx + 1]
             && *src == dst
-            && let Some(&k) = self.xmm_slots.get(slot)
         {
+            self.xmm_slots.get(slot).copied()
+        } else {
+            None
+        };
+        if let Some(k) = direct_slot_xmm
+            && !matches!(rl, ValLoc::Xmm(r) if r == k)
+            && !matches!(rl, ValLoc::Reg(Reg::Rax))
+        {
+            self.load_into_xmm(k, ll);
+            let rhs_xmm = match rl {
+                ValLoc::Xmm(r) => r,
+                other => {
+                    self.load_into_xmm(1, other);
+                    1
+                }
+            };
+            self.enc.emit_sse_bin_xx(sse_op, k, rhs_xmm);
+            self.val_cache.insert(dst, ValLoc::Xmm(k));
+            return;
+        }
+        // General path: compute in xmm0, reading RHS directly if already in an XMM reg.
+        let rhs_xmm = if matches!(rl, ValLoc::Xmm(0)) {
+            self.enc.emit_movsd_xx(1, 0);
+            self.load_into_xmm(0, ll);
+            1
+        } else if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+            self.enc.emit_movq_xmm_gpr(1, Reg::Rax);
+            self.load_into_xmm(0, ll);
+            1
+        } else if let ValLoc::Xmm(rk) = rl {
+            self.load_into_xmm(0, ll);
+            rk
+        } else {
+            self.load_into_xmm(0, ll);
+            self.load_into_xmm(1, rl);
+            1
+        };
+        self.enc.emit_sse_bin_xx(sse_op, 0, rhs_xmm); // {add,sub,mul,div}sd xmm0, rhs_xmm
+        // Direct store to an XMM-promoted slot without GPR round-trip.
+        if let Some(k) = direct_slot_xmm {
             self.enc.emit_movsd_xx(k, 0);
             self.val_cache.insert(dst, ValLoc::Xmm(k));
             return;

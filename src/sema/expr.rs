@@ -792,6 +792,71 @@ impl Checker {
                     return self.check_expr(&args[1]);
                 }
 
+                // Direct region-free streaming for `print` / `println` / `eprintln` with scalar args or string interpolation.
+                if matches!(callee.as_str(), "print" | "println" | "eprintln") {
+                    if args.len() != 1 {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("'{}' expects 1 argument, found {}", callee, args.len()),
+                            expr.span,
+                        ));
+                        return Some(Type::I64);
+                    }
+                    if let ExprKind::StrInterp(parts) = &args[0].kind {
+                        for p in parts {
+                            if let StrPart::Expr(e) = p {
+                                if let Some(ty) = self.check_expr(e) {
+                                    let ok = matches!(
+                                        ty,
+                                        Type::Str
+                                            | Type::Bool
+                                            | Type::I64
+                                            | Type::I32
+                                            | Type::U64
+                                            | Type::U8
+                                    );
+                                    if !ok {
+                                        self.diags.push(
+                                            Diagnostic::new(
+                                                "Z1005",
+                                                format!(
+                                                    "cannot interpolate value of type '{}'",
+                                                    ty.name()
+                                                ),
+                                                e.span,
+                                            )
+                                            .with_help("supported interpolation types: str, bool, i64, i32, u64, u8"),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        return Some(Type::I64);
+                    }
+                    if let Some(ty) = self.check_expr(&args[0]) {
+                        let ok = matches!(
+                            ty,
+                            Type::Str
+                                | Type::Bool
+                                | Type::I64
+                                | Type::I32
+                                | Type::U64
+                                | Type::U8
+                        );
+                        if !ok {
+                            self.diags.push(
+                                Diagnostic::new(
+                                    "Z1005",
+                                    format!("'{}' does not support type '{}'", callee, ty.name()),
+                                    args[0].span,
+                                )
+                                .with_help("supported types: str, bool, i64, i32, u64, u8"),
+                            );
+                        }
+                    }
+                    return Some(Type::I64);
+                }
+
                 let mut resolved_callee = callee.clone();
                 let mut is_method_call = false;
                 let sig = match self.funcs.get(callee).cloned() {

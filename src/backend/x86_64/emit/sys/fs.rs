@@ -49,9 +49,10 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
-            Inst::PrintI64 { dst, val } => {
+            Inst::PrintI64 { dst, val, fd } => {
                 let loc = self.resolve(*val);
                 self.load_into(Reg::Rdi, loc);
+                self.enc.emit_mov_esi_imm32(*fd as u32);
                 self.enc
                     .emit_call_fixup(FixupTarget::Func("__zev_print_i64".to_string()));
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));

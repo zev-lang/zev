@@ -4,23 +4,22 @@ fn main() -> i64 {
     var round = 0
     while round < 500 {
         region r {
-            var values = vec_new[i64](r, n)
+            var values = Vec[i64].with_cap(r, n)
             var i = 0
             while i < n {
                 vec_push(mut values, (i * 17 + round) % 997)
-                i = i + 1
+                i += 1
             }
             var sum = 0
             var k = 0
             while k < n {
-                sum = sum + vec_get(ref values, k)
-                k = k + 1
+                sum += values[k]
+                k += 1
             }
-            total = total + sum
+            total += sum
         }
-        round = round + 1
+        round += 1
     }
-    print_i64(total)
-    write_str("\n")
+    println(total)
     return 0
 }

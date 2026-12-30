@@ -5,24 +5,23 @@ fn sum_passes(values: ref Vec[i64], passes: i64) -> i64 {
     while pass < passes {
         var i = 0
         while i < n {
-            sum = sum + vec_get(values, i)
-            i = i + 1
+            sum += values[i]
+            i += 1
         }
-        pass = pass + 1
+        pass += 1
     }
     return sum
 }
 
 fn main() -> i64 {
     region r {
-        var values = vec_new[i64](r, 1000000)
+        var values = Vec[i64].with_cap(r, 1000000)
         var i = 0
         while i < 1000000 {
             vec_push(mut values, (i * 17 + 3) % 997)
-            i = i + 1
+            i += 1
         }
-        print_i64(sum_passes(ref values, 500))
-        write_str("\n")
+        println("${sum_passes(values, 500)}")
         return 0
     }
     return 1

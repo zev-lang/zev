@@ -74,6 +74,49 @@ impl Encoder {
         self.code.extend_from_slice(&[0x0F, 0x10, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
     }
 
+    /// `{add,sub,mul,div}sd xmm_dst, xmm_src` (`sse_op`: 0x58 add, 0x5C sub, 0x59 mul, 0x5E div).
+    pub(super) fn emit_sse_bin_xx(&mut self, sse_op: u8, dst: u8, src: u8) {
+        self.code.push(0xF2);
+        let rex = 0x40 | (if dst >= 8 { 4 } else { 0 }) | (if src >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.code.push(rex);
+        }
+        self.code.extend_from_slice(&[0x0F, sse_op, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
+    }
+
+    /// `ucomisd xmm_lhs, xmm_rhs`
+    pub(super) fn emit_ucomisd_xx(&mut self, lhs: u8, rhs: u8) {
+        self.code.push(0x66);
+        let rex = 0x40 | (if lhs >= 8 { 4 } else { 0 }) | (if rhs >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.code.push(rex);
+        }
+        self.code.extend_from_slice(&[0x0F, 0x2E, 0xC0 | ((lhs & 7) << 3) | (rhs & 7)]);
+    }
+
+    /// `mov r32_dst, r32_src` (zero-extends 32-bit value to 64-bit, equivalent to `and 0xFFFFFFFF`).
+    pub(super) fn emit_mov_r32_r32(&mut self, dst: Reg, src: Reg) {
+        let rex = 0x40 | (if src.hi() { 4 } else { 0 }) | (if dst.hi() { 1 } else { 0 });
+        if rex != 0x40 {
+            self.code.push(rex);
+        }
+        self.code.extend_from_slice(&[0x89, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    /// `cmovcc dst, src` (64-bit conditional move).
+    pub(super) fn emit_cmovcc_rr(&mut self, op: CmpOp, dst: Reg, src: Reg) {
+        let cc = match op {
+            CmpOp::Eq => 0x44,
+            CmpOp::NotEq => 0x45,
+            CmpOp::Lt => 0x4C,
+            CmpOp::LtEq => 0x4E,
+            CmpOp::Gt => 0x4F,
+            CmpOp::GtEq => 0x4D,
+        };
+        self.rex_w(dst, src);
+        self.code.extend_from_slice(&[0x0F, cc, 0xC0 | (dst.low() << 3) | src.low()]);
+    }
+
     /// `movq xmm_dst, gpr_src`
     pub(super) fn emit_movq_xmm_gpr(&mut self, xmm: u8, gpr: Reg) {
         self.code.push(0x66);

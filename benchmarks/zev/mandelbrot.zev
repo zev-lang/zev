@@ -10,7 +10,7 @@ fn steps(cx: f64, cy: f64, limit: i64) -> i64 {
         }
         y = 2.0 * x * y + cy
         x = xx - yy + cx
-        n = n + 1
+        n += 1
     }
     return n
 }
@@ -24,14 +24,13 @@ fn main() -> i64 {
         var column = 0
         var cx = -2.0
         while column < size {
-            total = total + steps(cx, cy, 400)
+            total += steps(cx, cy, 400)
             cx = cx + 0.0025
-            column = column + 1
+            column += 1
         }
         cy = cy + 0.0025
-        row = row + 1
+        row += 1
     }
-    print_i64(total)
-    write_str("\n")
+    println(total)
     return 0
 }

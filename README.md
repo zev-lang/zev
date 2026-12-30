@@ -58,19 +58,18 @@ fn classify(n: i64) -> i64 {
 
 fn main() -> i64 {
     region r {
-        var nums = vec_new[i64](r, 4)
+        var nums = Vec[i64].with_cap(r, 4)
         vec_push(mut nums, 19)
         vec_push(mut nums, 23)
-        let sum = vec_get(ref nums, 0) + vec_get(ref nums, 1)
+        let sum = nums[0] + nums[1]
         let _ = classify(sum)
-        print_i64(sum)
-        write_str("\n")
+        println("$sum")
         return 0
     } // arena freed in O(1)
 }
 ```
 
-Calls make reads and mutations explicit at the call site: `ref nums` borrows read-only, `mut nums` borrows exclusively for mutation.
+Read-only borrows are implicit at call sites; mutations stay explicit with `mut nums`.
 
 ---
 

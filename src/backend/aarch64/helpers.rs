@@ -1,13 +1,14 @@
 use super::encoder::Encoder;
 use super::*;
 
-/// Emit `__zev_print_i64(x0: i64) -> x0: bytes_written` using a 32-byte stack buffer.
+/// Emit `__zev_print_i64(x0: i64, x1: fd) -> x0: bytes_written` using a 32-byte stack buffer.
 pub(super) fn emit_print_i64_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
     enc.emit_u32(0x9100_03FD); // mov x29, sp
     enc.emit_sub_sp(32);
 
-    // x12 = sign flag, x9 = unsigned magnitude
+    // x14 = target fd (1 = stdout, 2 = stderr), x12 = sign flag, x9 = unsigned magnitude
+    enc.emit_mov_rr(14, X1);
     enc.emit_mov_imm64(X12, 0);
     enc.emit_mov_rr(X9, X0);
     enc.emit_cmp_reg_imm0(X9);
@@ -38,11 +39,11 @@ pub(super) fn emit_print_i64_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_mov_imm64(X0, b'-' as i64);
     enc.emit_u32(0x3900_0140); // strb w0, [x10]
 
-    // SYS_write(1, x10, x29 - x10)
+    // SYS_write(fd, x10, x29 - x10)
     enc.emit_u32(0x9100_03A2); // mov x2, x29
     enc.emit_sub(X2, X2, X10);
     enc.emit_mov_rr(X1, X10);
-    enc.emit_mov_imm64(X0, 1);
+    enc.emit_mov_rr(X0, 14);
     enc.emit_mov_imm64(abi.sys_reg, abi.sys_write as i64);
     enc.emit_svc(abi.svc_imm);
 
