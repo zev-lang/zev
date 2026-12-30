@@ -429,6 +429,30 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::ResultI64I64),
     },
     BuiltinDef {
+        name: "sys_link",
+        signature: "fn sys_link(old_path: str, new_path: str) -> Result[i64, i64]",
+        params: Some(P_STR_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_symlink",
+        signature: "fn sys_symlink(target: str, link_path: str) -> Result[i64, i64]",
+        params: Some(P_STR_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_rename",
+        signature: "fn sys_rename(old_path: str, new_path: str) -> Result[i64, i64]",
+        params: Some(P_STR_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
+        name: "sys_chmod",
+        signature: "fn sys_chmod(path: str, mode: i64) -> Result[i64, i64]",
+        params: Some(P_STR_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
         name: "sys_mkdir",
         signature: "fn sys_mkdir(path: str) -> Result[i64, i64]",
         params: Some(P_STR),

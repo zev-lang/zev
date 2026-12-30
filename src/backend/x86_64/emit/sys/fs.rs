@@ -184,6 +184,63 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_unlink".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysLink {
+                dst_tag,
+                dst_val,
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+            }
+            | Inst::SysSymlink {
+                dst_tag,
+                dst_val,
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+            }
+            | Inst::SysRename {
+                dst_tag,
+                dst_val,
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+            } => {
+                let op_loc = self.resolve(*old_ptr);
+                let ol_loc = self.resolve(*old_len);
+                let np_loc = self.resolve(*new_ptr);
+                let nl_loc = self.resolve(*new_len);
+                self.load_into(Reg::Rdi, op_loc);
+                self.load_into(Reg::Rsi, ol_loc);
+                self.load_into(Reg::Rdx, np_loc);
+                self.load_into(Reg::Rcx, nl_loc);
+                let sym = match inst {
+                    Inst::SysLink { .. } => "__zev_link",
+                    Inst::SysSymlink { .. } => "__zev_symlink",
+                    _ => "__zev_rename",
+                };
+                self.enc.emit_call_fixup(FixupTarget::Func(sym.to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
+            Inst::SysChmod {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+                mode,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                let m_loc = self.resolve(*mode);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.load_into(Reg::Rdx, m_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_chmod".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysMkdir {
                 dst_tag,
                 dst_val,

@@ -311,6 +311,56 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_link" || callee == "sys_symlink" || callee == "sys_rename" =>
+            {
+                let (old_ptr, old_len) = self.lower_pair_expr(&args[0]);
+                let (new_ptr, new_len) = self.lower_pair_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                let inst = match callee.as_str() {
+                    "sys_link" => Inst::SysLink {
+                        dst_tag,
+                        dst_val,
+                        old_ptr,
+                        old_len,
+                        new_ptr,
+                        new_len,
+                    },
+                    "sys_symlink" => Inst::SysSymlink {
+                        dst_tag,
+                        dst_val,
+                        old_ptr,
+                        old_len,
+                        new_ptr,
+                        new_len,
+                    },
+                    _ => Inst::SysRename {
+                        dst_tag,
+                        dst_val,
+                        old_ptr,
+                        old_len,
+                        new_ptr,
+                        new_len,
+                    },
+                };
+                self.emit(inst);
+                (dst_tag, dst_val)
+            }
+            ExprKind::Call { callee, args, .. } if callee == "sys_chmod" => {
+                let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
+                let mode = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysChmod {
+                    dst_tag,
+                    dst_val,
+                    path_ptr,
+                    path_len,
+                    mode,
+                });
+                (dst_tag, dst_val)
+            }
             ExprKind::Call { callee, args, .. } if callee == "sys_mkdir" => {
                 let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
                 let dst_tag = self.new_vreg();

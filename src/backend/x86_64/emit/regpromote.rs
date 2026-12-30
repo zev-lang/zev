@@ -18,6 +18,10 @@ pub(super) fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysOpenRead { .. }
                     | Inst::SysOpenWrite { .. }
                     | Inst::SysUnlink { .. }
+                    | Inst::SysLink { .. }
+                    | Inst::SysSymlink { .. }
+                    | Inst::SysRename { .. }
+                    | Inst::SysChmod { .. }
                     | Inst::SysMkdir { .. }
                     | Inst::SysStat { .. }
                     | Inst::SysReaddir { .. }

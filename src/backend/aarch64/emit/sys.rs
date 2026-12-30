@@ -659,6 +659,24 @@ impl<'a> EmitCtx<'a> {
                     self.store_vreg(X0, *dst_tag);
                     self.store_vreg(X1, *dst_val);
                 }
+                Inst::SysLink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysSymlink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysRename {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysChmod {
+                    dst_tag, dst_val, ..
+                } => {
+                    // Return Err(ENOSYS=38) on AArch64 until *at helpers are wired.
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.enc.emit_mov_imm64(X1, 38);
+                    self.store_vreg(X0, *dst_tag);
+                    self.store_vreg(X1, *dst_val);
+                }
                 Inst::SysMkdir {
                     dst_tag,
                     dst_val,

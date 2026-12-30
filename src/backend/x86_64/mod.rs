@@ -13,7 +13,8 @@ use crate::ir::*;
 use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
-    emit_env_get_helper, emit_env_get_helper_object, emit_open_helper, emit_path_syscall_helper,
+    emit_chmod_syscall_helper, emit_env_get_helper, emit_env_get_helper_object, emit_open_helper,
+    emit_path2_syscall_helper, emit_path_syscall_helper,
     emit_print_i64_helper, emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper,
     emit_region_grow_helper, emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper,
     emit_str_eq_helper, emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
@@ -90,6 +91,10 @@ pub(super) struct SysAbi {
     pub(super) sys_fcntl: u32,
     pub(super) sys_poll: u32,
     pub(super) sys_unlink: u32,
+    pub(super) sys_link: u32,
+    pub(super) sys_symlink: u32,
+    pub(super) sys_rename: u32,
+    pub(super) sys_chmod: u32,
     pub(super) sys_mkdir: u32,
     pub(super) o_nonblock: u32,
     pub(super) sol_socket: u32,
@@ -121,6 +126,10 @@ impl SysAbi {
                 sys_fcntl: 0x200_005C,
                 sys_poll: 0x200_00E6,
                 sys_unlink: 0x200_000A,
+                sys_link: 0x200_0009,
+                sys_symlink: 0x200_0039,
+                sys_rename: 0x200_0080,
+                sys_chmod: 0x200_000F,
                 sys_mkdir: 0x200_0088,
                 o_nonblock: 0x0004,
                 sol_socket: 0xFFFF,
@@ -151,6 +160,10 @@ impl SysAbi {
                 sys_fcntl: 72,
                 sys_poll: 7,
                 sys_unlink: 87,
+                sys_link: 86,
+                sys_symlink: 88,
+                sys_rename: 82,
+                sys_chmod: 90,
                 sys_mkdir: 83,
                 o_nonblock: 0x0800,
                 sol_socket: 1,
@@ -244,6 +257,10 @@ pub fn compile_module_for_target(
     let mut needs_open_read = false;
     let mut needs_open_write = false;
     let mut needs_unlink = false;
+    let mut needs_link = false;
+    let mut needs_symlink = false;
+    let mut needs_rename = false;
+    let mut needs_chmod = false;
     let mut needs_mkdir = false;
     let mut needs_stat = false;
     let mut needs_readdir = false;
@@ -265,6 +282,10 @@ pub fn compile_module_for_target(
                     Inst::SysOpenRead { .. } => needs_open_read = true,
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
                     Inst::SysUnlink { .. } => needs_unlink = true,
+                    Inst::SysLink { .. } => needs_link = true,
+                    Inst::SysSymlink { .. } => needs_symlink = true,
+                    Inst::SysRename { .. } => needs_rename = true,
+                    Inst::SysChmod { .. } => needs_chmod = true,
                     Inst::SysMkdir { .. } => needs_mkdir = true,
                     Inst::SysStat { .. } => needs_stat = true,
                     Inst::SysReaddir { .. } => needs_readdir = true,
@@ -302,6 +323,22 @@ pub fn compile_module_for_target(
     if needs_unlink {
         func_offsets.insert("__zev_unlink".to_string(), enc.len());
         emit_path_syscall_helper(&mut enc, abi, abi.sys_unlink, 0);
+    }
+    if needs_link {
+        func_offsets.insert("__zev_link".to_string(), enc.len());
+        emit_path2_syscall_helper(&mut enc, abi, abi.sys_link);
+    }
+    if needs_symlink {
+        func_offsets.insert("__zev_symlink".to_string(), enc.len());
+        emit_path2_syscall_helper(&mut enc, abi, abi.sys_symlink);
+    }
+    if needs_rename {
+        func_offsets.insert("__zev_rename".to_string(), enc.len());
+        emit_path2_syscall_helper(&mut enc, abi, abi.sys_rename);
+    }
+    if needs_chmod {
+        func_offsets.insert("__zev_chmod".to_string(), enc.len());
+        emit_chmod_syscall_helper(&mut enc, abi, abi.sys_chmod);
     }
     if needs_mkdir {
         func_offsets.insert("__zev_mkdir".to_string(), enc.len());
@@ -486,6 +523,10 @@ pub fn compile_module_object_for_target(
     let mut needs_open_read = false;
     let mut needs_open_write = false;
     let mut needs_unlink = false;
+    let mut needs_link = false;
+    let mut needs_symlink = false;
+    let mut needs_rename = false;
+    let mut needs_chmod = false;
     let mut needs_mkdir = false;
     let mut needs_stat = false;
     let mut needs_readdir = false;
@@ -506,6 +547,10 @@ pub fn compile_module_object_for_target(
                     Inst::SysOpenRead { .. } => needs_open_read = true,
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
                     Inst::SysUnlink { .. } => needs_unlink = true,
+                    Inst::SysLink { .. } => needs_link = true,
+                    Inst::SysSymlink { .. } => needs_symlink = true,
+                    Inst::SysRename { .. } => needs_rename = true,
+                    Inst::SysChmod { .. } => needs_chmod = true,
                     Inst::SysMkdir { .. } => needs_mkdir = true,
                     Inst::SysStat { .. } => needs_stat = true,
                     Inst::SysReaddir { .. } => needs_readdir = true,
@@ -568,6 +613,22 @@ pub fn compile_module_object_for_target(
     if needs_unlink {
         func_offsets.insert("__zev_unlink".to_string(), enc.len());
         emit_path_syscall_helper(&mut enc, abi, abi.sys_unlink, 0);
+    }
+    if needs_link {
+        func_offsets.insert("__zev_link".to_string(), enc.len());
+        emit_path2_syscall_helper(&mut enc, abi, abi.sys_link);
+    }
+    if needs_symlink {
+        func_offsets.insert("__zev_symlink".to_string(), enc.len());
+        emit_path2_syscall_helper(&mut enc, abi, abi.sys_symlink);
+    }
+    if needs_rename {
+        func_offsets.insert("__zev_rename".to_string(), enc.len());
+        emit_path2_syscall_helper(&mut enc, abi, abi.sys_rename);
+    }
+    if needs_chmod {
+        func_offsets.insert("__zev_chmod".to_string(), enc.len());
+        emit_chmod_syscall_helper(&mut enc, abi, abi.sys_chmod);
     }
     if needs_mkdir {
         func_offsets.insert("__zev_mkdir".to_string(), enc.len());

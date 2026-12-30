@@ -4,8 +4,9 @@ mod net;
 mod proc;
 
 pub(super) use io::{
-    emit_open_helper, emit_path_syscall_helper, emit_print_i64_helper, emit_read_echo_helper,
-    emit_readdir_helper, emit_stat_helper,
+    emit_chmod_syscall_helper, emit_open_helper, emit_path2_syscall_helper,
+    emit_path_syscall_helper, emit_print_i64_helper, emit_read_echo_helper, emit_readdir_helper,
+    emit_stat_helper,
 };
 pub(super) use mem::{
     REGION_CACHE_STD, emit_region_free_helper, emit_region_grow_helper, emit_sbuf_grow_helper,

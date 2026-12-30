@@ -148,6 +148,18 @@ impl Inst {
             | Inst::SysUnlink {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysLink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysSymlink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysRename {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysChmod {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysMkdir {
                 dst_tag, dst_val, ..
             }
@@ -328,6 +340,18 @@ impl Inst {
                 dst_tag, dst_val, ..
             }
             | Inst::SysUnlink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysLink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysSymlink {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysRename {
+                dst_tag, dst_val, ..
+            }
+            | Inst::SysChmod {
                 dst_tag, dst_val, ..
             }
             | Inst::SysMkdir {
@@ -528,6 +552,42 @@ impl Inst {
             } => {
                 f(*path_ptr);
                 f(*path_len);
+            }
+            Inst::SysLink {
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+                ..
+            }
+            | Inst::SysSymlink {
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+                ..
+            }
+            | Inst::SysRename {
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+                ..
+            } => {
+                f(*old_ptr);
+                f(*old_len);
+                f(*new_ptr);
+                f(*new_len);
+            }
+            Inst::SysChmod {
+                path_ptr,
+                path_len,
+                mode,
+                ..
+            } => {
+                f(*path_ptr);
+                f(*path_len);
+                f(*mode);
             }
             Inst::SysReaddir {
                 path_ptr,
@@ -815,6 +875,42 @@ impl Inst {
             } => {
                 f(path_ptr);
                 f(path_len);
+            }
+            Inst::SysLink {
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+                ..
+            }
+            | Inst::SysSymlink {
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+                ..
+            }
+            | Inst::SysRename {
+                old_ptr,
+                old_len,
+                new_ptr,
+                new_len,
+                ..
+            } => {
+                f(old_ptr);
+                f(old_len);
+                f(new_ptr);
+                f(new_len);
+            }
+            Inst::SysChmod {
+                path_ptr,
+                path_len,
+                mode,
+                ..
+            } => {
+                f(path_ptr);
+                f(path_len);
+                f(mode);
             }
             Inst::SysReaddir {
                 path_ptr,

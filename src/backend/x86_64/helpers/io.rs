@@ -341,6 +341,116 @@ pub(in crate::backend::x86_64) fn emit_path_syscall_helper(
     enc.emit_ret();
 }
 
+/// Emit a two-path NUL-terminated stack syscall helper:
+/// `(rdi: old_ptr, rsi: old_len, rdx: new_ptr, rcx: new_len) -> (rax: tag, rdx: val_or_errno)`.
+/// Used for `sys_link`, `sys_symlink`, and `sys_rename` on POSIX x86-64.
+pub(in crate::backend::x86_64) fn emit_path2_syscall_helper(
+    enc: &mut Encoder,
+    abi: SysAbi,
+    sysno: u32,
+) {
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+        enc.emit(&[0xBA, 38, 0, 0, 0]);
+        enc.emit_ret();
+        return;
+    }
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(8192); // [rsp..rsp+4096) = old, [rsp+4096..rsp+8192) = new
+
+    // Save args before rep movsb clobbers rdi/rsi/rcx
+    enc.emit(&[0x49, 0x89, 0xD0]); // mov r8, rdx (new_ptr)
+    enc.emit(&[0x49, 0x89, 0xC9]); // mov r9, rcx (new_len)
+
+    // Bounds check both lengths < 4096
+    enc.emit_cmp_reg_imm32(Reg::Rsi, 4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+    enc.emit(&[0x49, 0x81, 0xF9]); // cmp r9, 4096
+    enc.emit_i32(4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+
+    // Copy old path to [rsp]
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi);
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdi);
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // NUL terminator
+
+    // Copy new path to [rsp + 4096]
+    enc.emit(&[0x4C, 0x89, 0xC9]); // mov rcx, r9
+    enc.emit(&[0x4C, 0x89, 0xC6]); // mov rsi, r8
+    enc.emit(&[0x48, 0x8D, 0xBC, 0x24]); // lea rdi, [rsp + 4096]
+    enc.emit_i32(4096);
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // NUL terminator
+
+    // syscall(old=[rsp], new=[rsp+4096])
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    enc.emit(&[0x48, 0x8D, 0xB4, 0x24]); // lea rsi, [rsp + 4096]
+    enc.emit_i32(4096);
+    enc.emit_mov_eax_imm32(sysno);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x79, 0x0A]); // jns .ok
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+    enc.emit(&[0xEB, 0x07]); // jmp .done
+    enc.emit(&[0x31, 0xD2]); // xor edx, edx (val = 0)
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
+/// Emit `chmod(path, mode)` helper `(rdi: path_ptr, rsi: path_len, rdx: mode) -> (rax: tag, rdx: val_or_errno)`.
+pub(in crate::backend::x86_64) fn emit_chmod_syscall_helper(
+    enc: &mut Encoder,
+    abi: SysAbi,
+    sysno: u32,
+) {
+    if abi.target == Target::WindowsX86_64 {
+        enc.emit(&[0x31, 0xC0]); // Err(ENOSYS=38)
+        enc.emit(&[0xBA, 38, 0, 0, 0]);
+        enc.emit_ret();
+        return;
+    }
+    enc.emit_push_rbp();
+    enc.emit_mov_rbp_rsp();
+    enc.emit_sub_rsp_imm32(4096);
+
+    enc.emit(&[0x49, 0x89, 0xD0]); // mov r8, rdx (mode)
+    enc.emit_cmp_reg_imm32(Reg::Rsi, 4096);
+    enc.emit_jae_fixup(FixupTarget::Trap);
+
+    enc.emit_mov_rr(Reg::Rcx, Reg::Rsi);
+    enc.emit_mov_rr(Reg::Rsi, Reg::Rdi);
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp
+    enc.emit(&[0xFC]); // cld
+    enc.emit(&[0xF3, 0xA4]); // rep movsb
+    enc.emit(&[0xC6, 0x07, 0x00]); // NUL terminator
+
+    enc.emit(&[0x48, 0x89, 0xE7]); // mov rdi, rsp (path)
+    enc.emit(&[0x4C, 0x89, 0xC6]); // mov rsi, r8 (mode)
+    enc.emit_mov_eax_imm32(sysno);
+    enc.emit_syscall();
+    enc.emit_test_rax_rax();
+    enc.emit(&[0x79, 0x0A]); // jns .ok
+    enc.emit_neg_rax();
+    enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+    enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+    enc.emit(&[0xEB, 0x07]); // jmp .done
+    enc.emit(&[0x31, 0xD2]); // xor edx, edx (val = 0)
+    enc.emit_mov_eax_imm32(1); // tag = 1 (Ok)
+
+    enc.emit_mov_rsp_rbp();
+    enc.emit_pop_rbp();
+    enc.emit_ret();
+}
+
 /// Emit `stat(path)` helper `(rdi: path_ptr, rsi: path_len, rdx: is_dir) -> (rax: tag, rdx: val_or_errno)`.
 /// Linux x86-64: syscall `4`, `st_mode` at offset 24 (`S_IFDIR = 0x4000`), `st_size` at offset 48.
 pub(in crate::backend::x86_64) fn emit_stat_helper(enc: &mut Encoder, abi: SysAbi) {

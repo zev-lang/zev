@@ -655,6 +655,10 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysAtomicCas { .. }
             | Inst::SysAtomicFree { .. }
             | Inst::SysUnlink { .. }
+            | Inst::SysLink { .. }
+            | Inst::SysSymlink { .. }
+            | Inst::SysRename { .. }
+            | Inst::SysChmod { .. }
             | Inst::SysMkdir { .. }
             | Inst::SysStat { .. }
             | Inst::SysReaddir { .. }
@@ -1049,6 +1053,18 @@ fn compute_vreg_spills(
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysUnlink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysLink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysSymlink {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysRename {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysChmod {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysMkdir {

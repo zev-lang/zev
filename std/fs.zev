@@ -41,6 +41,46 @@ fn create_dir(path: str) -> Result[i64, i64] {
     return sys_mkdir(path)
 }
 
+fn hard_link(old_path: str, new_path: str) -> Result[i64, i64] {
+    return sys_link(old_path, new_path)
+}
+
+fn sym_link(target: str, link_path: str) -> Result[i64, i64] {
+    return sys_symlink(target, link_path)
+}
+
+fn rename_path(old_path: str, new_path: str) -> Result[i64, i64] {
+    return sys_rename(old_path, new_path)
+}
+
+fn chmod_path(path: str, mode: i64) -> Result[i64, i64] {
+    return sys_chmod(path, mode)
+}
+
+@test
+fn test_std_fs_links_and_rename() -> i64 {
+    let base = "/tmp/zev_fs_link_src.txt"
+    let hl = "/tmp/zev_fs_link_hard.txt"
+    let sl = "/tmp/zev_fs_link_sym.txt"
+    let mv = "/tmp/zev_fs_link_moved.txt"
+    let _ = remove_file(base)
+    let _ = remove_file(hl)
+    let _ = remove_file(sl)
+    let _ = remove_file(mv)
+    if !is_ok(write_file(base, "znpm")) { return 1 }
+    if !is_ok(hard_link(base, hl)) { return 2 }
+    if !file_exists(hl) { return 3 }
+    if !is_ok(sym_link(base, sl)) { return 4 }
+    if !file_exists(sl) { return 5 }
+    if !is_ok(chmod_path(base, 493)) { return 6 } // 0o755
+    if !is_ok(rename_path(hl, mv)) { return 7 }
+    if file_exists(hl) || !file_exists(mv) { return 8 }
+    let _ = remove_file(sl)
+    let _ = remove_file(mv)
+    let _ = remove_file(base)
+    return 0
+}
+
 fn file_size(path: str) -> Result[i64, i64] {
     return sys_stat_size(path)
 }
