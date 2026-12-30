@@ -111,17 +111,40 @@ fn main() {
         return;
     }
     if cmd == "new" {
-        let Some(name) = args.get(1) else {
+        let mut is_lib = false;
+        let mut name_opt: Option<&str> = None;
+        for arg in args.iter().skip(1) {
+            if arg == "--lib" {
+                is_lib = true;
+            } else if arg.starts_with('-') {
+                eprintln!("error: unknown flag '{}' for 'new'", arg);
+                process::exit(2);
+            } else if name_opt.is_none() {
+                name_opt = Some(arg.as_str());
+            } else {
+                eprintln!("error: unexpected extra argument '{}'", arg);
+                process::exit(2);
+            }
+        }
+        let Some(name) = name_opt else {
             eprintln!("error: missing project directory after 'new'");
             print_usage();
             process::exit(2);
         };
-        if let Err(e) = scaffold_project(Path::new(name)) {
+        if let Err(e) = scaffold_project(Path::new(name), is_lib) {
             eprintln!("error: failed to create project '{}': {}", name, e);
             process::exit(1);
         }
-        println!("created Zev project '{}'", name);
-        println!("  cd {} && zev run src/main.zev", name);
+        println!(
+            "created Zev {} '{}'",
+            if is_lib { "library" } else { "project" },
+            name
+        );
+        if is_lib {
+            println!("  cd {} && zev test", name);
+        } else {
+            println!("  cd {} && zev run", name);
+        }
         return;
     }
     let mut file: Option<String> = None;
@@ -467,7 +490,7 @@ fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Resul
     Ok(())
 }
 
-fn scaffold_project(dir: &Path) -> std::io::Result<()> {
+fn scaffold_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
     let name = dir
         .file_name()
         .and_then(|s| s.to_str())
@@ -477,7 +500,33 @@ fn scaffold_project(dir: &Path) -> std::io::Result<()> {
         "[package]\nname = \"{}\"\nversion = \"0.1.0\"\ndescription = \"\"\nlicense = \"MIT\"\n\n[environment]\nsdk = \">=0.2.0\"\n",
         name
     );
-    let main_zev = r#"fn greet() -> i64 {
+    fs::write(dir.join("zev.toml"), manifest)?;
+    fs::write(dir.join(".gitignore"), "target/\n*.out\n")?;
+    if is_lib {
+        let lib_zev = r#"fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+@test
+fn test_add() -> i64 {
+    if add(20, 22) != 42 {
+        return 1
+    }
+    return 0
+}
+"#;
+        let readme = format!(
+            "# {}\n\nA Zev library.\n\n## Test\n\n```bash\nzev test\n```\n",
+            name
+        );
+        let changelog = "# Changelog\n\n## 0.1.0\n\n- Initial release.\n";
+        let license = "MIT License\n\nCopyright (c) 2026\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n";
+        fs::write(dir.join("src/lib.zev"), lib_zev)?;
+        fs::write(dir.join("README.md"), readme)?;
+        fs::write(dir.join("CHANGELOG.md"), changelog)?;
+        fs::write(dir.join("LICENSE"), license)?;
+    } else {
+        let main_zev = r#"fn greet() -> i64 {
     write_str("Hello from Zev!\n")
     return 0
 }
@@ -491,9 +540,13 @@ fn test_greet() -> i64 {
     return greet()
 }
 "#;
-    fs::write(dir.join("zev.toml"), manifest)?;
-    fs::write(dir.join("src/main.zev"), main_zev)?;
-    fs::write(dir.join(".gitignore"), "target/\n*.out\n")?;
+        let readme = format!(
+            "# {}\n\nA Zev project.\n\n## Run\n\n```bash\nzev run\n```\n\n## Test\n\n```bash\nzev test\n```\n",
+            name
+        );
+        fs::write(dir.join("src/main.zev"), main_zev)?;
+        fs::write(dir.join("README.md"), readme)?;
+    }
     Ok(())
 }
 
@@ -552,7 +605,7 @@ fn run_installer(uninstall: bool) -> Result<(), String> {
 
 fn print_usage() {
     eprintln!("usage:");
-    eprintln!("  zev new       <dir>");
+    eprintln!("  zev new       <dir> [--lib]");
     eprintln!("  zev build     <file.zev> [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
     eprintln!("  zev run       <file.zev> [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check     <file.zev> [--dump-ir] [--error-format=human|json]");
