@@ -1,8 +1,90 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
 use super::dce::{rewrite_inst_uses, rewrite_term_uses};
+
+#[derive(Clone, Copy)]
+enum EntryConst {
+    Int(i64),
+    Bool(bool),
+}
+
+/// Cross-block constant propagation for single-def, non-address-taken slots
+/// initialized to a constant in the entry block (which dominates every other block).
+pub(super) fn propagate_entry_const_slots(func: &mut IrFunc) {
+    if func.blocks.len() < 2 {
+        return;
+    }
+
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+    for &(_, pslot) in &func.params {
+        pinned.insert(pslot);
+    }
+
+    let mut store_count: HashMap<SlotId, usize> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match *inst {
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(slot);
+                }
+                Inst::RegionEnter { state_slot }
+                | Inst::RegionAlloc { state_slot, .. }
+                | Inst::RegionExit { state_slot }
+                | Inst::VecNew { state_slot, .. }
+                | Inst::SBufNew { state_slot, .. } => {
+                    pinned.insert(state_slot);
+                }
+                Inst::StoreSlot { slot, .. } => {
+                    *store_count.entry(slot).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut entry_ints: HashMap<VReg, i64> = HashMap::new();
+    let mut entry_bools: HashMap<VReg, bool> = HashMap::new();
+    let mut const_slots: HashMap<SlotId, EntryConst> = HashMap::new();
+    for inst in &func.blocks[0].insts {
+        match *inst {
+            Inst::ConstInt { dst, val } => {
+                entry_ints.insert(dst, val);
+            }
+            Inst::ConstBool { dst, val } => {
+                entry_bools.insert(dst, val);
+            }
+            Inst::StoreSlot { slot, src }
+                if !pinned.contains(&slot) && store_count.get(&slot).copied() == Some(1) =>
+            {
+                if let Some(&v) = entry_ints.get(&src) {
+                    const_slots.insert(slot, EntryConst::Int(v));
+                } else if let Some(&b) = entry_bools.get(&src) {
+                    const_slots.insert(slot, EntryConst::Bool(b));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if const_slots.is_empty() {
+        return;
+    }
+
+    for bb in &mut func.blocks {
+        for inst in &mut bb.insts {
+            if let Inst::LoadSlot { dst, slot } = *inst
+                && let Some(&c) = const_slots.get(&slot)
+            {
+                *inst = match c {
+                    EntryConst::Int(val) => Inst::ConstInt { dst, val },
+                    EntryConst::Bool(val) => Inst::ConstBool { dst, val },
+                };
+            }
+        }
+    }
+}
 
 fn exact_log2(n: i64) -> Option<i64> {
     if n > 0 && (n & (n - 1)) == 0 {

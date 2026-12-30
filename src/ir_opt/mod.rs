@@ -17,7 +17,7 @@ use bce::{eliminate_bounds_checks, hoist_loop_range_guards, hoist_vec_data_ptrs,
 use cfg::{merge_blocks, prune_unreachable_blocks, thread_empty_blocks};
 use cse::local_cse;
 use dce::dead_code_eliminate;
-use fold::fold_and_strength_reduce;
+use fold::{fold_and_strength_reduce, propagate_entry_const_slots};
 use inline::inline_tiny_leaves;
 use licm::hoist_loop_invariants;
 use tco::optimize_tail_calls;
@@ -71,8 +71,9 @@ fn prune_dead_functions(module: &mut IrModule) {
 }
 
 pub fn optimize(module: &mut IrModule) {
-    // Pass 1: constant folding, algebraic identities, strength reduction, jump threading, block merging, DCE.
+    // Pass 1: constant folding, cross-block entry const prop, algebraic identities, strength reduction, jump threading, block merging, DCE.
     for func in &mut module.funcs {
+        propagate_entry_const_slots(func);
         fold_and_strength_reduce(func);
         thread_empty_blocks(func);
         prune_unreachable_blocks(func);
@@ -89,8 +90,12 @@ pub fn optimize(module: &mut IrModule) {
         optimize_tail_calls(func);
     }
 
-    // Pass 4: clean up newly exposed constants, copies, empty blocks, merged blocks, and dead insts.
+    // Pass 4: second inliner pass for newly exposed tiny leaves after Pass 1–3 cleanup.
+    inline_tiny_leaves(module);
+
+    // Pass 5: clean up newly exposed constants, copies, empty blocks, merged blocks, and dead insts.
     for func in &mut module.funcs {
+        propagate_entry_const_slots(func);
         fold_and_strength_reduce(func);
         thread_empty_blocks(func);
         prune_unreachable_blocks(func);
