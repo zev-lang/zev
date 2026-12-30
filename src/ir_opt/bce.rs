@@ -761,6 +761,222 @@ pub(super) fn optimize_counted_vec_fill(func: &mut IrFunc) {
             }
             func.blocks[body2_pos].insts = new_b2;
         }
+
+        // Also optimize ANY subsequent `while idx < cap_slot` loop (after `after_pos`) where
+        // `idx` is strictly non-negative (init const >= 0 or `p * p`) and monotonically increased
+        // (by a positive const or by a non-negative monotonic slot `p`). Covers `sieve`'s inner
+        // `j = p*p; while j < n { vec_set(composite, j, 1); j = j + p }` and final `i = 2..n` scan!
+        let mut mul_defs: HashMap<VReg, (VReg, VReg)> = HashMap::new();
+        let mut add_defs_all: HashMap<VReg, (VReg, VReg)> = HashMap::new();
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match *inst {
+                    Inst::Mul { dst, lhs, rhs, .. } => {
+                        mul_defs.insert(dst, (lhs, rhs));
+                    }
+                    Inst::Add { dst, lhs, rhs, .. } => {
+                        add_defs_all.insert(dst, (lhs, rhs));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let slot_nonneg_const_mono = |blocks: &[BasicBlock], s: SlotId| -> bool {
+            if pinned.contains(&s) {
+                return false;
+            }
+            let mut saw = false;
+            for bb in blocks {
+                for inst in &bb.insts {
+                    if let Inst::StoreSlot { slot, src } = *inst
+                        && slot == s
+                    {
+                        saw = true;
+                        if const_ints.get(&src).is_some_and(|&c| c >= 0) {
+                            continue;
+                        }
+                        if let Some(&(a, b)) = add_defs_all.get(&src) {
+                            let a_self = slot_origin.get(&a) == Some(&s);
+                            let b_self = slot_origin.get(&b) == Some(&s);
+                            if (a_self && const_ints.get(&b).is_some_and(|&k| k > 0))
+                                || (b_self && const_ints.get(&a).is_some_and(|&k| k > 0))
+                            {
+                                continue;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+            saw
+        };
+        let slot_nonneg_var_step = |blocks: &[BasicBlock], s: SlotId| -> bool {
+            if pinned.contains(&s) {
+                return false;
+            }
+            let mut saw = false;
+            for bb in blocks {
+                for inst in &bb.insts {
+                    if let Inst::StoreSlot { slot, src } = *inst
+                        && slot == s
+                    {
+                        saw = true;
+                        if const_ints.get(&src).is_some_and(|&c| c >= 0) {
+                            continue;
+                        }
+                        if let Some(&(a, b)) = mul_defs.get(&src)
+                            && let (Some(&sa), Some(&sb)) =
+                                (slot_origin.get(&a), slot_origin.get(&b))
+                            && sa == sb
+                            && sa != s
+                        {
+                            continue;
+                        }
+                        if let Some(&(a, b)) = add_defs_all.get(&src) {
+                            let other = if slot_origin.get(&a) == Some(&s) {
+                                Some(b)
+                            } else if slot_origin.get(&b) == Some(&s) {
+                                Some(a)
+                            } else {
+                                None
+                            };
+                            if let Some(o) = other {
+                                if const_ints.get(&o).is_some_and(|&k| k > 0) {
+                                    continue;
+                                }
+                                if let Some(&step_slot) = slot_origin.get(&o)
+                                    && step_slot != s
+                                    && slot_nonneg_const_mono(blocks, step_slot)
+                                {
+                                    continue;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+            saw
+        };
+
+        for hdr_pos in (after_pos + 1)..func.blocks.len() {
+            let Terminator::CondBr {
+                cond: hc,
+                then_bb: bt_id,
+                ..
+            } = func.blocks[hdr_pos].term
+            else {
+                continue;
+            };
+            let Some(&bt_pos) = bb_pos.get(&bt_id) else {
+                continue;
+            };
+            if bt_pos <= hdr_pos {
+                continue;
+            }
+            let Some(Inst::Cmp {
+                op: CmpOp::Lt,
+                lhs: hl,
+                rhs: hr,
+                ..
+            }) = func.blocks[hdr_pos]
+                .insts
+                .iter()
+                .rev()
+                .find(|i| matches!(i, Inst::Cmp { dst, .. } if *dst == hc))
+            else {
+                continue;
+            };
+            let Some(&idx_slot) = slot_origin.get(hl) else {
+                continue;
+            };
+            if slot_origin.get(hr) != Some(&cap_slot)
+                || !slot_nonneg_var_step(&func.blocks, idx_slot)
+            {
+                continue;
+            }
+            let h_id = func.blocks[hdr_pos].id;
+            let mut max_back = bt_pos;
+            let mut found_back = false;
+            for (p, cand) in func.blocks.iter().enumerate().skip(bt_pos) {
+                let jumps = match cand.term {
+                    Terminator::Br(t) => t == h_id,
+                    Terminator::CondBr {
+                        then_bb: a,
+                        else_bb: b,
+                        ..
+                    } => a == h_id || b == h_id,
+                    _ => false,
+                };
+                if jumps {
+                    max_back = p;
+                    found_back = true;
+                }
+            }
+            if !found_back {
+                continue;
+            }
+            for bb in &mut func.blocks[bt_pos..=max_back] {
+                let mut modified = false;
+                let mut new_insts = Vec::with_capacity(bb.insts.len());
+                for inst in bb.insts.drain(..) {
+                    match inst {
+                        Inst::StoreSlot { slot, src } if slot == idx_slot => {
+                            modified = true;
+                            new_insts.push(Inst::StoreSlot { slot, src });
+                        }
+                        Inst::VecGet {
+                            dst,
+                            vec_ptr,
+                            idx,
+                            is_u8: g_u8,
+                            checked: true,
+                        } if !modified
+                            && slot_origin.get(&vec_ptr) == Some(&vslot)
+                            && slot_origin.get(&idx) == Some(&idx_slot) =>
+                        {
+                            let dp_r = VReg(func.next_vreg);
+                            func.next_vreg += 1;
+                            new_insts.push(Inst::LoadSlot {
+                                dst: dp_r,
+                                slot: data_slot,
+                            });
+                            new_insts.push(Inst::LoadIdx {
+                                dst,
+                                base: dp_r,
+                                idx,
+                                is_u8: g_u8,
+                            });
+                        }
+                        Inst::VecSet {
+                            vec_ptr,
+                            idx,
+                            val,
+                            is_u8: s_u8,
+                            checked: true,
+                        } if !modified
+                            && slot_origin.get(&vec_ptr) == Some(&vslot)
+                            && slot_origin.get(&idx) == Some(&idx_slot) =>
+                        {
+                            let dp_r = VReg(func.next_vreg);
+                            func.next_vreg += 1;
+                            new_insts.push(Inst::LoadSlot {
+                                dst: dp_r,
+                                slot: data_slot,
+                            });
+                            new_insts.push(Inst::StoreIdx {
+                                base: dp_r,
+                                idx,
+                                val,
+                                is_u8: s_u8,
+                            });
+                        }
+                        other => new_insts.push(other),
+                    }
+                }
+                bb.insts = new_insts;
+            }
+        }
     }
 }
 
