@@ -29,6 +29,38 @@ fn canon_pair(a: VReg, b: VReg) -> (VReg, VReg) {
 /// Single-block Common Subexpression Elimination (CSE) & redundant `LoadSlot` elimination.
 /// Runs strictly within each basic block so no new cross-block VRegs are introduced.
 pub(super) fn local_cse(func: &mut IrFunc) {
+    let mut addr_taken: std::collections::HashSet<SlotId> = std::collections::HashSet::new();
+    let mut def_bb: HashMap<VReg, BlockId> = HashMap::new();
+    let mut cross_block_vregs: std::collections::HashSet<VReg> = std::collections::HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::AddrOfSlot { slot, .. } = *inst {
+                addr_taken.insert(slot);
+            }
+            inst.for_each_def(|d| {
+                def_bb.insert(d, bb.id);
+            });
+        }
+    }
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            inst.for_each_use(|u| {
+                if let Some(&db) = def_bb.get(&u)
+                    && db != bb.id
+                {
+                    cross_block_vregs.insert(u);
+                }
+            });
+        }
+        bb.term.for_each_use(|u| {
+            if let Some(&db) = def_bb.get(&u)
+                && db != bb.id
+            {
+                cross_block_vregs.insert(u);
+            }
+        });
+    }
+
     for bb in &mut func.blocks {
         let mut exprs: HashMap<ExprKey, VReg> = HashMap::new();
         let mut slot_vals: HashMap<SlotId, VReg> = HashMap::new();
@@ -40,16 +72,23 @@ pub(super) fn local_cse(func: &mut IrFunc) {
                 rewrite_inst_uses(inst, &copies);
             }
 
-            // Track slot invalidation conservatively on stores/calls/region ops.
+            // Track slot values within the block: forward `StoreSlot -> LoadSlot`
+            // for non-address-taken slots and deduplicate repeated `LoadSlot`s.
             match inst {
-                Inst::StoreSlot { slot, .. } => {
-                    slot_vals.remove(slot);
+                Inst::StoreSlot { slot, src } => {
+                    if !addr_taken.contains(slot) {
+                        slot_vals.insert(*slot, *src);
+                    } else {
+                        slot_vals.remove(slot);
+                    }
                     continue;
                 }
                 Inst::LoadSlot { dst, slot } => {
                     if let Some(&existing) = slot_vals.get(slot) {
-                        copies.insert(*dst, existing);
-                        drop_indices.push(idx);
+                        if !cross_block_vregs.contains(dst) {
+                            copies.insert(*dst, existing);
+                            drop_indices.push(idx);
+                        }
                     } else {
                         slot_vals.insert(*slot, *dst);
                     }
@@ -59,8 +98,8 @@ pub(super) fn local_cse(func: &mut IrFunc) {
                 | Inst::Call2 { .. }
                 | Inst::Call3 { .. }
                 | Inst::CallIndirect { .. } => {
-                    // Calls could mutate address-taken slots; invalidate conservatively.
-                    slot_vals.clear();
+                    // Calls could mutate address-taken slots; keep non-address-taken slots.
+                    slot_vals.retain(|s, _| !addr_taken.contains(s));
                     continue;
                 }
                 _ => {}

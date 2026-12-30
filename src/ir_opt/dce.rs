@@ -2,8 +2,34 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
-/// Remove pure side-effect-free instructions whose destination VReg is never used.
+/// Remove pure side-effect-free instructions whose destination VReg is never used,
+/// and remove `StoreSlot` writes to non-address-taken slots that are never loaded.
 pub(super) fn dead_code_eliminate(func: &mut IrFunc) {
+    let mut pinned_slots: HashSet<SlotId> = HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match *inst {
+                Inst::LoadSlot { slot, .. } | Inst::AddrOfSlot { slot, .. } => {
+                    pinned_slots.insert(slot);
+                }
+                Inst::RegionEnter { state_slot }
+                | Inst::RegionAlloc { state_slot, .. }
+                | Inst::RegionExit { state_slot }
+                | Inst::VecNew { state_slot, .. }
+                | Inst::SBufNew { state_slot, .. } => {
+                    pinned_slots.insert(state_slot);
+                }
+                _ => {}
+            }
+        }
+    }
+    for bb in &mut func.blocks {
+        bb.insts.retain(|inst| match inst {
+            Inst::StoreSlot { slot, .. } => pinned_slots.contains(slot),
+            _ => true,
+        });
+    }
+
     let mut used: HashSet<VReg> = HashSet::new();
     let mut changed = true;
     while changed {
