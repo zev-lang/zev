@@ -11,6 +11,7 @@ use crate::{lexer, parser};
 pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
     let mut loader = Loader {
         visiting: HashSet::new(),
+        visiting_stack: Vec::new(),
         visited: HashSet::new(),
         structs: Vec::new(),
         enums: Vec::new(),
@@ -33,6 +34,7 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
 
 struct Loader {
     visiting: HashSet<PathBuf>,
+    visiting_stack: Vec<PathBuf>,
     visited: HashSet<PathBuf>,
     structs: Vec<crate::ast::StructDecl>,
     enums: Vec<crate::ast::EnumDecl>,
@@ -56,15 +58,34 @@ impl Loader {
             return Ok(());
         }
         if self.visiting.contains(&canonical) {
+            let start_idx = self
+                .visiting_stack
+                .iter()
+                .position(|p| p == &canonical)
+                .unwrap_or(0);
+            let mut chain: Vec<String> = self.visiting_stack[start_idx..]
+                .iter()
+                .map(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.display().to_string())
+                })
+                .collect();
+            let self_name = canonical
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            chain.push(self_name);
             return Err(vec![Diagnostic::new(
                 "Z1010",
-                format!("circular import detected involving '{}'", path.display()),
+                format!("circular import detected: {}", chain.join(" -> ")),
                 import_span,
             )
             .with_help("break the module cycle so imports form a DAG")]);
         }
 
         self.visiting.insert(canonical.clone());
+        self.visiting_stack.push(canonical.clone());
 
         let source = fs::read_to_string(&canonical).map_err(|e| {
             vec![Diagnostic::new(
@@ -89,14 +110,32 @@ impl Loader {
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
         expand_include_str_program(&mut prog, base_dir, &file_label)?;
         for imp in &prog.imports {
-            let dep = resolve_import_path(base_dir, &imp.path).unwrap_or_else(|| {
-                let mut d = base_dir.to_path_buf();
-                for seg in &imp.path {
-                    d.push(seg);
+            let dep = match resolve_import_path_ex(base_dir, &imp.path, imp.relative) {
+                Some(p) => p,
+                None => {
+                    let mod_name = if imp.relative {
+                        format!("./{}", imp.path.join("."))
+                    } else {
+                        imp.path.join(".")
+                    };
+                    let hint = if imp.relative {
+                        "expected relative file next to the importing module (with '.zev')"
+                    } else if imp.path.first().map(|s| s.as_str()) == Some("std") {
+                        "expected stdlib module under 'std/<name>.zev'"
+                    } else {
+                        "add it to zev.toml [dependencies], use 'import std.<name>', or use 'import ./<name>'"
+                    };
+                    self.visiting_stack.pop();
+                    self.visiting.remove(&canonical);
+                    return Err(vec![Diagnostic::new(
+                        "Z1011",
+                        format!("module '{}' not found", mod_name),
+                        imp.span,
+                    )
+                    .with_file(file_label)
+                    .with_help(hint)]);
                 }
-                d.set_extension("zev");
-                d
-            });
+            };
             self.load_file(&dep, imp.span)?;
         }
 
@@ -112,6 +151,7 @@ impl Loader {
             self.functions.push(f);
         }
 
+        self.visiting_stack.pop();
         self.visiting.remove(&canonical);
         self.visited.insert(canonical);
         Ok(())
@@ -280,24 +320,23 @@ fn expand_include_str_expr(
     Ok(())
 }
 
-/// Resolve an `import seg.seg2` path relative to `base_dir`, with automatic fallbacks:
-///   1. Local project (`<base_dir>/<segs>.zev`)
-///   2. `[dependencies]` entries in the nearest ancestor `zev.toml` (`name = { path = "..." }`)
-///   3. Explicit `std.<name>` (`std/<name>.zev`)
-///   4. Bare `<name>` in SDK `std/<name>.zev`
-///   5. Bare `<name>` in first-party `packages/<name>/src/main.zev`
+/// Resolve an `import` path relative to `base_dir`:
+///   - `relative == true` (`import ./utils`): strictly `<base_dir>/<segs>.zev`.
+///   - `std.<name>`: strictly SDK `std/<name>.zev`.
+///   - Otherwise: `zev.toml [dependencies]` -> local sibling `<base_dir>/<segs>.zev`
+///     -> first-party `packages/<name>/src/main.zev` -> bare `std/<name>.zev` fallback.
 pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> {
-    let mut dep = base_dir.to_path_buf();
-    for seg in segs {
-        dep.push(seg);
-    }
-    dep.set_extension("zev");
-    if dep.exists() {
-        return Some(dep);
-    }
+    resolve_import_path_ex(base_dir, segs, false)
+}
 
-    if let Some(found) = resolve_manifest_dependency(base_dir, segs) {
-        return Some(found);
+pub fn resolve_import_path_ex(base_dir: &Path, segs: &[String], relative: bool) -> Option<PathBuf> {
+    let mut local = base_dir.to_path_buf();
+    for seg in segs {
+        local.push(seg);
+    }
+    local.set_extension("zev");
+    if relative {
+        return local.exists().then_some(local);
     }
 
     let try_roots = |rel: &Path| -> Option<PathBuf> {
@@ -342,14 +381,22 @@ pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> 
         return try_roots(&rel);
     }
 
+    if let Some(found) = resolve_manifest_dependency(base_dir, segs) {
+        return Some(found);
+    }
+
+    if local.exists() {
+        return Some(local);
+    }
+
     if segs.len() == 1 {
         let name = &segs[0];
-        let std_rel = PathBuf::from("std").join(format!("{}.zev", name));
-        if let Some(found) = try_roots(&std_rel) {
-            return Some(found);
-        }
         let pkg_rel = PathBuf::from("packages").join(name).join("src").join("main.zev");
         if let Some(found) = try_roots(&pkg_rel) {
+            return Some(found);
+        }
+        let std_rel = PathBuf::from("std").join(format!("{}.zev", name));
+        if let Some(found) = try_roots(&std_rel) {
             return Some(found);
         }
     }

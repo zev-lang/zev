@@ -1,6 +1,6 @@
 // Pure-Zev Redis RESP2/RESP3 wire-protocol encoder & parser (v0.1.0, zero dependencies).
 
-import str
+import std.str
 
 fn resp_encode_bulk(s: str, out: mut StrBuf) {
     sbuf_push_str(out, "$")

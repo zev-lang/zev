@@ -105,6 +105,11 @@ impl Type {
 #[derive(Debug, Clone)]
 pub struct ImportDecl {
     pub path: Vec<String>,
+    /// True for explicit relative imports (`import ./utils`).
+    pub relative: bool,
+    /// Optional alias (`import std.json as j`).
+    #[allow(dead_code)]
+    pub alias: Option<String>,
     pub span: Span,
 }
 

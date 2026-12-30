@@ -2,7 +2,7 @@
 // Foundation for full X.509 certificate chain verification in packages/tls.
 // WARNING: PRE-ALPHA / UNAUDITED — Ed25519-only; do NOT rely on this for production trust decisions.
 
-import ed25519
+import ./ed25519
 
 // Read one ASN.1 DER TLV starting at `off`.
 // Writes `[tag, content_offset, content_len, next_offset]` into `tlv_out`.

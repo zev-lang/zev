@@ -75,6 +75,13 @@ impl Parser {
 
     pub(super) fn parse_import(&mut self) -> Result<ImportDecl, ()> {
         let kw = self.expect(&TokenKind::Import, "'import'")?;
+        let relative = if matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            self.expect(&TokenKind::Slash, "'/'")?;
+            true
+        } else {
+            false
+        };
         let (first, mut end) = self.expect_ident("module path")?;
         let mut path = vec![first];
         while matches!(self.peek_kind(), TokenKind::Dot) {
@@ -83,8 +90,18 @@ impl Parser {
             end = seg_span;
             path.push(seg);
         }
+        let alias = if matches!(self.peek_kind(), TokenKind::As) {
+            self.advance();
+            let (a, a_span) = self.expect_ident("import alias")?;
+            end = a_span;
+            Some(a)
+        } else {
+            None
+        };
         Ok(ImportDecl {
             path,
+            relative,
+            alias,
             span: kw.span.merge(end),
         })
     }
