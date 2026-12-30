@@ -14,7 +14,7 @@ import std.json
 
 fn worker_handle_client(cfd: i64, counter: i64) -> bool {
     region req_arena {
-        var req_buf = sbuf_new(req_arena, 4096)
+        var req_buf = StrBuf.with_cap(req_arena, 4096)
         let rn = sys_read_fd(cfd, mut req_buf)
         if !is_ok(rn) {
             return false
@@ -22,13 +22,13 @@ fn worker_handle_client(cfd: i64, counter: i64) -> bool {
         if unwrap_or(rn, 0) == 0 {
             return false
         }
-        let req = sbuf_as_str(ref req_buf)
+        let req = sbuf_as_str(req_buf)
         let path = http_path(req)
         let ka = http_keep_alive(req)
         let total = sys_atomic_add(counter, 1) + 1
 
-        var json = sbuf_new(req_arena, 256)
-        var resp = sbuf_new(req_arena, 512)
+        var json = StrBuf.with_cap(req_arena, 256)
+        var resp = StrBuf.with_cap(req_arena, 512)
 
         if str_eq(path, "/stats") {
             sbuf_push_byte(mut json, 123)
@@ -36,13 +36,13 @@ fn worker_handle_client(cfd: i64, counter: i64) -> bool {
             json_kv_i64(mut json, "workers", 4, true)
             json_kv_str(mut json, "runtime", "zev-multicore-epoll", true)
             sbuf_push_byte(mut json, 125)
-            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(ref json), ka)
+            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(json), ka)
         } else if str_eq(path, "/health") {
             sbuf_push_byte(mut json, 123)
             json_kv_str(mut json, "status", "ok", false)
             json_kv_i64(mut json, "requests", total, true)
             sbuf_push_byte(mut json, 125)
-            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(ref json), ka)
+            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(json), ka)
         } else if http_route_match("/users/:id", path) {
             let uid = http_route_param("/users/:id", path, "id")
             let fmt = http_query_param(http_query(req), "format")
@@ -50,16 +50,16 @@ fn worker_handle_client(cfd: i64, counter: i64) -> bool {
             json_kv_str(mut json, "id", uid, false)
             json_kv_str(mut json, "format", fmt, true)
             sbuf_push_byte(mut json, 125)
-            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(ref json), ka)
+            http_write_json_ka(mut resp, 200, "OK", sbuf_as_str(json), ka)
         } else {
             sbuf_push_byte(mut json, 123)
             json_kv_str(mut json, "error", "not found", false)
             json_kv_str(mut json, "path", path, true)
             sbuf_push_byte(mut json, 125)
-            http_write_json_ka(mut resp, 404, "Not Found", sbuf_as_str(ref json), ka)
+            http_write_json_ka(mut resp, 404, "Not Found", sbuf_as_str(json), ka)
         }
 
-        sys_write_fd(cfd, sbuf_as_str(ref resp))
+        sys_write_fd(cfd, sbuf_as_str(resp))
         return ka
     }
     return false
@@ -83,7 +83,7 @@ fn worker_main(counter: i64) -> i64 {
     sys_epoll_ctl(epfd, 1, lfd)
 
     region loop_arena {
-        var events = vec_new[i64](loop_arena, 64)
+        var events = Vec[i64].with_cap(loop_arena, 64)
         while true {
             vec_clear(mut events)
             let wres = sys_epoll_wait(epfd, mut events, 64, 1000)
@@ -93,7 +93,7 @@ fn worker_main(counter: i64) -> i64 {
             let n = unwrap_or(wres, 0)
             var i = 0
             while i < n {
-                let ready_fd = vec_get(ref events, i)
+                let ready_fd = events[i]
                 if ready_fd == lfd {
                     let cres = sys_tcp_accept(lfd)
                     if is_ok(cres) {
@@ -108,7 +108,7 @@ fn worker_main(counter: i64) -> i64 {
                         sys_close(ready_fd)
                     }
                 }
-                i = i + 1
+                i += 1
             }
         }
     }

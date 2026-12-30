@@ -1,32 +1,30 @@
 fn main() -> i64 {
     region arena {
         let limit = 100
-        var is_prime = vec_new(arena, 101)
+        var is_prime = Vec[i64].with_cap(arena, 101)
         for i in 0..101 {
             vec_push(mut is_prime, 1)
         }
-        vec_set(mut is_prime, 0, 0)
-        vec_set(mut is_prime, 1, 0)
+        is_prime[0] = 0
+        is_prime[1] = 0
 
         var p = 2
         while p * p <= limit {
-            if vec_get(ref is_prime, p) == 1 {
+            if is_prime[p] == 1 {
                 var m = p * p
                 while m <= limit {
-                    vec_set(mut is_prime, m, 0)
-                    m = m + p
+                    is_prime[m] = 0
+                    m += p
                 }
             }
-            p = p + 1
+            p += 1
         }
 
         var count = 0
         for k in 0..101 {
-            count = count + vec_get(ref is_prime, k)
+            count += is_prime[k]
         }
-        write_str("Primes <= 100: ")
-        print_i64(count)
-        write_str("\n")
+        write_str("Primes <= 100: $count\n")
         return 0
     }
     return 1

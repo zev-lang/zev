@@ -2,9 +2,9 @@
 // Includes comparator-driven sorting powered by first-class `fn(i64, i64) -> bool` pointers.
 
 fn sort_swap(v: mut Vec[i64], i: i64, j: i64) {
-    let tmp = vec_get(v, i)
-    vec_set(v, i, vec_get(v, j))
-    vec_set(v, j, tmp)
+    let tmp = v[i]
+    v[i] = v[j]
+    v[j] = tmp
 }
 
 fn sort_lt_asc(a: i64, b: i64) -> bool {
@@ -19,14 +19,14 @@ fn sort_gt_desc(a: i64, b: i64) -> bool {
 fn insertion_sort_range_by(v: mut Vec[i64], lo: i64, hi: i64, less: fn(i64, i64) -> bool) {
     var i = lo + 1
     while i <= hi {
-        let key = vec_get(v, i)
+        let key = v[i]
         var j = i - 1
-        while j >= lo && less(key, vec_get(v, j)) {
-            vec_set(v, j + 1, vec_get(v, j))
-            j = j - 1
+        while j >= lo && less(key, v[j]) {
+            v[j + 1] = v[j]
+            j -= 1
         }
-        vec_set(v, j + 1, key)
-        i = i + 1
+        v[j + 1] = key
+        i += 1
     }
 }
 
@@ -36,16 +36,16 @@ fn quicksort_range_by(v: mut Vec[i64], lo: i64, hi: i64, less: fn(i64, i64) -> b
         return
     }
     let mid = lo + (hi - lo) / 2
-    let pivot = vec_get(v, mid)
+    let pivot = v[mid]
     sort_swap(v, mid, hi)
     var store = lo
     var i = lo
     while i < hi {
-        if less(vec_get(v, i), pivot) {
+        if less(v[i], pivot) {
             sort_swap(v, store, i)
-            store = store + 1
+            store += 1
         }
-        i = i + 1
+        i += 1
     }
     sort_swap(v, store, hi)
     if store > lo {
@@ -80,10 +80,10 @@ fn is_sorted_i64(v: ref Vec[i64]) -> bool {
     let n = vec_len(v)
     var i = 1
     while i < n {
-        if vec_get(v, i) < vec_get(v, i - 1) {
+        if v[i] < v[i - 1] {
             return false
         }
-        i = i + 1
+        i += 1
     }
     return true
 }
@@ -94,7 +94,7 @@ fn binary_search_i64(v: ref Vec[i64], target: i64) -> i64 {
     var hi = vec_len(v) - 1
     while lo <= hi {
         let mid = lo + (hi - lo) / 2
-        let val = vec_get(v, mid)
+        let val = v[mid]
         if val == target {
             return mid
         } else if val < target {
@@ -110,27 +110,27 @@ fn binary_search_i64(v: ref Vec[i64], target: i64) -> i64 {
 fn test_std_sort() -> i64 {
     region arena {
         // Test insertion + quicksort (24 elements triggers quicksort path)
-        var v = vec_new[i64](arena, 4)
+        var v = Vec[i64].with_cap(arena, 4)
         var k = 24
         while k > 0 {
             vec_push(mut v, (k * 37) % 100)
-            k = k - 1
+            k -= 1
         }
         sort_i64(mut v)
-        if !is_sorted_i64(ref v) {
+        if !is_sorted_i64(v) {
             return 1
         }
-        let first = vec_get(ref v, 0)
-        if binary_search_i64(ref v, first) != 0 {
+        let first = v[0]
+        if binary_search_i64(v, first) != 0 {
             return 2
         }
-        if binary_search_i64(ref v, 9999) != -1 {
+        if binary_search_i64(v, 9999) != -1 {
             return 3
         }
 
         // Test comparator-driven descending sort via function pointer
         sort_i64_desc(mut v)
-        if vec_get(ref v, 0) < vec_get(ref v, vec_len(ref v) - 1) {
+        if v[0] < v[vec_len(v) - 1] {
             return 4
         }
         return 0

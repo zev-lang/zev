@@ -13,13 +13,13 @@ fn json_push_i64(out: mut StrBuf, val: i64) {
     }
     var pow = 1
     while n / pow >= 10 {
-        pow = pow * 10
+        pow *= 10
     }
     while pow > 0 {
         let digit = n / pow
         sbuf_push_byte(out, 48 + digit)
-        n = n - digit * pow
-        pow = pow / 10
+        n -= digit * pow
+        pow /= 10
     }
 }
 
@@ -55,7 +55,7 @@ fn json_push_str(out: mut StrBuf, s: str) {
         } else {
             sbuf_push_byte(out, b)
         }
-        i = i + 1
+        i += 1
     }
     sbuf_push_byte(out, 34) // '"'
 }
@@ -93,7 +93,7 @@ fn json_skip_ws(src: str, pos: i64) -> i64 {
     while i < n {
         let b = str_byte_at(src, i) as i64
         if b == 32 || b == 9 || b == 10 || b == 13 {
-            i = i + 1
+            i += 1
         } else {
             break
         }
@@ -111,9 +111,9 @@ fn json_find_value_pos(src: str, key: str) -> i64 {
             var j = kstart
             while j < n && (str_byte_at(src, j) as i64) != 34 {
                 if (str_byte_at(src, j) as i64) == 92 {
-                    j = j + 2
+                    j += 2
                 } else {
-                    j = j + 1
+                    j += 1
                 }
             }
             let after_key = json_skip_ws(src, j + 1)
@@ -124,7 +124,7 @@ fn json_find_value_pos(src: str, key: str) -> i64 {
             }
             i = j + 1
         } else {
-            i = i + 1
+            i += 1
         }
     }
     return -1
@@ -141,9 +141,9 @@ fn json_get_str(src: str, key: str) -> str {
     var j = start
     while j < n && (str_byte_at(src, j) as i64) != 34 {
         if (str_byte_at(src, j) as i64) == 92 {
-            j = j + 2
+            j += 2
         } else {
-            j = j + 1
+            j += 1
         }
     }
     return str_slice(src, start, j)
@@ -176,7 +176,7 @@ fn json_get_i64(src: str, key: str, fallback: i64) -> i64 {
             break
         }
         acc = acc * 10 + (b - 48)
-        i = i + 1
+        i += 1
     }
     if neg {
         return 0 - acc
@@ -203,19 +203,19 @@ fn json_get_bool(src: str, key: str, fallback: bool) -> bool {
 @test
 fn test_std_json() -> i64 {
     region arena {
-        var out = sbuf_new(arena, 256)
+        var out = StrBuf.with_cap(arena, 256)
         sbuf_push_byte(mut out, 123) // '{'
-        json_kv_str(mut out, "runtime", "kova", false)
+        json_kv_str(mut out, "runtime", "zev", false)
         json_kv_i64(mut out, "port", 3000, true)
         json_kv_i64(mut out, "delta", -7, true)
         json_kv_bool(mut out, "ok", true, true)
         sbuf_push_byte(mut out, 125) // '}'
-        let doc = sbuf_as_str(ref out)
+        let doc = sbuf_as_str(out)
 
-        if !str_eq(doc, "{\"runtime\":\"kova\",\"port\":3000,\"delta\":-7,\"ok\":true}") {
+        if !str_eq(doc, "{\"runtime\":\"zev\",\"port\":3000,\"delta\":-7,\"ok\":true}") {
             return 1
         }
-        if !str_eq(json_get_str(doc, "runtime"), "kova") {
+        if !str_eq(json_get_str(doc, "runtime"), "zev") {
             return 2
         }
         if json_get_i64(doc, "port", 0) != 3000 {

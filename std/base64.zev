@@ -43,7 +43,7 @@ fn base64_encode_str(src: str, out: mut StrBuf) {
         } else {
             sbuf_push_byte(out, 61)
         }
-        i = i + 3
+        i += 3
     }
 }
 
@@ -83,7 +83,7 @@ fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
         if !pad3 {
             sbuf_push_byte(out, triple & 255)
         }
-        i = i + 4
+        i += 4
     }
     return 0
 }
@@ -91,36 +91,36 @@ fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
 @test
 fn test_base64_rfc4648_vectors() -> i64 {
     region r {
-        var e1 = sbuf_new(r, 32)
+        var e1 = StrBuf.with_cap(r, 32)
         base64_encode_str("", mut e1)
-        if !str_eq(sbuf_as_str(ref e1), "") { return 1 }
+        if !str_eq(sbuf_as_str(e1), "") { return 1 }
 
-        var e2 = sbuf_new(r, 32)
+        var e2 = StrBuf.with_cap(r, 32)
         base64_encode_str("f", mut e2)
-        if !str_eq(sbuf_as_str(ref e2), "Zg==") { return 2 }
+        if !str_eq(sbuf_as_str(e2), "Zg==") { return 2 }
 
-        var e3 = sbuf_new(r, 32)
+        var e3 = StrBuf.with_cap(r, 32)
         base64_encode_str("fo", mut e3)
-        if !str_eq(sbuf_as_str(ref e3), "Zm8=") { return 3 }
+        if !str_eq(sbuf_as_str(e3), "Zm8=") { return 3 }
 
-        var e4 = sbuf_new(r, 32)
+        var e4 = StrBuf.with_cap(r, 32)
         base64_encode_str("foo", mut e4)
-        if !str_eq(sbuf_as_str(ref e4), "Zm9v") { return 4 }
+        if !str_eq(sbuf_as_str(e4), "Zm9v") { return 4 }
 
-        var e5 = sbuf_new(r, 32)
+        var e5 = StrBuf.with_cap(r, 32)
         base64_encode_str("foobar", mut e5)
-        if !str_eq(sbuf_as_str(ref e5), "Zm9vYmFy") { return 5 }
+        if !str_eq(sbuf_as_str(e5), "Zm9vYmFy") { return 5 }
 
-        var d1 = sbuf_new(r, 32)
-        if base64_decode_str("Zm9vYmFy", mut d1) != 0 || !str_eq(sbuf_as_str(ref d1), "foobar") {
+        var d1 = StrBuf.with_cap(r, 32)
+        if base64_decode_str("Zm9vYmFy", mut d1) != 0 || !str_eq(sbuf_as_str(d1), "foobar") {
             return 6
         }
-        var d2 = sbuf_new(r, 32)
-        if base64_decode_str("Zg==", mut d2) != 0 || !str_eq(sbuf_as_str(ref d2), "f") {
+        var d2 = StrBuf.with_cap(r, 32)
+        if base64_decode_str("Zg==", mut d2) != 0 || !str_eq(sbuf_as_str(d2), "f") {
             return 7
         }
         // Invalid length must fail.
-        var d3 = sbuf_new(r, 32)
+        var d3 = StrBuf.with_cap(r, 32)
         if base64_decode_str("abc", mut d3) == 0 {
             return 8
         }

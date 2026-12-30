@@ -11,7 +11,7 @@ fn url_parse_u64(s: str) -> i64 {
             return -1
         }
         val = val * 10 + (ch - 48)
-        i = i + 1
+        i += 1
     }
     return val
 }
@@ -31,7 +31,7 @@ query_out: mut StrBuf,
         if str_byte_at(url, i) == 58 && str_byte_at(url, i + 1) == 47 && str_byte_at(url, i + 2) == 47 {
             break
         }
-        i = i + 1
+        i += 1
     }
     if i + 2 >= n || i == 0 {
         return -1
@@ -48,7 +48,7 @@ query_out: mut StrBuf,
     let auth_start = i + 3
     var p = auth_start
     while p < n && str_byte_at(url, p) != 47 && str_byte_at(url, p) != 63 && str_byte_at(url, p) != 35 {
-        p = p + 1
+        p += 1
     }
     let auth_end = p
     if auth_end <= auth_start {
@@ -60,7 +60,7 @@ query_out: mut StrBuf,
         if str_byte_at(url, ai) == 58 {
             colon = ai
         }
-        ai = ai + 1
+        ai += 1
     }
     if colon >= 0 {
         sbuf_push_str(host_out, str_slice(url, auth_start, colon))
@@ -76,7 +76,7 @@ query_out: mut StrBuf,
     var path_start = p
     if p < n && str_byte_at(url, p) == 47 {
         while p < n && str_byte_at(url, p) != 63 && str_byte_at(url, p) != 35 {
-            p = p + 1
+            p += 1
         }
         sbuf_push_str(path_out, str_slice(url, path_start, p))
     } else {
@@ -87,7 +87,7 @@ query_out: mut StrBuf,
         let qs = p + 1
         var qe = qs
         while qe < n && str_byte_at(url, qe) != 35 {
-            qe = qe + 1
+            qe += 1
         }
         if qe > qs {
             sbuf_push_str(query_out, str_slice(url, qs, qe))
@@ -99,30 +99,30 @@ query_out: mut StrBuf,
 @test
 fn test_std_url() -> i64 {
     region r {
-        var sc = sbuf_new(r, 16)
-        var ho = sbuf_new(r, 64)
-        var pa = sbuf_new(r, 64)
-        var qu = sbuf_new(r, 64)
+        var sc = StrBuf.with_cap(r, 16)
+        var ho = StrBuf.with_cap(r, 64)
+        var pa = StrBuf.with_cap(r, 64)
+        var qu = StrBuf.with_cap(r, 64)
         let port = url_parse("https://api.example.com:8443/v1/users?limit=10#top", mut sc, mut ho, mut pa, mut qu)
         if port != 8443 { return 1 }
-        if !str_eq(sbuf_as_str(ref sc), "https") { return 2 }
-        if !str_eq(sbuf_as_str(ref ho), "api.example.com") { return 3 }
-        if !str_eq(sbuf_as_str(ref pa), "/v1/users") { return 4 }
-        if !str_eq(sbuf_as_str(ref qu), "limit=10") { return 5 }
+        if !str_eq(sbuf_as_str(sc), "https") { return 2 }
+        if !str_eq(sbuf_as_str(ho), "api.example.com") { return 3 }
+        if !str_eq(sbuf_as_str(pa), "/v1/users") { return 4 }
+        if !str_eq(sbuf_as_str(qu), "limit=10") { return 5 }
 
-        var sc2 = sbuf_new(r, 16)
-        var ho2 = sbuf_new(r, 64)
-        var pa2 = sbuf_new(r, 64)
-        var qu2 = sbuf_new(r, 64)
+        var sc2 = StrBuf.with_cap(r, 16)
+        var ho2 = StrBuf.with_cap(r, 64)
+        var pa2 = StrBuf.with_cap(r, 64)
+        var qu2 = StrBuf.with_cap(r, 64)
         let p2 = url_parse("http://localhost", mut sc2, mut ho2, mut pa2, mut qu2)
         if p2 != 80 { return 6 }
-        if !str_eq(sbuf_as_str(ref ho2), "localhost") { return 7 }
-        if !str_eq(sbuf_as_str(ref pa2), "/") { return 8 }
+        if !str_eq(sbuf_as_str(ho2), "localhost") { return 7 }
+        if !str_eq(sbuf_as_str(pa2), "/") { return 8 }
 
-        var sc3 = sbuf_new(r, 16)
-        var ho3 = sbuf_new(r, 64)
-        var pa3 = sbuf_new(r, 64)
-        var qu3 = sbuf_new(r, 64)
+        var sc3 = StrBuf.with_cap(r, 16)
+        var ho3 = StrBuf.with_cap(r, 64)
+        var pa3 = StrBuf.with_cap(r, 64)
+        var qu3 = StrBuf.with_cap(r, 64)
         if url_parse("not-a-url", mut sc3, mut ho3, mut pa3, mut qu3) != -1 { return 9 }
     }
     return 0

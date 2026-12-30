@@ -14,22 +14,18 @@ fn main() -> i64 {
     for i in 0..bytes {
         let b = str_byte_at(text, i)
         if b == 10 {
-            lines = lines + 1
+            lines += 1
         }
         if is_ascii_space(b) {
             in_word = false
         } else if !in_word {
             in_word = true
-            words = words + 1
+            words += 1
         }
     }
 
-    write_str("lines=")
-    print_i64(lines)
-    write_str(" words=")
-    print_i64(words)
-    write_str(" bytes=")
-    print_i64(bytes)
-    write_str("\n")
+    region r {
+        write_str("lines=$lines words=$words bytes=$bytes\n")
+    }
     return 0
 }

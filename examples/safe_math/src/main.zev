@@ -29,9 +29,10 @@ fn test_try_div_err() -> i64 {
 }
 
 fn main() -> i64 {
-    let ans = unwrap_or(try_div(84, 2), 0)
-    write_str("84 / 2 = ")
-    print_i64(ans)
-    write_str("\n")
-    return 0
+    region r {
+        let ans = unwrap_or(try_div(84, 2), 0)
+        write_str("84 / 2 = $ans\n")
+        return 0
+    }
+    return 1
 }

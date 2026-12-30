@@ -209,8 +209,9 @@ impl Parser {
                         );
                     }
                 }
+                TokenKind::Ident(_) | TokenKind::Comma | TokenKind::Ref | TokenKind::Mut => {}
                 TokenKind::Eof => return false,
-                _ => {}
+                _ => return false,
             }
             offset += 1;
         }

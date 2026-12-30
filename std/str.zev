@@ -70,15 +70,15 @@ fn sbuf_push_i64(buf: mut StrBuf, val: i64) {
         v = 0 - v
     }
     region dr {
-        var digs = vec_new[i64](dr, 24)
+        var digs = Vec[i64].with_cap(dr, 24)
         while v > 0 {
             vec_push(mut digs, 48 + (v % 10))
-            v = v / 10
+            v /= 10
         }
-        var i = vec_len(ref digs) - 1
+        var i = vec_len(digs) - 1
         while i >= 0 {
-            sbuf_push_byte(buf, vec_get(ref digs, i))
-            i = i - 1
+            sbuf_push_byte(buf, digs[i])
+            i -= 1
         }
     }
 }
@@ -149,15 +149,15 @@ fn test_std_str_lines() -> i64 {
         return 2
     }
     region r {
-        var starts = vec_new[i64](r, 8)
-        var ends = vec_new[i64](r, 8)
+        var starts = Vec[i64].with_cap(r, 8)
+        var ends = Vec[i64].with_cap(r, 8)
         let cnt = str_split_lines(s, mut starts, mut ends)
         if cnt != 3 {
             return 3
         }
-        let l0 = str_slice(s, vec_get(ref starts, 0), vec_get(ref ends, 0))
-        let l1 = str_slice(s, vec_get(ref starts, 1), vec_get(ref ends, 1))
-        let l2 = str_slice(s, vec_get(ref starts, 2), vec_get(ref ends, 2))
+        let l0 = str_slice(s, starts[0], ends[0])
+        let l1 = str_slice(s, starts[1], ends[1])
+        let l2 = str_slice(s, starts[2], ends[2])
         if !str_eq(l0, "alpha") || !str_eq(l1, "beta") || !str_eq(l2, "gamma") {
             return 4
         }
@@ -180,19 +180,19 @@ fn test_std_str_basic() -> i64 {
         return 4
     }
     region r {
-        var b1 = sbuf_new(r, 32)
+        var b1 = StrBuf.with_cap(r, 32)
         sbuf_push_i64(mut b1, 0)
-        if !str_eq(sbuf_as_str(ref b1), "0") {
+        if !str_eq(sbuf_as_str(b1), "0") {
             return 5
         }
-        var b2 = sbuf_new(r, 32)
+        var b2 = StrBuf.with_cap(r, 32)
         sbuf_push_i64(mut b2, 42)
-        if !str_eq(sbuf_as_str(ref b2), "42") {
+        if !str_eq(sbuf_as_str(b2), "42") {
             return 6
         }
-        var b3 = sbuf_new(r, 32)
+        var b3 = StrBuf.with_cap(r, 32)
         sbuf_push_i64(mut b3, -12345)
-        if !str_eq(sbuf_as_str(ref b3), "-12345") {
+        if !str_eq(sbuf_as_str(b3), "-12345") {
             return 7
         }
     }
