@@ -3,6 +3,22 @@ use crate::lexer::TokenKind;
 
 use super::Parser;
 
+fn compound_assign_op(tok: &TokenKind) -> Option<BinaryOp> {
+    Some(match tok {
+        TokenKind::PlusEq => BinaryOp::Add,
+        TokenKind::MinusEq => BinaryOp::Sub,
+        TokenKind::StarEq => BinaryOp::Mul,
+        TokenKind::SlashEq => BinaryOp::Div,
+        TokenKind::PercentEq => BinaryOp::Rem,
+        TokenKind::AmpEq => BinaryOp::BitAnd,
+        TokenKind::PipeEq => BinaryOp::BitOr,
+        TokenKind::CaretEq => BinaryOp::BitXor,
+        TokenKind::ShlEq => BinaryOp::Shl,
+        TokenKind::ShrEq => BinaryOp::Shr,
+        _ => return None,
+    })
+}
+
 impl Parser {
     pub(super) fn parse_block(&mut self) -> Result<Block, ()> {
         let open = self.expect(&TokenKind::LBrace, "'{'")?;
@@ -39,7 +55,7 @@ impl Parser {
                 Ok(Stmt::Continue { span: tok.span })
             }
             TokenKind::Ident(name) => {
-                // `ident = expr`
+                // `ident = expr` or `ident op= expr`
                 if self.peek_at(1) == Some(&TokenKind::Eq) {
                     let start = self.advance().span;
                     self.advance();
@@ -48,6 +64,27 @@ impl Parser {
                     Ok(Stmt::Assign {
                         target: AssignTarget::Var(name),
                         value,
+                        span,
+                    })
+                } else if let Some(bop) = self.peek_at(1).and_then(compound_assign_op) {
+                    let start = self.advance().span;
+                    self.advance();
+                    let rhs = self.parse_expr(0)?;
+                    let span = start.merge(rhs.span);
+                    let lhs = Expr {
+                        kind: ExprKind::Ident(name.clone()),
+                        span: start,
+                    };
+                    Ok(Stmt::Assign {
+                        target: AssignTarget::Var(name),
+                        value: Expr {
+                            kind: ExprKind::Binary {
+                                op: bop,
+                                lhs: Box::new(lhs),
+                                rhs: Box::new(rhs),
+                            },
+                            span,
+                        },
                         span,
                     })
                 } else if self.peek_at(1) == Some(&TokenKind::Dot)
@@ -64,6 +101,39 @@ impl Parser {
                     Ok(Stmt::Assign {
                         target: AssignTarget::Field { base: name, field },
                         value,
+                        span,
+                    })
+                } else if self.peek_at(1) == Some(&TokenKind::Dot)
+                    && matches!(self.peek_at(2), Some(TokenKind::Ident(_)))
+                    && let Some(bop) = self.peek_at(3).and_then(compound_assign_op)
+                {
+                    // `ident.field op= expr`
+                    let start = self.advance().span;
+                    self.advance(); // '.'
+                    let (field, fspan) = self.expect_ident("field name")?;
+                    self.advance(); // 'op='
+                    let rhs = self.parse_expr(0)?;
+                    let span = start.merge(rhs.span);
+                    let lhs = Expr {
+                        kind: ExprKind::Field {
+                            base: Box::new(Expr {
+                                kind: ExprKind::Ident(name.clone()),
+                                span: start,
+                            }),
+                            field: field.clone(),
+                        },
+                        span: start.merge(fspan),
+                    };
+                    Ok(Stmt::Assign {
+                        target: AssignTarget::Field { base: name, field },
+                        value: Expr {
+                            kind: ExprKind::Binary {
+                                op: bop,
+                                lhs: Box::new(lhs),
+                                rhs: Box::new(rhs),
+                            },
+                            span,
+                        },
                         span,
                     })
                 } else {

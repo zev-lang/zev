@@ -116,6 +116,42 @@ fn test_comparisons_matrix() -> i64 {
     return 0
 }
 
+struct Counter {
+    n: i64,
+}
+
+@test
+fn test_compound_assign_and_tilde() -> i64 {
+    var x = 10
+    x += 5
+    if x != 15 { return 1 }
+    x -= 3
+    if x != 12 { return 2 }
+    x *= 2
+    if x != 24 { return 3 }
+    x /= 3
+    if x != 8 { return 4 }
+    x %= 5
+    if x != 3 { return 5 }
+    x <<= 2
+    if x != 12 { return 6 }
+    x >>= 1
+    if x != 6 { return 7 }
+    x |= 1
+    if x != 7 { return 8 }
+    x &= 5
+    if x != 5 { return 9 }
+    x ^= 1
+    if x != 4 { return 10 }
+    if ~0 != -1 { return 11 }
+    if ~(-1) != 0 { return 12 }
+    if ~id(42) != -43 { return 13 }
+    var c = Counter { n: 10 }
+    c.n += 32
+    if c.n != 42 { return 14 }
+    return 0
+}
+
 fn main() -> i64 {
     return 0
 }

@@ -62,6 +62,7 @@ pub enum TokenKind {
     Slash,
     Percent,
     Bang,
+    Tilde,  // ~
     AndAnd, // &&
     OrOr,   // ||
     Amp,    // &
@@ -69,6 +70,16 @@ pub enum TokenKind {
     Caret,  // ^
     Shl,    // <<
     Shr,    // >>
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
 
     Eof,
 }
@@ -215,8 +226,24 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
-        // Two-char operators
+        // Three-char operators
         let next = bytes.get(pos + 1).copied();
+        let next2 = bytes.get(pos + 2).copied();
+        let three = match (b, next, next2) {
+            (b'<', Some(b'<'), Some(b'=')) => Some(TokenKind::ShlEq),
+            (b'>', Some(b'>'), Some(b'=')) => Some(TokenKind::ShrEq),
+            _ => None,
+        };
+        if let Some(kind) = three {
+            pos += 3;
+            tokens.push(Token {
+                kind,
+                span: Span::new(start, pos),
+            });
+            continue;
+        }
+
+        // Two-char operators
         let two = match (b, next) {
             (b'-', Some(b'>')) => Some(TokenKind::Arrow),
             (b'=', Some(b'>')) => Some(TokenKind::FatArrow),
@@ -229,6 +256,14 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             (b'|', Some(b'|')) => Some(TokenKind::OrOr),
             (b'<', Some(b'<')) => Some(TokenKind::Shl),
             (b'>', Some(b'>')) => Some(TokenKind::Shr),
+            (b'+', Some(b'=')) => Some(TokenKind::PlusEq),
+            (b'-', Some(b'=')) => Some(TokenKind::MinusEq),
+            (b'*', Some(b'=')) => Some(TokenKind::StarEq),
+            (b'/', Some(b'=')) => Some(TokenKind::SlashEq),
+            (b'%', Some(b'=')) => Some(TokenKind::PercentEq),
+            (b'&', Some(b'=')) => Some(TokenKind::AmpEq),
+            (b'|', Some(b'=')) => Some(TokenKind::PipeEq),
+            (b'^', Some(b'=')) => Some(TokenKind::CaretEq),
             _ => None,
         };
         if let Some(kind) = two {
@@ -274,6 +309,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             b'/' => Some(TokenKind::Slash),
             b'%' => Some(TokenKind::Percent),
             b'!' => Some(TokenKind::Bang),
+            b'~' => Some(TokenKind::Tilde),
             b'&' => Some(TokenKind::Amp),
             b'|' => Some(TokenKind::Pipe),
             b'^' => Some(TokenKind::Caret),

@@ -74,6 +74,23 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::Tilde => {
+                // Bitwise NOT `~x` desugars cleanly to `x ^ -1`.
+                let op_tok = self.advance();
+                let expr = self.parse_unary()?;
+                let span = op_tok.span.merge(expr.span);
+                Ok(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::BitXor,
+                        lhs: Box::new(expr),
+                        rhs: Box::new(Expr {
+                            kind: ExprKind::Int(-1),
+                            span: op_tok.span,
+                        }),
+                    },
+                    span,
+                })
+            }
             TokenKind::Ref | TokenKind::Mut => {
                 let kw = self.advance();
                 let mutable = matches!(kw.kind, TokenKind::Mut);
