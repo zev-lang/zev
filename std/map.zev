@@ -1,3 +1,124 @@
+// Generic open-addressing hash map `Map[K, V]` backed by `std.core` (`Hash + Eq`).
+// Uses linear probing with tombstones (0 = empty, 1 = occupied, 2 = deleted).
+// Power-of-two capacity required (`cap & (cap - 1) == 0`).
+
+import std.core
+
+struct Map[K, V] {
+    keys: Vec[K],
+    vals: Vec[V],
+    states: Vec[i64],
+}
+
+fn map_insert[K: Hash + Eq, V](m: mut Map[K, V], key: K, val: V) -> bool {
+    var keys = m.keys
+    var vals = m.vals
+    var states = m.states
+    let cap = vec_len(states)
+    var idx = key.hash() & (cap - 1)
+    var first_tomb = -1
+    for step in 0..cap {
+        let st = states[idx]
+        if st == 0 {
+            if first_tomb >= 0 {
+                idx = first_tomb
+            }
+            keys[idx] = key
+            vals[idx] = val
+            states[idx] = 1
+            return true
+        }
+        if st == 2 {
+            if first_tomb < 0 {
+                first_tomb = idx
+            }
+        } else {
+            let existing = keys[idx]
+            if existing.eq(key) {
+                vals[idx] = val
+                return true
+            }
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    if first_tomb >= 0 {
+        keys[first_tomb] = key
+        vals[first_tomb] = val
+        states[first_tomb] = 1
+        return true
+    }
+    return false
+}
+
+fn map_lookup[K: Hash + Eq, V](m: ref Map[K, V], key: K) -> Option[V] {
+    let keys = m.keys
+    let vals = m.vals
+    let states = m.states
+    let cap = vec_len(states)
+    var idx = key.hash() & (cap - 1)
+    for step in 0..cap {
+        let st = states[idx]
+        if st == 0 {
+            return None
+        }
+        if st == 1 {
+            let existing = keys[idx]
+            if existing.eq(key) {
+                return Some(vals[idx])
+            }
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return None
+}
+
+fn map_delete[K: Hash + Eq, V](m: mut Map[K, V], key: K) -> bool {
+    var keys = m.keys
+    var states = m.states
+    let cap = vec_len(states)
+    var idx = key.hash() & (cap - 1)
+    for step in 0..cap {
+        let st = states[idx]
+        if st == 0 {
+            return false
+        }
+        if st == 1 {
+            let existing = keys[idx]
+            if existing.eq(key) {
+                states[idx] = 2
+                return true
+            }
+        }
+        idx = (idx + 1) & (cap - 1)
+    }
+    return false
+}
+
+@test
+fn test_std_generic_map() -> i64 {
+    region r {
+        var ks = Vec[i64].with_cap(r, 16)
+        var vs = Vec[i64].with_cap(r, 16)
+        var ss = Vec[i64].with_cap(r, 16)
+        for i in 0..16 {
+            vec_push(mut ks, 0)
+            vec_push(mut vs, 0)
+            vec_push(mut ss, 0)
+        }
+        var m = Map[i64, i64] { keys: ks, vals: vs, states: ss }
+        if !map_insert[i64, i64](mut m, 10, 100) { return 1 }
+        if !map_insert[i64, i64](mut m, 26, 260) { return 2 }
+        if !map_insert[i64, i64](mut m, 10, 999) { return 3 }
+        if unwrap_or(map_lookup[i64, i64](m, 10), -1) != 999 { return 4 }
+        if unwrap_or(map_lookup[i64, i64](m, 26), -1) != 260 { return 5 }
+        if !map_delete[i64, i64](mut m, 10) { return 6 }
+        if is_some(map_lookup[i64, i64](m, 10)) { return 7 }
+        if unwrap_or(map_lookup[i64, i64](m, 26), -1) != 260 { return 8 }
+        return 0
+    }
+    return 9
+}
+
 // Open-addressing linear-probing i64 -> i64 hash map backed by a lexical region.
 // Power-of-two capacity required (`cap & (cap - 1) == 0`).
 

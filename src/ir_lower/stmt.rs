@@ -299,6 +299,9 @@ impl<'a> FuncLowerer<'a> {
                             .rev()
                             .find_map(|s| s.get(src_name).map(|b| b.is_indirect))
                             .unwrap_or(false),
+                        ExprKind::Field { .. } => {
+                            matches!(var_ty, Type::Vec(_) | Type::Struct(_))
+                        }
                         _ => false,
                     };
                     let val = self.lower_expr(init);

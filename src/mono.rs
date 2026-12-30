@@ -128,7 +128,29 @@ fn mangle_ty(ty: &Type) -> String {
 
 fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
     match ty {
-        Type::TypeParam(n) | Type::Struct(n) => map.get(n).cloned().unwrap_or_else(|| ty.clone()),
+        Type::TypeParam(n) | Type::Struct(n) => {
+            if let Some(t) = map.get(n) {
+                return t.clone();
+            }
+            if let Some((base, rest)) = n.split_once("__") {
+                let mut changed = false;
+                let parts: Vec<String> = rest
+                    .split('_')
+                    .map(|seg| {
+                        if let Some(t) = map.get(seg) {
+                            changed = true;
+                            mangle_ty(t)
+                        } else {
+                            seg.to_string()
+                        }
+                    })
+                    .collect();
+                if changed {
+                    return Type::Struct(format!("{}__{}", base, parts.join("_")));
+                }
+            }
+            ty.clone()
+        }
         Type::Ref(inner) => Type::Ref(Box::new(subst_type(inner, map))),
         Type::Mut(inner) => Type::Mut(Box::new(subst_type(inner, map))),
         Type::Vec(inner) => Type::Vec(Box::new(subst_type(inner, map))),
