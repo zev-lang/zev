@@ -116,6 +116,13 @@ fn warn_walk_expr(expr: &Expr, used: &mut HashSet<String>) {
                 warn_walk_expr(a, used);
             }
         }
+        ExprKind::StrInterp(parts) => {
+            for p in parts {
+                if let StrPart::Expr(e) = p {
+                    warn_walk_expr(e, used);
+                }
+            }
+        }
         ExprKind::Field { base, .. } => warn_walk_expr(base, used),
         ExprKind::StructInit { fields, .. } => {
             for (_, v) in fields {

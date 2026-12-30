@@ -262,6 +262,26 @@ fn test_collection_constructors() -> i64 {
     return 0
 }
 
+@test
+fn test_string_interpolation() -> i64 {
+    region r {
+        let name = "zev"
+        let n = 42
+        let neg = -7
+        let z = 0
+        let flag = true
+        let s1 = "hello $name!"
+        if !str_eq(s1, "hello zev!") { return 1 }
+        let s2 = "n=$n, sum=${n + 8}, neg=$neg, z=$z, ok=$flag"
+        if !str_eq(s2, "n=42, sum=50, neg=-7, z=0, ok=true") { return 2 }
+        let s3 = "price: \$5"
+        if !str_eq(s3, "price: $5") { return 3 }
+        let s4 = "bare $ end"
+        if !str_eq(s4, "bare $ end") { return 4 }
+    }
+    return 0
+}
+
 fn main() -> i64 {
     return 0
 }

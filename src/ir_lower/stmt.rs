@@ -9,7 +9,7 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Int(_) => Type::I64,
             ExprKind::FloatBits(_) => Type::F64,
             ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Str(_) => Type::Str,
+            ExprKind::Str(_) | ExprKind::StrInterp(_) => Type::Str,
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => {
                 Type::Option(Box::new(Type::TypeParam("_".to_string())))
@@ -204,6 +204,7 @@ impl<'a> FuncLowerer<'a> {
                         | ExprKind::Ident(_)
                         | ExprKind::VariantInit { .. }
                         | ExprKind::Str(_)
+                        | ExprKind::StrInterp(_)
                         | ExprKind::If { .. }
                 ) && matches!(
                     match ty.clone().unwrap_or_else(|| self.infer_pair_type(init)) {

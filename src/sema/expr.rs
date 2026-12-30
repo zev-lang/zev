@@ -12,6 +12,47 @@ impl Checker {
             ExprKind::FloatBits(_) => Some(Type::F64),
             ExprKind::Bool(_) => Some(Type::Bool),
             ExprKind::Str(_) => Some(Type::Str),
+            ExprKind::StrInterp(parts) => {
+                if self.regions.is_empty() {
+                    self.diags.push(
+                        Diagnostic::new(
+                            "Z2003",
+                            "string interpolation requires an enclosing 'region' block",
+                            expr.span,
+                        )
+                        .with_help("wrap this expression in `region r { ... }` (zero hidden heap allocation)"),
+                    );
+                }
+                for p in parts {
+                    if let StrPart::Expr(e) = p {
+                        if let Some(ty) = self.check_expr(e) {
+                            let ok = matches!(
+                                ty,
+                                Type::Str
+                                    | Type::Bool
+                                    | Type::I64
+                                    | Type::I32
+                                    | Type::U64
+                                    | Type::U8
+                            );
+                            if !ok {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "Z1005",
+                                        format!(
+                                            "cannot interpolate value of type '{}'",
+                                            ty.name()
+                                        ),
+                                        e.span,
+                                    )
+                                    .with_help("supported interpolation types: str, bool, i64, i32, u64, u8"),
+                                );
+                            }
+                        }
+                    }
+                }
+                Some(Type::Str)
+            }
             ExprKind::Ident(name) if name == "None" => {
                 Some(Type::Option(Box::new(Type::TypeParam("_".to_string()))))
             }

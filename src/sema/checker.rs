@@ -68,6 +68,13 @@ impl Checker {
                     None
                 }
             }
+            ExprKind::StrInterp(_) => {
+                if self.regions.is_empty() {
+                    None
+                } else {
+                    Some(self.regions.len())
+                }
+            }
             ExprKind::Call { callee, args, .. }
                 if callee == "sbuf_as_str" || callee == "str_slice" =>
             {

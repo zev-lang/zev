@@ -249,6 +249,52 @@ impl Parser {
                 kind: ExprKind::Str(s),
                 span: tok.span,
             }),
+            TokenKind::StrInterp(raw_parts) => {
+                let mut parts = Vec::with_capacity(raw_parts.len());
+                for p in raw_parts {
+                    match p {
+                        crate::lexer::StrPartTok::Lit(s) => parts.push(StrPart::Lit(s)),
+                        crate::lexer::StrPartTok::Ident(name) => {
+                            parts.push(StrPart::Expr(Expr {
+                                kind: ExprKind::Ident(name),
+                                span: tok.span,
+                            }));
+                        }
+                        crate::lexer::StrPartTok::ExprSrc(src) => {
+                            let sub_toks = match crate::lexer::lex(&src) {
+                                Ok(t) => t,
+                                Err(mut ds) => {
+                                    for d in &mut ds {
+                                        d.span = tok.span;
+                                    }
+                                    self.diags.extend(ds);
+                                    return Err(());
+                                }
+                            };
+                            let mut sub_parser = Parser {
+                                tokens: sub_toks,
+                                pos: 0,
+                                diags: Vec::new(),
+                            };
+                            let e = match sub_parser.parse_expr(0) {
+                                Ok(expr) => expr,
+                                Err(()) => {
+                                    for mut d in sub_parser.diags {
+                                        d.span = tok.span;
+                                        self.diags.push(d);
+                                    }
+                                    return Err(());
+                                }
+                            };
+                            parts.push(StrPart::Expr(e));
+                        }
+                    }
+                }
+                Ok(Expr {
+                    kind: ExprKind::StrInterp(parts),
+                    span: tok.span,
+                })
+            }
             TokenKind::If => self.parse_if_expr(tok.span),
             TokenKind::LParen => {
                 let expr = self.parse_expr(0)?;

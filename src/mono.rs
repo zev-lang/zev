@@ -406,6 +406,13 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
             subst_expr(then_expr, map);
             subst_expr(else_expr, map);
         }
+        ExprKind::StrInterp(parts) => {
+            for p in parts {
+                if let StrPart::Expr(e) = p {
+                    subst_expr(e, map);
+                }
+            }
+        }
         ExprKind::Field { base, .. } => subst_expr(base, map),
         ExprKind::StructInit {
             type_args, fields, ..
@@ -539,6 +546,13 @@ fn rewrite_expr(ctx: &mut MonoCtx, expr: &mut Expr) {
             rewrite_expr(ctx, cond);
             rewrite_expr(ctx, then_expr);
             rewrite_expr(ctx, else_expr);
+        }
+        ExprKind::StrInterp(parts) => {
+            for p in parts {
+                if let StrPart::Expr(e) = p {
+                    rewrite_expr(ctx, e);
+                }
+            }
         }
         ExprKind::Field { base, .. } => rewrite_expr(ctx, base),
         ExprKind::StructInit {

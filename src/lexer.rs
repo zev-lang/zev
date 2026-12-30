@@ -34,6 +34,7 @@ pub enum TokenKind {
     Int(i64),
     FloatBits(u64),
     Str(String),
+    StrInterp(Vec<StrPartTok>),
 
     // Punctuation & operators
     LParen,
@@ -84,6 +85,13 @@ pub enum TokenKind {
     ShrEq,
 
     Eof,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StrPartTok {
+    Lit(String),
+    Ident(String),
+    ExprSrc(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,12 +287,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
-        // String literal
+        // String literal (with optional `$name` / `${expr}` interpolation)
         if b == b'"' {
-            let (s, end) = lex_string(source, start, &mut diags);
+            let (tok_kind, end) = lex_string(source, start, &mut diags);
             pos = end;
             tokens.push(Token {
-                kind: TokenKind::Str(s),
+                kind: tok_kind,
                 span: Span::new(start, pos),
             });
             continue;
@@ -348,14 +356,83 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
     }
 }
 
-fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (String, usize) {
+fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usize) {
     let bytes = source.as_bytes();
     let mut pos = start + 1; // skip opening '"'
     let mut out = String::new();
+    let mut parts: Vec<StrPartTok> = Vec::new();
+    let mut has_interp = false;
     while pos < bytes.len() {
         let b = bytes[pos];
         if b == b'"' {
-            return (out, pos + 1);
+            if has_interp {
+                if !out.is_empty() {
+                    parts.push(StrPartTok::Lit(out));
+                }
+                return (TokenKind::StrInterp(parts), pos + 1);
+            }
+            return (TokenKind::Str(out), pos + 1);
+        }
+        if b == b'$' && pos + 1 < bytes.len() {
+            let next = bytes[pos + 1];
+            if next == b'{' {
+                has_interp = true;
+                if !out.is_empty() {
+                    parts.push(StrPartTok::Lit(std::mem::take(&mut out)));
+                }
+                let expr_start = pos + 2;
+                let mut cur = expr_start;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                while cur < bytes.len() && depth > 0 {
+                    let cb = bytes[cur];
+                    if in_str {
+                        if cb == b'\\' {
+                            cur += 2;
+                            continue;
+                        }
+                        if cb == b'"' {
+                            in_str = false;
+                        }
+                    } else if cb == b'"' {
+                        in_str = true;
+                    } else if cb == b'{' {
+                        depth += 1;
+                    } else if cb == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    cur += 1;
+                }
+                if depth > 0 {
+                    diags.push(Diagnostic::new(
+                        "Z0005",
+                        "unterminated '${...}' interpolation in string literal",
+                        Span::new(pos, cur),
+                    ));
+                    return (TokenKind::StrInterp(parts), cur);
+                }
+                parts.push(StrPartTok::ExprSrc(source[expr_start..cur].to_string()));
+                pos = cur + 1;
+                continue;
+            } else if next.is_ascii_alphabetic() || next == b'_' {
+                has_interp = true;
+                if !out.is_empty() {
+                    parts.push(StrPartTok::Lit(std::mem::take(&mut out)));
+                }
+                let id_start = pos + 1;
+                let mut id_end = id_start + 1;
+                while id_end < bytes.len()
+                    && (bytes[id_end].is_ascii_alphanumeric() || bytes[id_end] == b'_')
+                {
+                    id_end += 1;
+                }
+                parts.push(StrPartTok::Ident(source[id_start..id_end].to_string()));
+                pos = id_end;
+                continue;
+            }
         }
         if b == b'\\' {
             pos += 1;
@@ -368,6 +445,7 @@ fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Strin
                 b't' => out.push('\t'),
                 b'\\' => out.push('\\'),
                 b'"' => out.push('"'),
+                b'$' => out.push('$'),
                 b'0' => out.push('\0'),
                 b'x' => {
                     if pos + 2 < bytes.len() {
@@ -421,7 +499,11 @@ fn lex_string(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Strin
         "unterminated string literal",
         Span::new(start, pos),
     ));
-    (out, pos)
+    if has_interp {
+        (TokenKind::StrInterp(parts), pos)
+    } else {
+        (TokenKind::Str(out), pos)
+    }
 }
 
 fn lex_int(source: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (i64, usize) {

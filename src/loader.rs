@@ -266,6 +266,13 @@ fn expand_include_str_expr(
         | ExprKind::Ident(_)
         | ExprKind::Borrow { .. }
         | ExprKind::VariantInit { payload: None, .. } => {}
+        ExprKind::StrInterp(parts) => {
+            for p in parts {
+                if let crate::ast::StrPart::Expr(e) = p {
+                    expand_include_str_expr(e, base_dir, file_label)?;
+                }
+            }
+        }
     }
     if let Some(s) = replacement {
         expr.kind = ExprKind::Str(s);

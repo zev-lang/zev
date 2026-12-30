@@ -291,11 +291,18 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub enum StrPart {
+    Lit(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
     FloatBits(u64),
     Bool(bool),
     Str(String),
+    StrInterp(Vec<StrPart>),
     Ident(String),
     Borrow {
         mutable: bool,

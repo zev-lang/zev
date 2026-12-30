@@ -53,6 +53,10 @@ impl<'a> FuncLowerer<'a> {
                 self.emit(Inst::ConstStrPtr { dst, str_id });
                 dst
             }
+            ExprKind::StrInterp(_) => {
+                let (ptr, _) = self.lower_pair_expr(expr);
+                ptr
+            }
             ExprKind::Ident(name) => {
                 let dst = self.new_vreg();
                 if self.scopes.iter().rev().any(|s| s.contains_key(name)) {
