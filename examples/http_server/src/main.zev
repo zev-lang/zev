@@ -48,11 +48,11 @@ fn main() -> i64 {
     let port = 3000
     let lres = sys_tcp_listen(port)
     if !is_ok(lres) {
-        let _ = eprint_str("error: failed to bind port 3000\n")
+        let _ = eprintln("error: failed to bind port 3000")
         return 1
     }
     let lfd = unwrap_or(lres, -1)
-    let _ = write_str("zev http server listening on http://127.0.0.1:3000\n")
+    let _ = println("zev http server listening on http://127.0.0.1:3000")
 
     while true {
         let cres = sys_tcp_accept(lfd)

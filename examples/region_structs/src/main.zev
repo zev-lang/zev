@@ -19,7 +19,7 @@ fn main() -> i64 {
         var pt = arena_new(arena, Point { x: 3, y: 4 })
         pt.scale(6)
         let dist = pt.manhattan()
-        write_str("Scaled Manhattan distance: $dist\n")
+        println("Scaled Manhattan distance: $dist")
         return 0
     }
     return 1

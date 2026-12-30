@@ -64,14 +64,14 @@ fn main() -> i64 {
     let port = 3001
     let eres = sys_epoll_create()
     if !is_ok(eres) {
-        eprint_str("error: epoll_create failed\n")
+        eprintln("error: epoll_create failed")
         return 1
     }
     let epfd = unwrap_or(eres, -1)
 
     let lres = sys_tcp_listen(port)
     if !is_ok(lres) {
-        eprint_str("error: failed to bind port 3001\n")
+        eprintln("error: failed to bind port 3001")
         sys_close(epfd)
         return 2
     }
@@ -79,7 +79,7 @@ fn main() -> i64 {
     sys_set_nonblock(lfd)
     sys_epoll_ctl(epfd, 1, lfd) // EPOLL_CTL_ADD = 1
 
-    write_str("zev epoll http server listening on http://127.0.0.1:3001\n")
+    println("zev epoll http server listening on http://127.0.0.1:3001")
 
     region loop_arena {
         var events = Vec[i64].with_cap(loop_arena, 64)

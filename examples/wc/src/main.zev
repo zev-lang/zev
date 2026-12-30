@@ -2,7 +2,7 @@ import std.char
 
 fn main() -> i64 {
     if argc() < 2 {
-        eprint_str("usage: wc <text>\n")
+        eprintln("usage: wc <text>")
         return 2
     }
     let text = arg_at(1)
@@ -25,7 +25,7 @@ fn main() -> i64 {
     }
 
     region r {
-        write_str("lines=$lines words=$words bytes=$bytes\n")
+        println("lines=$lines words=$words bytes=$bytes")
     }
     return 0
 }

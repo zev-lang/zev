@@ -90,6 +90,24 @@ const P_UDP_EXCHANGE: &[BuiltinParam] = &[
 pub const ALL: &[BuiltinDef] = &[
     // I/O & process
     BuiltinDef {
+        name: "print",
+        signature: "fn print(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "println",
+        signature: "fn println(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "eprintln",
+        signature: "fn eprintln(s: str) -> i64",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
         name: "write_str",
         signature: "fn write_str(s: str) -> i64",
         params: Some(P_STR),

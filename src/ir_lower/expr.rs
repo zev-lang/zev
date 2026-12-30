@@ -372,12 +372,47 @@ impl<'a> FuncLowerer<'a> {
                 t
             }
             ExprKind::Call { callee, type_args, args } => {
-                // Built-in direct Linux sys_write stdout (1) / stderr (2) (zero libc!)
-                if callee == "write_str" || callee == "eprint_str" {
-                    let fd = if callee == "write_str" { 1 } else { 2 };
+                // Built-in direct sys_write stdout (1) / stderr (2) (zero libc!)
+                if matches!(
+                    callee.as_str(),
+                    "write_str" | "eprint_str" | "print" | "println" | "eprintln"
+                ) {
+                    let fd = if callee == "eprint_str" || callee == "eprintln" {
+                        2
+                    } else {
+                        1
+                    };
                     let (ptr, len) = self.lower_pair_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::WriteStr { dst, fd, ptr, len });
+                    if callee == "println" || callee == "eprintln" {
+                        let (nl_id, nl_len_val) = self.intern_str("\n");
+                        let nl_ptr = self.new_vreg();
+                        self.emit(Inst::ConstStrPtr {
+                            dst: nl_ptr,
+                            str_id: nl_id,
+                        });
+                        let nl_len = self.new_vreg();
+                        self.emit(Inst::ConstInt {
+                            dst: nl_len,
+                            val: nl_len_val,
+                        });
+                        let nl_dst = self.new_vreg();
+                        self.emit(Inst::WriteStr {
+                            dst: nl_dst,
+                            fd,
+                            ptr: nl_ptr,
+                            len: nl_len,
+                        });
+                        let total = self.new_vreg();
+                        self.emit(Inst::Add {
+                            dst: total,
+                            lhs: dst,
+                            rhs: nl_dst,
+                            check_overflow: false,
+                        });
+                        return total;
+                    }
                     return dst;
                 }
                 if callee == "str_len" {

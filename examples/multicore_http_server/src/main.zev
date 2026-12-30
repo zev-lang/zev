@@ -121,18 +121,18 @@ fn worker_main(counter: i64) -> i64 {
 fn main() -> i64 {
     let ares = sys_atomic_new(0)
     if !is_ok(ares) {
-        eprint_str("error: sys_atomic_new failed\n")
+        eprintln("error: sys_atomic_new failed")
         return 1
     }
     let counter = unwrap_or(ares, 0)
 
-    write_str("zev multicore epoll server (4 workers, SO_REUSEPORT) on http://127.0.0.1:3002\n")
+    println("zev multicore epoll server (4 workers, SO_REUSEPORT) on http://127.0.0.1:3002")
 
     let t1 = sys_thread_spawn(worker_main, counter)
     let t2 = sys_thread_spawn(worker_main, counter)
     let t3 = sys_thread_spawn(worker_main, counter)
     if !is_ok(t1) || !is_ok(t2) || !is_ok(t3) {
-        eprint_str("error: failed to spawn worker threads\n")
+        eprintln("error: failed to spawn worker threads")
         sys_atomic_free(counter)
         return 2
     }

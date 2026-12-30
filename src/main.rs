@@ -714,7 +714,7 @@ fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
         if !dir.join("src/main.zev").exists() {
             fs::write(
                 dir.join("src/main.zev"),
-                "fn main() -> i64 {\n    write_str(\"Hello from Zev!\\n\")\n    return 0\n}\n",
+                "fn main() -> i64 {\n    println(\"Hello from Zev!\")\n    return 0\n}\n",
             )?;
         }
         if !dir.join("README.md").exists() {
@@ -764,7 +764,7 @@ fn test_add() -> i64 {
         fs::write(dir.join("LICENSE"), license)?;
     } else {
         let main_zev = r#"fn greet() -> i64 {
-    write_str("Hello from Zev!\n")
+    println("Hello from Zev!")
     return 0
 }
 

@@ -24,7 +24,7 @@ fn main() -> i64 {
         for k in 0..101 {
             count += is_prime[k]
         }
-        write_str("Primes <= 100: $count\n")
+        println("Primes <= 100: $count")
         return 0
     }
     return 1

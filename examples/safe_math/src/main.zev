@@ -31,7 +31,7 @@ fn test_try_div_err() -> i64 {
 fn main() -> i64 {
     region r {
         let ans = unwrap_or(try_div(84, 2), 0)
-        write_str("84 / 2 = $ans\n")
+        println("84 / 2 = $ans")
         return 0
     }
     return 1
