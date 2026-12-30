@@ -167,6 +167,44 @@ fn main() {
             eprintln!("error: {}", e);
             process::exit(1);
         }
+        if !m.workspace_members.is_empty() {
+            let mut failed = false;
+            for member in &m.workspace_members {
+                let mdir = dir.join(member);
+                let mm = match zev::manifest::Manifest::load(&mdir) {
+                    Ok(mm) => mm,
+                    Err(e) => {
+                        eprintln!("error [{}]: {}", member, e);
+                        failed = true;
+                        continue;
+                    }
+                };
+                if let Err(e) = mm.check_sdk(env!("CARGO_PKG_VERSION")) {
+                    eprintln!("error [{}]: {}", member, e);
+                    failed = true;
+                    continue;
+                }
+                match zev::manifest::resolve_local_lock(&mdir, &mm) {
+                    Ok(lf) => {
+                        let rendered = lf.render();
+                        if let Err(e) = fs::write(mdir.join("zev.lock"), &rendered) {
+                            eprintln!("error [{}]: failed to write zev.lock: {}", member, e);
+                            failed = true;
+                        } else {
+                            println!("locked {}: wrote zev.lock ({} package(s))", member, lf.packages.len());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("error [{}]: {}", member, e);
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                process::exit(1);
+            }
+            return;
+        }
         match zev::manifest::resolve_local_lock(dir, &m) {
             Ok(lf) => {
                 let rendered = lf.render();
@@ -321,9 +359,22 @@ fn main() {
         target,
     };
 
-    // For `check`, `test`, and `fmt` with no explicit path, operate on all .zev files in the project.
+    // For `check`, `test`, and `fmt` with no explicit path, operate on all .zev files in the project
+    // (or across all `[workspace] members` when defined in `zev.toml`).
     if file.is_none() && matches!(cmd, "check" | "test" | "fmt") {
-        let project_files = collect_project_zev_files(Path::new("."));
+        let project_files = if let Some(members) = load_workspace_members(Path::new(".")) {
+            let mut all = Vec::new();
+            for mdir in members {
+                if !mdir.is_dir() {
+                    eprintln!("error: workspace member '{}' does not exist", mdir.display());
+                    process::exit(1);
+                }
+                all.extend(collect_project_zev_files(&mdir));
+            }
+            all
+        } else {
+            collect_project_zev_files(Path::new("."))
+        };
         if project_files.is_empty() {
             eprintln!("error: no .zev files found in current directory");
             process::exit(2);
@@ -395,7 +446,76 @@ fn main() {
             }
             return;
         }
-        // `cmd == "test"` falls through with `file = Some(".")` to collect all files in project.
+        // `cmd == "test"` falls through with `file = Some(".")` (or runs workspace members directly).
+        if cmd == "test"
+            && let Some(members) = load_workspace_members(Path::new("."))
+        {
+            if !opts.target.can_run_on_host() {
+                eprintln!(
+                    "error: built '{}' test binaries cannot execute on host OS '{}'",
+                    opts.target,
+                    std::env::consts::OS
+                );
+                process::exit(1);
+            }
+            let mut passed = 0usize;
+            let mut failed = 0usize;
+            let mut all_tests = Vec::new();
+            for tf in &project_files {
+                match compile_tests_file(tf, opts) {
+                    Ok(ts) => all_tests.extend(ts),
+                    Err(diags) => {
+                        let tf_str = tf.display().to_string();
+                        let tf_src = fs::read_to_string(tf).unwrap_or_default();
+                        eprintln!(
+                            "{}",
+                            render_diagnostics(&diags, &tf_str, &tf_src, error_format)
+                        );
+                        process::exit(1);
+                    }
+                }
+            }
+            let _ = members;
+            if all_tests.is_empty() {
+                if error_format == ErrorFormat::Json {
+                    println!("{{\"passed\":0,\"failed\":0,\"tests\":[]}}");
+                } else {
+                    println!("running 0 tests");
+                }
+                return;
+            }
+            if error_format == ErrorFormat::Human {
+                println!("running {} test(s)", all_tests.len());
+            }
+            for (idx, t) in all_tests.iter().enumerate() {
+                let tmp = TempFile::new(env::temp_dir().join(format!("zev_ws_test_{}_{}", process::id(), idx)));
+                if let Err(e) = write_executable(tmp.path(), &t.bytes) {
+                    eprintln!("error: failed to write temp test binary: {}", e);
+                    process::exit(1);
+                }
+                let ok = Command::new(tmp.path()).status().map(|s| s.success()).unwrap_or(false);
+                if ok {
+                    passed += 1;
+                    if error_format == ErrorFormat::Human {
+                        println!("  test {} ... ok", t.name);
+                    }
+                } else {
+                    failed += 1;
+                    if error_format == ErrorFormat::Human {
+                        println!("  test {} ... FAILED", t.name);
+                    }
+                }
+            }
+            if error_format == ErrorFormat::Json {
+                println!("{{\"passed\":{},\"failed\":{}}}", passed, failed);
+            } else {
+                println!("test result: {} passed; {} failed", passed, failed);
+            }
+            if failed > 0 {
+                process::exit(1);
+            }
+            return;
+        }
     }
 
     let file_path = file
@@ -838,6 +958,17 @@ fn run_installer(uninstall: bool) -> Result<(), String> {
             "upgrade failed".to_string()
         })
     }
+}
+
+fn load_workspace_members(dir: &Path) -> Option<Vec<PathBuf>> {
+    if !dir.join("zev.toml").exists() {
+        return None;
+    }
+    let m = zev::manifest::Manifest::load(dir).ok()?;
+    if m.workspace_members.is_empty() {
+        return None;
+    }
+    Some(m.workspace_members.into_iter().map(|rel| dir.join(rel)).collect())
 }
 
 fn print_usage() {
