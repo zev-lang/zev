@@ -1,0 +1,8 @@
+[package]
+name = "cat"
+version = "0.1.0"
+description = "File reader CLI using direct syscalls"
+license = "MIT"
+
+[environment]
+sdk = ">=0.2.0"

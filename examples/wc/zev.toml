@@ -1,0 +1,8 @@
+[package]
+name = "wc"
+version = "0.1.0"
+description = "Line, word, and byte counter CLI"
+license = "MIT"
+
+[environment]
+sdk = ">=0.2.0"

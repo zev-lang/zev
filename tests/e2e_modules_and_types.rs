@@ -577,7 +577,7 @@ fn e2e_real_cli_cat_example_on_runtime_argv() {
     fs::write(&data, content).unwrap();
 
     let bin = zev::compile_file(
-        std::path::Path::new("examples/cat.zev"),
+        std::path::Path::new("examples/cat/src/main.zev"),
         CompileOptions::default(),
     )
     .unwrap();

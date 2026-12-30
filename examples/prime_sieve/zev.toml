@@ -1,0 +1,8 @@
+[package]
+name = "prime_sieve"
+version = "0.1.0"
+description = "Prime sieve using lexical region arenas and Vec"
+license = "MIT"
+
+[environment]
+sdk = ">=0.2.0"

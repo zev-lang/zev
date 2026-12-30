@@ -1,0 +1,11 @@
+[package]
+name = "http_server"
+version = "0.1.0"
+description = "Zero-dependency HTTP/1.1 server using the http package"
+license = "MIT"
+
+[environment]
+sdk = ">=0.2.0"
+
+[dependencies]
+http = "^0.1.0"

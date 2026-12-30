@@ -1,7 +1,7 @@
 // Minimal zero-dependency HTTP/1.1 JSON server written in pure Zev.
 // Uses lexical per-request `region` arenas (O(1) bulk cleanup on every response).
 // Build & run:
-//   zev run examples/http_server.zev --release
+//   cd examples/http_server && zev run --release
 //   curl http://127.0.0.1:3000/health
 
 import http
