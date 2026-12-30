@@ -473,36 +473,106 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             ));
             continue;
         };
-        for (mname, arity, _) in &tr.methods {
-            let mangled = format!("{}__{}", ti.type_name, mname);
+        let self_ty = match ti.type_name.as_str() {
+            "i64" => Type::I64,
+            "i32" => Type::I32,
+            "u64" => Type::U64,
+            "u8" => Type::U8,
+            "f64" => Type::F64,
+            "bool" => Type::Bool,
+            "str" => Type::Str,
+            other => {
+                if checker.enums.contains_key(other) {
+                    Type::Enum(other.to_string())
+                } else {
+                    Type::Struct(other.to_string())
+                }
+            }
+        };
+        let subst_self = |ty: &Type, self_ty: &Type| -> Type {
+            fn go(t: &Type, s: &Type) -> Type {
+                match t {
+                    Type::Struct(n) if n == "Self" => s.clone(),
+                    Type::Ref(inner) => Type::Ref(Box::new(go(inner, s))),
+                    Type::Mut(inner) => Type::Mut(Box::new(go(inner, s))),
+                    Type::Vec(inner) => Type::Vec(Box::new(go(inner, s))),
+                    Type::Option(inner) => Type::Option(Box::new(go(inner, s))),
+                    Type::Result(ok, err) => {
+                        Type::Result(Box::new(go(ok, s)), Box::new(go(err, s)))
+                    }
+                    Type::Fn(ps, r) => {
+                        Type::Fn(ps.iter().map(|p| go(p, s)).collect(), Box::new(go(r, s)))
+                    }
+                    other => other.clone(),
+                }
+            }
+            go(ty, self_ty)
+        };
+        for m in &tr.methods {
+            let mangled = format!("{}__{}", ti.type_name, m.name);
             match checker.funcs.get(&mangled) {
                 None => checker.diags.push(
                     Diagnostic::new(
                         "Z1005",
                         format!(
                             "missing method '{}' in impl '{}' for '{}'",
-                            mname, ti.trait_name, ti.type_name
+                            m.name, ti.trait_name, ti.type_name
                         ),
                         ti.span,
                     )
                     .with_help(format!(
                         "add `fn {}(...)` inside `impl {} for {}`",
-                        mname, ti.trait_name, ti.type_name
+                        m.name, ti.trait_name, ti.type_name
                     )),
                 ),
-                Some(sig) if sig.params.len() != *arity => checker.diags.push(Diagnostic::new(
+                Some(sig) if sig.params.len() != m.params.len() => checker.diags.push(Diagnostic::new(
                     "Z1006",
                     format!(
                         "method '{}' in impl '{}' for '{}' expects {} parameter(s), found {}",
-                        mname,
+                        m.name,
                         ti.trait_name,
                         ti.type_name,
-                        arity,
+                        m.params.len(),
                         sig.params.len()
                     ),
                     ti.span,
                 )),
-                Some(_) => {}
+                Some(sig) => {
+                    for (idx, expected_raw) in m.params.iter().enumerate() {
+                        let expected = subst_self(expected_raw, &self_ty);
+                        let actual = &sig.params[idx];
+                        if expected != *actual {
+                            checker.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!(
+                                    "method '{}' in impl '{}' for '{}' parameter {} expects '{}', found '{}'",
+                                    m.name,
+                                    ti.trait_name,
+                                    ti.type_name,
+                                    idx + 1,
+                                    expected.name(),
+                                    actual.name()
+                                ),
+                                ti.span,
+                            ));
+                        }
+                    }
+                    let expected_ret = subst_self(&m.ret_ty, &self_ty);
+                    if expected_ret != sig.ret_ty {
+                        checker.diags.push(Diagnostic::new(
+                            "Z1005",
+                            format!(
+                                "method '{}' in impl '{}' for '{}' return type expects '{}', found '{}'",
+                                m.name,
+                                ti.trait_name,
+                                ti.type_name,
+                                expected_ret.name(),
+                                sig.ret_ty.name()
+                            ),
+                            ti.span,
+                        ));
+                    }
+                }
             }
         }
     }

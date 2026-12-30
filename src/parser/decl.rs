@@ -14,12 +14,12 @@ impl Parser {
             let fn_tok = self.expect(&TokenKind::Fn, "'fn'")?;
             let (mname, mspan) = self.expect_ident("method name")?;
             self.expect(&TokenKind::LParen, "'('")?;
-            let mut arity = 0usize;
+            let mut params = Vec::new();
             while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
                 let _ = self.expect_ident("parameter name")?;
                 self.expect(&TokenKind::Colon, "':'")?;
-                let _ = self.parse_type()?;
-                arity += 1;
+                let pty = self.parse_type()?;
+                params.push(pty);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
                 } else {
@@ -27,14 +27,21 @@ impl Parser {
                 }
             }
             self.expect(&TokenKind::RParen, "')'")?;
-            if matches!(self.peek_kind(), TokenKind::Arrow) {
+            let ret_ty = if matches!(self.peek_kind(), TokenKind::Arrow) {
                 self.advance();
-                let _ = self.parse_type()?;
-            }
+                self.parse_type()?
+            } else {
+                Type::Unit
+            };
             if matches!(self.peek_kind(), TokenKind::Semicolon) {
                 self.advance();
             }
-            methods.push((mname, arity, fn_tok.span.merge(mspan)));
+            methods.push(TraitMethodSig {
+                name: mname,
+                params,
+                ret_ty,
+                span: fn_tok.span.merge(mspan),
+            });
         }
         let close = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(TraitDecl {

@@ -280,3 +280,76 @@ fn main() -> i64 { return 0 }
         errs2
     );
 }
+
+#[test]
+fn trait_impl_typed_signature_checking() {
+    use zev::{compile_source, CompileOptions};
+    let opts = CompileOptions::default();
+
+    // Matching typed signature (with `Self` substituted to `Foo`) must pass.
+    let valid = r#"
+trait Score {
+    fn score(self: ref Self, bonus: i64) -> i64
+}
+struct Foo { x: i64 }
+impl Score for Foo {
+    fn score(self: ref Foo, bonus: i64) -> i64 {
+        return self.x + bonus
+    }
+}
+fn main() -> i64 {
+    let f = Foo { x: 40 }
+    return f.score(2)
+}
+"#;
+    assert!(
+        compile_source(valid, opts).is_ok(),
+        "expected valid typed trait impl to compile"
+    );
+
+    // Mismatched parameter type must fail with Z1005.
+    let bad_param = r#"
+trait Score {
+    fn score(self: ref Self, bonus: i64) -> i64
+}
+struct Foo { x: i64 }
+impl Score for Foo {
+    fn score(self: ref Foo, bonus: bool) -> i64 {
+        return if bonus { self.x } else { 0 }
+    }
+}
+fn main() -> i64 { return 0 }
+"#;
+    let errs = match compile_source(bad_param, opts) {
+        Err(e) => e,
+        Ok(_) => panic!("expected Z1005 for param type mismatch"),
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "Z1005" && d.message.contains("parameter 2")),
+        "expected Z1005 parameter mismatch, got {:?}",
+        errs
+    );
+
+    // Mismatched return type must fail with Z1005.
+    let bad_ret = r#"
+trait Score {
+    fn score(self: ref Self) -> i64
+}
+struct Foo { x: i64 }
+impl Score for Foo {
+    fn score(self: ref Foo) -> bool {
+        return self.x > 0
+    }
+}
+fn main() -> i64 { return 0 }
+"#;
+    let errs2 = match compile_source(bad_ret, opts) {
+        Err(e) => e,
+        Ok(_) => panic!("expected Z1005 for return type mismatch"),
+    };
+    assert!(
+        errs2.iter().any(|d| d.code == "Z1005" && d.message.contains("return type")),
+        "expected Z1005 return type mismatch, got {:?}",
+        errs2
+    );
+}

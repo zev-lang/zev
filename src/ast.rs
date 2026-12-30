@@ -133,9 +133,18 @@ pub struct ImportDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub params: Vec<Type>,
+    pub ret_ty: Type,
+    #[allow(dead_code)]
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
-    pub methods: Vec<(String, usize, Span)>,
+    pub methods: Vec<TraitMethodSig>,
     pub span: Span,
 }
 
