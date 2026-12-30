@@ -7,6 +7,8 @@ struct MonoCtx {
     func_templates: HashMap<String, FuncDecl>,
     struct_templates: HashMap<String, StructDecl>,
     enum_templates: HashMap<String, EnumDecl>,
+    traits: HashSet<String>,
+    trait_impls: HashSet<(String, String)>,
     inst_funcs: HashSet<String>,
     inst_structs: HashSet<String>,
     inst_enums: HashSet<String>,
@@ -23,6 +25,12 @@ pub fn monomorphize(program: &mut Program) -> Result<(), Vec<Diagnostic>> {
         func_templates: HashMap::new(),
         struct_templates: HashMap::new(),
         enum_templates: HashMap::new(),
+        traits: program.traits.iter().map(|t| t.name.clone()).collect(),
+        trait_impls: program
+            .trait_impls
+            .iter()
+            .map(|ti| (ti.trait_name.clone(), ti.type_name.clone()))
+            .collect(),
         inst_funcs: HashSet::new(),
         inst_structs: HashSet::new(),
         inst_enums: HashSet::new(),
@@ -275,9 +283,36 @@ fn instantiate_func(
         .zip(type_args.iter())
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    for (tp, tr) in &tpl.type_bounds {
+        if !ctx.traits.contains(tr) {
+            ctx.diags.push(Diagnostic::new(
+                "Z1004",
+                format!("unknown trait '{}' in bound on '{}'", tr, tpl.name),
+                span,
+            ));
+            continue;
+        }
+        if let Some(concrete_ty) = map.get(tp) {
+            let ty_name = concrete_ty.name();
+            if !ctx.trait_impls.contains(&(tr.clone(), ty_name.clone())) {
+                ctx.diags.push(
+                    Diagnostic::new(
+                        "Z1005",
+                        format!(
+                            "type '{}' does not implement trait '{}' required by '{}'",
+                            ty_name, tr, tpl.name
+                        ),
+                        span,
+                    )
+                    .with_help(format!("add `impl {} for {} {{ ... }}`", tr, ty_name)),
+                );
+            }
+        }
+    }
     let mut f = tpl.clone();
     f.name = mangled;
     f.type_params.clear();
+    f.type_bounds.clear();
     for p in &mut f.params {
         p.ty = subst_type(&p.ty, &map);
     }

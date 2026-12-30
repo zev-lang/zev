@@ -383,6 +383,7 @@ impl Parser {
         let start_span = attr_start.unwrap_or(fn_tok.span);
         let (name, _) = self.expect_ident("function name")?;
         let mut type_params = Vec::new();
+        let mut type_bounds = Vec::new();
         if matches!(self.peek_kind(), TokenKind::LBracket) {
             self.advance();
             while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
@@ -390,7 +391,8 @@ impl Parser {
                 // Optional static trait bound: `fn f[T: Ord](...)`
                 if matches!(self.peek_kind(), TokenKind::Colon) {
                     self.advance();
-                    let _ = self.expect_ident("trait bound name")?;
+                    let (tb, _) = self.expect_ident("trait bound name")?;
+                    type_bounds.push((tp.clone(), tb));
                 }
                 type_params.push(tp);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
@@ -455,6 +457,7 @@ impl Parser {
         Ok(FuncDecl {
             name,
             type_params,
+            type_bounds,
             params,
             ret_ty,
             requires,

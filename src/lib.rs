@@ -236,6 +236,7 @@ pub fn compile_tests_file(
         prog.functions.push(FuncDecl {
             name: "main".to_string(),
             type_params: Vec::new(),
+            type_bounds: Vec::new(),
             params: Vec::new(),
             ret_ty: Type::I64,
             requires: Vec::new(),

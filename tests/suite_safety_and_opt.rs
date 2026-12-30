@@ -234,3 +234,49 @@ fn negative_safety_and_diagnostic_matrix() {
         assert!(human.contains("error[Z"));
     }
 }
+
+#[test]
+fn call_site_trait_bounds_and_duplicate_trait_rejected() {
+    use zev::{compile_source, CompileOptions};
+    let opts = CompileOptions::default();
+
+    // Unsatisfied trait bound at call site must fail with Z1005.
+    let missing_impl = r#"
+trait Score {
+    fn score(self: ref Self) -> i64
+}
+struct Foo { x: i64 }
+fn get_score[T: Score](a: ref T) -> i64 {
+    return a.score()
+}
+fn main() -> i64 {
+    let f = Foo { x: 1 }
+    return get_score[Foo](f)
+}
+"#;
+    let errs = match compile_source(missing_impl, opts) {
+        Err(e) => e,
+        Ok(_) => panic!("expected Z1005 for unsatisfied trait bound"),
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "Z1005"),
+        "expected Z1005, got {:?}",
+        errs
+    );
+
+    // Duplicate trait declaration must fail with Z1001.
+    let dup_trait = r#"
+trait Dup { fn a(self: ref Self) -> i64 }
+trait Dup { fn b(self: ref Self) -> i64 }
+fn main() -> i64 { return 0 }
+"#;
+    let errs2 = match compile_source(dup_trait, opts) {
+        Err(e) => e,
+        Ok(_) => panic!("expected Z1001 for duplicate trait"),
+    };
+    assert!(
+        errs2.iter().any(|d| d.code == "Z1001"),
+        "expected Z1001, got {:?}",
+        errs2
+    );
+}

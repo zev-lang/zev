@@ -175,6 +175,8 @@ pub struct FieldDecl {
 pub struct FuncDecl {
     pub name: String,
     pub type_params: Vec<String>,
+    /// Optional static trait bounds: `(type_param, trait_name)` from `[T: Trait]`.
+    pub type_bounds: Vec<(String, String)>,
     pub params: Vec<Param>,
     pub ret_ty: Type,
     pub requires: Vec<Expr>,
