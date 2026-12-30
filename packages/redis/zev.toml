@@ -1,5 +1,9 @@
 [package]
 name = "redis"
 version = "0.1.0"
-edition = "2024"
-entry = "src/main.zev"
+description = "Redis RESP2/RESP3 command encoder and response parser"
+license = "MIT"
+repository = "https://github.com/zev-lang/zev"
+
+[environment]
+sdk = ">=0.2.0"

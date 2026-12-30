@@ -1,5 +1,9 @@
 [package]
 name = "http"
 version = "0.1.0"
-edition = "2024"
-entry = "src/main.zev"
+description = "HTTP/1.1 parser, response builder, headers, query and router"
+license = "MIT"
+repository = "https://github.com/zev-lang/zev"
+
+[environment]
+sdk = ">=0.2.0"

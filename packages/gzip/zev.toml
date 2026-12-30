@@ -1,5 +1,9 @@
 [package]
 name = "gzip"
 version = "0.1.0"
-edition = "2024"
-entry = "src/main.zev"
+description = "Planned gzip/deflate (RFC 1951 / RFC 1952) compression package"
+license = "MIT"
+repository = "https://github.com/zev-lang/zev"
+
+[environment]
+sdk = ">=0.2.0"

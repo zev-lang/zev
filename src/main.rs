@@ -54,18 +54,25 @@ fn collect_zev_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn read_manifest_entry(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("zev.toml")).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("entry") {
-            let rest = rest.trim_start();
-            if let Some(val) = rest.strip_prefix('=') {
-                let val = val.trim().trim_matches('"').trim_matches('\'');
-                if !val.is_empty() {
-                    return Some(val.to_string());
+    if let Ok(text) = fs::read_to_string(dir.join("zev.toml")) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("entry") {
+                let rest = rest.trim_start();
+                if let Some(val) = rest.strip_prefix('=') {
+                    let val = val.trim().trim_matches('"').trim_matches('\'');
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
                 }
             }
         }
+    }
+    if dir.join("src/main.zev").exists() {
+        return Some("src/main.zev".to_string());
+    }
+    if dir.join("src/lib.zev").exists() {
+        return Some("src/lib.zev".to_string());
     }
     None
 }
@@ -467,7 +474,7 @@ fn scaffold_project(dir: &Path) -> std::io::Result<()> {
         .unwrap_or("zev-app");
     fs::create_dir_all(dir.join("src"))?;
     let manifest = format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nentry = \"src/main.zev\"\n",
+        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\ndescription = \"\"\nlicense = \"MIT\"\n\n[environment]\nsdk = \">=0.2.0\"\n",
         name
     );
     let main_zev = r#"fn greet() -> i64 {
