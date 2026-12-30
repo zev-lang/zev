@@ -260,9 +260,22 @@ pub(super) fn compile_func(
     let (vreg_uses, cross_block_vregs) = crate::backend::regalloc::compute_vreg_liveness(func);
 
     // Run linear-scan VReg allocation on remaining callee-saved registers.
-    let (vreg_regs, vreg_callee_used) =
+    let (mut vreg_regs, vreg_callee_used) =
         linear_scan_vregs(func, &cross_block_vregs, &vreg_uses, &free_callee_regs);
     used_callee_regs.extend(vreg_callee_used);
+    // In call-free basic blocks, also allocate unassigned single-block VRegs into
+    // unused caller-saved scratch GPRs (`r9`–`r11`), avoiding any reg held in `slot_regs`.
+    let block_caller_regs: Vec<Reg> = [Reg::R9, Reg::R10, Reg::R11]
+        .into_iter()
+        .filter(|r| !slot_regs.values().any(|sr| sr == r))
+        .collect();
+    crate::backend::regalloc::linear_scan_caller_saved_blocks(
+        func,
+        &cross_block_vregs,
+        &vreg_uses,
+        &block_caller_regs,
+        &mut vreg_regs,
+    );
     // Drop callee-saved regs promoted to XMM and caller-saved leaf scratch regs (Rdi, R8..R11).
     used_callee_regs.retain(|r| {
         !matches!(r, Reg::Rdi | Reg::R8 | Reg::R9 | Reg::R10 | Reg::R11)

@@ -285,3 +285,133 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
 
     (assigned, used_by_vregs)
 }
+
+/// Allocate unassigned single-block scalar VRegs inside call/helper-free basic blocks
+/// into caller-saved scratch GPRs (`r9`–`r11` on x86-64) that are never touched by
+/// pure ALU, shift, rotate, memory, or unchecked index emitters.
+pub(super) fn linear_scan_caller_saved_blocks<R: Copy + Eq + Hash>(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    caller_regs: &[R],
+    assigned: &mut HashMap<VReg, R>,
+) {
+    if caller_regs.is_empty() {
+        return;
+    }
+
+    for bb in &func.blocks {
+        let is_pure_bb = bb.insts.iter().all(|inst| {
+            matches!(
+                inst,
+                Inst::ConstInt { .. }
+                    | Inst::ConstBool { .. }
+                    | Inst::LoadSlot { .. }
+                    | Inst::StoreSlot { .. }
+                    | Inst::LoadMem { .. }
+                    | Inst::StoreMem { .. }
+                    | Inst::LoadIdx { .. }
+                    | Inst::StoreIdx { .. }
+                    | Inst::VecLen { .. }
+                    | Inst::VecCap { .. }
+                    | Inst::Neg { .. }
+                    | Inst::Not { .. }
+                    | Inst::Add { .. }
+                    | Inst::Sub { .. }
+                    | Inst::Mul { .. }
+                    | Inst::Div { .. }
+                    | Inst::Rem { .. }
+                    | Inst::BitAnd { .. }
+                    | Inst::BitOr { .. }
+                    | Inst::BitXor { .. }
+                    | Inst::Shl { .. }
+                    | Inst::Shr { .. }
+                    | Inst::UShr { .. }
+                    | Inst::RotR32 { .. }
+                    | Inst::Cmp { .. }
+                    | Inst::Cast { .. }
+            )
+        });
+        if !is_pure_bb {
+            continue;
+        }
+
+        let mut defs: HashMap<VReg, usize> = HashMap::new();
+        let mut last_use: HashMap<VReg, usize> = HashMap::new();
+        let mut idx = 0usize;
+
+        for inst in &bb.insts {
+            let cur = idx;
+            if !matches!(
+                inst,
+                Inst::LoadSlot { .. } | Inst::ConstInt { .. } | Inst::ConstBool { .. }
+            ) {
+                idx += 1;
+            }
+            inst.for_each_use(|u| {
+                if defs.contains_key(&u) {
+                    last_use.insert(u, cur);
+                }
+            });
+            let def = match inst {
+                Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Mul { dst, .. }
+                | Inst::Div { dst, .. }
+                | Inst::Rem { dst, .. }
+                | Inst::Neg { dst, .. }
+                | Inst::Not { dst, .. }
+                | Inst::Cast { dst, .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. }
+                | Inst::UShr { dst, .. }
+                | Inst::RotR32 { dst, .. }
+                | Inst::LoadIdx { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(d) = def
+                && !assigned.contains_key(&d)
+                && !cross_block_vregs.contains(&d)
+                && vreg_uses.get(&d).copied().unwrap_or(0) >= 1
+            {
+                defs.insert(d, cur);
+            }
+        }
+        let term_idx = idx;
+        bb.term.for_each_use(|u| {
+            if defs.contains_key(&u) {
+                last_use.insert(u, term_idx);
+            }
+        });
+
+        let mut intervals: Vec<(VReg, usize, usize)> = defs
+            .into_iter()
+            .filter_map(|(v, d)| {
+                let u = *last_use.get(&v)?;
+                (u > d + 1 || vreg_uses.get(&v).copied().unwrap_or(0) > 1).then_some((v, d, u))
+            })
+            .collect();
+        intervals.sort_by_key(|&(_, start, _)| start);
+
+        let mut free_pool: Vec<R> = caller_regs.to_vec();
+        let mut active: Vec<(usize, R)> = Vec::new();
+        for (v, start, end) in intervals {
+            let mut i = 0;
+            while i < active.len() {
+                if active[i].0 < start {
+                    let (_, r) = active.remove(i);
+                    free_pool.push(r);
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(reg) = free_pool.pop() {
+                assigned.insert(v, reg);
+                active.push((end, reg));
+            }
+        }
+    }
+}
