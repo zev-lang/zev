@@ -455,13 +455,15 @@ out_body: mut StrBuf,
         // Read & decrypt application data records until close_notify or EOF.
         var ap_seq = 0
         var total = 0
+        var rrec = Vec[i64].with_cap(r, 16640)
+        var rpt = Vec[i64].with_cap(r, 16384)
         while true {
-            var rrec = Vec[i64].with_cap(r, 16640)
+            rrec.clear()
             let rr = tls_read_record(fd, mut rbuf, mut rstate, mut rrec)
             if !is_ok(rr) {
                 break
             }
-            var rpt = Vec[i64].with_cap(r, 16384)
+            rpt.clear()
             let ict = tls_open_record(ref s_ap_key, ref s_ap_iv, ap_seq, ref rrec, mut rpt)
             ap_seq = ap_seq + 1
             if ict < 0 {
