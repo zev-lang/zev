@@ -162,7 +162,7 @@ fn main() {
     let mut dump_ir = false;
     let mut dump_asm = false;
     let mut release = false;
-    let mut fmt_write = false;
+    let mut fmt_stdout = false;
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
     let mut target = Target::LinuxX86_64;
@@ -195,7 +195,8 @@ fn main() {
                 }
                 link_libs.push(args[i].clone());
             }
-            "-w" | "--write" => fmt_write = true,
+            "-w" | "--write" => fmt_stdout = false,
+            "--stdout" => fmt_stdout = true,
             "--check" => fmt_check = true,
             "--error-format=json" => error_format = ErrorFormat::Json,
             "--error-format=human" => error_format = ErrorFormat::Human,
@@ -241,6 +242,7 @@ fn main() {
         }
         if cmd == "fmt" {
             let mut failed = false;
+            let mut formatted_count = 0usize;
             for pf in &project_files {
                 let pf_str = pf.display().to_string();
                 let src = fs::read_to_string(pf).unwrap_or_default();
@@ -251,17 +253,22 @@ fn main() {
                         eprintln!("format check failed: '{}'", pf_str);
                         failed = true;
                     }
-                } else if fmt_write {
+                } else if fmt_stdout {
+                    print!("{}", formatted);
+                } else if formatted != normalized {
                     if let Err(e) = fs::write(pf, &formatted) {
                         eprintln!("error: failed to write '{}': {}", pf_str, e);
                         failed = true;
+                    } else {
+                        formatted_count += 1;
                     }
-                } else {
-                    print!("{}", formatted);
                 }
             }
             if failed {
                 process::exit(1);
+            }
+            if !fmt_check && !fmt_stdout {
+                println!("formatted {} file(s) ({} changed)", project_files.len(), formatted_count);
             }
             return;
         }
@@ -504,13 +511,13 @@ fn main() {
                     eprintln!("format check failed: '{}'", file_path);
                     process::exit(1);
                 }
-            } else if fmt_write {
+            } else if fmt_stdout {
+                print!("{}", formatted);
+            } else if formatted != normalized {
                 if let Err(e) = fs::write(path, &formatted) {
                     eprintln!("error: failed to write '{}': {}", file_path, e);
                     process::exit(1);
                 }
-            } else {
-                print!("{}", formatted);
             }
         }
         other => {
@@ -694,7 +701,7 @@ fn print_usage() {
     eprintln!("  zev run       <file.zev> [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
     eprintln!("  zev check     <file.zev> [--dump-ir] [--error-format=human|json]");
     eprintln!("  zev test      <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
-    eprintln!("  zev fmt       <file.zev> [-w|--write] [--check]");
+    eprintln!("  zev fmt       [file.zev] [--check] [--stdout]");
     eprintln!("  zev lsp       (start stdio JSON-RPC language server)");
     eprintln!("  zev upgrade   (upgrade Zev toolchain from GitHub Releases)");
     eprintln!("  zev uninstall (remove Zev toolchain installed via install script)");
