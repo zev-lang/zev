@@ -458,6 +458,12 @@ pub enum Inst {
         val: VReg,
         is_u8: bool,
     },
+    /// Vectorized (AVX2 on x86-64-v3) wrapping sum of `len` `i64` elements at `base`.
+    VecSumI64 {
+        dst: VReg,
+        base: VReg,
+        len: VReg,
+    },
     VecLen {
         dst: VReg,
         vec_ptr: VReg,

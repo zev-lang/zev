@@ -550,6 +550,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::VecSet { .. }
             | Inst::LoadIdx { .. }
             | Inst::StoreIdx { .. }
+            | Inst::VecSumI64 { .. }
             | Inst::BoundsCheck { .. }
             | Inst::VecLen { .. }
             | Inst::VecCap { .. }
@@ -783,6 +784,7 @@ fn compute_vreg_spills(
                 | Inst::Cast { dst, .. }
                 | Inst::VecGet { dst, .. }
                 | Inst::LoadIdx { dst, .. }
+                | Inst::VecSumI64 { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }

@@ -4,6 +4,7 @@ mod dce;
 mod fold;
 mod inline;
 mod tco;
+mod vec_avx2;
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,6 +17,7 @@ use dce::dead_code_eliminate;
 use fold::fold_and_strength_reduce;
 use inline::inline_tiny_leaves;
 use tco::optimize_tail_calls;
+use vec_avx2::vectorize_vec_sum;
 
 /// Module-level dead-function elimination (tree-shaking) rooted at `main`.
 /// Follows both direct calls (`Inst::Call`) and function pointers (`Inst::FuncAddr`).
@@ -93,6 +95,8 @@ pub fn optimize(module: &mut IrModule) {
         hoist_loop_range_guards(func);
         optimize_counted_vec_fill(func);
         hoist_vec_data_ptrs(func);
+        vectorize_vec_sum(func);
+        prune_unreachable_blocks(func);
         dead_code_eliminate(func);
     }
 

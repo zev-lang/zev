@@ -1,0 +1,241 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::ir::*;
+
+/// Recognize counted wrapping `i64` sum loops over a hoisted `Vec[i64]` data pointer:
+///   `i = 0; while i < n { sum = sum + LoadIdx(base, i, is_u8=false); i = i + 1 }`
+/// and replace the inner loop with `Inst::VecSumI64 { dst, base, len }` (AVX2 `vpaddq` on x86-64-v3).
+pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
+    if func.blocks.len() < 3 {
+        return;
+    }
+
+    let bb_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+
+    let mut slot_origin: HashMap<VReg, SlotId> = HashMap::new();
+    let mut const_ints: HashMap<VReg, i64> = HashMap::new();
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    const_ints.insert(dst, val);
+                }
+                Inst::LoadSlot { dst, slot } => {
+                    slot_origin.insert(dst, slot);
+                }
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(slot);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut rewrites: Vec<(usize, SlotId, SlotId, SlotId, SlotId, BlockId)> = Vec::new();
+    // (hdr_pos, base_slot, len_slot, sum_slot, idx_slot, after_id)
+
+    for (hpos, hdr_bb) in func.blocks.iter().enumerate() {
+        let Terminator::CondBr {
+            cond,
+            then_bb: body_id,
+            else_bb: after_id,
+        } = hdr_bb.term
+        else {
+            continue;
+        };
+        let Some(&bpos) = bb_pos.get(&body_id) else {
+            continue;
+        };
+        if bpos <= hpos {
+            continue;
+        }
+        let body_bb = &func.blocks[bpos];
+        if !matches!(body_bb.term, Terminator::Br(t) if t == hdr_bb.id) {
+            continue;
+        }
+        let Some(Inst::Cmp {
+            op: CmpOp::Lt,
+            lhs,
+            rhs,
+            ..
+        }) = hdr_bb
+            .insts
+            .iter()
+            .rev()
+            .find(|i| matches!(i, Inst::Cmp { dst, .. } if *dst == cond))
+        else {
+            continue;
+        };
+        let (Some(&idx_slot), Some(&len_slot)) = (slot_origin.get(lhs), slot_origin.get(rhs)) else {
+            continue;
+        };
+        if pinned.contains(&idx_slot) || pinned.contains(&len_slot) || idx_slot == len_slot {
+            continue;
+        }
+        // Require a single non-back-edge predecessor that initializes `idx_slot = 0`.
+        let preds: Vec<usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(p, b)| {
+                if p >= hpos {
+                    return None;
+                }
+                matches!(b.term, Terminator::Br(t) if t == hdr_bb.id).then_some(p)
+            })
+            .collect();
+        if preds.len() != 1 {
+            continue;
+        }
+        let init_zero = func.blocks[preds[0]].insts.iter().rev().find_map(|inst| {
+            if let Inst::StoreSlot { slot, src } = *inst
+                && slot == idx_slot
+            {
+                return Some(const_ints.get(&src) == Some(&0));
+            }
+            None
+        });
+        if init_zero != Some(true) {
+            continue;
+        }
+
+        // Inspect `body_bb`: must ONLY perform:
+        //   elem = LoadIdx(base_slot, idx_slot, is_u8=false)
+        //   sum_slot = sum_slot + elem   (check_overflow == false)
+        //   idx_slot = idx_slot + 1
+        let mut load_info: Option<(VReg, SlotId)> = None; // (elem_vreg, base_slot)
+        let mut add_defs: HashMap<VReg, (VReg, VReg, bool)> = HashMap::new();
+        let mut sum_store: Option<SlotId> = None;
+        let mut idx_inc = false;
+        let mut ok = true;
+
+        for inst in &body_bb.insts {
+            match *inst {
+                Inst::LoadSlot { .. } | Inst::ConstInt { .. } => {}
+                Inst::LoadIdx {
+                    dst,
+                    base,
+                    idx,
+                    is_u8: false,
+                } => {
+                    if load_info.is_some() || slot_origin.get(&idx) != Some(&idx_slot) {
+                        ok = false;
+                        break;
+                    }
+                    let Some(&bs) = slot_origin.get(&base) else {
+                        ok = false;
+                        break;
+                    };
+                    load_info = Some((dst, bs));
+                }
+                Inst::Add {
+                    dst,
+                    lhs,
+                    rhs,
+                    check_overflow,
+                } => {
+                    add_defs.insert(dst, (lhs, rhs, check_overflow));
+                }
+                Inst::StoreSlot { slot, src } => {
+                    let Some(&(a, b, check_ovf)) = add_defs.get(&src) else {
+                        ok = false;
+                        break;
+                    };
+                    if slot == idx_slot {
+                        let is_inc = (slot_origin.get(&a) == Some(&idx_slot)
+                            && const_ints.get(&b) == Some(&1))
+                            || (slot_origin.get(&b) == Some(&idx_slot)
+                                && const_ints.get(&a) == Some(&1));
+                        if !is_inc || idx_inc {
+                            ok = false;
+                            break;
+                        }
+                        idx_inc = true;
+                    } else if let Some((elem_v, _)) = load_info
+                        && !check_ovf
+                        && sum_store.is_none()
+                        && ((slot_origin.get(&a) == Some(&slot) && b == elem_v)
+                            || (slot_origin.get(&b) == Some(&slot) && a == elem_v))
+                    {
+                        sum_store = Some(slot);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+
+        if ok
+            && idx_inc
+            && let (Some((_, base_slot)), Some(sum_slot)) = (load_info, sum_store)
+            && !pinned.contains(&sum_slot)
+            && !pinned.contains(&base_slot)
+            && sum_slot != idx_slot
+            && sum_slot != base_slot
+            && base_slot != len_slot
+        {
+            rewrites.push((hpos, base_slot, len_slot, sum_slot, idx_slot, after_id));
+        }
+    }
+
+    for (hpos, base_slot, len_slot, sum_slot, idx_slot, after_id) in rewrites {
+        let bv = VReg(func.next_vreg);
+        let lv = VReg(func.next_vreg + 1);
+        let pv = VReg(func.next_vreg + 2);
+        let sv = VReg(func.next_vreg + 3);
+        let nv = VReg(func.next_vreg + 4);
+        let lv2 = VReg(func.next_vreg + 5);
+        func.next_vreg += 6;
+
+        func.blocks[hpos].insts = vec![
+            Inst::LoadSlot {
+                dst: bv,
+                slot: base_slot,
+            },
+            Inst::LoadSlot {
+                dst: lv,
+                slot: len_slot,
+            },
+            Inst::VecSumI64 {
+                dst: pv,
+                base: bv,
+                len: lv,
+            },
+            Inst::LoadSlot {
+                dst: sv,
+                slot: sum_slot,
+            },
+            Inst::Add {
+                dst: nv,
+                lhs: sv,
+                rhs: pv,
+                check_overflow: false,
+            },
+            Inst::StoreSlot {
+                slot: sum_slot,
+                src: nv,
+            },
+            Inst::LoadSlot {
+                dst: lv2,
+                slot: len_slot,
+            },
+            Inst::StoreSlot {
+                slot: idx_slot,
+                src: lv2,
+            },
+        ];
+        func.blocks[hpos].term = Terminator::Br(after_id);
+    }
+}

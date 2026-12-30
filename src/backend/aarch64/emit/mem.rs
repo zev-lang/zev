@@ -363,6 +363,21 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_b_imm(cp_back);
                     self.enc.emit_str_uimm(X12, X9, 1); // store new_len
                 }
+                Inst::VecSumI64 { dst, base, len } => {
+                    self.load_vreg(X9, *base);
+                    self.load_vreg(X10, *len);
+                    self.enc.emit_mov_imm64(X11, 0);
+                    let lp = self.enc.word_len();
+                    self.enc.emit_cmp_reg_imm0(X10);
+                    self.enc.emit_bcond_imm(COND_LE, 5);
+                    self.enc.emit_ldr_uimm(X12, X9, 0);
+                    self.enc.emit_add(X11, X11, X12);
+                    self.enc.emit_add_imm12(X9, X9, 8);
+                    self.enc.emit_sub_imm12(X10, X10, 1);
+                    let back = (lp as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_b_imm(back);
+                    self.store_vreg(X11, *dst);
+                }
                 Inst::SBufClear { buf_ptr } => {
                     self.load_vreg(X9, *buf_ptr);
                     self.enc.emit_str_uimm(XZR, X9, 1); // len = 0

@@ -70,6 +70,7 @@ impl Inst {
             | Inst::VecNew { dst, .. }
             | Inst::VecGet { dst, .. }
             | Inst::LoadIdx { dst, .. }
+            | Inst::VecSumI64 { dst, .. }
             | Inst::VecLen { dst, .. }
             | Inst::VecCap { dst, .. }
             | Inst::VecPop { dst, .. }
@@ -251,6 +252,7 @@ impl Inst {
             | Inst::VecNew { dst, .. }
             | Inst::VecGet { dst, .. }
             | Inst::LoadIdx { dst, .. }
+            | Inst::VecSumI64 { dst, .. }
             | Inst::VecLen { dst, .. }
             | Inst::VecCap { dst, .. }
             | Inst::VecPop { dst, .. }
@@ -650,6 +652,11 @@ impl Inst {
             Inst::VecGet { vec_ptr, idx, .. }
             | Inst::LoadIdx {
                 base: vec_ptr, idx, ..
+            }
+            | Inst::VecSumI64 {
+                base: vec_ptr,
+                len: idx,
+                ..
             } => {
                 f(*vec_ptr);
                 f(*idx);
@@ -932,6 +939,11 @@ impl Inst {
             Inst::VecGet { vec_ptr, idx, .. }
             | Inst::LoadIdx {
                 base: vec_ptr, idx, ..
+            }
+            | Inst::VecSumI64 {
+                base: vec_ptr,
+                len: idx,
+                ..
             } => {
                 f(vec_ptr);
                 f(idx);
