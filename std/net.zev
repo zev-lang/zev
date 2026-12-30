@@ -11,3 +11,30 @@ fn net_accept(listen_fd: i64) -> Result[i64, i64] {
 fn net_connect_loopback(port: i64) -> Result[i64, i64] {
     return sys_tcp_connect(port)
 }
+
+@test
+fn test_std_net_loopback() -> i64 {
+    let port = 19847
+    let lr = net_listen_tcp(port)
+    if !is_ok(lr) {
+        return 1
+    }
+    let lfd = unwrap_or(lr, -1)
+    let cr = net_connect_loopback(port)
+    if !is_ok(cr) {
+        sys_close(lfd)
+        return 2
+    }
+    let cfd = unwrap_or(cr, -1)
+    let ar = net_accept(lfd)
+    if !is_ok(ar) {
+        sys_close(cfd)
+        sys_close(lfd)
+        return 3
+    }
+    let afd = unwrap_or(ar, -1)
+    sys_close(afd)
+    sys_close(cfd)
+    sys_close(lfd)
+    return 0
+}
