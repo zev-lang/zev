@@ -104,7 +104,49 @@ pub fn optimize(module: &mut IrModule) {
         dead_code_eliminate(func);
     }
 
-    // Pass 5: drop unreachable functions (including unused std/ imports and newly inlined leaves).
+    // Pass 5: drop unreachable functions and unreferenced rodata string literals.
     prune_dead_functions(module);
+    prune_dead_strings(module);
+}
+
+/// Remove unreferenced `rodata` string literals left behind by dead-function elimination
+/// and remap surviving `Inst::ConstStrPtr` indices densely.
+fn prune_dead_strings(module: &mut IrModule) {
+    use crate::ir::StrId;
+    if module.strings.is_empty() {
+        return;
+    }
+    let mut used = vec![false; module.strings.len()];
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let Inst::ConstStrPtr { str_id, .. } = *inst {
+                    if let Some(flag) = used.get_mut(str_id.0 as usize) {
+                        *flag = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut remap: Vec<Option<StrId>> = vec![None; module.strings.len()];
+    let mut kept: Vec<Vec<u8>> = Vec::with_capacity(module.strings.len());
+    for (idx, bytes) in module.strings.drain(..).enumerate() {
+        if used[idx] {
+            remap[idx] = Some(StrId(kept.len() as u32));
+            kept.push(bytes);
+        }
+    }
+    module.strings = kept;
+    for func in &mut module.funcs {
+        for bb in &mut func.blocks {
+            for inst in &mut bb.insts {
+                if let Inst::ConstStrPtr { str_id, .. } = inst {
+                    if let Some(Some(new_id)) = remap.get(str_id.0 as usize) {
+                        *str_id = *new_id;
+                    }
+                }
+            }
+        }
+    }
 }
 

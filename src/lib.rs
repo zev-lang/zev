@@ -2,6 +2,7 @@ pub(crate) mod ast;
 pub(crate) mod backend;
 pub(crate) mod builtins;
 pub mod diag;
+pub mod doc;
 pub mod fmt;
 pub mod format;
 pub mod ir;

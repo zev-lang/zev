@@ -112,6 +112,48 @@ fn main() {
         }
         return;
     }
+    if cmd == "init" {
+        let is_lib = args.iter().any(|a| a == "--lib");
+        if let Err(e) = init_project(Path::new("."), is_lib) {
+            eprintln!("error: failed to initialize project: {}", e);
+            process::exit(1);
+        }
+        println!(
+            "initialized Zev {} in current directory",
+            if is_lib { "library" } else { "project" }
+        );
+        return;
+    }
+    if cmd == "doc" {
+        let compact = args.iter().any(|a| a == "--compact");
+        let as_json = args
+            .iter()
+            .any(|a| a == "--json" || a == "--error-format=json");
+        let target_arg = args.iter().skip(1).find(|a| !a.starts_with('-'));
+        let target_raw = if let Some(t) = target_arg {
+            t.clone()
+        } else if let Some(entry) = read_manifest_entry(Path::new(".")) {
+            entry
+        } else {
+            eprintln!("error: missing doc target (e.g. zev doc std.json --compact)");
+            process::exit(2);
+        };
+        match zev::doc::resolve_doc_target(&target_raw) {
+            Ok((label, src)) => {
+                let items = zev::doc::extract_docs(&src);
+                if as_json {
+                    println!("{}", zev::doc::render_docs_json(&label, &items));
+                } else {
+                    print!("{}", zev::doc::render_docs_human(&label, &items, compact));
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+        }
+        return;
+    }
     if cmd == "lock" {
         let dir = Path::new(".");
         let m = match zev::manifest::Manifest::load(dir) {
@@ -632,6 +674,59 @@ fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Resul
     Ok(())
 }
 
+fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
+    let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let name = abs
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("zev-app");
+    fs::create_dir_all(dir.join("src"))?;
+    if !dir.join("zev.toml").exists() {
+        let manifest = format!(
+            "[package]\nname = \"{}\"\nversion = \"0.1.0\"\ndescription = \"\"\nlicense = \"MIT\"\n\n[environment]\nsdk = \">=0.2.0\"\n",
+            name
+        );
+        fs::write(dir.join("zev.toml"), manifest)?;
+    }
+    if !dir.join(".gitignore").exists() {
+        fs::write(dir.join(".gitignore"), "target/\n*.out\n")?;
+    }
+    if is_lib {
+        if !dir.join("src/lib.zev").exists() {
+            fs::write(
+                dir.join("src/lib.zev"),
+                "fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n\n@test\nfn test_add() -> i64 {\n    if add(20, 22) != 42 {\n        return 1\n    }\n    return 0\n}\n",
+            )?;
+        }
+        if !dir.join("README.md").exists() {
+            fs::write(
+                dir.join("README.md"),
+                format!("# {}\n\nA Zev library.\n\n## Test\n\n```bash\nzev test\n```\n", name),
+            )?;
+        }
+        if !dir.join("CHANGELOG.md").exists() {
+            fs::write(dir.join("CHANGELOG.md"), "# Changelog\n\n## 0.1.0\n\n- Initial release.\n")?;
+        }
+        if !dir.join("LICENSE").exists() {
+            fs::write(dir.join("LICENSE"), "MIT License\n\nCopyright (c) 2026\n")?;
+        }
+    } else {
+        if !dir.join("src/main.zev").exists() {
+            fs::write(
+                dir.join("src/main.zev"),
+                "fn main() -> i64 {\n    write_str(\"Hello from Zev!\\n\")\n    return 0\n}\n",
+            )?;
+        }
+        if !dir.join("README.md").exists() {
+            fs::write(
+                dir.join("README.md"),
+                format!("# {}\n\nA Zev project.\n\n## Run\n\n```bash\nzev run\n```\n", name),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn scaffold_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
     let name = dir
         .file_name()
@@ -748,6 +843,8 @@ fn run_installer(uninstall: bool) -> Result<(), String> {
 fn print_usage() {
     eprintln!("usage:");
     eprintln!("  zev new       <dir> [--lib]");
+    eprintln!("  zev init      [--lib]");
+    eprintln!("  zev doc       [file.zev|std.<mod>|pkg] [--compact|--json]");
     eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json]");
     eprintln!("  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]");
     eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");
