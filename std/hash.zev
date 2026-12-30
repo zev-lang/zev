@@ -1,2 +1,38 @@
-// Planned built-in SDK module: lightweight cryptographic hashes (SHA-256, SHA-512, HMAC).
-// Ciphers and AEAD (ChaCha20-Poly1305) live in packages/crypto.
+// Deterministic, non-negative 63-bit hash helpers (zero heap, zero libc).
+
+fn hash_i64(key: i64) -> i64 {
+    var h = key ^ (key >> 16)
+    h *= 1140071481
+    if h < 0 {
+        h = -h
+    }
+    return h & 2147483647
+}
+
+fn hash_bool(b: bool) -> i64 {
+    return if b { 1 } else { 0 }
+}
+
+// FNV-1a hashing for UTF-8/byte strings.
+fn hash_str(key: str) -> i64 {
+    var h = 2166136261
+    let n = str_len(key)
+    for i in 0..n {
+        let b = str_byte_at(key, i) as i64
+        h = (h ^ b) * 16777619
+        h &= 2147483647
+    }
+    return h
+}
+
+@test
+fn test_std_hash() -> i64 {
+    if hash_i64(42) != hash_i64(42) { return 1 }
+    if hash_i64(42) == hash_i64(43) { return 2 }
+    if hash_i64(-100) < 0 { return 3 }
+    if hash_bool(true) == hash_bool(false) { return 4 }
+    if hash_str("zev") != hash_str("zev") { return 5 }
+    if hash_str("zev") == hash_str("lang") { return 6 }
+    if hash_str("") < 0 { return 7 }
+    return 0
+}
