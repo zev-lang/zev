@@ -44,10 +44,10 @@ fn bs_u64_le(out: mut Vec[i64], v: i64) {
 }
 
 fn bs_patch_u32_le(code: mut Vec[i64], pos: i64, v: i64) {
-    vec_set(code, pos, v & 255)
-    vec_set(code, pos + 1, (v >> 8) & 255)
-    vec_set(code, pos + 2, (v >> 16) & 255)
-    vec_set(code, pos + 3, (v >> 24) & 255)
+    code[pos] = v & 255
+    code[pos + 1] = (v >> 8) & 255
+    code[pos + 2] = (v >> 16) & 255
+    code[pos + 3] = (v >> 24) & 255
 }
 
 // Patch a `rel32` jump/call/rip-relative displacement starting at `patch_pos` to target `target_pos`.
@@ -103,7 +103,7 @@ fn bs_emit_elf64_into_buf(code: ref Vec[i64], rodata: str, out: mut StrBuf) {
 
     var i = 0
     while i < code_len {
-        bs_sb_u8(out, vec_get(code, i))
+        bs_sb_u8(out, code[i])
         i = i + 1
     }
     var j = 0

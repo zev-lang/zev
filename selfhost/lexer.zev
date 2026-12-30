@@ -3,23 +3,23 @@ import lex_core
 @test
 fn test_selfhost_lexer_basic() -> i64 {
     region arena {
-        var kinds = vec_new[i64](arena, 128)
-        var starts = vec_new[i64](arena, 128)
-        var ends = vec_new[i64](arena, 128)
+        var kinds = Vec[i64].with_cap(arena, 128)
+        var starts = Vec[i64].with_cap(arena, 128)
+        var ends = Vec[i64].with_cap(arena, 128)
 
         let src = "fn main() -> i64 { /* /* nested */ */ return 42 // hi\n}"
         let count = lex_into(src, mut kinds, mut starts, mut ends)
         if count != 11 {
             return 1
         }
-        if vec_get(ref kinds, 0) != 10 { return 2 } // fn
-        if vec_get(ref kinds, 1) != 1 { return 3 }  // main
-        if vec_get(ref kinds, 4) != 40 { return 4 } // ->
-        if vec_get(ref kinds, 7) != 21 { return 5 } // return
-        if vec_get(ref kinds, 8) != 2 { return 6 }  // 42
-        if vec_get(ref kinds, 10) != 0 { return 7 } // EOF
+        if kinds[0] != 10 { return 2 } // fn
+        if kinds[1] != 1 { return 3 }  // main
+        if kinds[4] != 40 { return 4 } // ->
+        if kinds[7] != 21 { return 5 } // return
+        if kinds[8] != 2 { return 6 }  // 42
+        if kinds[10] != 0 { return 7 } // EOF
 
-        let tok_text = str_slice(src, vec_get(ref starts, 1), vec_get(ref ends, 1))
+        let tok_text = str_slice(src, starts[1], ends[1])
         if !str_eq(tok_text, "main") {
             return 8
         }
@@ -31,20 +31,20 @@ fn test_selfhost_lexer_basic() -> i64 {
 @test
 fn test_selfhost_lexer_strings_and_ops() -> i64 {
     region arena {
-        var kinds = vec_new[i64](arena, 64)
-        var starts = vec_new[i64](arena, 64)
-        var ends = vec_new[i64](arena, 64)
+        var kinds = Vec[i64].with_cap(arena, 64)
+        var starts = Vec[i64].with_cap(arena, 64)
+        var ends = Vec[i64].with_cap(arena, 64)
 
         let src = "let s = \"hi\" if a == b && c <= 0x2A"
         let count = lex_into(src, mut kinds, mut starts, mut ends)
         if count != 13 {
             return 1
         }
-        if vec_get(ref kinds, 3) != 3 { return 2 }  // "hi"
-        if vec_get(ref kinds, 6) != 43 { return 3 } // ==
-        if vec_get(ref kinds, 8) != 47 { return 4 } // &&
-        if vec_get(ref kinds, 10) != 45 { return 5 } // <=
-        if vec_get(ref kinds, 11) != 2 { return 6 } // 0x2A
+        if kinds[3] != 3 { return 2 }  // "hi"
+        if kinds[6] != 43 { return 3 } // ==
+        if kinds[8] != 47 { return 4 } // &&
+        if kinds[10] != 45 { return 5 } // <=
+        if kinds[11] != 2 { return 6 } // 0x2A
         return 0
     }
     return 7
@@ -52,9 +52,9 @@ fn test_selfhost_lexer_strings_and_ops() -> i64 {
 
 fn main() -> i64 {
     region arena {
-        var kinds = vec_new[i64](arena, 256)
-        var starts = vec_new[i64](arena, 256)
-        var ends = vec_new[i64](arena, 256)
+        var kinds = Vec[i64].with_cap(arena, 256)
+        var starts = Vec[i64].with_cap(arena, 256)
+        var ends = Vec[i64].with_cap(arena, 256)
         let sample = "fn add(a: i64, b: i64) -> i64 { return a + b }"
         let n = lex_into(sample, mut kinds, mut starts, mut ends)
         write_str("Self-hosted Zev lexer tokenized ")

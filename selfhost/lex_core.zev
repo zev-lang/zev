@@ -59,6 +59,9 @@ fn two_char_kind(a: i64, b: i64) -> i64 {
     if a == 124 && b == 124 { return 48 } // ||
     if a == 60 && b == 60 { return 49 } // <<
     if a == 62 && b == 62 { return 50 } // >>
+    if a == 43 && b == 61 { return 51 } // +=
+    if a == 45 && b == 61 { return 52 } // -=
+    if a == 42 && b == 61 { return 53 } // *=
     return 0
 }
 

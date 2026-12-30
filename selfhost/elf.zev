@@ -81,7 +81,7 @@ fn elf_build_exec(code: ref Vec[i64], entry_offset: i64, out: mut Vec[i64]) -> i
     // Append raw x86-64 machine code
     var i = 0
     while i < code_len {
-        vec_push(out, vec_get(code, i) & 255)
+        vec_push(out, code[i] & 255)
         i = i + 1
     }
     return vec_len(ref out)
@@ -91,7 +91,7 @@ fn elf_build_exec(code: ref Vec[i64], entry_offset: i64, out: mut Vec[i64]) -> i
 fn test_selfhost_elf64_emit() -> i64 {
     region r {
         // Build `mov eax, 42; mov rdi, rax; mov eax, 60; syscall` (15 bytes)
-        var code = vec_new[i64](r, 32)
+        var code = Vec[i64].with_cap(r, 32)
         vec_push(mut code, 0xB8)
         vec_push(mut code, 42)
         vec_push(mut code, 0)
@@ -108,29 +108,29 @@ fn test_selfhost_elf64_emit() -> i64 {
         vec_push(mut code, 0x0F)
         vec_push(mut code, 0x05)
 
-        var elf = vec_new[i64](r, 4200)
+        var elf = Vec[i64].with_cap(r, 4200)
         let n = elf_build_exec(ref code, 0, mut elf)
         if n != 4111 {
             return 1
         }
         // ELF magic: 0x7F 'E' 'L' 'F'
-        if vec_get(ref elf, 0) != 0x7F || vec_get(ref elf, 1) != 0x45 || vec_get(ref elf, 2) != 0x4C || vec_get(ref elf, 3) != 0x46 {
+        if elf[0] != 0x7F || elf[1] != 0x45 || elf[2] != 0x4C || elf[3] != 0x46 {
             return 2
         }
         // 64-bit, little-endian, ET_EXEC, EM_X86_64
-        if vec_get(ref elf, 4) != 2 || vec_get(ref elf, 5) != 1 || vec_get(ref elf, 16) != 2 || vec_get(ref elf, 18) != 0x3E {
+        if elf[4] != 2 || elf[5] != 1 || elf[16] != 2 || elf[18] != 0x3E {
             return 3
         }
         // e_entry = 0x0040_1000 (LE bytes: 00 10 40 00 ...)
-        if vec_get(ref elf, 24) != 0x00 || vec_get(ref elf, 25) != 0x10 || vec_get(ref elf, 26) != 0x40 {
+        if elf[24] != 0x00 || elf[25] != 0x10 || elf[26] != 0x40 {
             return 4
         }
         // PT_LOAD = 1, PF_R | PF_X = 5
-        if vec_get(ref elf, 64) != 1 || vec_get(ref elf, 68) != 5 {
+        if elf[64] != 1 || elf[68] != 5 {
             return 5
         }
         // Entry instruction at offset 0x1000 is `mov eax, 42`
-        if vec_get(ref elf, 4096) != 0xB8 || vec_get(ref elf, 4097) != 42 {
+        if elf[4096] != 0xB8 || elf[4097] != 42 {
             return 6
         }
     }

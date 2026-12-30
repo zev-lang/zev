@@ -49,7 +49,7 @@ fn bs_parse_i64(src: str, start: i64, end: i64) -> i64 {
 }
 
 fn bs_tok_text(src: str, starts: ref Vec[i64], ends: ref Vec[i64], idx: i64) -> str {
-    return str_slice(src, vec_get(starts, idx), vec_get(ends, idx))
+    return str_slice(src, starts[idx], ends[idx])
 }
 
 fn bs_sym_find(
@@ -62,7 +62,7 @@ name: str,
 ) -> i64 {
     var i = sym_count - 1
     while i >= 0 {
-        let t = vec_get(sym_toks, i)
+        let t = sym_toks[i]
         if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -80,7 +80,7 @@ name: str,
 ) -> i64 {
     var i = vec_len(fn_toks) - 1
     while i >= 0 {
-        let t = vec_get(fn_toks, i)
+        let t = fn_toks[i]
         if str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -106,7 +106,7 @@ name: str,
 ) -> i64 {
     var i = 0
     while i < struct_count {
-        let t = vec_get(sym_toks, 512 + i)
+        let t = sym_toks[512 + i]
         if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -126,11 +126,11 @@ name: str,
     if s_idx < 0 {
         return -1
     }
-    let fstart = vec_get(sym_toks, 544 + s_idx)
-    let fcount = vec_get(sym_toks, 576 + s_idx)
+    let fstart = sym_toks[544 + s_idx]
+    let fcount = sym_toks[576 + s_idx]
     var i = 0
     while i < fcount {
-        let t = vec_get(sym_toks, 608 + fstart + i)
+        let t = sym_toks[608 + fstart + i]
         if str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -154,7 +154,7 @@ name: str,
 ) -> i64 {
     var i = 0
     while i < enum_count {
-        let t = vec_get(sym_toks, 704 + i)
+        let t = sym_toks[704 + i]
         if t >= 0 && str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }
@@ -174,11 +174,11 @@ name: str,
     if e_idx < 0 {
         return -1
     }
-    let vstart = vec_get(sym_toks, 736 + e_idx)
-    let vcount = vec_get(sym_toks, 768 + e_idx)
+    let vstart = sym_toks[736 + e_idx]
+    let vcount = sym_toks[768 + e_idx]
     var i = 0
     while i < vcount {
-        let t = vec_get(sym_toks, 800 + vstart + i)
+        let t = sym_toks[800 + vstart + i]
         if str_eq(name, bs_tok_text(src, starts, ends, t)) {
             return i
         }

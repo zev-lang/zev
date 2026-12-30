@@ -47,7 +47,7 @@ fn ir_is_const(is_c: ref Vec[i64], v: i64) -> bool {
     if v < 0 || v >= vec_len(is_c) {
         return false
     }
-    return vec_get(is_c, v) == 1
+    return is_c[v] == 1
 }
 
 // Constant folding + algebraic identities (x*0, x^x, x-x) across a basic block.
@@ -63,20 +63,20 @@ cval: mut Vec[i64],
     let n = vec_len(ref ops)
     var i = 0
     while i < n {
-        let op = vec_get(ref ops, i)
-        let d = vec_get(dsts, i)
-        let l = vec_get(ref lhss, i)
-        let r = vec_get(ref rhss, i)
+        let op = ops[i]
+        let d = dsts[i]
+        let l = lhss[i]
+        let r = rhss[i]
 
         if op == 1 {
-            vec_set(is_c, d, 1)
-            vec_set(cval, d, l)
+            is_c[d] = 1
+            cval[d] = l
         } else if op >= 4 && op <= 13 {
             let lc = ir_is_const(ref is_c, l)
             let rc = ir_is_const(ref is_c, r)
             if lc && rc {
-                let a = vec_get(ref cval, l)
-                let b = vec_get(ref cval, r)
+                let a = cval[l]
+                let b = cval[r]
                 var ok = true
                 var res = 0
                 if op == 4 { res = a + b }
@@ -98,26 +98,26 @@ cval: mut Vec[i64],
                     if a == b { res = 1 } else { res = 0 }
                 }
                 if ok {
-                    vec_set(ops, i, 1)
-                    vec_set(lhss, i, res)
-                    vec_set(rhss, i, 0)
-                    vec_set(is_c, d, 1)
-                    vec_set(cval, d, res)
+                    ops[i] = 1
+                    lhss[i] = res
+                    rhss[i] = 0
+                    is_c[d] = 1
+                    cval[d] = res
                     folded = folded + 1
                 }
-            } else if op == 6 && ((lc && vec_get(ref cval, l) == 0) || (rc && vec_get(ref cval, r) == 0)) {
-                vec_set(ops, i, 1)
-                vec_set(lhss, i, 0)
-                vec_set(rhss, i, 0)
-                vec_set(is_c, d, 1)
-                vec_set(cval, d, 0)
+            } else if op == 6 && ((lc && cval[l] == 0) || (rc && cval[r] == 0)) {
+                ops[i] = 1
+                lhss[i] = 0
+                rhss[i] = 0
+                is_c[d] = 1
+                cval[d] = 0
                 folded = folded + 1
             } else if (op == 5 || op == 10) && l == r {
-                vec_set(ops, i, 1)
-                vec_set(lhss, i, 0)
-                vec_set(rhss, i, 0)
-                vec_set(is_c, d, 1)
-                vec_set(cval, d, 0)
+                ops[i] = 1
+                lhss[i] = 0
+                rhss[i] = 0
+                is_c[d] = 1
+                cval[d] = 0
                 folded = folded + 1
             }
         }
@@ -138,28 +138,28 @@ used: mut Vec[i64],
     let n = vec_len(ref ops)
     var i = n - 1
     while i >= 0 {
-        let op = vec_get(ref ops, i)
+        let op = ops[i]
         if op == 14 {
-            let v = vec_get(lhss, i)
+            let v = lhss[i]
             if v >= 0 && v < vec_len(ref used) {
-                vec_set(used, v, 1)
+                used[v] = 1
             }
         } else if op == 3 {
-            let v = vec_get(rhss, i)
+            let v = rhss[i]
             if v >= 0 && v < vec_len(ref used) {
-                vec_set(used, v, 1)
+                used[v] = 1
             }
         } else if ir_is_pure(op) {
-            let d = vec_get(dsts, i)
-            if d >= 0 && d < vec_len(ref used) && vec_get(ref used, d) == 1 {
+            let d = dsts[i]
+            if d >= 0 && d < vec_len(ref used) && used[d] == 1 {
                 if op >= 4 && op <= 13 {
-                    let l = vec_get(lhss, i)
-                    let r = vec_get(rhss, i)
+                    let l = lhss[i]
+                    let r = rhss[i]
                     if l >= 0 && l < vec_len(ref used) {
-                        vec_set(used, l, 1)
+                        used[l] = 1
                     }
                     if r >= 0 && r < vec_len(ref used) {
-                        vec_set(used, r, 1)
+                        used[r] = 1
                     }
                 }
             } else {
@@ -177,7 +177,7 @@ fn ir_live_count(ops: ref Vec[i64]) -> i64 {
     let n = vec_len(ops)
     var i = 0
     while i < n {
-        if vec_get(ops, i) != 0 {
+        if ops[i] != 0 {
             count = count + 1
         }
         i = i + 1
@@ -188,10 +188,10 @@ fn ir_live_count(ops: ref Vec[i64]) -> i64 {
 @test
 fn test_selfhost_ir_fold_and_dce() -> i64 {
     region r {
-        var ops = vec_new[i64](r, 32)
-        var dsts = vec_new[i64](r, 32)
-        var lhss = vec_new[i64](r, 32)
-        var rhss = vec_new[i64](r, 32)
+        var ops = Vec[i64].with_cap(r, 32)
+        var dsts = Vec[i64].with_cap(r, 32)
+        var lhss = Vec[i64].with_cap(r, 32)
+        var rhss = Vec[i64].with_cap(r, 32)
 
         // Build:
         //   v0 = ConstInt 20
@@ -215,9 +215,9 @@ fn test_selfhost_ir_fold_and_dce() -> i64 {
         ir_emit(mut ops, mut dsts, mut lhss, mut rhss, 6, 8, 5, 7)
         ir_emit(mut ops, mut dsts, mut lhss, mut rhss, 14, -1, 4, 0)
 
-        var is_c = vec_new[i64](r, 16)
-        var cval = vec_new[i64](r, 16)
-        var used = vec_new[i64](r, 16)
+        var is_c = Vec[i64].with_cap(r, 16)
+        var cval = Vec[i64].with_cap(r, 16)
+        var used = Vec[i64].with_cap(r, 16)
         var k = 0
         while k < 16 {
             vec_push(mut is_c, 0)
@@ -231,7 +231,7 @@ fn test_selfhost_ir_fold_and_dce() -> i64 {
             return 1
         }
         // v4 must have folded to ConstInt 84
-        if vec_get(ref ops, 4) != 1 || vec_get(ref lhss, 4) != 84 {
+        if ops[4] != 1 || lhss[4] != 84 {
             return 2
         }
 

@@ -124,10 +124,10 @@ code: mut Vec[i64],
     let n = vec_len(ops)
     var i = 0
     while i < n {
-        let op = vec_get(ops, i)
+        let op = ops[i]
         if op == 1 {
             // ConstInt
-            emit_mov_rax_imm64(code, vec_get(lhss, i))
+            emit_mov_rax_imm64(code, lhss[i])
             emitted = emitted + 1
         } else if op == 4 {
             emit_add_rax_rcx(code)
@@ -162,7 +162,7 @@ code: mut Vec[i64],
 @test
 fn test_selfhost_codegen_x86_64_bytes() -> i64 {
     region r {
-        var code = vec_new[i64](r, 64)
+        var code = Vec[i64].with_cap(r, 64)
         emit_push_rbp(mut code)
         emit_mov_rbp_rsp(mut code)
         emit_mov_rax_imm64(mut code, 42)
@@ -181,25 +181,25 @@ fn test_selfhost_codegen_x86_64_bytes() -> i64 {
         if vec_len(ref code) != 20 {
             return 1
         }
-        if vec_get(ref code, 0) != 0x55 || vec_get(ref code, 1) != 0x48 || vec_get(ref code, 4) != 0xB8 {
+        if code[0] != 0x55 || code[1] != 0x48 || code[4] != 0xB8 {
             return 2
         }
-        if vec_get(ref code, 5) != 42 || vec_get(ref code, 12) != 0xB8 || vec_get(ref code, 13) != 60 {
+        if code[5] != 42 || code[12] != 0xB8 || code[13] != 60 {
             return 3
         }
-        if vec_get(ref code, 17) != 0x0F || vec_get(ref code, 18) != 0x05 || vec_get(ref code, 19) != 0xC3 {
+        if code[17] != 0x0F || code[18] != 0x05 || code[19] != 0xC3 {
             return 4
         }
 
         // Verify IR lowering of `ConstInt 42; Ret`
-        var ops = vec_new[i64](r, 8)
-        var lhss = vec_new[i64](r, 8)
+        var ops = Vec[i64].with_cap(r, 8)
+        var lhss = Vec[i64].with_cap(r, 8)
         vec_push(mut ops, 1)
         vec_push(mut lhss, 42)
         vec_push(mut ops, 14)
         vec_push(mut lhss, 0)
 
-        var ir_code = vec_new[i64](r, 32)
+        var ir_code = Vec[i64].with_cap(r, 32)
         let emitted = cg_emit_ir(ref ops, ref lhss, mut ir_code)
         if emitted != 2 {
             return 5
@@ -208,7 +208,7 @@ fn test_selfhost_codegen_x86_64_bytes() -> i64 {
         if vec_len(ref ir_code) != 14 {
             return 6
         }
-        if vec_get(ref ir_code, 12) != 0x5D || vec_get(ref ir_code, 13) != 0xC3 {
+        if ir_code[12] != 0x5D || ir_code[13] != 0xC3 {
             return 7
         }
     }

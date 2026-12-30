@@ -24,11 +24,11 @@ ends: ref Vec[i64],
 sym_toks: ref Vec[i64],
 name_tok: i64,
 ) -> i64 {
-    let target = str_slice(src, vec_get(starts, name_tok), vec_get(ends, name_tok))
+    let target = str_slice(src, starts[name_tok], ends[name_tok])
     var i = vec_len(sym_toks) - 1
     while i >= 0 {
-        let t = vec_get(sym_toks, i)
-        let s = str_slice(src, vec_get(starts, t), vec_get(ends, t))
+        let t = sym_toks[i]
+        let s = str_slice(src, starts[t], ends[t])
         if str_eq(target, s) {
             return i
         }
@@ -51,8 +51,8 @@ is_mut: i64,
 ) -> i64 {
     let existing = sym_find(src, starts, ends, ref sym_toks, name_tok)
     if existing >= 0 {
-        vec_set(st, 0, vec_get(ref st, 0) + 1)
-        vec_set(st, 1, 1002)
+        st[0] = st[0] + 1
+        st[1] = 1002
         return existing
     }
     let id = vec_len(ref sym_toks)
@@ -73,11 +73,11 @@ name_tok: i64,
 ) -> i64 {
     let idx = sym_find(src, starts, ends, sym_toks, name_tok)
     if idx < 0 {
-        vec_set(st, 0, vec_get(ref st, 0) + 1)
-        vec_set(st, 1, 1001)
+        st[0] = st[0] + 1
+        st[1] = 1001
         return 0
     }
-    return vec_get(sym_types, idx)
+    return sym_types[idx]
 }
 
 fn check_assign(
@@ -93,19 +93,19 @@ rhs_ty: i64,
 ) -> i64 {
     let idx = sym_find(src, starts, ends, sym_toks, name_tok)
     if idx < 0 {
-        vec_set(st, 0, vec_get(ref st, 0) + 1)
-        vec_set(st, 1, 1001)
+        st[0] = st[0] + 1
+        st[1] = 1001
         return 0
     }
-    if vec_get(sym_muts, idx) == 0 {
-        vec_set(st, 0, vec_get(ref st, 0) + 1)
-        vec_set(st, 1, 2005)
+    if sym_muts[idx] == 0 {
+        st[0] = st[0] + 1
+        st[1] = 2005
         return 0
     }
-    let lhs_ty = vec_get(sym_types, idx)
+    let lhs_ty = sym_types[idx]
     if lhs_ty != rhs_ty && lhs_ty != 0 && rhs_ty != 0 {
-        vec_set(st, 0, vec_get(ref st, 0) + 1)
-        vec_set(st, 1, 1003)
+        st[0] = st[0] + 1
+        st[1] = 1003
         return 0
     }
     return 1
@@ -116,8 +116,8 @@ fn check_binop_types(lhs_ty: i64, rhs_ty: i64, st: mut Vec[i64]) -> i64 {
         return 0
     }
     if lhs_ty != rhs_ty {
-        vec_set(st, 0, vec_get(ref st, 0) + 1)
-        vec_set(st, 1, 1003)
+        st[0] = st[0] + 1
+        st[1] = 1003
         return 0
     }
     return lhs_ty
@@ -127,25 +127,25 @@ fn check_binop_types(lhs_ty: i64, rhs_ty: i64, st: mut Vec[i64]) -> i64 {
 fn test_selfhost_sema_valid_and_errors() -> i64 {
     let src = "let x = 1 var y = 2 x y z"
     region r {
-        var kinds = vec_new[i64](r, 32)
-        var starts = vec_new[i64](r, 32)
-        var ends = vec_new[i64](r, 32)
+        var kinds = Vec[i64].with_cap(r, 32)
+        var starts = Vec[i64].with_cap(r, 32)
+        var ends = Vec[i64].with_cap(r, 32)
         let tok_count = lex_into(src, mut kinds, mut starts, mut ends)
         if tok_count < 11 {
             return 1
         }
         // Token indices: 0=let, 1=x, 2==, 3=1, 4=var, 5=y, 6==, 7=2, 8=x, 9=y, 10=z
-        var sym_toks = vec_new[i64](r, 16)
-        var sym_types = vec_new[i64](r, 16)
-        var sym_muts = vec_new[i64](r, 16)
-        var st = vec_new[i64](r, 4)
+        var sym_toks = Vec[i64].with_cap(r, 16)
+        var sym_types = Vec[i64].with_cap(r, 16)
+        var sym_muts = Vec[i64].with_cap(r, 16)
+        var st = Vec[i64].with_cap(r, 4)
         vec_push(mut st, 0) // err_count
         vec_push(mut st, 0) // last_err_code
 
         // Define immutable x: i64 and mutable y: i64
         sym_define(src, ref starts, ref ends, mut sym_toks, mut sym_types, mut sym_muts, mut st, 1, 1, 0)
         sym_define(src, ref starts, ref ends, mut sym_toks, mut sym_types, mut sym_muts, mut st, 5, 1, 1)
-        if vec_get(ref st, 0) != 0 {
+        if st[0] != 0 {
             return 2
         }
 
@@ -163,35 +163,35 @@ fn test_selfhost_sema_valid_and_errors() -> i64 {
         if check_assign(src, ref starts, ref ends, ref sym_toks, ref sym_types, ref sym_muts, mut st, 9, 1) != 1 {
             return 5
         }
-        if vec_get(ref st, 0) != 0 {
+        if st[0] != 0 {
             return 6
         }
 
         // Assigning to immutable x must report 2005
         check_assign(src, ref starts, ref ends, ref sym_toks, ref sym_types, ref sym_muts, mut st, 8, 1)
-        if vec_get(ref st, 1) != 2005 {
+        if st[1] != 2005 {
             return 7
         }
 
         // Using undefined z must report 1001
         check_ident_use(src, ref starts, ref ends, ref sym_toks, ref sym_types, mut st, 10)
-        if vec_get(ref st, 1) != 1001 {
+        if st[1] != 1001 {
             return 8
         }
 
         // Duplicate definition of x must report 1002
         sym_define(src, ref starts, ref ends, mut sym_toks, mut sym_types, mut sym_muts, mut st, 8, 1, 0)
-        if vec_get(ref st, 1) != 1002 {
+        if st[1] != 1002 {
             return 9
         }
 
         // Type mismatch (i64 + bool) must report 1003
         check_binop_types(1, 2, mut st)
-        if vec_get(ref st, 1) != 1003 {
+        if st[1] != 1003 {
             return 10
         }
 
-        if vec_get(ref st, 0) != 4 {
+        if st[0] != 4 {
             return 11
         }
     }
