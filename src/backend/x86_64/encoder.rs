@@ -409,6 +409,78 @@ impl Encoder {
         self.emit(&[0x48, 0x0F, 0xAF, 0xC1]);
     }
 
+    pub(super) fn emit_imul_rr(&mut self, dst: Reg, src: Reg) {
+        self.rex_w(dst, src);
+        self.emit(&[0x0F, 0xAF, 0xC0 | (dst.low() << 3) | src.low()]);
+    }
+
+    pub(super) fn emit_imul_r_imm32(&mut self, dst: Reg, imm: i32) {
+        self.rex_w(dst, dst);
+        let modrm = 0xC0 | (dst.low() << 3) | dst.low();
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[0x6B, modrm, i8v as u8]);
+        } else {
+            self.emit(&[0x69, modrm]);
+            self.emit_i32(imm);
+        }
+    }
+
+    /// `and/or/xor dst, src` (`opcode`: 0x21=and, 0x09=or, 0x31=xor).
+    pub(super) fn emit_bit_rr(&mut self, opcode: u8, dst: Reg, src: Reg) {
+        self.rex_w(src, dst);
+        self.emit(&[opcode, 0xC0 | (src.low() << 3) | dst.low()]);
+    }
+
+    /// `and/or/xor dst, imm32` (`ext`: 4=and, 1=or, 6=xor).
+    pub(super) fn emit_bit_r_imm32(&mut self, ext: u8, dst: Reg, imm: i32) {
+        let rex = 0x48 | if dst.hi() { 0x01 } else { 0 };
+        let modrm = 0xC0 | (ext << 3) | dst.low();
+        if let Ok(i8v) = i8::try_from(imm) {
+            self.emit(&[rex, 0x83, modrm, i8v as u8]);
+        } else {
+            self.emit(&[rex, 0x81, modrm]);
+            self.emit_i32(imm);
+        }
+    }
+
+    /// `shl/shr/sar dst, imm8` (`ext`: 4=shl, 5=shr, 7=sar).
+    pub(super) fn emit_shift_r_imm8(&mut self, ext: u8, dst: Reg, imm: u8) {
+        let rex = 0x48 | if dst.hi() { 0x01 } else { 0 };
+        let modrm = 0xC0 | (ext << 3) | dst.low();
+        if imm == 1 {
+            self.emit(&[rex, 0xD1, modrm]);
+        } else {
+            self.emit(&[rex, 0xC1, modrm, imm]);
+        }
+    }
+
+    /// `lea dst, [src + src * (1 << scale_bits)]` for multipliers 3 (scale=1), 5 (scale=2), 9 (scale=3).
+    /// Returns false if `src` is `rsp`/`r12` (cannot be used as a SIB index).
+    pub(super) fn emit_lea_mul_359(&mut self, dst: Reg, src: Reg, scale_bits: u8) -> bool {
+        if src.low() == 4 {
+            return false;
+        }
+        let rex = 0x48
+            | if dst.hi() { 0x04 } else { 0 }
+            | if src.hi() { 0x03 } else { 0 }; // REX.X | REX.B
+        let sib = (scale_bits << 6) | (src.low() << 3) | src.low();
+        if src.low() == 5 {
+            self.emit(&[rex, 0x8D, 0x44 | (dst.low() << 3), sib, 0x00]);
+        } else {
+            self.emit(&[rex, 0x8D, 0x04 | (dst.low() << 3), sib]);
+        }
+        true
+    }
+
+    /// BMI2 `rorx dst32, src32, imm8` (zero-extends to 64-bit, preserves flags).
+    pub(super) fn emit_rorx32(&mut self, dst: Reg, src: Reg, imm: u8) {
+        let r = if dst.hi() { 0 } else { 0x80 };
+        let b = if src.hi() { 0 } else { 0x20 };
+        let byte1 = r | 0x40 | b | 0x03; // X=1, mmmmm=0F3A
+        let modrm = 0xC0 | (dst.low() << 3) | src.low();
+        self.emit(&[0xC4, byte1, 0x7B, 0xF0, modrm, imm & 31]);
+    }
+
     pub(super) fn emit_cqo(&mut self) {
         self.emit(&[0x48, 0x99]);
     }
@@ -538,9 +610,6 @@ impl Encoder {
     pub(super) fn emit_sarx_rax_rcx(&mut self) {
         self.emit(&[0xC4, 0xE2, 0xF2, 0xF7, 0xC0]); // sarx rax, rax, rcx
     }
-    pub(super) fn emit_shl_rax_imm8(&mut self, imm: u8) {
-        self.emit(&[0x48, 0xC1, 0xE0, imm]); // shl rax, imm8
-    }
     pub(super) fn emit_sar_rax_imm8(&mut self, imm: u8) {
         self.emit(&[0x48, 0xC1, 0xF8, imm]); // sar rax, imm8
     }
@@ -591,7 +660,7 @@ mod tests {
         let mut enc = Encoder::new();
         enc.emit_shlx_rax_rcx();
         enc.emit_sarx_rax_rcx();
-        enc.emit_shl_rax_imm8(3);
+        enc.emit_shift_r_imm8(4, Reg::Rax, 3);
         enc.emit_sar_rax_imm8(2);
         enc.emit_vmovdqu_ymm0_rdi();
         enc.emit_vpcmpeqb_ymm0_rsi();
@@ -626,6 +695,28 @@ mod tests {
                 0x49, 0x8D, 0x7C, 0x24, 0xFE, // lea rdi, [r12 - 2]
                 0x48, 0x8B, 0x45, 0xF8,       // mov rax, [rbp - 8]
                 0x48, 0x89, 0x45, 0xF0,       // mov [rbp - 16], rax
+            ]
+        );
+    }
+
+    #[test]
+    fn encoder_matches_inplace_alu_and_rorx_bytes() {
+        let mut enc = Encoder::new();
+        enc.emit_imul_r_imm32(Reg::Rbx, 3);
+        enc.emit_bit_r_imm32(4, Reg::R12, 0x7F); // and r12, 0x7f
+        enc.emit_shift_r_imm8(4, Reg::R13, 1); // shl r13, 1
+        assert!(enc.emit_lea_mul_359(Reg::Rax, Reg::Rbx, 1)); // lea rax, [rbx + rbx*2]
+        assert!(enc.emit_lea_mul_359(Reg::Rax, Reg::R13, 2)); // lea rax, [r13 + r13*4 + 0]
+        enc.emit_rorx32(Reg::Rax, Reg::Rbx, 7); // rorx eax, ebx, 7
+        assert_eq!(
+            enc.code,
+            vec![
+                0x48, 0x6B, 0xDB, 0x03,             // imul rbx, rbx, 3
+                0x49, 0x83, 0xE4, 0x7F,             // and r12, 0x7f
+                0x49, 0xD1, 0xE5,                   // shl r13, 1
+                0x48, 0x8D, 0x04, 0x5B,             // lea rax, [rbx + rbx*2]
+                0x4B, 0x8D, 0x44, 0xAD, 0x00,       // lea rax, [r13 + r13*4 + 0]
+                0xC4, 0xE3, 0x7B, 0xF0, 0xC3, 0x07, // rorx eax, ebx, 7
             ]
         );
     }

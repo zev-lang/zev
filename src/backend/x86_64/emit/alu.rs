@@ -264,18 +264,82 @@ impl<'a> EmitCtx<'a> {
             } => {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);
+                // Direct in-place `imul slot_reg, other` when immediately stored back to the same slot.
+                if let Some(sr) = self.inplace_slot_reg(*dst, bb, inst_idx, inst_count) {
+                    let (match_imm, other) = if matches!(ll, ValLoc::Reg(r) if r == sr) {
+                        (true, rl)
+                    } else if matches!(rl, ValLoc::Reg(r) if r == sr) {
+                        (true, ll)
+                    } else {
+                        (false, ll)
+                    };
+                    if match_imm {
+                        match other {
+                            ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                                let scale = if !*check_overflow {
+                                    match imm {
+                                        3 => Some(1),
+                                        5 => Some(2),
+                                        9 => Some(3),
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(s) = scale
+                                    && self.enc.emit_lea_mul_359(sr, sr, s)
+                                {
+                                    self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                                    return;
+                                }
+                                self.enc.emit_imul_r_imm32(sr, imm as i32);
+                            }
+                            ValLoc::Reg(r) => self.enc.emit_imul_rr(sr, r),
+                            o => {
+                                self.load_into(Reg::Rax, o);
+                                self.enc.emit_imul_rr(sr, Reg::Rax);
+                            }
+                        }
+                        if *check_overflow {
+                            self.enc.emit_jo_fixup(FixupTarget::Trap);
+                        }
+                        self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                        return;
+                    }
+                }
+                if !*check_overflow {
+                    let (src_loc, imm_opt) = if let ValLoc::Imm(imm) = rl {
+                        (ll, Some(imm))
+                    } else if let ValLoc::Imm(imm) = ll {
+                        (rl, Some(imm))
+                    } else {
+                        (ll, None)
+                    };
+                    if let (ValLoc::Reg(r), Some(imm)) = (src_loc, imm_opt) {
+                        let scale = match imm {
+                            3 => Some(1),
+                            5 => Some(2),
+                            9 => Some(3),
+                            _ => None,
+                        };
+                        if let Some(s) = scale
+                            && self.enc.emit_lea_mul_359(Reg::Rax, r, s)
+                        {
+                            self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                            return;
+                        }
+                    }
+                }
                 if let ValLoc::Imm(imm) = rl
                     && let Some(i32v) = fits_i32(imm)
                 {
                     self.load_into(Reg::Rax, ll);
-                    self.enc.emit(&[0x48, 0x69, 0xC0]); // imul rax, rax, imm32
-                    self.enc.emit_i32(i32v);
+                    self.enc.emit_imul_r_imm32(Reg::Rax, i32v);
                 } else if let ValLoc::Imm(imm) = ll
                     && let Some(i32v) = fits_i32(imm)
                 {
                     self.load_into(Reg::Rax, rl);
-                    self.enc.emit(&[0x48, 0x69, 0xC0]); // imul rax, rax, imm32
-                    self.enc.emit_i32(i32v);
+                    self.enc.emit_imul_r_imm32(Reg::Rax, i32v);
                 } else {
                     self.load_pair_rax_rcx(*lhs, *rhs);
                     self.enc.emit_imul_rax_rcx();
@@ -378,20 +442,27 @@ impl<'a> EmitCtx<'a> {
                 }
             }
             Inst::BitAnd { dst, lhs, rhs } => {
-                self.emit_bit_bin([0x48, 0x21, 0xC8], 0x25, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
+                self.emit_bit_bin(0x21, 4, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::BitOr { dst, lhs, rhs } => {
-                self.emit_bit_bin([0x48, 0x09, 0xC8], 0x0D, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
+                self.emit_bit_bin(0x09, 1, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::BitXor { dst, lhs, rhs } => {
-                self.emit_bit_bin([0x48, 0x31, 0xC8], 0x35, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
+                self.emit_bit_bin(0x31, 6, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::Shl { dst, lhs, rhs } => {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);
                 if let ValLoc::Imm(k) = rl {
+                    if let Some(sr) = self.inplace_slot_reg(*dst, bb, inst_idx, inst_count)
+                        && matches!(ll, ValLoc::Reg(r) if r == sr)
+                    {
+                        self.enc.emit_shift_r_imm8(4, sr, (k as u8) & 63);
+                        self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                        return;
+                    }
                     self.load_into(Reg::Rax, ll);
-                    self.enc.emit_shl_rax_imm8((k as u8) & 63);
+                    self.enc.emit_shift_r_imm8(4, Reg::Rax, (k as u8) & 63);
                 } else {
                     self.load_pair_rax_rcx(*lhs, *rhs);
                     self.enc.emit_shlx_rax_rcx();
@@ -402,8 +473,15 @@ impl<'a> EmitCtx<'a> {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);
                 if let ValLoc::Imm(k) = rl {
+                    if let Some(sr) = self.inplace_slot_reg(*dst, bb, inst_idx, inst_count)
+                        && matches!(ll, ValLoc::Reg(r) if r == sr)
+                    {
+                        self.enc.emit_shift_r_imm8(7, sr, (k as u8) & 63);
+                        self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                        return;
+                    }
                     self.load_into(Reg::Rax, ll);
-                    self.enc.emit_sar_rax_imm8((k as u8) & 63);
+                    self.enc.emit_shift_r_imm8(7, Reg::Rax, (k as u8) & 63);
                 } else {
                     self.load_pair_rax_rcx(*lhs, *rhs);
                     self.enc.emit_sarx_rax_rcx();
@@ -414,8 +492,15 @@ impl<'a> EmitCtx<'a> {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);
                 if let ValLoc::Imm(k) = rl {
+                    if let Some(sr) = self.inplace_slot_reg(*dst, bb, inst_idx, inst_count)
+                        && matches!(ll, ValLoc::Reg(r) if r == sr)
+                    {
+                        self.enc.emit_shift_r_imm8(5, sr, (k as u8) & 63);
+                        self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                        return;
+                    }
                     self.load_into(Reg::Rax, ll);
-                    self.enc.emit(&[0x48, 0xC1, 0xE8, (k as u8) & 63]); // shr rax, imm8
+                    self.enc.emit_shift_r_imm8(5, Reg::Rax, (k as u8) & 63);
                 } else {
                     self.load_pair_rax_rcx(*lhs, *rhs);
                     self.enc.emit(&[0x48, 0xD3, 0xE8]); // shr rax, cl
@@ -424,8 +509,17 @@ impl<'a> EmitCtx<'a> {
             }
             Inst::RotR32 { dst, src, bits } => {
                 let loc = self.resolve(*src);
-                self.load_into(Reg::Rax, loc);
-                self.enc.emit(&[0xC1, 0xC8, bits & 31]); // ror eax, imm8 (zero-extends to rax!)
+                if let ValLoc::Reg(r) = loc {
+                    if let Some(sr) = self.inplace_slot_reg(*dst, bb, inst_idx, inst_count) {
+                        self.enc.emit_rorx32(sr, r, *bits);
+                        self.val_cache.insert(*dst, ValLoc::Reg(sr));
+                        return;
+                    }
+                    self.enc.emit_rorx32(Reg::Rax, r, *bits);
+                } else {
+                    self.load_into(Reg::Rax, loc);
+                    self.enc.emit(&[0xC1, 0xC8, bits & 31]); // ror eax, imm8 (zero-extends to rax!)
+                }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::Cmp { dst, op, lhs, rhs } => {
@@ -599,11 +693,30 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    fn inplace_slot_reg(
+        &self,
+        dst: VReg,
+        bb: &BasicBlock,
+        inst_idx: usize,
+        inst_count: usize,
+    ) -> Option<Reg> {
+        if inst_idx + 1 < inst_count
+            && self.vreg_uses.get(&dst).copied().unwrap_or(0) == 1
+            && !self.cross_block_vregs.contains(&dst)
+            && let Inst::StoreSlot { slot, src } = &bb.insts[inst_idx + 1]
+            && *src == dst
+        {
+            self.slot_regs.get(slot).copied()
+        } else {
+            None
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_bit_bin(
         &mut self,
-        op: [u8; 3],
-        imm_op: u8,
+        rr_op: u8,
+        imm_ext: u8,
         dst: VReg,
         lhs: VReg,
         rhs: VReg,
@@ -613,21 +726,42 @@ impl<'a> EmitCtx<'a> {
     ) {
         let ll = self.resolve(lhs);
         let rl = self.resolve(rhs);
+        if let Some(sr) = self.inplace_slot_reg(dst, bb, inst_idx, inst_count) {
+            let other = if matches!(ll, ValLoc::Reg(r) if r == sr) {
+                Some(rl)
+            } else if matches!(rl, ValLoc::Reg(r) if r == sr) {
+                Some(ll)
+            } else {
+                None
+            };
+            if let Some(o) = other {
+                match o {
+                    ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                        self.enc.emit_bit_r_imm32(imm_ext, sr, imm as i32);
+                    }
+                    ValLoc::Reg(r) => self.enc.emit_bit_rr(rr_op, sr, r),
+                    stk => {
+                        self.load_into(Reg::Rax, stk);
+                        self.enc.emit_bit_rr(rr_op, sr, Reg::Rax);
+                    }
+                }
+                self.val_cache.insert(dst, ValLoc::Reg(sr));
+                return;
+            }
+        }
         if let ValLoc::Imm(imm) = rl
             && let Some(i32v) = fits_i32(imm)
         {
             self.load_into(Reg::Rax, ll);
-            self.enc.emit(&[0x48, imm_op]);
-            self.enc.emit_i32(i32v);
+            self.enc.emit_bit_r_imm32(imm_ext, Reg::Rax, i32v);
         } else if let ValLoc::Imm(imm) = ll
             && let Some(i32v) = fits_i32(imm)
         {
             self.load_into(Reg::Rax, rl);
-            self.enc.emit(&[0x48, imm_op]);
-            self.enc.emit_i32(i32v);
+            self.enc.emit_bit_r_imm32(imm_ext, Reg::Rax, i32v);
         } else {
             self.load_pair_rax_rcx(lhs, rhs);
-            self.enc.emit(&op);
+            self.enc.emit_bit_rr(rr_op, Reg::Rax, Reg::Rcx);
         }
         self.store_rax_if_needed(dst, bb, inst_idx, inst_count);
     }
