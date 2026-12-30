@@ -1,4 +1,277 @@
-// Planned first-party POSIX ustar tar archive reader/writer (with path-traversal guards).
+// First-party POSIX ustar tar archive reader with strict path-traversal and link guards.
+// Error codes:
+//   1 = truncated header
+//   2 = invalid header checksum
+//   3 = unsafe path (empty, absolute, backslash, NUL, or '..' segment)
+//   4 = disallowed entry typeflag (only regular files '0'/NUL and dirs '5' allowed)
+//   5 = truncated entry payload
+
+fn tar_is_zero_block(data: ref Vec[i64], off: i64) -> bool {
+    var i = 0
+    while i < 512 {
+        if (data[off + i] & 255) != 0 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fn tar_parse_octal(data: ref Vec[i64], off: i64, len: i64) -> i64 {
+    var val = 0
+    var i = 0
+    while i < len {
+        let b = data[off + i] & 255
+        if b == 0 {
+            break
+        }
+        if b != 32 {
+            if b < 48 || b > 55 {
+                return -1
+            }
+            val = val * 8 + (b - 48)
+        }
+        i += 1
+    }
+    return val
+}
+
+fn tar_verify_checksum(data: ref Vec[i64], off: i64) -> bool {
+    let expected = tar_parse_octal(data, off + 148, 8)
+    if expected < 0 {
+        return false
+    }
+    var sum = 0
+    var i = 0
+    while i < 512 {
+        if i >= 148 && i < 156 {
+            sum += 32
+        } else {
+            sum += data[off + i] & 255
+        }
+        i += 1
+    }
+    return sum == expected
+}
+
+fn tar_append_cstr(data: ref Vec[i64], off: i64, max_len: i64, out: mut StrBuf) {
+    var i = 0
+    while i < max_len {
+        let b = data[off + i] & 255
+        if b == 0 {
+            break
+        }
+        out.push_byte(b)
+        i += 1
+    }
+}
+
+fn tar_extract_name(data: ref Vec[i64], off: i64, out: mut StrBuf) {
+    out.clear()
+    let has_prefix = (data[off + 345] & 255) != 0
+    if has_prefix {
+        tar_append_cstr(data, off + 345, 155, mut out)
+        out.push_byte(47) // '/'
+    }
+    tar_append_cstr(data, off, 100, mut out)
+}
+
+fn tar_is_safe_path(path: str) -> bool {
+    let n = path.len()
+    if n == 0 {
+        return false
+    }
+    // Reject absolute paths starting with '/'
+    if str_byte_at(path, 0) == 47 {
+        return false
+    }
+    var seg_start = 0
+    var i = 0
+    while i <= n {
+        var at_sep = i == n
+        if i < n {
+            let b = str_byte_at(path, i)
+            if b == 0 || b == 92 {
+                // Reject NUL and backslash
+                return false
+            }
+            if b == 47 {
+                at_sep = true
+            }
+        }
+        if at_sep {
+            let seg_len = i - seg_start
+            if seg_len == 2
+                && str_byte_at(path, seg_start) == 46
+                && str_byte_at(path, seg_start + 1) == 46
+            {
+                return false
+            }
+            seg_start = i + 1
+        }
+        i += 1
+    }
+    return true
+}
+
+fn tar_is_safe_typeflag(tf: i64) -> bool {
+    // 0 (old-style regular), '0' (48 = regular), '5' (53 = directory)
+    return tf == 0 || tf == 48 || tf == 53
+}
+
+fn tar_validate_archive(data: ref Vec[i64], out_count: mut Vec[i64], out_bytes: mut Vec[i64]) -> Result[i64, i64] {
+    region r {
+        let total = data.len()
+        var off = 0
+        var count = 0
+        var payload_total = 0
+        var name_buf = StrBuf.with_cap(r, 260)
+
+        while off < total {
+            if off + 512 > total {
+                return Err(1)
+            }
+            if tar_is_zero_block(data, off) {
+                break
+            }
+            if !tar_verify_checksum(data, off) {
+                return Err(2)
+            }
+            tar_extract_name(data, off, mut name_buf)
+            if !tar_is_safe_path(name_buf.as_str()) {
+                return Err(3)
+            }
+            let tf = data[off + 156] & 255
+            if !tar_is_safe_typeflag(tf) {
+                return Err(4)
+            }
+            let size = tar_parse_octal(data, off + 124, 12)
+            if size < 0 {
+                return Err(2)
+            }
+            let padded_size = ((size + 511) / 512) * 512
+            if off + 512 + padded_size > total {
+                return Err(5)
+            }
+            count += 1
+            payload_total += size
+            off = off + 512 + padded_size
+        }
+        out_count.push(count)
+        out_bytes.push(payload_total)
+        return Ok(count)
+    }
+    return Err(1)
+}
+
+fn tar_write_header(buf: mut Vec[i64], off: i64, name: str, size: i64, tf: i64) {
+    var i = 0
+    while i < name.len() && i < 100 {
+        buf[off + i] = str_byte_at(name, i)
+        i += 1
+    }
+    // ustar magic "ustar\0" at 257
+    buf[off + 257] = 117
+    buf[off + 258] = 115
+    buf[off + 259] = 116
+    buf[off + 260] = 97
+    buf[off + 261] = 114
+    buf[off + 262] = 0
+    // typeflag
+    buf[off + 156] = tf
+    // size in 11 octal digits + NUL at 124..136
+    var s = size
+    var pos = 134
+    while pos >= 124 {
+        buf[off + pos] = 48 + (s % 8)
+        s = s / 8
+        pos -= 1
+    }
+    buf[off + 135] = 0
+    // Compute checksum with 148..156 as spaces
+    var sum = 0
+    i = 0
+    while i < 512 {
+        if i >= 148 && i < 156 {
+            sum += 32
+        } else {
+            sum += buf[off + i] & 255
+        }
+        i += 1
+    }
+    var c = sum
+    pos = 153
+    while pos >= 148 {
+        buf[off + pos] = 48 + (c % 8)
+        c = c / 8
+        pos -= 1
+    }
+    buf[off + 154] = 0
+    buf[off + 155] = 32
+}
+
+@test
+fn test_tar_safe_paths() -> i64 {
+    if !tar_is_safe_path("package/index.js") { return 1 }
+    if !tar_is_safe_path("package/lib/a..b.js") { return 2 }
+    if tar_is_safe_path("") { return 3 }
+    if tar_is_safe_path("/etc/passwd") { return 4 }
+    if tar_is_safe_path("../evil.js") { return 5 }
+    if tar_is_safe_path("package/../../evil.js") { return 6 }
+    if tar_is_safe_path("package/a\\b.js") { return 7 }
+    return 0
+}
+
+@test
+fn test_tar_validate_valid_and_malicious() -> i64 {
+    region r {
+        // Build valid 2-entry archive (1 dir + 1 file) + 2 zero blocks = 4 * 512 = 2048 bytes
+        var arch = Vec[i64].filled(r, 2048, 0)
+        tar_write_header(mut arch, 0, "package/", 0, 53)
+        tar_write_header(mut arch, 512, "package/index.js", 5, 48)
+        arch[1024] = 104 // 'h'
+        arch[1025] = 101 // 'e'
+        arch[1026] = 108 // 'l'
+        arch[1027] = 108 // 'l'
+        arch[1028] = 111 // 'o'
+
+        var counts = Vec[i64].with_cap(r, 4)
+        var bytes = Vec[i64].with_cap(r, 4)
+        let res = tar_validate_archive(ref arch, mut counts, mut bytes)
+        match res {
+            Ok(n) => {
+                if n != 2 { return 1 }
+                if bytes[0] != 5 { return 2 }
+            }
+            Err(_) => { return 3 }
+        }
+
+        // Malicious traversal archive must fail with Err(3)
+        var bad_path = Vec[i64].filled(r, 1536, 0)
+        tar_write_header(mut bad_path, 0, "package/../evil.js", 0, 48)
+        match tar_validate_archive(ref bad_path, mut counts, mut bytes) {
+            Err(code) => { if code != 3 { return 4 } }
+            Ok(_) => { return 5 }
+        }
+
+        // Malicious symlink entry must fail with Err(4)
+        var bad_sym = Vec[i64].filled(r, 1536, 0)
+        tar_write_header(mut bad_sym, 0, "package/link", 0, 50) // '2' = symlink
+        match tar_validate_archive(ref bad_sym, mut counts, mut bytes) {
+            Err(code) => { if code != 4 { return 6 } }
+            Ok(_) => { return 7 }
+        }
+
+        // Corrupted checksum must fail with Err(2)
+        arch[10] = 90
+        match tar_validate_archive(ref arch, mut counts, mut bytes) {
+            Err(code) => { if code != 2 { return 8 } }
+            Ok(_) => { return 9 }
+        }
+    }
+    return 0
+}
+
 fn main() -> i64 {
     return 0
 }
