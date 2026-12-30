@@ -2,6 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
+#[derive(Clone, Copy)]
+enum LenSource {
+    Slot(SlotId),
+    Const(i64),
+}
+
 /// Recognize counted wrapping `i64` sum loops over a hoisted `Vec[i64]` data pointer:
 ///   `i = 0; while i < n { sum = sum + LoadIdx(base, i, is_u8=false); i = i + 1 }`
 /// and replace the inner loop with `Inst::VecSumI64 { dst, base, len }` (AVX2 `vpaddq` on x86-64-v3).
@@ -38,8 +44,8 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
         }
     }
 
-    let mut rewrites: Vec<(usize, SlotId, SlotId, SlotId, SlotId, BlockId)> = Vec::new();
-    // (hdr_pos, base_slot, len_slot, sum_slot, idx_slot, after_id)
+    let mut rewrites: Vec<(usize, SlotId, LenSource, SlotId, SlotId, BlockId)> = Vec::new();
+    // (hdr_pos, base_slot, len_src, sum_slot, idx_slot, after_id)
 
     for (hpos, hdr_bb) in func.blocks.iter().enumerate() {
         let Terminator::CondBr {
@@ -73,10 +79,22 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
         else {
             continue;
         };
-        let (Some(&idx_slot), Some(&len_slot)) = (slot_origin.get(lhs), slot_origin.get(rhs)) else {
+        let Some(&idx_slot) = slot_origin.get(lhs) else {
             continue;
         };
-        if pinned.contains(&idx_slot) || pinned.contains(&len_slot) || idx_slot == len_slot {
+        let len_src = if let Some(&ls) = slot_origin.get(rhs) {
+            if pinned.contains(&ls) || idx_slot == ls {
+                continue;
+            }
+            LenSource::Slot(ls)
+        } else if let Some(&c) = const_ints.get(rhs)
+            && c >= 0
+        {
+            LenSource::Const(c)
+        } else {
+            continue;
+        };
+        if pinned.contains(&idx_slot) {
             continue;
         }
         // Require a single non-back-edge predecessor that initializes `idx_slot = 0`.
@@ -184,13 +202,13 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
             && !pinned.contains(&base_slot)
             && sum_slot != idx_slot
             && sum_slot != base_slot
-            && base_slot != len_slot
+            && !matches!(len_src, LenSource::Slot(ls) if ls == base_slot)
         {
-            rewrites.push((hpos, base_slot, len_slot, sum_slot, idx_slot, after_id));
+            rewrites.push((hpos, base_slot, len_src, sum_slot, idx_slot, after_id));
         }
     }
 
-    for (hpos, base_slot, len_slot, sum_slot, idx_slot, after_id) in rewrites {
+    for (hpos, base_slot, len_src, sum_slot, idx_slot, after_id) in rewrites {
         let bv = VReg(func.next_vreg);
         let lv = VReg(func.next_vreg + 1);
         let pv = VReg(func.next_vreg + 2);
@@ -199,15 +217,21 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
         let lv2 = VReg(func.next_vreg + 5);
         func.next_vreg += 6;
 
+        let load_len1 = match len_src {
+            LenSource::Slot(s) => Inst::LoadSlot { dst: lv, slot: s },
+            LenSource::Const(val) => Inst::ConstInt { dst: lv, val },
+        };
+        let load_len2 = match len_src {
+            LenSource::Slot(s) => Inst::LoadSlot { dst: lv2, slot: s },
+            LenSource::Const(val) => Inst::ConstInt { dst: lv2, val },
+        };
+
         func.blocks[hpos].insts = vec![
             Inst::LoadSlot {
                 dst: bv,
                 slot: base_slot,
             },
-            Inst::LoadSlot {
-                dst: lv,
-                slot: len_slot,
-            },
+            load_len1,
             Inst::VecSumI64 {
                 dst: pv,
                 base: bv,
@@ -227,10 +251,7 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
                 slot: sum_slot,
                 src: nv,
             },
-            Inst::LoadSlot {
-                dst: lv2,
-                slot: len_slot,
-            },
+            load_len2,
             Inst::StoreSlot {
                 slot: idx_slot,
                 src: lv2,
