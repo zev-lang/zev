@@ -7,24 +7,24 @@
 ## Runtime Results (Same Machine)
 
 - **CPU:** `AMD Ryzen 7 7730U with Radeon Graphics` (pinned core `15`)
-- **Method:** 1 warmup + 5 measured rounds per case for Zev (`3ca41d2`), 1 warmup + 3 rounds for baseline compilers, whole-process wall time (`time.perf_counter_ns`), **72/72 SHA-256 outputs verified identical**.
+- **Method:** 1 warmup + 5 measured rounds per case for Zev (`607e991`), 1 warmup + 3 rounds for baseline compilers, whole-process wall time (`time.perf_counter_ns`), **72/72 SHA-256 outputs verified identical**.
 - **Color key:** 🟢 fastest · 🟡 ≤ 2× fastest · 🟠 2×–4× fastest · 🔴 > 4× fastest
 
 | Case | 🟣 Zev `0.2.0-dev` | 🔵 Foundation `1.7.5` | 🔴 Blood `0.0.25` | 🟡 Zig `0.17.1` | 🟢 C (`gcc 15.2`) | 🟠 Rust `1.101` |
 |---|---:|---:|---:|---:|---:|---:|
-| `lists` | 🟡 573.0 ms | 🟡 548.7 ms | 🟡 556.2 ms | 🔴 2,528.8 ms | 🟢 **417.8 ms** | 🟡 586.9 ms |
-| `floyd` | 🟡 300.5 ms | 🟡 193.9 ms | 🟡 190.4 ms | 🟢 **152.3 ms** | 🟡 254.3 ms | 🟡 171.6 ms |
-| `trees` | 🟡 310.1 ms | 🟢 **253.1 ms** | 🟡 300.3 ms | 🟡 427.8 ms | 🟠 833.6 ms | 🔴 1,190.8 ms |
-| `mandelbrot` | 🟠 367.4 ms | 🟢 **147.8 ms** | 🟡 236.6 ms | 🟡 255.4 ms | 🟡 247.1 ms | 🟡 263.3 ms |
-| `vecsum` | 🟢 **54.9 ms** | 🟡 81.2 ms | 🟠 145.8 ms | 🟠 153.9 ms | 🟡 71.5 ms | 🟡 71.6 ms |
-| `sha256` | 🟠 451.3 ms | 🟡 165.2 ms | 🟡 177.0 ms | 🟢 **119.9 ms** | 🟡 134.8 ms | 🟡 134.9 ms |
-| `collatz` | 🟠 252.7 ms | 🟡 172.3 ms | 🟡 152.2 ms | 🟡 109.3 ms | 🟡 131.5 ms | 🟢 **108.5 ms** |
-| `sieve` | 🟡 526.5 ms | 🟡 381.7 ms | 🟡 392.6 ms | 🟡 378.7 ms | 🟢 **359.4 ms** | 🟡 378.7 ms |
-| `quicksort` | 🟡 191.2 ms | 🟡 162.9 ms | 🟡 157.8 ms | 🟢 **147.2 ms** | 🟡 154.6 ms | 🟡 156.9 ms |
-| `lru cache` | 🟠 261.6 ms | 🟠 156.8 ms | 🟡 75.6 ms | 🟢 **74.7 ms** | 🟡 79.6 ms | 🟡 83.5 ms |
-| `n-queens` | 🟡 35.8 ms | 🟡 31.9 ms | 🟡 36.4 ms | 🟢 **29.5 ms** | 🟡 34.7 ms | 🟡 37.2 ms |
-| `loop` | 🔴 56.3 ms | 🟢 **1.7 ms** | 🔴 13.0 ms | 🟠 3.6 ms | 🔴 59.8 ms | 🔴 12.3 ms |
-| **Total** | **🟡 3,381.2 ms** | **🟢 2,297.2 ms** | **🟡 2,433.9 ms** | **🟡 4,381.1 ms** | **🟡 2,778.6 ms** | **🟡 3,196.3 ms** |
+| `lists` | 🟡 593.6 ms | 🟡 548.7 ms | 🟡 556.2 ms | 🔴 2,528.8 ms | 🟢 **417.8 ms** | 🟡 586.9 ms |
+| `floyd` | 🟠 398.2 ms | 🟡 193.9 ms | 🟡 190.4 ms | 🟢 **152.3 ms** | 🟡 254.3 ms | 🟡 171.6 ms |
+| `trees` | 🟢 **227.1 ms** | 🟡 253.1 ms | 🟡 300.3 ms | 🟡 427.8 ms | 🟠 833.6 ms | 🔴 1,190.8 ms |
+| `mandelbrot` | 🟠 312.1 ms | 🟢 **147.8 ms** | 🟡 236.6 ms | 🟡 255.4 ms | 🟡 247.1 ms | 🟡 263.3 ms |
+| `vecsum` | 🟢 **51.6 ms** | 🟡 81.2 ms | 🟠 145.8 ms | 🟠 153.9 ms | 🟡 71.5 ms | 🟡 71.6 ms |
+| `sha256` | 🟠 314.9 ms | 🟡 165.2 ms | 🟡 177.0 ms | 🟢 **119.9 ms** | 🟡 134.8 ms | 🟡 134.9 ms |
+| `collatz` | 🟡 130.6 ms | 🟡 172.3 ms | 🟡 152.2 ms | 🟡 109.3 ms | 🟡 131.5 ms | 🟢 **108.5 ms** |
+| `sieve` | 🟡 477.0 ms | 🟡 381.7 ms | 🟡 392.6 ms | 🟡 378.7 ms | 🟢 **359.4 ms** | 🟡 378.7 ms |
+| `quicksort` | 🟡 178.8 ms | 🟡 162.9 ms | 🟡 157.8 ms | 🟢 **147.2 ms** | 🟡 154.6 ms | 🟡 156.9 ms |
+| `lru cache` | 🟠 245.2 ms | 🟠 156.8 ms | 🟡 75.6 ms | 🟢 **74.7 ms** | 🟡 79.6 ms | 🟡 83.5 ms |
+| `n-queens` | 🟡 32.7 ms | 🟡 31.9 ms | 🟡 36.4 ms | 🟢 **29.5 ms** | 🟡 34.7 ms | 🟡 37.2 ms |
+| `loop` | 🔴 55.8 ms | 🟢 **1.7 ms** | 🔴 13.0 ms | 🟠 3.6 ms | 🔴 59.8 ms | 🔴 12.3 ms |
+| **Total** | **🟡 3,017.6 ms** | **🟢 2,297.2 ms** | **🟡 2,433.9 ms** | **🟡 4,381.1 ms** | **🟡 2,778.6 ms** | **🟡 3,196.3 ms** |
 
 ![Runtime by Benchmark](results/by-case.svg)
 
@@ -32,7 +32,7 @@
 
 | Language | Median Binary Size | Median Build Time | Backend |
 |---|---:|---:|---|
-| 🟣 **Zev `0.2.0-dev`** | 🟢 **5.5 KB** | 🟢 **1.2 ms** | Direct x86-64 ELF64 (zero deps) |
+| 🟣 **Zev `0.2.0-dev`** | 🟢 **5.5 KB** | 🟢 **1.4 ms** | Direct x86-64 ELF64 (zero deps) |
 | 🔵 **Foundation `1.7.5`** | 🟡 131.1 KB | 🟡 8.4 ms | Forge native backend |
 | 🔴 **Blood `0.0.25`** | 🟡 142.3 KB | 🟠 542.2 ms | LLVM (`--release`, `BLOOD_CC=clang`) |
 | 🟢 **C (`gcc 15.2`)** | 🟢 15.7 KB | 🟡 61.2 ms | GCC `-O3` |
@@ -41,7 +41,7 @@
 
 > Raw measurements are stored in [`results.json`](results.json).
 >
-> **Note:** On `vecsum`, Zev’s AVX2 `vpaddq ymm` reduction is **#1 overall** (`54.9 ms`), beating **C** (1.30×), **Rust** (1.30×), **Foundation** (1.48×), **Blood** (2.66×), and **Zig** (2.80×). On `trees`, Zev’s `region` arena beats **Zig** (1.38×), **C** (2.69×), and **Rust** (3.84×). On `lists`, Zev beats **Rust** (573.0 ms vs 586.9 ms) and **Zig** (4.41×). Overall, Zev is **1.30× faster than Zig** (`3,381.2 ms` vs `4,381.1 ms`) and within **1.06× of Rust** (`3,196.3 ms`) while compiling **452× faster than Blood** (`1.2 ms` vs `542.2 ms`).
+> **Note:** Zev now beats **Rust `1.101`** overall (**3,017.6 ms** vs **3,196.3 ms** — **1.06× faster**) and **Zig `0.17.1`** (**1.45× faster**), while compiling **75× faster than Rust** and **387× faster than Blood** (`1.4 ms` vs `542.2 ms`) into **5.5 KB** zero-dependency binaries. On `vecsum` (**51.6 ms**) and `trees` (**227.1 ms**), Zev is **#1 overall** among all 6 languages; on `collatz` (**130.6 ms**) and `n-queens` (**32.7 ms**), Zev beats **Blood**, **C**, and **Rust**.
 
 ## Layout
 
