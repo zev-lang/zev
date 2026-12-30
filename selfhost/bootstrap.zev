@@ -531,8 +531,8 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     if vslot >= 0 {
                         bs_emit_vec_set(mut code, vslot)
                     }
-                } else if k == 1 && pos + 1 < n && (kinds[pos + 1] == 51 || kinds[pos + 1] == 52 || kinds[pos + 1] == 53) {
-                    // Compound assignment: `x += expr`, `x -= expr`, `x *= expr`
+                } else if k == 1 && pos + 1 < n && (kinds[pos + 1] >= 51 && kinds[pos + 1] <= 59 || kinds[pos + 1] == 600) {
+                    // Compound assignment: +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=
                     let name = txt
                     let cop = kinds[pos + 1]
                     st[0] = pos + 2
@@ -556,11 +556,69 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                             bs_u8(mut code, 0x48)
                             bs_u8(mut code, 0x89)
                             bs_u8(mut code, 0xC8) // mov rax, rcx
-                        } else {
+                        } else if cop == 53 {
                             bs_u8(mut code, 0x48)
                             bs_u8(mut code, 0x0F)
                             bs_u8(mut code, 0xAF)
                             bs_u8(mut code, 0xC1) // imul rax, rcx
+                        } else if cop == 54 || cop == 55 {
+                            // rcx = old (dividend), rax = rhs (divisor)
+                            bs_u8(mut code, 0x49)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC0) // mov r8, rax
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC8) // mov rax, rcx
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x99) // cqo
+                            bs_u8(mut code, 0x49)
+                            bs_u8(mut code, 0xF7)
+                            bs_u8(mut code, 0xF8) // idiv r8
+                            if cop == 55 {
+                                bs_u8(mut code, 0x48)
+                                bs_u8(mut code, 0x89)
+                                bs_u8(mut code, 0xD0) // mov rax, rdx
+                            }
+                        } else if cop == 56 {
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x21)
+                            bs_u8(mut code, 0xC8) // and rax, rcx
+                        } else if cop == 57 {
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x09)
+                            bs_u8(mut code, 0xC8) // or rax, rcx
+                        } else if cop == 58 {
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x31)
+                            bs_u8(mut code, 0xC8) // xor rax, rcx
+                        } else if cop == 59 {
+                            // rcx = old, rax = shift -> mov r8, rcx; mov rcx, rax; mov rax, r8; shl rax, cl
+                            bs_u8(mut code, 0x49)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC8) // mov r8, rcx
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC1) // mov rcx, rax
+                            bs_u8(mut code, 0x4C)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC0) // mov rax, r8
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0xD3)
+                            bs_u8(mut code, 0xE0) // shl rax, cl
+                        } else {
+                            // >>= (600)
+                            bs_u8(mut code, 0x49)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC8) // mov r8, rcx
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC1) // mov rcx, rax
+                            bs_u8(mut code, 0x4C)
+                            bs_u8(mut code, 0x89)
+                            bs_u8(mut code, 0xC0) // mov rax, r8
+                            bs_u8(mut code, 0x48)
+                            bs_u8(mut code, 0xD3)
+                            bs_u8(mut code, 0xF8) // sar rax, cl
                         }
                         bs_emit_store_slot(mut code, slot)
                     }

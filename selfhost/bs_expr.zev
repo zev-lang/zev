@@ -35,6 +35,13 @@ call_targets: mut Vec[i64],
         bs_u8(code, 0x83)
         bs_u8(code, 0xF0)
         bs_u8(code, 0x01) // xor rax, 1
+    } else if k == 84 {
+        // Bitwise NOT: `~atom` -> `not rax`
+        st[0] = pos + 1
+        bs_emit_atom(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+        bs_u8(code, 0x48)
+        bs_u8(code, 0xF7)
+        bs_u8(code, 0xD0) // not rax
     } else if k == 60 {
         // Parenthesized expression: `(bool_expr)`
         st[0] = pos + 1
@@ -268,7 +275,7 @@ call_targets: mut Vec[i64],
             bs_emit_mov_rax_imm64(code, 0)
         }
     } else if k == 1 && pos + 1 < n && kinds[pos + 1] == 64 && str_eq(bs_tok_text(src, starts, ends, pos), "Vec") {
-        // `Vec[T].with_cap(r, cap)`
+        // `Vec[T].with_cap(r, cap)` or `Vec[T].new(r)`
         var p = pos + 2
         while p < n && kinds[p] != 65 {
             p = p + 1
@@ -277,39 +284,57 @@ call_targets: mut Vec[i64],
         if p < n && kinds[p] == 68 {
             p = p + 1 // skip `.`
         }
-        p = p + 1 // skip `with_cap`
+        let mname = bs_tok_text(src, starts, ends, p)
+        p = p + 1 // skip method name (`with_cap` or `new`)
         if p < n && kinds[p] == 60 {
             p = p + 1 // skip `(`
         }
         let rname = bs_tok_text(src, starts, ends, p)
         let rslot = bs_sym_find(src, starts, ends, sym_toks, st[1], rname)
         p = p + 1 // skip `r`
-        if p < n && kinds[p] == 67 {
-            p = p + 1 // skip `,`
-        }
-        st[0] = p
-        bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
-        if st[0] < n && kinds[st[0]] == 61 {
-            vec_set(st, 0, st[0] + 1) // skip `)`
+        if str_eq(mname, "new") {
+            if p < n && kinds[p] == 61 {
+                p = p + 1 // skip `)`
+            }
+            st[0] = p
+            bs_emit_mov_rax_imm64(code, 16)
+        } else {
+            if p < n && kinds[p] == 67 {
+                p = p + 1 // skip `,`
+            }
+            st[0] = p
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if st[0] < n && kinds[st[0]] == 61 {
+                vec_set(st, 0, st[0] + 1) // skip `)`
+            }
         }
         if rslot >= 0 {
             bs_emit_vec_new(code, rslot + 1)
         } else {
             bs_emit_mov_rax_imm64(code, 0)
         }
-    } else if k == 1 && pos + 2 < n && kinds[pos + 1] == 68 && str_eq(bs_tok_text(src, starts, ends, pos), "StrBuf") && str_eq(bs_tok_text(src, starts, ends, pos + 2), "with_cap") {
-        // `StrBuf.with_cap(r, cap)`
-        var p = pos + 4 // skip `StrBuf . with_cap (`
+    } else if k == 1 && pos + 2 < n && kinds[pos + 1] == 68 && str_eq(bs_tok_text(src, starts, ends, pos), "StrBuf") && (str_eq(bs_tok_text(src, starts, ends, pos + 2), "with_cap") || str_eq(bs_tok_text(src, starts, ends, pos + 2), "new")) {
+        // `StrBuf.with_cap(r, cap)` or `StrBuf.new(r)`
+        let mname = bs_tok_text(src, starts, ends, pos + 2)
+        var p = pos + 4 // skip `StrBuf . method (`
         let rname = bs_tok_text(src, starts, ends, p)
         let rslot = bs_sym_find(src, starts, ends, sym_toks, st[1], rname)
         p = p + 1 // skip `r`
-        if p < n && kinds[p] == 67 {
-            p = p + 1 // skip `,`
-        }
-        st[0] = p
-        bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
-        if st[0] < n && kinds[st[0]] == 61 {
-            vec_set(st, 0, st[0] + 1) // skip `)`
+        if str_eq(mname, "new") {
+            if p < n && kinds[p] == 61 {
+                p = p + 1 // skip `)`
+            }
+            st[0] = p
+            bs_emit_mov_rax_imm64(code, 64)
+        } else {
+            if p < n && kinds[p] == 67 {
+                p = p + 1 // skip `,`
+            }
+            st[0] = p
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if st[0] < n && kinds[st[0]] == 61 {
+                vec_set(st, 0, st[0] + 1) // skip `)`
+            }
         }
         if rslot >= 0 {
             bs_emit_sbuf_new(code, rslot + 1)
