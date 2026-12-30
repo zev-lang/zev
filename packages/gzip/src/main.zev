@@ -1,0 +1,4 @@
+// Planned first-party gzip/deflate (RFC 1951 / RFC 1952) package.
+fn main() -> i64 {
+    return 0
+}

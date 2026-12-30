@@ -1,0 +1,4 @@
+// Planned first-party POSIX ustar tar archive reader/writer (with path-traversal guards).
+fn main() -> i64 {
+    return 0
+}

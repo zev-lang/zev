@@ -4,7 +4,7 @@
 //   zev run examples/http_server.zev --release
 //   curl http://127.0.0.1:3000/health
 
-import std.http
+import http
 import std.json
 
 fn handle_request(cfd: i64) {

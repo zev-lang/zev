@@ -6,7 +6,7 @@
 //   zev run examples/epoll_http_server.zev --release
 //   curl http://127.0.0.1:3001/health
 
-import std.http
+import http
 import std.json
 
 fn handle_client(cfd: i64) -> bool {

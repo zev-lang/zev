@@ -1,0 +1,59 @@
+// Planned built-in SDK module: path manipulation (join, dirname, basename, ext, normalize).
+fn path_is_sep(b: i64) -> bool {
+    return b == 47
+}
+
+fn path_ext(p: str) -> str {
+    let n = str_len(p)
+    var i = n - 1
+    while i >= 0 {
+        let b = str_byte_at(p, i)
+        if b == 46 {
+            return str_slice(p, i, n)
+        }
+        if path_is_sep(b) {
+            return ""
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fn path_basename(p: str) -> str {
+    let n = str_len(p)
+    var i = n - 1
+    while i >= 0 {
+        if path_is_sep(str_byte_at(p, i)) {
+            return str_slice(p, i + 1, n)
+        }
+        i = i - 1
+    }
+    return p
+}
+
+fn path_dirname(p: str) -> str {
+    let n = str_len(p)
+    var i = n - 1
+    while i >= 0 {
+        if path_is_sep(str_byte_at(p, i)) {
+            if i == 0 {
+                return "/"
+            }
+            return str_slice(p, 0, i)
+        }
+        i = i - 1
+    }
+    return "."
+}
+
+@test
+fn test_std_path() -> i64 {
+    if !str_eq(path_ext("src/main.zev"), ".zev") { return 1 }
+    if !str_eq(path_ext("a.b/file"), "") { return 2 }
+    if !str_eq(path_basename("src/main.zev"), "main.zev") { return 3 }
+    if !str_eq(path_basename("hello.zev"), "hello.zev") { return 4 }
+    if !str_eq(path_dirname("src/main.zev"), "src") { return 5 }
+    if !str_eq(path_dirname("/etc/hosts"), "/etc") { return 6 }
+    if !str_eq(path_dirname("hello.zev"), ".") { return 7 }
+    return 0
+}

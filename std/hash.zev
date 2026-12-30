@@ -1,0 +1,2 @@
+// Planned built-in SDK module: lightweight cryptographic hashes (SHA-256, SHA-512, HMAC).
+// Ciphers and AEAD (ChaCha20-Poly1305) live in packages/crypto.

@@ -1,0 +1,16 @@
+// Built-in SDK module: monotonic clock & sleep helpers.
+fn time_now_ns() -> i64 {
+    return sys_time_ns()
+}
+
+fn time_sleep_ms(ms: i64) -> i64 {
+    return sys_sleep_ms(ms)
+}
+
+@test
+fn test_std_time() -> i64 {
+    let t0 = time_now_ns()
+    let t1 = time_now_ns()
+    if t1 < t0 { return 1 }
+    return 0
+}

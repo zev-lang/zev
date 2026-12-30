@@ -9,7 +9,7 @@
 //   zev run examples/multicore_http_server.zev --release
 //   curl http://127.0.0.1:3002/stats
 
-import std.http
+import http
 import std.json
 
 fn worker_handle_client(cfd: i64, counter: i64) -> bool {

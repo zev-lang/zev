@@ -1,5 +1,5 @@
 // Pure-Zev TLS 1.3 Key Schedule & Encrypted Record Layer (RFC 8446 §5.2 & §7.1).
-// Reuses std/crypto (SHA-256, HKDF-SHA256, ChaCha20-Poly1305 AEAD).
+// Reuses packages/crypto (SHA-256, HKDF-SHA256, ChaCha20-Poly1305 AEAD).
 // WARNING: PRE-ALPHA / UNAUDITED — do NOT use for production TLS connections.
 
 import crypto
