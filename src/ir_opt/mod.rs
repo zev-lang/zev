@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::{Inst, IrModule};
 
-use bce::{eliminate_bounds_checks, hoist_vec_data_ptrs, optimize_counted_vec_fill};
+use bce::{eliminate_bounds_checks, hoist_loop_range_guards, hoist_vec_data_ptrs, optimize_counted_vec_fill};
 
 use cfg::{merge_blocks, prune_unreachable_blocks, thread_empty_blocks};
 use dce::dead_code_eliminate;
@@ -90,6 +90,7 @@ pub fn optimize(module: &mut IrModule) {
         merge_blocks(func);
         dead_code_eliminate(func);
         eliminate_bounds_checks(func);
+        hoist_loop_range_guards(func);
         optimize_counted_vec_fill(func);
         hoist_vec_data_ptrs(func);
         dead_code_eliminate(func);
