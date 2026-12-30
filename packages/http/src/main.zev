@@ -376,7 +376,7 @@ fn test_std_http_headers_query_routes() -> i64 {
     if !str_eq(http_route_param("/users/:id/posts/:pid", "/users/42/posts/7", "id"), "42") { return 14 }
     if !str_eq(http_route_param("/users/:id/posts/:pid", "/users/42/posts/7", "pid"), "7") { return 15 }
     region arena {
-        var resp = sbuf_new(arena, 256)
+        var resp = StrBuf.with_cap(arena, 256)
         http_write_json_ka(mut resp, 200, "OK", "{}", true)
         let expected = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n{}"
         if !str_eq(sbuf_as_str(ref resp), expected) {
@@ -406,7 +406,7 @@ fn test_std_http() -> i64 {
         return 4
     }
     region arena {
-        var resp = sbuf_new(arena, 256)
+        var resp = StrBuf.with_cap(arena, 256)
         http_write_json(mut resp, 200, "OK", "{\"ok\":true}")
         let rs = sbuf_as_str(ref resp)
         let expected = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"

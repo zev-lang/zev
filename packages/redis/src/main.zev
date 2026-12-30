@@ -74,24 +74,24 @@ fn resp_decode_str(wire: str, out: mut StrBuf) -> i64 {
 @test
 fn test_pkg_redis_resp() -> i64 {
     region r {
-        var cmd = sbuf_new(r, 128)
+        var cmd = StrBuf.with_cap(r, 128)
         resp_encode_set("k", "zev", mut cmd)
         if !str_eq(sbuf_as_str(ref cmd), "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\nzev\r\n") {
             return 1
         }
-        var v1 = sbuf_new(r, 32)
+        var v1 = StrBuf.with_cap(r, 32)
         if resp_decode_str("+PONG\r\n", mut v1) != 0 || !str_eq(sbuf_as_str(ref v1), "PONG") {
             return 2
         }
-        var v2 = sbuf_new(r, 32)
+        var v2 = StrBuf.with_cap(r, 32)
         if resp_decode_str("$3\r\nzev\r\n", mut v2) != 0 || !str_eq(sbuf_as_str(ref v2), "zev") {
             return 3
         }
-        var v3 = sbuf_new(r, 32)
+        var v3 = StrBuf.with_cap(r, 32)
         if resp_decode_str("$-1\r\n", mut v3) != 1 {
             return 4
         }
-        var v4 = sbuf_new(r, 32)
+        var v4 = StrBuf.with_cap(r, 32)
         if resp_decode_str("-ERR bad\r\n", mut v4) != 2 {
             return 5
         }
@@ -107,7 +107,7 @@ fn redis_roundtrip(port: i64, cmd: str, out: mut StrBuf) -> i64 {
     let fd = unwrap_or(conn, -1)
     let _w = sys_write_fd(fd, cmd)
     region rr {
-        var rbuf = sbuf_new(rr, 4096)
+        var rbuf = StrBuf.with_cap(rr, 4096)
         let rn = sys_read_fd(fd, mut rbuf)
         sys_close(fd)
         if !is_ok(rn) || unwrap_or(rn, 0) <= 0 {
@@ -119,7 +119,7 @@ fn redis_roundtrip(port: i64, cmd: str, out: mut StrBuf) -> i64 {
 
 fn redis_ping(port: i64, out: mut StrBuf) -> i64 {
     region r {
-        var cmd = sbuf_new(r, 64)
+        var cmd = StrBuf.with_cap(r, 64)
         resp_encode_ping(mut cmd)
         return redis_roundtrip(port, sbuf_as_str(ref cmd), out)
     }
@@ -127,7 +127,7 @@ fn redis_ping(port: i64, out: mut StrBuf) -> i64 {
 
 fn redis_get(port: i64, key: str, out: mut StrBuf) -> i64 {
     region r {
-        var cmd = sbuf_new(r, 256)
+        var cmd = StrBuf.with_cap(r, 256)
         resp_encode_get(key, mut cmd)
         return redis_roundtrip(port, sbuf_as_str(ref cmd), out)
     }
@@ -135,9 +135,9 @@ fn redis_get(port: i64, key: str, out: mut StrBuf) -> i64 {
 
 fn redis_set(port: i64, key: str, val: str) -> i64 {
     region r {
-        var cmd = sbuf_new(r, 512)
+        var cmd = StrBuf.with_cap(r, 512)
         resp_encode_set(key, val, mut cmd)
-        var out = sbuf_new(r, 64)
+        var out = StrBuf.with_cap(r, 64)
         return redis_roundtrip(port, sbuf_as_str(ref cmd), mut out)
     }
 }

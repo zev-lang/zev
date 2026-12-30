@@ -12,8 +12,8 @@ key: str,
     let data = sbuf_as_str(arena)
     var i = vec_len(ks) - 1
     while i >= 0 {
-        if vec_get(alive, i) == 1 {
-            let k = str_slice(data, vec_get(ks, i), vec_get(ke, i))
+        if alive[i] == 1 {
+            let k = str_slice(data, ks[i], ke[i])
             if str_eq(k, key) {
                 return i
             }
@@ -35,7 +35,7 @@ val: str,
 ) {
     let prev = kv_find(ref arena, ref ks, ref ke, ref alive, key)
     if prev >= 0 {
-        vec_set(alive, prev, 0)
+        alive[prev] = 0
     }
     let k_start = str_len(sbuf_as_str(ref arena))
     sbuf_push_str(arena, key)
@@ -63,7 +63,7 @@ default_val: str,
     if idx < 0 {
         return default_val
     }
-    return str_slice(sbuf_as_str(arena), vec_get(vs, idx), vec_get(ve, idx))
+    return str_slice(sbuf_as_str(arena), vs[idx], ve[idx])
 }
 
 fn kv_del(
@@ -77,7 +77,7 @@ key: str,
     if idx < 0 {
         return false
     }
-    vec_set(alive, idx, 0)
+    alive[idx] = 0
     return true
 }
 
@@ -85,7 +85,7 @@ fn kv_count(alive: ref Vec[i64]) -> i64 {
     var total = 0
     var i = 0
     while i < vec_len(alive) {
-        if vec_get(alive, i) == 1 {
+        if alive[i] == 1 {
             total = total + 1
         }
         i = i + 1
@@ -96,12 +96,12 @@ fn kv_count(alive: ref Vec[i64]) -> i64 {
 @test
 fn test_pkg_kv() -> i64 {
     region r {
-        var arena = sbuf_new(r, 1024)
-        var ks = vec_new[i64](r, 16)
-        var ke = vec_new[i64](r, 16)
-        var vs = vec_new[i64](r, 16)
-        var ve = vec_new[i64](r, 16)
-        var alive = vec_new[i64](r, 16)
+        var arena = StrBuf.with_cap(r, 1024)
+        var ks = Vec[i64].with_cap(r, 16)
+        var ke = Vec[i64].with_cap(r, 16)
+        var vs = Vec[i64].with_cap(r, 16)
+        var ve = Vec[i64].with_cap(r, 16)
+        var alive = Vec[i64].with_cap(r, 16)
 
         kv_set(mut arena, mut ks, mut ke, mut vs, mut ve, mut alive, "lang", "zev")
         kv_set(mut arena, mut ks, mut ke, mut vs, mut ve, mut alive, "runtime", "kax")

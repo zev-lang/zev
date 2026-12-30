@@ -15,7 +15,7 @@ out: mut Vec[i64],
     region r {
         let full_label_len = 6 + str_len(label)
         let ctx_len = vec_len(context)
-        var info = vec_new[i64](r, 4 + full_label_len + ctx_len)
+        var info = Vec[i64].with_cap(r, 4 + full_label_len + ctx_len)
         // uint16 length (big-endian)
         vec_push(mut info, (out_len >> 8) & 255)
         vec_push(mut info, out_len & 255)
@@ -36,7 +36,7 @@ out: mut Vec[i64],
         vec_push(mut info, ctx_len & 255)
         i = 0
         while i < ctx_len {
-            vec_push(mut info, vec_get(context, i) & 255)
+            vec_push(mut info, context[i] & 255)
             i = i + 1
         }
         hkdf_expand_into(secret, ref info, out_len, out)
@@ -51,7 +51,7 @@ transcript_bytes: ref Vec[i64],
 out: mut Vec[i64],
 ) {
     region r {
-        var thash = vec_new[i64](r, 32)
+        var thash = Vec[i64].with_cap(r, 32)
         sha256_bytes_into(transcript_bytes, mut thash)
         tls_hkdf_expand_label(secret, label, ref thash, 32, out)
     }
@@ -60,7 +60,7 @@ out: mut Vec[i64],
 // RFC 8446 §7.1: Early Secret = HKDF-Extract(0, 0)
 fn tls_early_secret(out: mut Vec[i64]) {
     region r {
-        var zeros = vec_new[i64](r, 32)
+        var zeros = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
             vec_push(mut zeros, 0)
@@ -74,13 +74,13 @@ fn tls_early_secret(out: mut Vec[i64]) {
 fn tls_record_nonce(static_iv: ref Vec[i64], seq_num: i64, nonce_out: mut Vec[i64]) {
     var i = 0
     while i < 4 {
-        vec_push(nonce_out, vec_get(static_iv, i) & 255)
+        vec_push(nonce_out, static_iv[i] & 255)
         i = i + 1
     }
     var j = 7
     while j >= 0 {
         let sb = (seq_num >> (j * 8)) & 255
-        vec_push(nonce_out, (vec_get(static_iv, 4 + (7 - j)) & 255) ^ sb)
+        vec_push(nonce_out, (static_iv[4 + (7 - j)] & 255) ^ sb)
         j = j - 1
     }
 }
@@ -99,41 +99,41 @@ record_out: mut Vec[i64],
         let inner_len = plen + 1
         let wire_len = inner_len + 16
         // 5-byte TLS 1.3 outer header (opaque_type=23, legacy_ver=0x0303, length=wire_len)
-        var aad = vec_new[i64](r, 5)
+        var aad = Vec[i64].with_cap(r, 5)
         vec_push(mut aad, 23)
         vec_push(mut aad, 3)
         vec_push(mut aad, 3)
         vec_push(mut aad, (wire_len >> 8) & 255)
         vec_push(mut aad, wire_len & 255)
 
-        var nonce = vec_new[i64](r, 12)
+        var nonce = Vec[i64].with_cap(r, 12)
         tls_record_nonce(static_iv, seq_num, mut nonce)
 
-        var inner = vec_new[i64](r, inner_len)
+        var inner = Vec[i64].with_cap(r, inner_len)
         var i = 0
         while i < plen {
-            vec_push(mut inner, vec_get(plaintext, i) & 255)
+            vec_push(mut inner, plaintext[i] & 255)
             i = i + 1
         }
         vec_push(mut inner, inner_ct & 255)
 
-        var ct = vec_new[i64](r, inner_len)
-        var tag = vec_new[i64](r, 16)
+        var ct = Vec[i64].with_cap(r, inner_len)
+        var tag = Vec[i64].with_cap(r, 16)
         aead_chacha20poly1305_seal_into(key, ref nonce, ref aad, ref inner, mut ct, mut tag)
 
         i = 0
         while i < 5 {
-            vec_push(record_out, vec_get(ref aad, i))
+            vec_push(record_out, aad[i])
             i = i + 1
         }
         i = 0
         while i < inner_len {
-            vec_push(record_out, vec_get(ref ct, i))
+            vec_push(record_out, ct[i])
             i = i + 1
         }
         i = 0
         while i < 16 {
-            vec_push(record_out, vec_get(ref tag, i))
+            vec_push(record_out, tag[i])
             i = i + 1
         }
     }
@@ -152,48 +152,48 @@ plaintext_out: mut Vec[i64],
     if rlen < 22 {
         return -1
     }
-    let wire_len = ((vec_get(record, 3) & 255) << 8) | (vec_get(record, 4) & 255)
+    let wire_len = ((record[3] & 255) << 8) | (record[4] & 255)
     if 5 + wire_len != rlen || wire_len < 17 {
         return -1
     }
     let ct_len = wire_len - 16
     region r {
-        var aad = vec_new[i64](r, 5)
+        var aad = Vec[i64].with_cap(r, 5)
         var i = 0
         while i < 5 {
-            vec_push(mut aad, vec_get(record, i) & 255)
+            vec_push(mut aad, record[i] & 255)
             i = i + 1
         }
-        var nonce = vec_new[i64](r, 12)
+        var nonce = Vec[i64].with_cap(r, 12)
         tls_record_nonce(static_iv, seq_num, mut nonce)
-        var ct = vec_new[i64](r, ct_len)
+        var ct = Vec[i64].with_cap(r, ct_len)
         i = 0
         while i < ct_len {
-            vec_push(mut ct, vec_get(record, 5 + i) & 255)
+            vec_push(mut ct, record[5 + i] & 255)
             i = i + 1
         }
-        var tag = vec_new[i64](r, 16)
+        var tag = Vec[i64].with_cap(r, 16)
         i = 0
         while i < 16 {
-            vec_push(mut tag, vec_get(record, 5 + ct_len + i) & 255)
+            vec_push(mut tag, record[5 + ct_len + i] & 255)
             i = i + 1
         }
-        var inner = vec_new[i64](r, ct_len)
+        var inner = Vec[i64].with_cap(r, ct_len)
         if aead_chacha20poly1305_open_into(key, ref nonce, ref aad, ref ct, ref tag, mut inner) != 0 {
             return -1
         }
         // Strip trailing zero padding (RFC 8446 §5.4) to find inner content type byte.
         var last = ct_len - 1
-        while last >= 0 && vec_get(ref inner, last) == 0 {
+        while last >= 0 && inner[last] == 0 {
             last = last - 1
         }
         if last < 0 {
             return -1
         }
-        let inner_ct = vec_get(ref inner, last)
+        let inner_ct = inner[last]
         i = 0
         while i < last {
-            vec_push(plaintext_out, vec_get(ref inner, i))
+            vec_push(plaintext_out, inner[i])
             i = i + 1
         }
         return inner_ct
@@ -205,53 +205,53 @@ plaintext_out: mut Vec[i64],
 fn test_tls13_rfc8448_key_schedule_and_record() -> i64 {
     region r {
         // 1. Official RFC 8448 §3 Early Secret vector
-        var early = vec_new[i64](r, 32)
+        var early = Vec[i64].with_cap(r, 32)
         tls_early_secret(mut early)
-        var e_hex = sbuf_new(r, 64)
+        var e_hex = StrBuf.with_cap(r, 64)
         var i = 0
         while i < 32 {
-            push_hex_byte(vec_get(ref early, i), mut e_hex)
+            push_hex_byte(early[i], mut e_hex)
             i = i + 1
         }
         if !str_eq(sbuf_as_str(ref e_hex), "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a") {
             return 1
         }
         // 2. Official RFC 8448 §3 Derive-Secret(early, "derived", "")
-        var empty = vec_new[i64](r, 1)
-        var derived = vec_new[i64](r, 32)
+        var empty = Vec[i64].with_cap(r, 1)
+        var derived = Vec[i64].with_cap(r, 32)
         tls_derive_secret(ref early, "derived", ref empty, mut derived)
-        var d_hex = sbuf_new(r, 64)
+        var d_hex = StrBuf.with_cap(r, 64)
         i = 0
         while i < 32 {
-            push_hex_byte(vec_get(ref derived, i), mut d_hex)
+            push_hex_byte(derived[i], mut d_hex)
             i = i + 1
         }
         if !str_eq(sbuf_as_str(ref d_hex), "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba") {
             return 2
         }
         // 3. Encrypted TLS 1.3 record seal/open round-trip + tamper check
-        var iv = vec_new[i64](r, 12)
+        var iv = Vec[i64].with_cap(r, 12)
         i = 0
         while i < 12 {
             vec_push(mut iv, i + 1)
             i = i + 1
         }
         let msg = "GET / HTTP/1.1\r\n"
-        var pt = vec_new[i64](r, 32)
+        var pt = Vec[i64].with_cap(r, 32)
         i = 0
         while i < str_len(msg) {
             vec_push(mut pt, str_byte_at(msg, i))
             i = i + 1
         }
-        var rec = vec_new[i64](r, 64)
+        var rec = Vec[i64].with_cap(r, 64)
         tls_seal_record(ref derived, ref iv, 0, 23, ref pt, mut rec)
-        var pt2 = vec_new[i64](r, 32)
+        var pt2 = Vec[i64].with_cap(r, 32)
         let ct = tls_open_record(ref derived, ref iv, 0, ref rec, mut pt2)
         if ct != 23 || vec_len(ref pt2) != vec_len(ref pt) {
             return 3
         }
         // Wrong sequence number MUST fail authentication
-        var pt3 = vec_new[i64](r, 32)
+        var pt3 = Vec[i64].with_cap(r, 32)
         if tls_open_record(ref derived, ref iv, 1, ref rec, mut pt3) != -1 {
             return 4
         }

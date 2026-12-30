@@ -13,13 +13,13 @@ fn hs_push_u24(out: mut Vec[i64], v: i64) {
 }
 
 fn hs_read_u16(buf: ref Vec[i64], off: i64) -> i64 {
-    return ((vec_get(buf, off) & 255) << 8) | (vec_get(buf, off + 1) & 255)
+    return ((buf[off] & 255) << 8) | (buf[off + 1] & 255)
 }
 
 fn hs_push_bytes(out: mut Vec[i64], src: ref Vec[i64]) {
     var i = 0
     while i < vec_len(src) {
-        vec_push(out, vec_get(src, i) & 255)
+        vec_push(out, src[i] & 255)
         i = i + 1
     }
 }
@@ -34,7 +34,7 @@ hostname: str,
 out: mut Vec[i64],
 ) {
     region r {
-        var exts = vec_new[i64](r, 256)
+        var exts = Vec[i64].with_cap(r, 256)
         let hlen = str_len(hostname)
 
         // Extension: server_name (0x0000)
@@ -78,7 +78,7 @@ out: mut Vec[i64],
         hs_push_u16(mut exts, 32)
         hs_push_bytes(mut exts, x25519_pubkey)
 
-        var body = vec_new[i64](r, 384)
+        var body = Vec[i64].with_cap(r, 384)
         hs_push_u16(mut body, 771) // legacy_version = 0x0303
         hs_push_bytes(mut body, client_random)
         vec_push(mut body, 0) // legacy_session_id len = 0
@@ -101,14 +101,14 @@ out: mut Vec[i64],
 // Returns -1 if malformed or X25519 key_share is missing.
 fn tls_parse_server_hello(hs: ref Vec[i64], server_pub_out: mut Vec[i64]) -> i64 {
     let n = vec_len(hs)
-    if n < 42 || vec_get(hs, 0) != 2 {
+    if n < 42 || hs[0] != 2 {
         return -1
     }
     var p = 4 + 2 + 32 // hdr(4) + legacy_version(2) + random(32)
     if p >= n {
         return -1
     }
-    let sid_len = vec_get(hs, p) & 255
+    let sid_len = hs[p] & 255
     p = p + 1 + sid_len
     if p + 3 > n {
         return -1
@@ -138,7 +138,7 @@ fn tls_parse_server_hello(hs: ref Vec[i64], server_pub_out: mut Vec[i64]) -> i64
             if group == 29 && klen == 32 && p + 4 + 32 <= exts_end {
                 var i = 0
                 while i < 32 {
-                    vec_push(server_pub_out, vec_get(hs, p + 4 + i) & 255)
+                    vec_push(server_pub_out, hs[p + 4 + i] & 255)
                     i = i + 1
                 }
                 found_share = true
@@ -155,21 +155,21 @@ fn tls_parse_server_hello(hs: ref Vec[i64], server_pub_out: mut Vec[i64]) -> i64
 @test
 fn test_tls13_handshake_messages() -> i64 {
     region r {
-        var rnd = vec_new[i64](r, 32)
-        var pubk = vec_new[i64](r, 32)
+        var rnd = Vec[i64].with_cap(r, 32)
+        var pubk = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
             vec_push(mut rnd, i)
             vec_push(mut pubk, 255 - i)
             i = i + 1
         }
-        var ch = vec_new[i64](r, 512)
+        var ch = Vec[i64].with_cap(r, 512)
         tls_build_client_hello(ref rnd, ref pubk, "example.com", mut ch)
-        if vec_get(ref ch, 0) != 1 || vec_len(ref ch) < 100 {
+        if ch[0] != 1 || vec_len(ref ch) < 100 {
             return 1
         }
         // Build a synthetic ServerHello with X25519 key_share + TLS_CHACHA20_POLY1305_SHA256 (0x1303)
-        var sh = vec_new[i64](r, 128)
+        var sh = Vec[i64].with_cap(r, 128)
         vec_push(mut sh, 2) // ServerHello
         hs_push_u24(mut sh, 2 + 32 + 1 + 2 + 1 + 2 + 40)
         hs_push_u16(mut sh, 771)
@@ -184,12 +184,12 @@ fn test_tls13_handshake_messages() -> i64 {
         hs_push_u16(mut sh, 32)
         hs_push_bytes(mut sh, ref pubk)
 
-        var spub = vec_new[i64](r, 32)
+        var spub = Vec[i64].with_cap(r, 32)
         let cs = tls_parse_server_hello(ref sh, mut spub)
         if cs != 4867 || vec_len(ref spub) != 32 {
             return 2
         }
-        if vec_get(ref spub, 0) != 255 || vec_get(ref spub, 31) != 224 {
+        if spub[0] != 255 || spub[31] != 224 {
             return 3
         }
     }

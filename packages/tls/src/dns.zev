@@ -49,21 +49,21 @@ fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
     if n < 12 {
         return -1
     }
-    let ancount = ((vec_get(resp, 6) & 255) << 8) | (vec_get(resp, 7) & 255)
+    let ancount = ((resp[6] & 255) << 8) | (resp[7] & 255)
     if ancount == 0 {
         return -1
     }
     // Skip question section (starts at 12)
     var p = 12
-    while p < n && vec_get(resp, p) != 0 {
-        let ll = vec_get(resp, p) & 255
+    while p < n && resp[p] != 0 {
+        let ll = resp[p] & 255
         if (ll & 192) == 192 {
             p = p + 2
             break
         }
         p = p + 1 + ll
     }
-    if p < n && vec_get(resp, p) == 0 {
+    if p < n && resp[p] == 0 {
         p = p + 1
     }
     p = p + 4 // QTYPE + QCLASS
@@ -71,28 +71,28 @@ fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
     var ai = 0
     while ai < ancount && p + 12 <= n {
         // Skip answer NAME (pointer or labels)
-        if (vec_get(resp, p) & 192) == 192 {
+        if (resp[p] & 192) == 192 {
             p = p + 2
         } else {
-            while p < n && vec_get(resp, p) != 0 {
-                p = p + 1 + (vec_get(resp, p) & 255)
+            while p < n && resp[p] != 0 {
+                p = p + 1 + (resp[p] & 255)
             }
             p = p + 1
         }
         if p + 10 > n {
             return -1
         }
-        let rtype = ((vec_get(resp, p) & 255) << 8) | (vec_get(resp, p + 1) & 255)
-        let rdlen = ((vec_get(resp, p + 8) & 255) << 8) | (vec_get(resp, p + 9) & 255)
+        let rtype = ((resp[p] & 255) << 8) | (resp[p + 1] & 255)
+        let rdlen = ((resp[p + 8] & 255) << 8) | (resp[p + 9] & 255)
         p = p + 10
         if p + rdlen > n {
             return -1
         }
         if rtype == 1 && rdlen == 4 {
-            let b0 = vec_get(resp, p) & 255
-            let b1 = vec_get(resp, p + 1) & 255
-            let b2 = vec_get(resp, p + 2) & 255
-            let b3 = vec_get(resp, p + 3) & 255
+            let b0 = resp[p] & 255
+            let b1 = resp[p + 1] & 255
+            let b2 = resp[p + 2] & 255
+            let b3 = resp[p + 3] & 255
             return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
         }
         p = p + rdlen
@@ -105,22 +105,22 @@ fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
 // over UDP to `(dns_ip_le, dns_port)`. Returns `Ok(ip_le)` or `Err(code)`.
 fn dns_resolve_ipv4(dns_ip_le: i64, dns_port: i64, hostname: str) -> Result[i64, i64] {
     region r {
-        var q = vec_new[i64](r, 128)
+        var q = Vec[i64].with_cap(r, 128)
         let tx = sys_getrandom() & 65535
         dns_encode_query_a(hostname, tx, mut q)
-        var q_sb = sbuf_new(r, vec_len(ref q) + 1)
+        var q_sb = StrBuf.with_cap(r, vec_len(ref q) + 1)
         var i = 0
         while i < vec_len(ref q) {
-            sbuf_push_byte(mut q_sb, vec_get(ref q, i) & 255)
+            sbuf_push_byte(mut q_sb, q[i] & 255)
             i = i + 1
         }
-        var resp_sb = sbuf_new(r, 512)
+        var resp_sb = StrBuf.with_cap(r, 512)
         let rx = sys_udp_exchange(dns_ip_le, dns_port, sbuf_as_str(ref q_sb), mut resp_sb)
         if !is_ok(rx) {
             return rx
         }
         let rs = sbuf_as_str(ref resp_sb)
-        var resp_vec = vec_new[i64](r, str_len(rs))
+        var resp_vec = Vec[i64].with_cap(r, str_len(rs))
         i = 0
         while i < str_len(rs) {
             vec_push(mut resp_vec, str_byte_at(rs, i) & 255)
@@ -138,20 +138,20 @@ fn dns_resolve_ipv4(dns_ip_le: i64, dns_port: i64, hostname: str) -> Result[i64,
 @test
 fn test_dns_query_and_parse_a() -> i64 {
     region r {
-        var q = vec_new[i64](r, 64)
+        var q = Vec[i64].with_cap(r, 64)
         dns_encode_query_a("a.b", 4660, mut q)
         // Header(12) + "\x01a\x01b\x00"(5) + QTYPE(2) + QCLASS(2) = 21 bytes
         if vec_len(ref q) != 21 {
             return 1
         }
-        if vec_get(ref q, 12) != 1 || vec_get(ref q, 13) != 97 || vec_get(ref q, 14) != 1 || vec_get(ref q, 15) != 98 {
+        if q[12] != 1 || q[13] != 97 || q[14] != 1 || q[15] != 98 {
             return 2
         }
         // Build response with ANCOUNT=1 returning 127.0.0.1
-        var resp = vec_new[i64](r, 64)
+        var resp = Vec[i64].with_cap(r, 64)
         var i = 0
         while i < 21 {
-            vec_push(mut resp, vec_get(ref q, i))
+            vec_push(mut resp, q[i])
             i = i + 1
         }
         vec_set(mut resp, 7, 1) // ANCOUNT = 1

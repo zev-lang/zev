@@ -203,10 +203,17 @@ impl Parser {
                 TokenKind::RBracket => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        return matches!(
-                            self.peek_at(offset + 1),
-                            Some(TokenKind::LParen | TokenKind::LBrace | TokenKind::Dot)
-                        );
+                        return match self.peek_at(offset + 1) {
+                            Some(TokenKind::LParen | TokenKind::Dot) => true,
+                            Some(TokenKind::LBrace) => {
+                                matches!(self.peek_at(offset + 2), Some(TokenKind::RBrace))
+                                    || (matches!(
+                                        self.peek_at(offset + 2),
+                                        Some(TokenKind::Ident(_))
+                                    ) && self.peek_at(offset + 3) == Some(&TokenKind::Colon))
+                            }
+                            _ => false,
+                        };
                     }
                 }
                 TokenKind::Ident(_) | TokenKind::Comma | TokenKind::Ref | TokenKind::Mut => {}

@@ -53,7 +53,7 @@ fn main() -> i64 {
         var checksum = 0
         var i = 0
         while i < n {
-            if i > 0 && a[i - 1] > (a[i]) {
+            if i > 0 && a[i - 1] > a[i] {
                 return 2
             }
             checksum = (checksum * 31 + a[i]) & 2147483647

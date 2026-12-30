@@ -47,9 +47,9 @@ fn tls_decode_record_header(buf: ref Vec[i64], off: i64, hdr_out: mut Vec[i64]) 
     if off + 5 > vec_len(buf) {
         return 1
     }
-    let ct = vec_get(buf, off) & 255
-    let ver = ((vec_get(buf, off + 1) & 255) << 8) | (vec_get(buf, off + 2) & 255)
-    let plen = ((vec_get(buf, off + 3) & 255) << 8) | (vec_get(buf, off + 4) & 255)
+    let ct = buf[off] & 255
+    let ver = ((buf[off + 1] & 255) << 8) | (buf[off + 2] & 255)
+    let plen = ((buf[off + 3] & 255) << 8) | (buf[off + 4] & 255)
     vec_push(hdr_out, ct)
     vec_push(hdr_out, ver)
     vec_push(hdr_out, plen)
@@ -59,28 +59,28 @@ fn tls_decode_record_header(buf: ref Vec[i64], off: i64, hdr_out: mut Vec[i64]) 
 @test
 fn test_tls_record_header_roundtrip() -> i64 {
     region r {
-        var wire = vec_new[i64](r, 16)
+        var wire = Vec[i64].with_cap(r, 16)
         tls_encode_record_header(tls_ct_handshake(), 517, mut wire)
         if vec_len(ref wire) != 5 {
             return 1
         }
-        var hdr = vec_new[i64](r, 4)
+        var hdr = Vec[i64].with_cap(r, 4)
         if tls_decode_record_header(ref wire, 0, mut hdr) != 0 {
             return 2
         }
-        if vec_get(ref hdr, 0) != 22 {
+        if hdr[0] != 22 {
             return 3
         }
-        if vec_get(ref hdr, 1) != 771 {
+        if hdr[1] != 771 {
             return 4
         }
-        if vec_get(ref hdr, 2) != 517 {
+        if hdr[2] != 517 {
             return 5
         }
         // Truncated header must return error.
-        var short_buf = vec_new[i64](r, 4)
+        var short_buf = Vec[i64].with_cap(r, 4)
         vec_push(mut short_buf, 22)
-        var hdr2 = vec_new[i64](r, 4)
+        var hdr2 = Vec[i64].with_cap(r, 4)
         if tls_decode_record_header(ref short_buf, 0, mut hdr2) == 0 {
             return 6
         }

@@ -103,7 +103,7 @@ fn sha512_load_be64(buf: ref Vec[i64], off: i64) -> i64 {
     var w = 0
     var i = 0
     while i < 8 {
-        w = (w << 8) | (vec_get(buf, off + i) & 255)
+        w = (w << 8) | (buf[off + i] & 255)
         i = i + 1
     }
     return w
@@ -120,14 +120,14 @@ fn sha512_store_be64(out: mut Vec[i64], w: i64) {
 // FIPS 180-4 SHA-512 digest (64 bytes written to `digest`).
 fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
     region r {
-        var k = vec_new[i64](r, 80)
+        var k = Vec[i64].with_cap(r, 80)
         sha512_init_k(mut k)
 
         let orig_len = vec_len(data)
-        var padded = vec_new[i64](r, orig_len + 144)
+        var padded = Vec[i64].with_cap(r, orig_len + 144)
         var i = 0
         while i < orig_len {
-            vec_push(mut padded, vec_get(data, i) & 255)
+            vec_push(mut padded, data[i] & 255)
             i = i + 1
         }
         vec_push(mut padded, 128) // 0x80
@@ -147,7 +147,7 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
         var h6 = 2270897969802886507
         var h7 = 6620516959819538809
 
-        var w = vec_new[i64](r, 80)
+        var w = Vec[i64].with_cap(r, 80)
         i = 0
         while i < 80 {
             vec_push(mut w, 0)
@@ -159,18 +159,18 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
         while blk < plen {
             i = 0
             while i < 16 {
-                vec_set(mut w, i, sha512_load_be64(ref padded, blk + i * 8))
+                w[i] = sha512_load_be64(ref padded, blk + i * 8)
                 i = i + 1
             }
             i = 16
             while i < 80 {
-                let w15 = vec_get(ref w, i - 15)
-                let w2 = vec_get(ref w, i - 2)
+                let w15 = w[i - 15]
+                let w2 = w[i - 2]
                 let s0 = u64_rotr(w15, 1) ^ u64_rotr(w15, 8) ^ u64_shr(w15, 7)
                 let s1 = u64_rotr(w2, 19) ^ u64_rotr(w2, 61) ^ u64_shr(w2, 6)
-                let t0 = u64_add(vec_get(ref w, i - 16), s0)
-                let t1 = u64_add(vec_get(ref w, i - 7), s1)
-                vec_set(mut w, i, u64_add(t0, t1))
+                let t0 = u64_add(w[i - 16], s0)
+                let t1 = u64_add(w[i - 7], s1)
+                w[i] = u64_add(t0, t1)
                 i = i + 1
             }
 
@@ -187,7 +187,7 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
             while i < 80 {
                 let big_s1 = u64_rotr(e, 14) ^ u64_rotr(e, 18) ^ u64_rotr(e, 41)
                 let ch = (e & f) ^ ((e ^ (-1)) & g)
-                let temp1 = u64_add(u64_add(u64_add(h, big_s1), ch), u64_add(vec_get(ref k, i), vec_get(ref w, i)))
+                let temp1 = u64_add(u64_add(u64_add(h, big_s1), ch), u64_add(k[i], w[i]))
                 let big_s0 = u64_rotr(a, 28) ^ u64_rotr(a, 34) ^ u64_rotr(a, 39)
                 let maj = (a & b) ^ (a & c) ^ (b & c)
                 let temp2 = u64_add(big_s0, maj)
@@ -239,34 +239,34 @@ l4: i64, l5: i64, l6: i64, l7: i64,
 l8: i64, l9: i64, l10: i64, l11: i64,
 l12: i64, l13: i64, l14: i64, l15: i64,
 ) {
-    vec_set(v, 0, l0)
-    vec_set(v, 1, l1)
-    vec_set(v, 2, l2)
-    vec_set(v, 3, l3)
-    vec_set(v, 4, l4)
-    vec_set(v, 5, l5)
-    vec_set(v, 6, l6)
-    vec_set(v, 7, l7)
-    vec_set(v, 8, l8)
-    vec_set(v, 9, l9)
-    vec_set(v, 10, l10)
-    vec_set(v, 11, l11)
-    vec_set(v, 12, l12)
-    vec_set(v, 13, l13)
-    vec_set(v, 14, l14)
-    vec_set(v, 15, l15)
+    v[0] = l0
+    v[1] = l1
+    v[2] = l2
+    v[3] = l3
+    v[4] = l4
+    v[5] = l5
+    v[6] = l6
+    v[7] = l7
+    v[8] = l8
+    v[9] = l9
+    v[10] = l10
+    v[11] = l11
+    v[12] = l12
+    v[13] = l13
+    v[14] = l14
+    v[15] = l15
 }
 
 fn ed_gf_eq(a: ref Vec[i64], b: ref Vec[i64]) -> bool {
     region r {
-        var pa = vec_new[i64](r, 32)
-        var pb = vec_new[i64](r, 32)
+        var pa = Vec[i64].with_cap(r, 32)
+        var pb = Vec[i64].with_cap(r, 32)
         gf_pack(mut pa, a)
         gf_pack(mut pb, b)
         var diff = 0
         var i = 0
         while i < 32 {
-            diff = diff | (vec_get(ref pa, i) ^ vec_get(ref pb, i))
+            diff = diff | (pa[i] ^ pb[i])
             i = i + 1
         }
         return diff == 0
@@ -276,17 +276,17 @@ fn ed_gf_eq(a: ref Vec[i64], b: ref Vec[i64]) -> bool {
 
 fn ed_par25519(a: ref Vec[i64]) -> i64 {
     region r {
-        var d = vec_new[i64](r, 32)
+        var d = Vec[i64].with_cap(r, 32)
         gf_pack(mut d, a)
-        return vec_get(ref d, 0) & 1
+        return d[0] & 1
     }
     return 0
 }
 
 fn ed_pow2523(o: mut Vec[i64], inp: ref Vec[i64]) {
     region r {
-        var c = vec_new[i64](r, 16)
-        var t = vec_new[i64](r, 16)
+        var c = Vec[i64].with_cap(r, 16)
+        var t = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut c)
         ed_gf_init_zeros(mut t)
         gf_copy(mut c, inp)
@@ -311,16 +311,16 @@ px: mut Vec[i64], py: mut Vec[i64], pz: mut Vec[i64], pt: mut Vec[i64],
 qx: ref Vec[i64], qy: ref Vec[i64], qz: ref Vec[i64], qt: ref Vec[i64],
 ) {
     region r {
-        var a = vec_new[i64](r, 16)
-        var b = vec_new[i64](r, 16)
-        var c = vec_new[i64](r, 16)
-        var d = vec_new[i64](r, 16)
-        var e = vec_new[i64](r, 16)
-        var f = vec_new[i64](r, 16)
-        var g = vec_new[i64](r, 16)
-        var h = vec_new[i64](r, 16)
-        var t = vec_new[i64](r, 16)
-        var d2 = vec_new[i64](r, 16)
+        var a = Vec[i64].with_cap(r, 16)
+        var b = Vec[i64].with_cap(r, 16)
+        var c = Vec[i64].with_cap(r, 16)
+        var d = Vec[i64].with_cap(r, 16)
+        var e = Vec[i64].with_cap(r, 16)
+        var f = Vec[i64].with_cap(r, 16)
+        var g = Vec[i64].with_cap(r, 16)
+        var h = Vec[i64].with_cap(r, 16)
+        var t = Vec[i64].with_cap(r, 16)
+        var d2 = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut a)
         ed_gf_init_zeros(mut b)
         ed_gf_init_zeros(mut c)
@@ -333,11 +333,11 @@ qx: ref Vec[i64], qy: ref Vec[i64], qz: ref Vec[i64], qt: ref Vec[i64],
         ed_gf_init_zeros(mut d2)
         ed_gf_set_16(mut d2, 61785, 9906, 39828, 60374, 45398, 33411, 5274, 224, 53552, 61171, 33010, 6542, 64743, 22239, 55772, 9222)
 
-        var u = vec_new[i64](r, 16)
-        var lx = vec_new[i64](r, 16)
-        var ly = vec_new[i64](r, 16)
-        var lz = vec_new[i64](r, 16)
-        var lt = vec_new[i64](r, 16)
+        var u = Vec[i64].with_cap(r, 16)
+        var lx = Vec[i64].with_cap(r, 16)
+        var ly = Vec[i64].with_cap(r, 16)
+        var lz = Vec[i64].with_cap(r, 16)
+        var lt = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut u)
         ed_gf_init_zeros(mut lx)
         ed_gf_init_zeros(mut ly)
@@ -345,10 +345,10 @@ qx: ref Vec[i64], qy: ref Vec[i64], qz: ref Vec[i64], qt: ref Vec[i64],
         ed_gf_init_zeros(mut lt)
         var ci = 0
         while ci < 16 {
-            vec_set(mut lx, ci, vec_get(px, ci))
-            vec_set(mut ly, ci, vec_get(py, ci))
-            vec_set(mut lz, ci, vec_get(pz, ci))
-            vec_set(mut lt, ci, vec_get(pt, ci))
+            lx[ci] = px[ci]
+            ly[ci] = py[ci]
+            lz[ci] = pz[ci]
+            lt[ci] = pt[ci]
             ci = ci + 1
         }
 
@@ -381,18 +381,18 @@ qx: ref Vec[i64], qy: ref Vec[i64], qz: ref Vec[i64], qt: ref Vec[i64],
 s: ref Vec[i64],
 ) {
     region r {
-        var px = vec_new[i64](r, 16)
-        var py = vec_new[i64](r, 16)
-        var pz = vec_new[i64](r, 16)
-        var pt = vec_new[i64](r, 16)
-        var qx2 = vec_new[i64](r, 16)
-        var qy2 = vec_new[i64](r, 16)
-        var qz2 = vec_new[i64](r, 16)
-        var qt2 = vec_new[i64](r, 16)
-        var tx = vec_new[i64](r, 16)
-        var ty = vec_new[i64](r, 16)
-        var tz = vec_new[i64](r, 16)
-        var tt = vec_new[i64](r, 16)
+        var px = Vec[i64].with_cap(r, 16)
+        var py = Vec[i64].with_cap(r, 16)
+        var pz = Vec[i64].with_cap(r, 16)
+        var pt = Vec[i64].with_cap(r, 16)
+        var qx2 = Vec[i64].with_cap(r, 16)
+        var qy2 = Vec[i64].with_cap(r, 16)
+        var qz2 = Vec[i64].with_cap(r, 16)
+        var qt2 = Vec[i64].with_cap(r, 16)
+        var tx = Vec[i64].with_cap(r, 16)
+        var ty = Vec[i64].with_cap(r, 16)
+        var tz = Vec[i64].with_cap(r, 16)
+        var tt = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut px)
         ed_gf_init_zeros(mut py)
         ed_gf_init_zeros(mut pz)
@@ -409,12 +409,12 @@ s: ref Vec[i64],
         gf_copy(mut qy2, qy)
         gf_copy(mut qz2, qz)
         gf_copy(mut qt2, qt)
-        vec_set(mut py, 0, 1)
-        vec_set(mut pz, 0, 1)
+        py[0] = 1
+        pz[0] = 1
 
         var i = 255
         while i >= 0 {
-            let b = (vec_get(s, i >> 3) >> (i & 7)) & 1
+            let b = (s[i >> 3] >> (i & 7)) & 1
             gf_cswap(mut px, mut qx2, b)
             gf_cswap(mut py, mut qy2, b)
             gf_cswap(mut pz, mut qz2, b)
@@ -442,7 +442,7 @@ s: ref Vec[i64],
 // Overwrites `x[0..32]` with canonical little-endian result and zeros `x[32..64]`.
 fn ed_mod_l(x: mut Vec[i64]) {
     region r {
-        var l = vec_new[i64](r, 32)
+        var l = Vec[i64].with_cap(r, 32)
         vec_push(mut l, 237)
         vec_push(mut l, 211)
         vec_push(mut l, 245)
@@ -472,37 +472,37 @@ fn ed_mod_l(x: mut Vec[i64]) {
             var j = i - 32
             let k = i - 12
             while j < k {
-                let cur = vec_get(x, j) + carry - 16 * vec_get(x, i) * vec_get(ref l, j - (i - 32))
+                let cur = x[j] + carry - 16 * x[i] * l[j - (i - 32)]
                 carry = (cur + 128) >> 8
-                vec_set(x, j, cur - (carry << 8))
+                x[j] = cur - (carry << 8)
                 j = j + 1
             }
-            vec_set(x, j, vec_get(x, j) + carry)
-            vec_set(x, i, 0)
+            x[j] = x[j] + carry
+            x[i] = 0
             i = i - 1
         }
 
         var carry = 0
         var j = 0
         while j < 32 {
-            let cur = vec_get(x, j) + carry - (vec_get(x, 31) >> 4) * vec_get(ref l, j)
+            let cur = x[j] + carry - (x[31] >> 4) * l[j]
             carry = cur >> 8
-            vec_set(x, j, cur & 255)
+            x[j] = cur & 255
             j = j + 1
         }
         j = 0
         while j < 32 {
-            vec_set(x, j, vec_get(x, j) - carry * vec_get(ref l, j))
+            x[j] = x[j] - carry * l[j]
             j = j + 1
         }
         var i2 = 0
         while i2 < 32 {
-            let v = vec_get(x, i2)
+            let v = x[i2]
             let next_add = v >> 8
             if i2 + 1 < 32 {
-                vec_set(x, i2 + 1, vec_get(x, i2 + 1) + next_add)
+                x[i2 + 1] = x[i2 + 1] + next_add
             }
-            vec_set(x, i2, v & 255)
+            x[i2] = v & 255
             i2 = i2 + 1
         }
     }
@@ -514,16 +514,16 @@ rx: mut Vec[i64], ry: mut Vec[i64], rz: mut Vec[i64], rt: mut Vec[i64],
 pk: ref Vec[i64],
 ) -> bool {
     region r {
-        var d_const = vec_new[i64](r, 16)
-        var i_const = vec_new[i64](r, 16)
-        var t = vec_new[i64](r, 16)
-        var chk = vec_new[i64](r, 16)
-        var num = vec_new[i64](r, 16)
-        var den = vec_new[i64](r, 16)
-        var den2 = vec_new[i64](r, 16)
-        var den4 = vec_new[i64](r, 16)
-        var den6 = vec_new[i64](r, 16)
-        var zero = vec_new[i64](r, 16)
+        var d_const = Vec[i64].with_cap(r, 16)
+        var i_const = Vec[i64].with_cap(r, 16)
+        var t = Vec[i64].with_cap(r, 16)
+        var chk = Vec[i64].with_cap(r, 16)
+        var num = Vec[i64].with_cap(r, 16)
+        var den = Vec[i64].with_cap(r, 16)
+        var den2 = Vec[i64].with_cap(r, 16)
+        var den4 = Vec[i64].with_cap(r, 16)
+        var den6 = Vec[i64].with_cap(r, 16)
+        var zero = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut d_const)
         ed_gf_init_zeros(mut i_const)
         ed_gf_init_zeros(mut t)
@@ -534,13 +534,13 @@ pk: ref Vec[i64],
         ed_gf_init_zeros(mut den4)
         ed_gf_init_zeros(mut den6)
         ed_gf_init_zeros(mut zero)
-        var ox = vec_new[i64](r, 16)
-        var oy = vec_new[i64](r, 16)
-        var oz = vec_new[i64](r, 16)
-        var ot = vec_new[i64](r, 16)
-        var tmp = vec_new[i64](r, 16)
-        var num0 = vec_new[i64](r, 16)
-        var den0 = vec_new[i64](r, 16)
+        var ox = Vec[i64].with_cap(r, 16)
+        var oy = Vec[i64].with_cap(r, 16)
+        var oz = Vec[i64].with_cap(r, 16)
+        var ot = Vec[i64].with_cap(r, 16)
+        var tmp = Vec[i64].with_cap(r, 16)
+        var num0 = Vec[i64].with_cap(r, 16)
+        var den0 = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut ox)
         ed_gf_init_zeros(mut oy)
         ed_gf_init_zeros(mut oz)
@@ -551,7 +551,7 @@ pk: ref Vec[i64],
         ed_gf_set_16(mut d_const, 30883, 4953, 19914, 30187, 55467, 16705, 2637, 112, 59544, 30585, 16505, 36039, 65139, 11119, 27886, 20995)
         ed_gf_set_16(mut i_const, 41136, 18958, 6951, 50414, 58488, 44335, 6150, 12099, 55207, 15867, 153, 11085, 57099, 20417, 9344, 11139)
 
-        vec_set(mut oz, 0, 1)
+        oz[0] = 1
         gf_unpack(mut oy, pk)
         gf_sqr(mut num0, ref oy)
         gf_mul(mut den0, ref num0, ref d_const)
@@ -583,7 +583,7 @@ pk: ref Vec[i64],
             return false
         }
 
-        if ed_par25519(ref ox) == ((vec_get(pk, 31) >> 7) & 1) {
+        if ed_par25519(ref ox) == ((pk[31] >> 7) & 1) {
             gf_copy(mut tmp, ref ox)
             gf_sub(mut ox, ref zero, ref tmp)
         }
@@ -599,9 +599,9 @@ pk: ref Vec[i64],
 
 fn ed_pack_point(out: mut Vec[i64], px: ref Vec[i64], py: ref Vec[i64], pz: ref Vec[i64]) {
     region r {
-        var zi = vec_new[i64](r, 16)
-        var tx = vec_new[i64](r, 16)
-        var ty = vec_new[i64](r, 16)
+        var zi = Vec[i64].with_cap(r, 16)
+        var tx = Vec[i64].with_cap(r, 16)
+        var ty = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut zi)
         ed_gf_init_zeros(mut tx)
         ed_gf_init_zeros(mut ty)
@@ -609,8 +609,8 @@ fn ed_pack_point(out: mut Vec[i64], px: ref Vec[i64], py: ref Vec[i64], pz: ref 
         gf_mul(mut tx, px, ref zi)
         gf_mul(mut ty, py, ref zi)
         gf_pack(out, ref ty)
-        let last = vec_get(ref out, 31) ^ (ed_par25519(ref tx) << 7)
-        vec_set(out, 31, last)
+        let last = out[31] ^ (ed_par25519(ref tx) << 7)
+        out[31] = last
     }
 }
 
@@ -621,10 +621,10 @@ fn ed25519_verify(pk: ref Vec[i64], sig: ref Vec[i64], msg: ref Vec[i64]) -> boo
         return false
     }
     region r {
-        var ax = vec_new[i64](r, 16)
-        var ay = vec_new[i64](r, 16)
-        var az = vec_new[i64](r, 16)
-        var at = vec_new[i64](r, 16)
+        var ax = Vec[i64].with_cap(r, 16)
+        var ay = Vec[i64].with_cap(r, 16)
+        var az = Vec[i64].with_cap(r, 16)
+        var at = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut ax)
         ed_gf_init_zeros(mut ay)
         ed_gf_init_zeros(mut az)
@@ -634,62 +634,62 @@ fn ed25519_verify(pk: ref Vec[i64], sig: ref Vec[i64], msg: ref Vec[i64]) -> boo
         }
 
         // h = SHA-512(R || A || M) mod L
-        var hash_in = vec_new[i64](r, 64 + vec_len(msg))
+        var hash_in = Vec[i64].with_cap(r, 64 + vec_len(msg))
         var i = 0
         while i < 32 {
-            vec_push(mut hash_in, vec_get(sig, i) & 255)
+            vec_push(mut hash_in, sig[i] & 255)
             i = i + 1
         }
         i = 0
         while i < 32 {
-            vec_push(mut hash_in, vec_get(pk, i) & 255)
+            vec_push(mut hash_in, pk[i] & 255)
             i = i + 1
         }
         i = 0
         while i < vec_len(msg) {
-            vec_push(mut hash_in, vec_get(msg, i) & 255)
+            vec_push(mut hash_in, msg[i] & 255)
             i = i + 1
         }
-        var h = vec_new[i64](r, 64)
+        var h = Vec[i64].with_cap(r, 64)
         sha512_bytes_into(ref hash_in, mut h)
         ed_mod_l(mut h)
 
-        var s_bytes = vec_new[i64](r, 32)
+        var s_bytes = Vec[i64].with_cap(r, 32)
         i = 0
         while i < 32 {
-            vec_push(mut s_bytes, vec_get(sig, 32 + i) & 255)
+            vec_push(mut s_bytes, sig[32 + i] & 255)
             i = i + 1
         }
 
         // Base point B
-        var bx = vec_new[i64](r, 16)
-        var by = vec_new[i64](r, 16)
-        var bz = vec_new[i64](r, 16)
-        var bt = vec_new[i64](r, 16)
+        var bx = Vec[i64].with_cap(r, 16)
+        var by = Vec[i64].with_cap(r, 16)
+        var bz = Vec[i64].with_cap(r, 16)
+        var bt = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut bx)
         ed_gf_init_zeros(mut by)
         ed_gf_init_zeros(mut bz)
         ed_gf_init_zeros(mut bt)
         ed_gf_set_16(mut bx, 54554, 36645, 11616, 51542, 42930, 38181, 51040, 26924, 56412, 64982, 57905, 49316, 21502, 52590, 14035, 8553)
         ed_gf_set_16(mut by, 26200, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214, 26214)
-        vec_set(mut bz, 0, 1)
+        bz[0] = 1
         gf_mul(mut bt, ref bx, ref by)
 
         // Compute R' = [s]B + [h](-A)
-        var px = vec_new[i64](r, 16)
-        var py = vec_new[i64](r, 16)
-        var pz = vec_new[i64](r, 16)
-        var pt = vec_new[i64](r, 16)
+        var px = Vec[i64].with_cap(r, 16)
+        var py = Vec[i64].with_cap(r, 16)
+        var pz = Vec[i64].with_cap(r, 16)
+        var pt = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut px)
         ed_gf_init_zeros(mut py)
         ed_gf_init_zeros(mut pz)
         ed_gf_init_zeros(mut pt)
         ed_scalarmult(mut px, mut py, mut pz, mut pt, ref ax, ref ay, ref az, ref at, ref h)
 
-        var qx = vec_new[i64](r, 16)
-        var qy = vec_new[i64](r, 16)
-        var qz = vec_new[i64](r, 16)
-        var qt = vec_new[i64](r, 16)
+        var qx = Vec[i64].with_cap(r, 16)
+        var qy = Vec[i64].with_cap(r, 16)
+        var qz = Vec[i64].with_cap(r, 16)
+        var qt = Vec[i64].with_cap(r, 16)
         ed_gf_init_zeros(mut qx)
         ed_gf_init_zeros(mut qy)
         ed_gf_init_zeros(mut qz)
@@ -698,12 +698,12 @@ fn ed25519_verify(pk: ref Vec[i64], sig: ref Vec[i64], msg: ref Vec[i64]) -> boo
 
         ed_add(mut px, mut py, mut pz, mut pt, ref qx, ref qy, ref qz, ref qt)
 
-        var r_bytes = vec_new[i64](r, 32)
+        var r_bytes = Vec[i64].with_cap(r, 32)
         ed_pack_point(mut r_bytes, ref px, ref py, ref pz)
         var diff = 0
         i = 0
         while i < 32 {
-            diff = diff | ((vec_get(ref r_bytes, i) ^ vec_get(sig, i)) & 255)
+            diff = diff | ((r_bytes[i] ^ sig[i]) & 255)
             i = i + 1
         }
         return diff == 0
@@ -715,7 +715,7 @@ fn ed25519_verify(pk: ref Vec[i64], sig: ref Vec[i64], msg: ref Vec[i64]) -> boo
 fn test_ed25519_rfc8032() -> i64 {
     region r {
         // RFC 8032 §7.1 TEST 1 (empty message)
-        var pk1 = vec_new[i64](r, 32)
+        var pk1 = Vec[i64].with_cap(r, 32)
         vec_push(mut pk1, 215)
         vec_push(mut pk1, 90)
         vec_push(mut pk1, 152)
@@ -748,7 +748,7 @@ fn test_ed25519_rfc8032() -> i64 {
         vec_push(mut pk1, 7)
         vec_push(mut pk1, 81)
         vec_push(mut pk1, 26)
-        var sig1 = vec_new[i64](r, 64)
+        var sig1 = Vec[i64].with_cap(r, 64)
         vec_push(mut sig1, 229)
         vec_push(mut sig1, 86)
         vec_push(mut sig1, 67)
@@ -813,18 +813,18 @@ fn test_ed25519_rfc8032() -> i64 {
         vec_push(mut sig1, 122)
         vec_push(mut sig1, 16)
         vec_push(mut sig1, 11)
-        var msg1 = vec_new[i64](r, 1)
+        var msg1 = Vec[i64].with_cap(r, 1)
         if !ed25519_verify(ref pk1, ref sig1, ref msg1) {
             return 1
         }
         // Flip one bit in signature -> must reject
-        vec_set(mut sig1, 0, vec_get(ref sig1, 0) ^ 1)
+        sig1[0] = sig1[0] ^ 1
         if ed25519_verify(ref pk1, ref sig1, ref msg1) {
             return 2
         }
 
         // RFC 8032 §7.1 TEST 2 (1-byte message 0x72)
-        var pk2 = vec_new[i64](r, 32)
+        var pk2 = Vec[i64].with_cap(r, 32)
         vec_push(mut pk2, 61)
         vec_push(mut pk2, 64)
         vec_push(mut pk2, 23)
@@ -857,7 +857,7 @@ fn test_ed25519_rfc8032() -> i64 {
         vec_push(mut pk2, 244)
         vec_push(mut pk2, 102)
         vec_push(mut pk2, 12)
-        var sig2 = vec_new[i64](r, 64)
+        var sig2 = Vec[i64].with_cap(r, 64)
         vec_push(mut sig2, 146)
         vec_push(mut sig2, 160)
         vec_push(mut sig2, 9)
@@ -922,7 +922,7 @@ fn test_ed25519_rfc8032() -> i64 {
         vec_push(mut sig2, 187)
         vec_push(mut sig2, 12)
         vec_push(mut sig2, 0)
-        var msg2 = vec_new[i64](r, 1)
+        var msg2 = Vec[i64].with_cap(r, 1)
         vec_push(mut msg2, 114) // 0x72
         if !ed25519_verify(ref pk2, ref sig2, ref msg2) {
             return 3
