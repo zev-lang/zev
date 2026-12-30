@@ -296,9 +296,37 @@ impl Parser {
                             span: tok.span.merge(close.span),
                         })
                     } else if matches!(self.peek_kind(), TokenKind::Dot) {
+                        // Collection constructor sugar: `Vec[T].new(r)` / `Vec[T].with_cap(r, cap)`
                         // Generic enum variant init: `Maybe[i64].Just(42)` or `Maybe[i64].Nothing`
                         self.advance(); // '.'
                         let (variant, mut end) = self.expect_ident("variant name")?;
+                        if name == "Vec" && matches!(variant.as_str(), "new" | "with_cap") {
+                            self.expect(&TokenKind::LParen, "'('")?;
+                            let mut args = Vec::new();
+                            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                                args.push(self.parse_expr(0)?);
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
+                            }
+                            let close = self.expect(&TokenKind::RParen, "')'")?;
+                            if variant == "new" && args.len() == 1 {
+                                args.push(Expr {
+                                    kind: ExprKind::Int(16),
+                                    span: close.span,
+                                });
+                            }
+                            return Ok(Expr {
+                                kind: ExprKind::Call {
+                                    callee: "vec_new".to_string(),
+                                    type_args,
+                                    args,
+                                },
+                                span: tok.span.merge(close.span),
+                            });
+                        }
                         let payload = if matches!(self.peek_kind(), TokenKind::LParen) {
                             self.advance();
                             let val = self.parse_expr(0)?;
@@ -364,9 +392,37 @@ impl Parser {
                     .unwrap_or(false)
                     && matches!(self.peek_kind(), TokenKind::Dot)
                 {
+                    // Collection constructor sugar: `StrBuf.new(r)` / `StrBuf.with_cap(r, cap)`
                     // Enum variant construction: `Shape.Circle(10)` or `Color.Red`
                     self.advance(); // '.'
                     let (variant, mut end) = self.expect_ident("variant name")?;
+                    if name == "StrBuf" && matches!(variant.as_str(), "new" | "with_cap") {
+                        self.expect(&TokenKind::LParen, "'('")?;
+                        let mut args = Vec::new();
+                        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                            args.push(self.parse_expr(0)?);
+                            if matches!(self.peek_kind(), TokenKind::Comma) {
+                                self.advance();
+                            } else {
+                                break;
+                            }
+                        }
+                        let close = self.expect(&TokenKind::RParen, "')'")?;
+                        if variant == "new" && args.len() == 1 {
+                            args.push(Expr {
+                                kind: ExprKind::Int(64),
+                                span: close.span,
+                            });
+                        }
+                        return Ok(Expr {
+                            kind: ExprKind::Call {
+                                callee: "sbuf_new".to_string(),
+                                type_args: Vec::new(),
+                                args,
+                            },
+                            span: tok.span.merge(close.span),
+                        });
+                    }
                     let payload = if matches!(self.peek_kind(), TokenKind::LParen) {
                         self.advance();
                         let val = self.parse_expr(0)?;

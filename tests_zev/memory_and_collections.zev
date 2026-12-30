@@ -238,6 +238,30 @@ fn test_static_traits_and_generic_bounds() -> i64 {
     return 0
 }
 
+@test
+fn test_collection_constructors() -> i64 {
+    region r {
+        var v = Vec[i64].new(r)
+        if vec_cap(v) != 16 { return 1 }
+        vec_push(mut v, 42)
+        if v[0] != 42 { return 2 }
+
+        var v2 = Vec[i64].with_cap(r, 8)
+        if vec_cap(v2) != 8 { return 3 }
+        vec_push(mut v2, 7)
+        if v2[0] != 7 { return 4 }
+
+        var sb = StrBuf.new(r)
+        sbuf_push_str(mut sb, "zev")
+        if !str_eq(sbuf_as_str(sb), "zev") { return 5 }
+
+        var sb2 = StrBuf.with_cap(r, 32)
+        sbuf_push_str(mut sb2, "ok")
+        if !str_eq(sbuf_as_str(sb2), "ok") { return 6 }
+    }
+    return 0
+}
+
 fn main() -> i64 {
     return 0
 }

@@ -443,12 +443,19 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         );
     }
 
-    // Validate static `impl Trait for Type` blocks against declared trait signatures.
-    let trait_map: HashMap<&str, &TraitDecl> = program
-        .traits
-        .iter()
-        .map(|t| (t.name.as_str(), t))
-        .collect();
+    // Validate declared traits (no duplicates) and static `impl Trait for Type` blocks.
+    let mut trait_map: HashMap<&str, &TraitDecl> = HashMap::new();
+    for t in &program.traits {
+        if trait_map.contains_key(t.name.as_str()) {
+            checker.diags.push(Diagnostic::new(
+                "Z1001",
+                format!("duplicate trait '{}'", t.name),
+                t.span,
+            ));
+        } else {
+            trait_map.insert(t.name.as_str(), t);
+        }
+    }
     for ti in &program.trait_impls {
         let Some(tr) = trait_map.get(ti.trait_name.as_str()) else {
             checker.diags.push(Diagnostic::new(
