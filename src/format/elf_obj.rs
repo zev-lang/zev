@@ -14,6 +14,8 @@ const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
+const SHT_NOBITS: u32 = 8;
+const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
 const SHF_EXECINSTR: u64 = 0x4;
 
@@ -81,6 +83,7 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     let mut shstrtab = vec![0u8];
     let sh_text_name = push_str(&mut shstrtab, ".text");
     let sh_rodata_name = push_str(&mut shstrtab, ".rodata");
+    let sh_bss_name = push_str(&mut shstrtab, ".bss");
     let sh_rela_text_name = push_str(&mut shstrtab, ".rela.text");
     let sh_symtab_name = push_str(&mut shstrtab, ".symtab");
     let sh_strtab_name = push_str(&mut shstrtab, ".strtab");
@@ -96,9 +99,11 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     emit_sym(&mut symtab, 0, (STB_LOCAL << 4) | STT_SECTION, 1, 0, 0);
     // 2: .rodata section symbol
     emit_sym(&mut symtab, 0, (STB_LOCAL << 4) | STT_SECTION, 2, 0, 0);
+    // 3: .bss section symbol (section index 7)
+    emit_sym(&mut symtab, 0, (STB_LOCAL << 4) | STT_SECTION, 7, 0, 0);
 
-    let first_global: u32 = 3;
-    // 3: global `main`
+    let first_global: u32 = 4;
+    // 4: global `main`
     emit_sym(
         &mut symtab,
         main_name_off,
@@ -109,9 +114,9 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     );
 
     let mut sym_indices: HashMap<&str, u32> = HashMap::new();
-    let mut next_sym = 4u32;
+    let mut next_sym = 5u32;
     for name in &input.extern_syms {
-        if sym_indices.contains_key(name.as_str()) {
+        if name == "__zev_bss" || sym_indices.contains_key(name.as_str()) {
             continue;
         }
         let off = push_str(&mut strtab, name);
@@ -124,6 +129,8 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     for rel in &input.relocs {
         let sym_idx = if rel.is_rodata {
             2u32 // .rodata section symbol
+        } else if rel.sym_name == "__zev_bss" {
+            3u32 // .bss section symbol
         } else {
             *sym_indices
                 .get(rel.sym_name.as_str())
@@ -236,6 +243,18 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
         1,
         0,
     ); // 6: .shstrtab
+    emit_shdr(
+        &mut out,
+        sh_bss_name,
+        SHT_NOBITS,
+        SHF_WRITE | SHF_ALLOC,
+        0,
+        128, // argc (8) + argv (8) + envp (8) + region caches (64) + spare
+        0,
+        0,
+        16,
+        0,
+    ); // 7: .bss
 
     // Write ELF64 header
     let mut hdr = [0u8; 64];
@@ -249,7 +268,7 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     hdr[40..48].copy_from_slice(&(shoff as u64).to_le_bytes()); // e_shoff
     hdr[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
     hdr[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
-    hdr[60..62].copy_from_slice(&7u16.to_le_bytes()); // e_shnum
+    hdr[60..62].copy_from_slice(&8u16.to_le_bytes()); // e_shnum
     hdr[62..64].copy_from_slice(&6u16.to_le_bytes()); // e_shstrndx
     out[0..64].copy_from_slice(&hdr);
 

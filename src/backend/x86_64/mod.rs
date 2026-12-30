@@ -417,7 +417,13 @@ pub fn compile_module_for_target(
                     VADDR_BASE + CODE_OFFSET + str_offsets[sid as usize] as u64
                 }
                 FixupTarget::PeIat(import_idx) => pe::pe_iat_vaddr(total_text_len, import_idx),
-                FixupTarget::PeBss => pe::pe_bss_vaddr(total_text_len),
+                FixupTarget::PeBss => {
+                    if target == Target::WindowsX86_64 {
+                        pe::pe_bss_vaddr(total_text_len)
+                    } else {
+                        BSS_VADDR
+                    }
+                }
                 _ => unreachable!(),
             };
             enc.code[fx.patch_offset..fx.patch_offset + 8].copy_from_slice(&vaddr.to_le_bytes());
@@ -673,6 +679,18 @@ pub fn compile_module_object_for_target(
     let extern_set: std::collections::HashSet<&str> =
         module.externs.iter().map(|s| s.as_str()).collect();
     let mut relocs = Vec::new();
+    let main_offset = if target == Target::LinuxX86_64 && func_offsets.contains_key("main") {
+        let wrap_off = enc.len();
+        // SysV C main(argc: rdi, argv: rsi, envp: rdx) -> save to __zev_bss, jmp zev main
+        enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
+        enc.emit(&[0x48, 0x89, 0x38]); // mov [rax], rdi (argc)
+        enc.emit(&[0x48, 0x89, 0x70, 0x08]); // mov [rax + 8], rsi (argv)
+        enc.emit(&[0x48, 0x89, 0x50, 0x10]); // mov [rax + 16], rdx (envp)
+        enc.emit_jmp_fixup(FixupTarget::Func("main".to_string()));
+        wrap_off as u64
+    } else {
+        *func_offsets.get("main").unwrap_or(&0) as u64
+    };
 
     for fx in enc.fixups {
         if fx.is_abs64 {
@@ -684,6 +702,15 @@ pub fn compile_module_object_for_target(
                         r_type: R_X86_64_64,
                         addend: str_offsets[sid as usize] as i64,
                         is_rodata: true,
+                    });
+                }
+                FixupTarget::PeBss => {
+                    relocs.push(ObjReloc {
+                        offset: fx.patch_offset as u64,
+                        sym_name: "__zev_bss".to_string(),
+                        r_type: R_X86_64_64,
+                        addend: 0,
+                        is_rodata: false,
                     });
                 }
                 _ => {
@@ -739,7 +766,17 @@ pub fn compile_module_object_for_target(
                     continue;
                 }
                 FixupTarget::Trap => trap_offset,
-                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) | FixupTarget::PeBss => {
+                FixupTarget::PeBss => {
+                    relocs.push(ObjReloc {
+                        offset: fx.patch_offset as u64,
+                        sym_name: "__zev_bss".to_string(),
+                        r_type: R_X86_64_64,
+                        addend: 0,
+                        is_rodata: false,
+                    });
+                    continue;
+                }
+                FixupTarget::StrAddr(_) | FixupTarget::PeIat(_) => {
                     unreachable!()
                 }
             };
@@ -750,7 +787,6 @@ pub fn compile_module_object_for_target(
         }
     }
 
-    let main_offset = *func_offsets.get("main").unwrap_or(&0) as u64;
     let mut extern_syms = module.externs.clone();
     extern_syms.extend(extra_extern_syms);
     if diags.is_empty() {

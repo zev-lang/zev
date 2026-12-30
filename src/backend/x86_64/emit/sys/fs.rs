@@ -3,7 +3,7 @@ use crate::ir::*;
 use crate::Target;
 
 use super::super::super::encoder::Reg;
-use super::super::super::{BSS_VADDR, FixupTarget};
+use super::super::super::FixupTarget;
 use super::super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {
@@ -512,11 +512,7 @@ impl<'a> EmitCtx<'a> {
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
             Inst::Argc { dst } => {
-                if self.abi.target == Target::WindowsX86_64 {
-                    self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rcx);
-                } else {
-                    self.enc.emit_mov_r_imm64(Reg::Rcx, BSS_VADDR as i64);
-                }
+                self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rcx);
                 self.enc.emit(&[0x48, 0x8B, 0x01]); // mov rax, [rcx]
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
@@ -581,11 +577,7 @@ impl<'a> EmitCtx<'a> {
             } => {
                 let idx_loc = self.resolve(*idx);
                 self.load_into(Reg::Rsi, idx_loc);
-                if self.abi.target == Target::WindowsX86_64 {
-                    self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rdx);
-                } else {
-                    self.enc.emit_mov_r_imm64(Reg::Rdx, BSS_VADDR as i64);
-                }
+                self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rdx);
                 self.enc.emit(&[0x48, 0x8B, 0x0A]); // mov rcx, [rdx] (argc)
                 self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                 self.enc.emit_jae_fixup(FixupTarget::Trap);
