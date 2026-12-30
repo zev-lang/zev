@@ -46,11 +46,21 @@ fn collect_zev_files(dir: &Path, out: &mut Vec<PathBuf>) {
     paths.sort();
     for p in paths {
         if p.is_dir() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == ".git" || name == "target" {
+                continue;
+            }
             collect_zev_files(&p, out);
         } else if p.extension().and_then(|e| e.to_str()) == Some("zev") {
             out.push(p);
         }
     }
+}
+
+fn collect_project_zev_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect_zev_files(root, &mut out);
+    out
 }
 
 fn read_manifest_entry(dir: &Path) -> Option<String> {
@@ -216,22 +226,96 @@ fn main() {
         i += 1;
     }
 
+    let opts = CompileOptions {
+        check_overflow: !release,
+        optimize: true,
+        target,
+    };
+
+    // For `check`, `test`, and `fmt` with no explicit path, operate on all .zev files in the project.
+    if file.is_none() && matches!(cmd, "check" | "test" | "fmt") {
+        let project_files = collect_project_zev_files(Path::new("."));
+        if project_files.is_empty() {
+            eprintln!("error: no .zev files found in current directory");
+            process::exit(2);
+        }
+        if cmd == "fmt" {
+            let mut failed = false;
+            for pf in &project_files {
+                let pf_str = pf.display().to_string();
+                let src = fs::read_to_string(pf).unwrap_or_default();
+                let formatted = zev::fmt::format_source(&src);
+                let normalized = src.replace("\r\n", "\n");
+                if fmt_check {
+                    if formatted != normalized {
+                        eprintln!("format check failed: '{}'", pf_str);
+                        failed = true;
+                    }
+                } else if fmt_write {
+                    if let Err(e) = fs::write(pf, &formatted) {
+                        eprintln!("error: failed to write '{}': {}", pf_str, e);
+                        failed = true;
+                    }
+                } else {
+                    print!("{}", formatted);
+                }
+            }
+            if failed {
+                process::exit(1);
+            }
+            return;
+        }
+        if cmd == "check" {
+            let mut had_err = false;
+            for pf in &project_files {
+                let pf_str = pf.display().to_string();
+                let src = fs::read_to_string(pf).unwrap_or_default();
+                match check_file_with(pf, opts) {
+                    Ok(ir) => {
+                        let warns = zev::collect_warnings_file(pf);
+                        if !warns.is_empty() {
+                            eprint!(
+                                "{}",
+                                render_diagnostics(&warns, &pf_str, &src, error_format)
+                            );
+                        }
+                        if dump_ir {
+                            print!("{}", ir);
+                        }
+                    }
+                    Err(diags) => {
+                        eprintln!(
+                            "{}",
+                            render_diagnostics(&diags, &pf_str, &src, error_format)
+                        );
+                        had_err = true;
+                    }
+                }
+            }
+            if had_err {
+                process::exit(1);
+            }
+            return;
+        }
+        // `cmd == "test"` falls through with `file = Some(".")` to collect all files in project.
+    }
+
     let file_path = file
-        .or_else(|| read_manifest_entry(Path::new(".")))
+        .or_else(|| {
+            if cmd == "test" {
+                Some(".".to_string())
+            } else {
+                read_manifest_entry(Path::new("."))
+            }
+        })
         .unwrap_or_else(|| {
-            eprintln!("error: missing input .zev file (and no zev.toml entry found)");
+            eprintln!("error: missing input .zev file (and no src/main.zev or src/lib.zev found)");
             print_usage();
             process::exit(2);
         });
 
     let path = Path::new(&file_path);
     let source = fs::read_to_string(path).unwrap_or_default();
-
-    let opts = CompileOptions {
-        check_overflow: !release,
-        optimize: true,
-        target,
-    };
 
     match cmd {
         "check" => match check_file_with(path, opts) {
