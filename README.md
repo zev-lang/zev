@@ -7,24 +7,70 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   </p>
 
-  _A memory-safe, zero-dependency systems language that compiles directly to native machine code across Linux, macOS, and Windows — no LLVM, no C compiler, no runtime._
+  <h3>Memory-safe systems code in <b>1.2 ms builds</b> and <b>5.5 KB binaries</b>.</h3>
+  <p><em>Direct x86-64-v3 &amp; ARM64 native machine code across Linux, macOS, and Windows — no LLVM, no C compiler, no libc, no GC.</em></p>
 </div>
 
 ---
 
-## Overview
+## Why Zev?
 
-**Zev** is a statically typed, natively compiled programming language built for small, fast, self-contained binaries. The bootstrap compiler is written in pure Rust (`std` only) and emits standalone ELF64, Mach-O 64, and PE32+ executables directly from source.
+Most systems languages force a trade-off between safety, compile speed, binary size, and toolchain weight. **Zev** compiles straight to native machine code with zero external dependencies in its outputs:
 
-### Core Design
+- **Direct Native Codegen:** Emits standalone ELF64, Mach-O 64, and PE32+ executables directly (x86-64-v3 with BMI2/AVX2 and ARM64). No LLVM, clang, or libc in compiled binaries.
+- **Memory Safety Without `'a` Lifetimes:** Explicit `let` / `var` ownership, second-class scoped borrows (`ref T`, `mut T` at call sites), and lexical `region` bump arenas with static escape checks.
+- **No Hidden Allocations or Runtime:** Dynamic types (`Vec[T]`, `StrBuf`) live inside explicit `region` arenas freed in O(1). Errors use explicit `Option[T]` and `Result[T, E]` with `?` propagation and exhaustive `match`.
+- **Safe by Default, Explicit Systems Boundary:** Low-level hardware and OS primitives stay behind audited boundaries — one unified language, not two dialects.
+- **Built for Humans & AI Agents:** Uniform syntax, deterministic builds, built-in formatter, `@test` runner, stdio LSP server, and structured `--error-format=json` diagnostics.
+- **Optional C Interop:** Emit relocatable `.o` / `.obj` objects via `extern "C"` across all 5 targets when linking C libraries.
 
-- **Direct Native Codegen:** Compiles directly to x86-64 and ARM64 machine code (~4 KB binaries, <10 ms compiles) with no LLVM, clang, or libc in standalone outputs.
-- **Memory Safety Without `'a` Lifetimes:** Explicit `let` / `var` ownership, second-class scoped borrows (`ref T`, `mut T`), and lexical `region` bump arenas with static escape checks.
-- **Explicit Errors:** `Option[T]` and `Result[T, E]` with `?` propagation and exhaustive `match` patterns — no nulls, no exceptions.
-- **Optional C Interop:** Declare `extern "C"` functions to emit relocatable `.o` / `.obj` files across all 5 targets when interoperating with C libraries.
-- **Single-Binary Toolchain:** Built-in formatter, test runner (`@test`), LSP server, structured JSON diagnostics, and self-hosted compiler pipeline (`selfhost/`).
+> **Status:** Active `0.2.0-dev` development. The bootstrap compiler is written in pure Rust (`std` only — zero external crates).
 
-> **Status:** Early `v0.1` release. Full documentation is coming separately.
+---
+
+## Performance Snapshot
+
+12-program benchmark suite (`AMD Ryzen 7 7730U`, pinned core `15`, SHA-256 verified outputs — see full tables and methodology in [`benchmarks/README.md`](benchmarks/README.md)):
+
+| Language | Total Runtime (12 cases) | Median Build Time | Median Binary Size | Backend |
+| :--- | ---: | ---: | ---: | :--- |
+| **Zev `0.2.0-dev`** | **3,381.2 ms** | **1.2 ms** | **5.5 KB** | Direct x86-64-v3 ELF64 (zero deps) |
+| **Foundation `1.7.5`** | 2,297.2 ms | 8.4 ms | 131.1 KB | Forge native backend |
+| **Blood `0.0.25`** | 2,433.9 ms | 542.2 ms | 142.3 KB | LLVM (`--release`) |
+| **C (`gcc 15.2`)** | 2,778.6 ms | 61.2 ms | 15.7 KB | GCC `-O3` |
+| **Rust `1.101`** | 3,196.3 ms | 105.6 ms | 4,500.6 KB | LLVM (`-C opt-level=3`) |
+| **Zig `0.17.1`** | 4,381.1 ms | 14,452.2 ms | 3,927.3 KB | LLVM (`ReleaseFast`) |
+
+Highlights:
+- **#1 overall on `vecsum`** (`54.9 ms`) via AVX2 `vpaddq ymm` auto-vectorization — beating C (`71.5 ms`), Rust (`71.6 ms`), Blood (`145.8 ms`), and Zig (`153.9 ms`).
+- **Beats Zig overall** (`3,381.2 ms` vs `4,381.1 ms`) and sits within **1.06× of Rust** (`3,196.3 ms`).
+- **Beats Rust, C, and Zig on `trees`** (`310.1 ms` vs `1,190.8 ms` / `833.6 ms` / `427.8 ms`) using lexical `region` arenas.
+- **452× faster builds** and **26× smaller binaries** than Blood/LLVM.
+
+---
+
+## Example
+
+```zev
+fn classify(n: i64) -> i64 {
+    return if n < 0 { 1 } else if n == 0 { 2 } else { 3 }
+}
+
+fn main() -> i64 {
+    region r {
+        var nums = vec_new[i64](r, 4)
+        vec_push(mut nums, 19)
+        vec_push(mut nums, 23)
+        let sum = vec_get(ref nums, 0) + vec_get(ref nums, 1)
+        let _ = classify(sum)
+        print_i64(sum)
+        write_str("\n")
+        return 0
+    } // arena freed in O(1)
+}
+```
+
+Calls make reads and mutations explicit at the call site: `ref nums` borrows read-only, `mut nums` borrows exclusively for mutation.
 
 ---
 
@@ -49,7 +95,7 @@ docker pull ghcr.io/zev-lang/zev:latest
 docker run --rm -v "$PWD:/workspace" ghcr.io/zev-lang/zev:latest run hello.zev
 ```
 
-**Build from Source**
+**Build from Source** (pure Rust `std` only — zero crates to download)
 
 ```bash
 git clone https://github.com/zev-lang/zev.git
@@ -67,25 +113,12 @@ cd hello_zev
 zev run src/main.zev
 ```
 
----
+Run tests or check with JSON diagnostics:
 
-## Example
-
-```zev
-fn classify(n: i64) -> i64 {
-    return if n < 0 { 1 } else if n == 0 { 2 } else { 3 }
-}
-
-fn main() -> i64 {
-    region r {
-        var nums = vec_new[i64](r, 4)
-        vec_push(mut nums, 19)
-        vec_push(mut nums, 23)
-        let sum = vec_get(ref nums, 0) + vec_get(ref nums, 1)
-        let _ = classify(sum)
-        return sum
-    }
-}
+```bash
+zev check src/main.zev --error-format=json
+zev test  src/main.zev --error-format=json
+zev build src/main.zev --release -o hello
 ```
 
 ---
@@ -106,12 +139,12 @@ fn main() -> i64 {
 
 | Command | Description |
 | :--- | :--- |
-| `zev new <dir>` | Scaffold a new Zev project (`zev.toml` & `src/main.zev`) |
-| `zev run <file.zev>` | Compile and run (`--release`, `--target`, `--link`, `-- <args...>`) |
-| `zev build <file.zev>` | Build a standalone native binary (`-o <out>`, `--target`, `--release`) |
-| `zev check <file.zev>` | Type and safety check (`--dump-ir`, `--error-format=json`) |
-| `zev test <file.zev>` | Run inline `@test` functions |
-| `zev fmt <file.zev>` | Format Zev source (`-w`, `--check`) |
+| `zev new <dir>` | Scaffold a new project (`zev.toml` & `src/main.zev`) |
+| `zev run <file.zev>` | Compile and run (`--release`, `--target`, `--link`, `--dump-ir`, `--dump-asm`, `-- <args...>`) |
+| `zev build <file.zev>` | Build a standalone native binary (`-o <out>`, `--target`, `--link`, `--release`) |
+| `zev check <file.zev>` | Type and safety check (`--dump-ir`, `--error-format=human\|json`) |
+| `zev test <file.zev\|dir>` | Run inline `@test` functions (`--release`, `--error-format=human\|json`) |
+| `zev fmt <file.zev>` | Format Zev source (`-w`/`--write`, `--check`) |
 | `zev lsp` | Start the stdio JSON-RPC language server |
 | `zev upgrade` | Upgrade Zev from GitHub Releases |
 | `zev uninstall` | Remove a script-installed Zev toolchain |
@@ -122,11 +155,11 @@ fn main() -> i64 {
 ## Repository Layout
 
 - `src/` — Compiler (lexer, parser, sema, IR, optimizer, x86-64/AArch64 backends, ELF/Mach-O/PE/object emitters, LSP)
-- `std/` — Standard library written in Zev (`math`, `str`, `io`, `fs`, `map`, `csv`, `json`, `http`, `sort`, etc.)
-- `packages/tls/` — Experimental pure-Zev TLS 1.3 package *(pre-alpha / unaudited)*
+- `std/` — Standard library written in Zev (22 modules: `algo`, `base64`, `bits`, `char`, `cli`, `crypto`, `csv`, `env`, `fs`, `http`, `io`, `json`, `map`, `math`, `process`, `regex`, `set`, `sort`, `str`, `toml`, `url`, `uuid`)
 - `selfhost/` — Pure-Zev self-hosting compiler pipeline
+- `packages/` — Experimental packages (`kv`, `redis`, `tls`, `ws`) *(pre-alpha)*
+- `benchmarks/` — 6-language 12-program benchmark suite & raw results
 - `examples/` — Standalone example programs
-- `editors/vscode/` — VS Code extension
 - `scripts/` — Cross-platform install/uninstall scripts
 
 ---
