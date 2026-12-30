@@ -122,7 +122,13 @@ impl<'a> FuncLowerer<'a> {
                 let elem = type_args.first().cloned().unwrap_or(Type::I64);
                 Type::Vec(Box::new(elem))
             }
-            ExprKind::Call { callee, args, .. } if callee == "vec_get" || callee == "vec_pop" => {
+            ExprKind::Call { callee, args, .. }
+                if callee == "vec_get"
+                    || callee == "vec_pop"
+                    || (callee == "pop"
+                        && !self.func_param_tys.contains_key("pop")
+                        && !args.is_empty()) =>
+            {
                 match self.infer_expr_type(&args[0]) {
                     Type::Ref(inner) | Type::Mut(inner) => match *inner {
                         Type::Vec(elem) => *elem,
@@ -132,7 +138,42 @@ impl<'a> FuncLowerer<'a> {
                     _ => Type::I64,
                 }
             }
-            ExprKind::Call { callee, .. } if callee == "vec_push" || callee == "vec_set" => {
+            ExprKind::Call { callee, args, .. }
+                if callee == "vec_push"
+                    || callee == "vec_set"
+                    || (matches!(callee.as_str(), "push" | "clear")
+                        && !self.func_param_tys.contains_key(callee)
+                        && !args.is_empty()
+                        && matches!(
+                            self.infer_expr_type(&args[0]),
+                            Type::Vec(_) | Type::Ref(_) | Type::Mut(_)
+                        )) =>
+            {
+                Type::Unit
+            }
+            ExprKind::Call { callee, args, .. }
+                if matches!(callee.as_str(), "len" | "cap")
+                    && !self.func_param_tys.contains_key(callee)
+                    && !args.is_empty()
+                    && matches!(
+                        self.infer_expr_type(&args[0]),
+                        Type::Vec(_) | Type::StrBuf | Type::Str | Type::Ref(_) | Type::Mut(_)
+                    ) =>
+            {
+                Type::I64
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "as_str"
+                    && !self.func_param_tys.contains_key("as_str")
+                    && args.len() == 1 =>
+            {
+                Type::Str
+            }
+            ExprKind::Call { callee, args, .. }
+                if matches!(callee.as_str(), "push_str" | "push_byte")
+                    && !self.func_param_tys.contains_key(callee)
+                    && args.len() == 2 =>
+            {
                 Type::Unit
             }
             ExprKind::Call { callee, args, .. } if callee == "arena_new" => {

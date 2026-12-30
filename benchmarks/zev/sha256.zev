@@ -3,7 +3,7 @@ fn turned(x: i64, n: i64) -> i64 {
 }
 
 fn digest(message: ref Vec[u8], k: ref Vec[i64], h: mut Vec[i64], w: mut Vec[i64]) {
-    let msg_len = vec_len(message)
+    let msg_len = message.len()
     var at = 0
     while at + 64 <= msg_len {
         var t = 0

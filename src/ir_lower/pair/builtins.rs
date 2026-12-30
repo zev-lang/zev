@@ -22,7 +22,16 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_ptr, dst_len)
             }
-            ExprKind::Call { callee, args, .. } if callee == "sbuf_as_str" => {
+            ExprKind::Call { callee, args, .. }
+                if callee == "sbuf_as_str"
+                    || (callee == "as_str"
+                        && !self.func_param_tys.contains_key("as_str")
+                        && args.len() == 1
+                        && matches!(
+                            self.infer_expr_type(&args[0]),
+                            Type::StrBuf | Type::Ref(_) | Type::Mut(_)
+                        )) =>
+            {
                 let buf_ptr = self.lower_expr(&args[0]);
                 let dst_ptr = self.new_vreg();
                 let dst_len = self.new_vreg();

@@ -45,11 +45,20 @@ pub(super) fn func_has_call(func: &IrFunc) -> bool {
 }
 
 
-/// Promote up to 14 non-address-taken 1-word float-only slots into `xmm2..xmm15`
-/// inside leaf functions (no calls, so caller-saved XMM registers stay live).
-pub(super) fn allocate_xmm_slots(func: &IrFunc) -> HashMap<SlotId, u8> {
+/// Promote up to 14 non-address-taken 1-word float-only slots into `xmm2..xmm15`.
+/// In non-leaf functions (`restrict_call_free = true`), only slots whose CFG live
+/// range never crosses a call/syscall/helper block are eligible.
+pub(super) fn allocate_xmm_slots(func: &IrFunc, restrict_call_free: bool) -> HashMap<SlotId, u8> {
+    let call_free = restrict_call_free.then(|| call_free_slots(func));
     let n = func.slot_words.len();
     let mut eligible: Vec<bool> = func.slot_words.iter().map(|&w| w == 1).collect();
+    if let Some(ref cf) = call_free {
+        for (i, flag) in eligible.iter_mut().enumerate() {
+            if !cf.contains(&SlotId(i as u32)) {
+                *flag = false;
+            }
+        }
+    }
     let mut seen_fp: Vec<bool> = vec![false; n];
     let mut fp_vregs: HashSet<VReg> = HashSet::new();
 
@@ -329,9 +338,169 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
         .collect();
     cands.sort_by_key(|a| std::cmp::Reverse(a.1));
 
+    // Build CFG-safe set of non-pinned 1-word slots whose live range never crosses a clobber.
     for (reg, (sid, _)) in [Reg::R10, Reg::R11].into_iter().zip(cands.into_iter()) {
         slot_regs.insert(sid, reg);
     }
+}
+
+/// Compute non-address-taken, non-parameter 1-word slots whose CFG live range
+/// (forward-reachable from defs AND backward-reachable from uses) contains no
+/// call/syscall/helper block. Safe for caller-saved XMM promotion in non-leaf functions.
+fn call_free_slots(func: &IrFunc) -> HashSet<SlotId> {
+    let n_blocks = func.blocks.len();
+    let mut pinned: HashSet<SlotId> = HashSet::new();
+    for &(_, pslot) in &func.params {
+        pinned.insert(pslot);
+    }
+    let mut use_blocks: HashMap<SlotId, Vec<usize>> = HashMap::new();
+    let mut def_blocks: HashMap<SlotId, Vec<usize>> = HashMap::new();
+    let mut block_has_clobber: Vec<bool> = Vec::with_capacity(n_blocks);
+    let id_to_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, bb)| (bb.id, i))
+        .collect();
+
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        let mut clobbers = false;
+        for inst in &bb.insts {
+            match inst {
+                Inst::AddrOfSlot { slot, .. } => {
+                    pinned.insert(*slot);
+                }
+                Inst::RegionEnter { state_slot }
+                | Inst::RegionAlloc { state_slot, .. }
+                | Inst::RegionExit { state_slot }
+                | Inst::VecNew { state_slot, .. }
+                | Inst::SBufNew { state_slot, .. } => {
+                    pinned.insert(*state_slot);
+                    clobbers = true;
+                }
+                Inst::LoadSlot { slot, .. } => {
+                    use_blocks.entry(*slot).or_default().push(pos);
+                }
+                Inst::StoreSlot { slot, .. } => {
+                    def_blocks.entry(*slot).or_default().push(pos);
+                    use_blocks.entry(*slot).or_default().push(pos);
+                }
+                other => {
+                    if !matches!(
+                        other,
+                        Inst::ConstInt { .. }
+                            | Inst::ConstBool { .. }
+                            | Inst::ConstStrPtr { .. }
+                            | Inst::LoadMem { .. }
+                            | Inst::StoreMem { .. }
+                            | Inst::Neg { .. }
+                            | Inst::Not { .. }
+                            | Inst::Add { .. }
+                            | Inst::Sub { .. }
+                            | Inst::Mul { .. }
+                            | Inst::Div { .. }
+                            | Inst::Rem { .. }
+                            | Inst::BitAnd { .. }
+                            | Inst::BitOr { .. }
+                            | Inst::BitXor { .. }
+                            | Inst::Shl { .. }
+                            | Inst::Shr { .. }
+                            | Inst::UShr { .. }
+                            | Inst::RotR32 { .. }
+                            | Inst::Cmp { .. }
+                            | Inst::Cast { .. }
+                            | Inst::FNeg { .. }
+                            | Inst::FAdd { .. }
+                            | Inst::FSub { .. }
+                            | Inst::FMul { .. }
+                            | Inst::FDiv { .. }
+                            | Inst::FCmp { .. }
+                            | Inst::VecGet { .. }
+                            | Inst::VecSet { .. }
+                            | Inst::LoadIdx { .. }
+                            | Inst::StoreIdx { .. }
+                            | Inst::BoundsCheck { .. }
+                            | Inst::VecLen { .. }
+                            | Inst::VecCap { .. }
+                            | Inst::VecClear { .. }
+                    ) {
+                        clobbers = true;
+                    }
+                }
+            }
+        }
+        block_has_clobber.push(clobbers);
+    }
+
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        let mut add_edge = |target: BlockId| {
+            if let Some(&t) = id_to_pos.get(&target) {
+                succs[pos].push(t);
+                preds[t].push(pos);
+            }
+        };
+        match bb.term {
+            Terminator::Br(t) => add_edge(t),
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                add_edge(then_bb);
+                add_edge(else_bb);
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = HashSet::new();
+    for (i, &w) in func.slot_words.iter().enumerate() {
+        let sid = SlotId(i as u32);
+        if w != 1 || pinned.contains(&sid) {
+            continue;
+        }
+        let (Some(ublocks), Some(dblocks)) = (use_blocks.get(&sid), def_blocks.get(&sid)) else {
+            continue;
+        };
+        if ublocks.iter().any(|&b| block_has_clobber[b]) {
+            continue;
+        }
+        let mut from_def = vec![false; n_blocks];
+        let mut stack = Vec::new();
+        for &b in dblocks {
+            if !from_def[b] {
+                from_def[b] = true;
+                stack.push(b);
+            }
+        }
+        while let Some(b) = stack.pop() {
+            for &s in &succs[b] {
+                if !from_def[s] {
+                    from_def[s] = true;
+                    stack.push(s);
+                }
+            }
+        }
+        let mut to_use = vec![false; n_blocks];
+        for &b in ublocks {
+            if !to_use[b] {
+                to_use[b] = true;
+                stack.push(b);
+            }
+        }
+        while let Some(b) = stack.pop() {
+            for &p in &preds[b] {
+                if !to_use[p] {
+                    to_use[p] = true;
+                    stack.push(p);
+                }
+            }
+        }
+        if !(0..n_blocks).any(|b| from_def[b] && to_use[b] && block_has_clobber[b]) {
+            out.insert(sid);
+        }
+    }
+    out
 }
 
 /// True when a leaf function executes no calls, syscalls, or runtime helpers that
@@ -381,6 +550,116 @@ pub(super) fn func_is_pure_leaf(func: &IrFunc) -> bool {
             )
         })
     })
+}
+
+/// True when any call/syscall/helper block can reach a block that executes an FP op.
+/// When false, prologue-hoisted `xmm_consts` remain valid at every FP op site even in non-leaf functions.
+pub(super) fn clobber_can_reach_fp_op(func: &IrFunc) -> bool {
+    let n_blocks = func.blocks.len();
+    let id_to_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, bb)| (bb.id, i))
+        .collect();
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    let mut has_clobber = vec![false; n_blocks];
+    let mut has_fp = vec![false; n_blocks];
+
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        for inst in &bb.insts {
+            if matches!(
+                inst,
+                Inst::FAdd { .. }
+                    | Inst::FSub { .. }
+                    | Inst::FMul { .. }
+                    | Inst::FDiv { .. }
+                    | Inst::FNeg { .. }
+                    | Inst::FCmp { .. }
+            ) {
+                has_fp[pos] = true;
+            }
+            if !matches!(
+                inst,
+                Inst::ConstInt { .. }
+                    | Inst::ConstBool { .. }
+                    | Inst::ConstStrPtr { .. }
+                    | Inst::LoadSlot { .. }
+                    | Inst::StoreSlot { .. }
+                    | Inst::AddrOfSlot { .. }
+                    | Inst::LoadMem { .. }
+                    | Inst::StoreMem { .. }
+                    | Inst::Neg { .. }
+                    | Inst::Not { .. }
+                    | Inst::Add { .. }
+                    | Inst::Sub { .. }
+                    | Inst::Mul { .. }
+                    | Inst::Div { .. }
+                    | Inst::Rem { .. }
+                    | Inst::BitAnd { .. }
+                    | Inst::BitOr { .. }
+                    | Inst::BitXor { .. }
+                    | Inst::Shl { .. }
+                    | Inst::Shr { .. }
+                    | Inst::UShr { .. }
+                    | Inst::RotR32 { .. }
+                    | Inst::Cmp { .. }
+                    | Inst::Cast { .. }
+                    | Inst::FNeg { .. }
+                    | Inst::FAdd { .. }
+                    | Inst::FSub { .. }
+                    | Inst::FMul { .. }
+                    | Inst::FDiv { .. }
+                    | Inst::FCmp { .. }
+                    | Inst::VecGet { .. }
+                    | Inst::VecSet { .. }
+                    | Inst::LoadIdx { .. }
+                    | Inst::StoreIdx { .. }
+                    | Inst::BoundsCheck { .. }
+                    | Inst::VecLen { .. }
+                    | Inst::VecCap { .. }
+                    | Inst::VecClear { .. }
+            ) {
+                has_clobber[pos] = true;
+            }
+        }
+        let mut add_edge = |target: BlockId| {
+            if let Some(&t) = id_to_pos.get(&target) {
+                succs[pos].push(t);
+            }
+        };
+        match bb.term {
+            Terminator::Br(t) => add_edge(t),
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                add_edge(then_bb);
+                add_edge(else_bb);
+            }
+            _ => {}
+        }
+    }
+
+    let mut visited = vec![false; n_blocks];
+    let mut stack: Vec<usize> = Vec::new();
+    for (pos, &c) in has_clobber.iter().enumerate() {
+        if c {
+            visited[pos] = true;
+            stack.push(pos);
+        }
+    }
+    while let Some(b) = stack.pop() {
+        if has_fp[b] {
+            return true;
+        }
+        for &s in &succs[b] {
+            if !visited[s] {
+                visited[s] = true;
+                stack.push(s);
+            }
+        }
+    }
+    false
 }
 
 /// Hoist distinct `f64` constants used directly in FP ops into remaining `xmm` registers.

@@ -11,6 +11,39 @@ impl<'a> FuncLowerer<'a> {
         type_args: &[Type],
         args: &[Expr],
     ) -> Option<VReg> {
+                // Dot-method sugar for Vec[T], StrBuf, and str
+                let callee = if !self.func_param_tys.contains_key(callee)
+                    && let Some(a0) = args.first()
+                {
+                    let recv_ty = match self.infer_expr_type(a0) {
+                        Type::Ref(inner) | Type::Mut(inner) => *inner,
+                        other => other,
+                    };
+                    match recv_ty {
+                        Type::Vec(_) => match callee {
+                            "len" => "vec_len",
+                            "cap" => "vec_cap",
+                            "push" => "vec_push",
+                            "pop" => "vec_pop",
+                            "clear" => "vec_clear",
+                            _ => callee,
+                        },
+                        Type::StrBuf => match callee {
+                            "len" => "sbuf_len",
+                            "push_str" => "sbuf_push_str",
+                            "push_byte" => "sbuf_push_byte",
+                            "clear" => "sbuf_clear",
+                            _ => callee,
+                        },
+                        Type::Str if callee == "len" => {
+                            let (_p, l) = self.lower_pair_expr(a0);
+                            return Some(l);
+                        }
+                        _ => callee,
+                    }
+                } else {
+                    callee
+                };
                 if callee == "sbuf_new" {
                     let rname = match &args[0].kind {
                         ExprKind::Ident(n) => n.clone(),

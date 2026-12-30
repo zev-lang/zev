@@ -8,7 +8,7 @@ fn map_hash(key: i64, cap: i64) -> i64 {
 }
 
 fn map_put(keys: mut Vec[i64], vals: mut Vec[i64], states: mut Vec[i64], key: i64, val: i64) {
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = map_hash(key, cap)
     var step = 0
     var first_tomb = -1
@@ -44,7 +44,7 @@ fn map_put(keys: mut Vec[i64], vals: mut Vec[i64], states: mut Vec[i64], key: i6
 }
 
 fn map_get(keys: ref Vec[i64], vals: ref Vec[i64], states: ref Vec[i64], key: i64) -> i64 {
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = map_hash(key, cap)
     var step = 0
     while step < cap {
@@ -62,7 +62,7 @@ fn map_get(keys: ref Vec[i64], vals: ref Vec[i64], states: ref Vec[i64], key: i6
 }
 
 fn map_remove(keys: mut Vec[i64], states: mut Vec[i64], key: i64) {
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = map_hash(key, cap)
     var step = 0
     while step < cap {

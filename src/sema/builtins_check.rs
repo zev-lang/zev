@@ -12,6 +12,84 @@ impl Checker {
         type_args: &[Type],
         args: &[Expr],
     ) -> Option<Option<Type>> {
+                // Dot-method sugar for Vec[T], StrBuf, and str
+                let (callee, dot_vec_sugar) = if !self.funcs.contains_key(callee)
+                    && let Some(a0) = args.first()
+                {
+                    let recv_ty = match &a0.kind {
+                        ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
+                            self.lookup_var(name).map(|v| match &v.ty {
+                                Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                                other => other.clone(),
+                            })
+                        }
+                        ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
+                        _ => None,
+                    };
+                    if let Some(Type::Vec(_)) = recv_ty
+                        && matches!(callee, "len" | "cap" | "push" | "pop" | "clear")
+                    {
+                        let mapped = match callee {
+                            "len" => "vec_len",
+                            "cap" => "vec_cap",
+                            "push" => "vec_push",
+                            "pop" => "vec_pop",
+                            "clear" => "vec_clear",
+                            _ => unreachable!(),
+                        };
+                        (mapped, true)
+                    } else if let Some(Type::Str) = recv_ty
+                        && callee == "len"
+                        && args.len() == 1
+                    {
+                        self.check_expr(&args[0]);
+                        return Some(Some(Type::I64));
+                    } else if let Some(Type::StrBuf) = recv_ty
+                        && matches!(callee, "len" | "clear" | "as_str" | "push_str" | "push_byte")
+                    {
+                        let ret = match callee {
+                            "len" if args.len() == 1 => Some(Type::I64),
+                            "clear" if args.len() == 1 => Some(Type::Unit),
+                            "as_str" if args.len() == 1 => Some(Type::Str),
+                            "push_str" if args.len() == 2 => {
+                                let t = self.check_expr(&args[1]);
+                                if t != Some(Type::Str) {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "'push_str' expects 'str'",
+                                        args[1].span,
+                                    ));
+                                }
+                                Some(Type::Unit)
+                            }
+                            "push_byte" if args.len() == 2 => {
+                                let t = self.check_expr(&args[1]);
+                                if t != Some(Type::I64) && t != Some(Type::U8) {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "'push_byte' expects 'i64' or 'u8'",
+                                        args[1].span,
+                                    ));
+                                }
+                                Some(Type::Unit)
+                            }
+                            _ => {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1006",
+                                    format!("wrong argument count for StrBuf method '{}'", callee),
+                                    expr.span,
+                                ));
+                                None
+                            }
+                        };
+                        self.check_expr(&args[0]);
+                        return Some(ret);
+                    } else {
+                        (callee, false)
+                    }
+                } else {
+                    (callee, false)
+                };
                 if callee == "sbuf_new" {
                     if args.len() != 2 {
                         self.diags.push(Diagnostic::new(
@@ -185,6 +263,14 @@ impl Checker {
                             Type::Vec(e) => Some(e.as_ref().clone()),
                             _ => None,
                         },
+                        Some(Type::Vec(ref e)) if dot_vec_sugar => match &args[0].kind {
+                            ExprKind::Ident(name)
+                                if self.lookup_var(name).is_some_and(|v| v.mutable) =>
+                            {
+                                Some(e.as_ref().clone())
+                            }
+                            _ => None,
+                        },
                         _ => None,
                     };
                     if elem_ty.is_none() {
@@ -287,7 +373,11 @@ impl Checker {
                         return Some(Some(Type::Unit));
                     }
                     let vt = self.check_expr(&args[0]);
-                    if !matches!(vt, Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_))) {
+                    let ok = matches!(vt, Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
+                        || (dot_vec_sugar
+                            && matches!(vt, Some(Type::Vec(_)))
+                            && matches!(&args[0].kind, ExprKind::Ident(n) if self.lookup_var(n).is_some_and(|v| v.mutable)));
+                    if !ok {
                         self.diags.push(Diagnostic::new("Z1005", "'vec_clear' requires 'mut Vec[T]'", args[0].span));
                     }
                     return Some(Some(Type::Unit));
@@ -301,6 +391,15 @@ impl Checker {
                     let elem = match vt {
                         Some(Type::Mut(ref inner)) => match inner.as_ref() {
                             Type::Vec(e) => (**e).clone(),
+                            _ => {
+                                self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
+                                return Some(None);
+                            }
+                        },
+                        Some(Type::Vec(ref e)) if dot_vec_sugar => match &args[0].kind {
+                            ExprKind::Ident(n) if self.lookup_var(n).is_some_and(|v| v.mutable) => {
+                                (**e).clone()
+                            }
                             _ => {
                                 self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
                                 return Some(None);

@@ -14,8 +14,8 @@ use super::regalloc::{allocate_slot_regs, linear_scan_vregs};
 use super::{ARG_REGS, FixupTarget, SysAbi};
 use patterns::{detect_abs_diamond, detect_parity_step_diamond, emit_shrink_wrap_fast_path};
 use regpromote::{
-    allocate_xmm_consts, allocate_xmm_slots, func_has_call, func_has_div_rem, func_is_pure_leaf,
-    promote_call_free_slots_to_r10_r11,
+    allocate_xmm_consts, allocate_xmm_slots, clobber_can_reach_fp_op, func_has_call,
+    func_has_div_rem, func_is_pure_leaf, promote_call_free_slots_to_r10_r11,
 };
 
 #[derive(Clone, Copy)]
@@ -240,16 +240,14 @@ pub(super) fn compile_func(
     if !is_pure_leaf {
         promote_call_free_slots_to_r10_r11(func, &mut slot_regs);
     }
-    let xmm_slots: HashMap<SlotId, u8> = if !has_call {
-        let xs = allocate_xmm_slots(func);
+    let xmm_slots: HashMap<SlotId, u8> = {
+        let xs = allocate_xmm_slots(func, has_call);
         for s in xs.keys() {
             slot_regs.remove(s);
         }
         xs
-    } else {
-        HashMap::new()
     };
-    let xmm_consts: HashMap<i64, u8> = if !has_call {
+    let xmm_consts: HashMap<i64, u8> = if !has_call || !clobber_can_reach_fp_op(func) {
         let next_xmm = xmm_slots.values().copied().max().map_or(2, |m| m + 1);
         allocate_xmm_consts(func, next_xmm)
     } else {

@@ -51,6 +51,9 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                         | Inst::FCmp { .. }
                         | Inst::VecGet { .. }
                         | Inst::VecSet { .. }
+                        | Inst::VecLen { .. }
+                        | Inst::VecCap { .. }
+                        | Inst::Cast { .. }
                 )
             })
         });
@@ -86,7 +89,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             }
         }
 
-        if f.blocks.len() >= 2 && f.blocks.len() <= 8 && total_insts <= 64 {
+        if f.blocks.len() >= 2 && f.blocks.len() <= 10 && total_insts <= 96 {
             multi_candidates.insert(f.name.clone());
         }
     }
@@ -234,7 +237,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             // Avoid blowing up huge callers; cap total inline expansions per function.
             let mut inlined_count = 0usize;
             let mut bi = 0usize;
-            while bi < func.blocks.len() && inlined_count < 8 {
+            while bi < func.blocks.len() && inlined_count < 16 {
                 let hit = func.blocks[bi].insts.iter().enumerate().find_map(|(idx, inst)| {
                     if let Inst::Call { dst, callee, args } = inst
                         && callee != &caller_name
@@ -251,36 +254,43 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     continue;
                 };
                 let leaf = &multi_leaves[&callee];
-                // Do not inline FP-heavy pure leaves into non-leaf callers: our XMM
-                // slot/constant promotion currently runs only on leaf functions.
-                let leaf_has_fp = leaf.blocks.iter().any(|b| {
+                // Don't inline a Vec-reading loop into a caller that resizes Vecs
+                // (e.g. `VecPush`), which prevents `hoist_vec_data_ptrs` and AVX2
+                // `vectorize_vec_sum` from proving backing-buffer invariance.
+                let leaf_reads_vec_len = leaf
+                    .blocks
+                    .iter()
+                    .any(|b| b.insts.iter().any(|i| matches!(i, Inst::VecLen { .. })));
+                let leaf_has_backedge = {
+                    let pos: HashMap<BlockId, usize> = leaf
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, b)| (b.id, idx))
+                        .collect();
+                    leaf.blocks.iter().enumerate().any(|(from, b)| {
+                        let targets = match b.term {
+                            Terminator::Br(t) => [Some(t), None],
+                            Terminator::CondBr {
+                                then_bb, else_bb, ..
+                            } => [Some(then_bb), Some(else_bb)],
+                            _ => [None, None],
+                        };
+                        targets
+                            .into_iter()
+                            .flatten()
+                            .any(|t| pos.get(&t).is_some_and(|&to| to <= from))
+                    })
+                };
+                let caller_resizes_vec = func.blocks.iter().any(|b| {
                     b.insts.iter().any(|i| {
                         matches!(
                             i,
-                            Inst::FAdd { .. }
-                                | Inst::FSub { .. }
-                                | Inst::FMul { .. }
-                                | Inst::FDiv { .. }
-                                | Inst::FCmp { .. }
+                            Inst::VecPush { .. } | Inst::VecPop { .. } | Inst::VecClear { .. }
                         )
                     })
                 });
-                let caller_has_call = func.blocks.iter().any(|b| {
-                    b.insts.iter().any(|i| {
-                        matches!(
-                            i,
-                            Inst::Call { callee: c, .. } if c != &callee
-                        ) || matches!(
-                            i,
-                            Inst::Call2 { .. }
-                                | Inst::Call3 { .. }
-                                | Inst::CallIndirect { .. }
-                                | Inst::PrintI64 { .. }
-                                | Inst::WriteStr { .. }
-                        )
-                    })
-                });
-                if leaf_has_fp && caller_has_call {
+                if leaf_reads_vec_len && leaf_has_backedge && caller_resizes_vec {
                     bi += 1;
                     continue;
                 }

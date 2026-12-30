@@ -4,9 +4,9 @@ fn make_tree(depth: i64, lefts: mut Vec[i64], rights: mut Vec[i64]) -> i64 {
     }
     let l = make_tree(depth - 1, lefts, rights)
     let r = make_tree(depth - 1, lefts, rights)
-    let id = vec_len(lefts)
-    vec_push(lefts, l)
-    vec_push(rights, r)
+    let id = lefts.len()
+    lefts.push(l)
+    rights.push(r)
     return id
 }
 

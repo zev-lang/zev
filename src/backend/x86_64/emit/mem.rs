@@ -420,13 +420,13 @@ impl<'a> EmitCtx<'a> {
                 let vp_loc = self.resolve(*vec_ptr);
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit_load_rax_mem(8);
-                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::VecCap { dst, vec_ptr } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit_load_rax_mem(16);
-                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::VecClear { vec_ptr } => {
                 let vp_loc = self.resolve(*vec_ptr);

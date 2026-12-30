@@ -199,6 +199,28 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 Inst::RotR32 { src, .. } => {
                     record(*src, &defs, &mut last_use, &mut has_call_between, &calls_seen);
                 }
+                Inst::VecGet { vec_ptr, idx, .. }
+                | Inst::LoadIdx { base: vec_ptr, idx, .. }
+                | Inst::BoundsCheck { idx, len: vec_ptr } => {
+                    record(*vec_ptr, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(*idx, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
+                Inst::VecSet {
+                    vec_ptr, idx, val, ..
+                }
+                | Inst::StoreIdx {
+                    base: vec_ptr,
+                    idx,
+                    val,
+                    ..
+                } => {
+                    record(*vec_ptr, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(*idx, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(*val, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
+                Inst::VecLen { vec_ptr, .. } | Inst::VecCap { vec_ptr, .. } => {
+                    record(*vec_ptr, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                }
                 Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                     for a in args {
                         record(*a, &defs, &mut last_use, &mut has_call_between, &calls_seen);
@@ -213,9 +235,14 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::Sub { dst, .. }
                 | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
+                | Inst::Rem { dst, .. }
                 | Inst::Neg { dst, .. }
                 | Inst::Not { dst, .. }
                 | Inst::Cast { dst, .. }
+                | Inst::VecGet { dst, .. }
+                | Inst::VecLen { dst, .. }
+                | Inst::VecCap { dst, .. }
+                | Inst::LoadIdx { dst, .. }
                 | Inst::FNeg { dst, .. }
                 | Inst::FAdd { dst, .. }
                 | Inst::FSub { dst, .. }
