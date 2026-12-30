@@ -169,6 +169,17 @@ hostname: str,
 path: str,
 out_body: mut StrBuf,
 ) -> Result[i64, i64] {
+    return tls_https_get_accept(ip_le, port, hostname, path, "", mut out_body)
+}
+
+fn tls_https_get_accept(
+ip_le: i64,
+port: i64,
+hostname: str,
+path: str,
+accept: str,
+out_body: mut StrBuf,
+) -> Result[i64, i64] {
     let fd = sys_tcp_connect_ip(ip_le, port)?
     region r {
         var rbuf = Vec[i64].with_cap(r, 16640)
@@ -421,6 +432,10 @@ out_body: mut StrBuf,
         sbuf_push_str(mut req_sb, path)
         sbuf_push_str(mut req_sb, " HTTP/1.1\r\nHost: ")
         sbuf_push_str(mut req_sb, hostname)
+        if str_len(accept) > 0 {
+            sbuf_push_str(mut req_sb, "\r\nAccept: ")
+            sbuf_push_str(mut req_sb, accept)
+        }
         sbuf_push_str(mut req_sb, "\r\nConnection: close\r\n\r\n")
         let req_s = sbuf_as_str(ref req_sb)
         var req_bytes = Vec[i64].with_cap(r, str_len(req_s))
