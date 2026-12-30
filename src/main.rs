@@ -120,6 +120,31 @@ fn main() {
         }
         return;
     }
+    if cmd == "llms" {
+        let full = args.iter().any(|a| a == "--full");
+        print!("{}", zev::diag::zev_llms_doc(full));
+        return;
+    }
+    if cmd == "explain" {
+        let as_json = args
+            .iter()
+            .any(|a| a == "--json" || a == "--error-format=json");
+        let Some(code) = args.iter().skip(1).find(|a| !a.starts_with('-')) else {
+            eprintln!("error: missing diagnostic code after 'explain' (e.g. Z2001)");
+            process::exit(2);
+        };
+        let norm = code.to_ascii_uppercase();
+        let Some(ex) = zev::diag::explain_code(&norm) else {
+            eprintln!("error: unknown diagnostic code '{}'", code);
+            process::exit(2);
+        };
+        if as_json {
+            println!("{}", ex.format_json());
+        } else {
+            print!("{}", ex.format_human());
+        }
+        return;
+    }
     if cmd == "new" {
         let mut is_lib = false;
         let mut name_opt: Option<&str> = None;
@@ -198,7 +223,7 @@ fn main() {
             "-w" | "--write" => fmt_stdout = false,
             "--stdout" => fmt_stdout = true,
             "--check" => fmt_check = true,
-            "--error-format=json" => error_format = ErrorFormat::Json,
+            "--json" | "--error-format=json" => error_format = ErrorFormat::Json,
             "--error-format=human" => error_format = ErrorFormat::Human,
             "--target" => {
                 i += 1;
@@ -302,6 +327,9 @@ fn main() {
             if had_err {
                 process::exit(1);
             }
+            if error_format == ErrorFormat::Json {
+                println!("[]");
+            }
             return;
         }
         // `cmd == "test"` falls through with `file = Some(".")` to collect all files in project.
@@ -336,6 +364,8 @@ fn main() {
                 }
                 if dump_ir {
                     print!("{}", ir);
+                } else if error_format == ErrorFormat::Json && warns.is_empty() {
+                    println!("[]");
                 }
             }
             Err(diags) => {
@@ -697,11 +727,13 @@ fn run_installer(uninstall: bool) -> Result<(), String> {
 fn print_usage() {
     eprintln!("usage:");
     eprintln!("  zev new       <dir> [--lib]");
-    eprintln!("  zev build     <file.zev> [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json]");
-    eprintln!("  zev run       <file.zev> [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--error-format=human|json] [-- <args...>]");
-    eprintln!("  zev check     <file.zev> [--dump-ir] [--error-format=human|json]");
-    eprintln!("  zev test      <file.zev> [--target <triple>] [--release] [--error-format=human|json]");
+    eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json]");
+    eprintln!("  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]");
+    eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");
+    eprintln!("  zev test      [file.zev|dir] [--target <triple>] [--release] [--json]");
     eprintln!("  zev fmt       [file.zev] [--check] [--stdout]");
+    eprintln!("  zev explain   <Zxxxx> [--json]");
+    eprintln!("  zev llms      [--full]");
     eprintln!("  zev lsp       (start stdio JSON-RPC language server)");
     eprintln!("  zev upgrade   (upgrade Zev toolchain from GitHub Releases)");
     eprintln!("  zev uninstall (remove Zev toolchain installed via install script)");
