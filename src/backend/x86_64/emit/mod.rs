@@ -465,6 +465,43 @@ pub(super) fn compile_func(
             continue;
         }
 
+        // Branchless abs for `if x < 0 { x = -x }` (eliminates unpredictable branch in hash functions).
+        if let Some((op, lhs, rhs, false)) = fused_cmp
+            && let Terminator::CondBr {
+                then_bb, else_bb, ..
+            } = bb.term
+            && let Some(abs_slot) =
+                detect_abs_diamond(func, bb, inst_count, op, lhs, rhs, then_bb, else_bb)
+        {
+            for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
+                ctx.emit_inst(inst, bb, inst_idx, inst_count);
+            }
+            if let Some(&sr) = ctx.slot_regs.get(&abs_slot) {
+                ctx.enc.emit_mov_rr(Reg::Rcx, sr);
+                ctx.enc.emit(&[0x48, 0xC1, 0xF9, 63]); // sar rcx, 63
+                ctx.enc.emit(&[
+                    0x48 | if sr.hi() { 0x01 } else { 0x00 },
+                    0x31,
+                    0xC8 | sr.low(),
+                ]); // xor sr, rcx
+                ctx.enc.emit_sub_rr(sr, Reg::Rcx);
+            } else {
+                let disp = ctx.slot_disp(abs_slot);
+                ctx.enc.emit_load_reg_rbp(Reg::Rax, disp);
+                ctx.enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                ctx.enc.emit(&[0x48, 0xC1, 0xF9, 63]); // sar rcx, 63
+                ctx.enc.emit(&[0x48, 0x31, 0xC8]); // xor rax, rcx
+                ctx.enc.emit_sub_rr(Reg::Rax, Reg::Rcx);
+                ctx.enc.emit_store_rbp_rax(disp);
+            }
+            if next_bb_id != Some(else_bb) {
+                ctx.enc
+                    .emit_jmp_fixup(FixupTarget::Block(func_idx, else_bb));
+            }
+            skip_blocks.insert(then_bb);
+            continue;
+        }
+
         for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
             ctx.emit_inst(inst, bb, inst_idx, inst_count);
         }
@@ -1132,6 +1169,79 @@ fn emit_shrink_wrap_fast_path(
         skip_blocks.insert(then_bb);
     }
     block_offsets.insert((func_idx, func.blocks[0].id), 0);
+}
+
+/// Detect a branchless abs pattern: `if x < 0 { x = -x }` where `then_bb` jumps to `else_bb`.
+#[allow(clippy::too_many_arguments)]
+fn detect_abs_diamond(
+    func: &IrFunc,
+    bb: &BasicBlock,
+    inst_count: usize,
+    op: CmpOp,
+    lhs: VReg,
+    rhs: VReg,
+    then_bb: BlockId,
+    else_bb: BlockId,
+) -> Option<SlotId> {
+    if !matches!(op, CmpOp::Lt | CmpOp::LtEq) || then_bb == else_bb {
+        return None;
+    }
+    // Verify `rhs` is constant 0 in `bb`.
+    let rhs_is_zero = bb.insts[..inst_count]
+        .iter()
+        .any(|i| matches!(*i, Inst::ConstInt { dst, val: 0 } if dst == rhs));
+    if !rhs_is_zero {
+        return None;
+    }
+    // `lhs` must originate from a `LoadSlot` or `StoreSlot` of `slot` in `bb` (no later store).
+    let mut def_slot: Option<SlotId> = None;
+    for inst in &bb.insts[..inst_count] {
+        match *inst {
+            Inst::LoadSlot { dst, slot } if dst == lhs => def_slot = Some(slot),
+            Inst::StoreSlot { slot, src } if src == lhs => def_slot = Some(slot),
+            _ => {}
+        }
+    }
+    let slot = def_slot?;
+    // Ensure `then_bb` has only 1 predecessor (from `bb`).
+    let mut then_preds = 0usize;
+    for b in &func.blocks {
+        match b.term {
+            Terminator::Br(t) if t == then_bb => then_preds += 1,
+            Terminator::CondBr {
+                then_bb: tb,
+                else_bb: eb,
+                ..
+            } if tb == then_bb || eb == then_bb => then_preds += 1,
+            _ => {}
+        }
+    }
+    if then_preds != 1 {
+        return None;
+    }
+    let tb = func.blocks.iter().find(|b| b.id == then_bb)?;
+    if !matches!(tb.term, Terminator::Br(j) if j == else_bb) {
+        return None;
+    }
+    // Check `tb.insts` is purely `slot = -slot`.
+    let mut loaded: HashSet<VReg> = HashSet::new();
+    let mut negated: HashSet<VReg> = HashSet::new();
+    let mut stored = false;
+    for inst in &tb.insts {
+        match *inst {
+            Inst::LoadSlot { dst, slot: s } if s == slot => {
+                loaded.insert(dst);
+            }
+            Inst::Neg { dst, src } if loaded.contains(&src) => {
+                negated.insert(dst);
+            }
+            Inst::StoreSlot { slot: s, src } if s == slot && negated.contains(&src) => {
+                stored = true;
+            }
+            _ => return None,
+        }
+    }
+    if stored { Some(slot) } else { None }
 }
 
 /// Detect a branchless parity step diamond:

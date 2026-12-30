@@ -242,6 +242,10 @@ pub(super) fn eliminate_bounds_checks(func: &mut IrFunc) {
 
     // Step 6: block-strided `while at + 64 <= len { while t < 16 { vec[at + t*4 + 0..3] } }`.
     eliminate_block_strided_bounds_checks(func);
+
+    // Step 7: hoist a single `BoundsCheck(max_k, vec_len(v))` for blocks with >= 2
+    // non-negative constant-index accesses on the same unresized Vec (e.g. `h[0..7]`).
+    hoist_const_index_bounds_checks(func);
 }
 
 /// Eliminate bounds checks on `vec[idx]` when every store to `idx` is masked with
@@ -736,6 +740,127 @@ fn eliminate_block_strided_bounds_checks(func: &mut IrFunc) {
     }
 }
 
+/// For any basic block with >= 2 checked constant-index accesses (`idx >= 0`) on the
+/// same unresized `Vec` (e.g. `h[0..7]` in `sha256::digest`), hoist a single
+/// `BoundsCheck { idx: max_idx, len: vec_len(vec) }` before the first access and
+/// mark all of them `checked: false`.
+fn hoist_const_index_bounds_checks(func: &mut IrFunc) {
+    let mut bad_vec: HashSet<SlotId> = HashSet::new();
+    let mut vreg_slot: HashMap<VReg, SlotId> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::AddrOfSlot { slot, .. } = *inst {
+                bad_vec.insert(slot);
+            }
+            if let Inst::LoadSlot { dst, slot } = *inst {
+                vreg_slot.insert(dst, slot);
+            }
+        }
+    }
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match *inst {
+                Inst::VecPush { vec_ptr, .. }
+                | Inst::VecPop { vec_ptr, .. }
+                | Inst::VecClear { vec_ptr } => {
+                    if let Some(&s) = vreg_slot.get(&vec_ptr) {
+                        bad_vec.insert(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut next_vreg = func.next_vreg;
+    for bb in &mut func.blocks {
+        let mut consts: HashMap<VReg, i64> = HashMap::new();
+        // vslot -> (first_inst_idx, max_idx, count, inst_indices)
+        let mut groups: HashMap<SlotId, (usize, i64, Vec<usize>)> = HashMap::new();
+        let mut mutated: HashSet<SlotId> = HashSet::new();
+        for (idx, inst) in bb.insts.iter().enumerate() {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    consts.insert(dst, val);
+                }
+                Inst::StoreSlot { slot, .. } => {
+                    mutated.insert(slot);
+                }
+                Inst::Call { .. }
+                | Inst::Call2 { .. }
+                | Inst::Call3 { .. }
+                | Inst::CallIndirect { .. } => {
+                    groups.clear();
+                }
+                Inst::VecGet {
+                    vec_ptr,
+                    idx: iv,
+                    checked: true,
+                    ..
+                }
+                | Inst::VecSet {
+                    vec_ptr,
+                    idx: iv,
+                    checked: true,
+                    ..
+                } => {
+                    if let Some(&vs) = vreg_slot.get(&vec_ptr)
+                        && !bad_vec.contains(&vs)
+                        && !mutated.contains(&vs)
+                        && let Some(&c) = consts.get(&iv)
+                        && c >= 0
+                    {
+                        let entry = groups.entry(vs).or_insert((idx, c, Vec::new()));
+                        if c > entry.1 {
+                            entry.1 = c;
+                        }
+                        entry.2.push(idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut insertions: Vec<(usize, SlotId, i64)> = Vec::new();
+        for (vs, (first_idx, max_c, indices)) in groups {
+            if indices.len() >= 2 {
+                for ii in indices {
+                    match &mut bb.insts[ii] {
+                        Inst::VecGet { checked, .. } | Inst::VecSet { checked, .. } => {
+                            *checked = false;
+                        }
+                        _ => {}
+                    }
+                }
+                insertions.push((first_idx, vs, max_c));
+            }
+        }
+        insertions.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (pos, vs, max_c) in insertions {
+            let vp = VReg(next_vreg);
+            let lv = VReg(next_vreg + 1);
+            let mv = VReg(next_vreg + 2);
+            next_vreg += 3;
+            bb.insts.splice(
+                pos..pos,
+                [
+                    Inst::LoadSlot { dst: vp, slot: vs },
+                    Inst::VecLen {
+                        dst: lv,
+                        vec_ptr: vp,
+                    },
+                    Inst::ConstInt {
+                        dst: mv,
+                        val: max_c,
+                    },
+                    Inst::BoundsCheck { idx: mv, len: lv },
+                ],
+            );
+        }
+    }
+    func.next_vreg = next_vreg;
+}
+
 /// Hoist `data_ptr = [vec + 0]` into a dedicated local slot for unresized `Vec`
 /// parameters (so `allocate_slot_regs` promotes it to a GPR) and rewrite unchecked
 /// `VecGet`/`VecSet` into direct `LoadIdx`/`StoreIdx` instructions.
@@ -810,8 +935,65 @@ pub(super) fn hoist_vec_data_ptrs(func: &mut IrFunc) {
         return;
     }
     if to_hoist.len() >= 3 && func.slot_words.len() >= 12 {
-        let mut weights: HashMap<SlotId, usize> = HashMap::new();
-        for bb in &func.blocks {
+        // Estimate trip count per block from enclosing `var < CONST` loop headers.
+        let bb_pos: HashMap<BlockId, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id, i))
+            .collect();
+        let mut block_trip: Vec<usize> = vec![1; func.blocks.len()];
+        for (hpos, hb) in func.blocks.iter().enumerate() {
+            let (cmp_dst, then_bb) = match hb.term {
+                Terminator::CondBr { cond, then_bb, .. } => (cond, then_bb),
+                _ => continue,
+            };
+            let Some(Inst::Cmp {
+                dst,
+                op: CmpOp::Lt,
+                rhs,
+                ..
+            }) = hb.insts.last()
+            else {
+                continue;
+            };
+            if *dst != cmp_dst {
+                continue;
+            }
+            let Some(bound) = hb.insts.iter().find_map(|i| match *i {
+                Inst::ConstInt { dst: d, val } if d == *rhs && val > 0 => {
+                    Some((val as usize).min(1024))
+                }
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Some(&tpos) = bb_pos.get(&then_bb) else {
+                continue;
+            };
+            if tpos <= hpos {
+                continue;
+            }
+            let mut max_back = tpos;
+            let mut found = false;
+            for (p, b) in func.blocks.iter().enumerate().skip(tpos) {
+                if matches!(b.term, Terminator::Br(t) if t == hb.id)
+                    || matches!(b.term, Terminator::CondBr { then_bb: tb, else_bb: eb, .. } if tb == hb.id || eb == hb.id)
+                {
+                    max_back = p;
+                    found = true;
+                }
+            }
+            if found {
+                for trip in &mut block_trip[tpos..=max_back] {
+                    *trip = (*trip).max(bound);
+                }
+            }
+        }
+        let mut max_trip: HashMap<SlotId, usize> = HashMap::new();
+        let mut total_w: HashMap<SlotId, usize> = HashMap::new();
+        for (pos, bb) in func.blocks.iter().enumerate() {
+            let w = block_trip[pos];
             for inst in &bb.insts {
                 if let Inst::VecGet {
                     vec_ptr,
@@ -825,11 +1007,18 @@ pub(super) fn hoist_vec_data_ptrs(func: &mut IrFunc) {
                 } = *inst
                     && let Some(&s) = vec_origin.get(&vec_ptr)
                 {
-                    *weights.entry(s).or_insert(0) += 1;
+                    let mt = max_trip.entry(s).or_insert(0);
+                    *mt = (*mt).max(w);
+                    *total_w.entry(s).or_insert(0) += w;
                 }
             }
         }
-        to_hoist.sort_by_key(|s| std::cmp::Reverse(weights.get(s).copied().unwrap_or(0)));
+        to_hoist.sort_by_key(|s| {
+            std::cmp::Reverse((
+                max_trip.get(s).copied().unwrap_or(0),
+                total_w.get(s).copied().unwrap_or(0),
+            ))
+        });
         to_hoist.truncate(2);
     }
     for pslot in to_hoist {
