@@ -289,7 +289,10 @@ pub fn resolve_local_lock(dir: &Path, manifest: &Manifest) -> Result<LockFile, S
             }
         }
         let checksum = hash_package_dir(&pkg_dir)?;
-        let source = format!("local:{}", pkg_dir.display());
+        let abs_proj = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let abs_pkg = fs::canonicalize(&pkg_dir).unwrap_or_else(|_| pkg_dir.clone());
+        let rel = relative_path(&abs_proj, &abs_pkg);
+        let source = format!("local:{}", rel);
         entries.push(LockEntry {
             name: name.clone(),
             version: pkg_ver,
@@ -298,6 +301,28 @@ pub fn resolve_local_lock(dir: &Path, manifest: &Manifest) -> Result<LockFile, S
         });
     }
     Ok(LockFile { packages: entries })
+}
+
+fn relative_path(from: &Path, to: &Path) -> String {
+    use std::path::Component;
+    let f: Vec<Component<'_>> = from.components().collect();
+    let t: Vec<Component<'_>> = to.components().collect();
+    let mut common = 0;
+    while common < f.len() && common < t.len() && f[common] == t[common] {
+        common += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..f.len() {
+        parts.push("..".to_string());
+    }
+    for c in &t[common..] {
+        parts.push(c.as_os_str().to_string_lossy().to_string());
+    }
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
 }
 
 fn find_local_package_dir(project_dir: &Path, name: &str, spec: &DepSpec) -> Option<PathBuf> {
