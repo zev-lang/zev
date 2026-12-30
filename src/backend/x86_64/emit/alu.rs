@@ -796,14 +796,47 @@ impl<'a> EmitCtx<'a> {
     ) {
         let ll = self.resolve(lhs);
         let rl = self.resolve(rhs);
-        // Fast path: direct store to an XMM-promoted slot without going through xmm0.
+        // Fast path: direct store to an XMM-promoted slot without GPR round-trip.
+        // Safe for multi-use `dst` as long as it stays inside this block and `slot`
+        // is not overwritten before the last use of `dst`.
         let direct_slot_xmm = if inst_idx + 1 < inst_count
-            && self.vreg_uses.get(&dst).copied().unwrap_or(0) == 1
             && !self.cross_block_vregs.contains(&dst)
             && let Inst::StoreSlot { slot, src } = &bb.insts[inst_idx + 1]
             && *src == dst
+            && let Some(&k) = self.xmm_slots.get(slot)
         {
-            self.xmm_slots.get(slot).copied()
+            let mut overwritten = false;
+            let mut seen_last_use = false;
+            let uses = self.vreg_uses.get(&dst).copied().unwrap_or(0);
+            if uses > 1 {
+                let mut remaining = uses - 1; // StoreSlot at inst_idx + 1 is 1 use
+                for later in &bb.insts[inst_idx + 2..] {
+                    if remaining == 0 {
+                        seen_last_use = true;
+                        break;
+                    }
+                    later.for_each_use(|u| {
+                        if u == dst {
+                            remaining = remaining.saturating_sub(1);
+                        }
+                    });
+                    if remaining > 0
+                        && matches!(later, Inst::StoreSlot { slot: s, .. } if s == slot)
+                    {
+                        overwritten = true;
+                        break;
+                    }
+                }
+                if !seen_last_use && remaining > 0 {
+                    // Check terminator uses (guaranteed after all insts).
+                    bb.term.for_each_use(|u| {
+                        if u == dst {
+                            remaining = remaining.saturating_sub(1);
+                        }
+                    });
+                }
+            }
+            (!overwritten).then_some(k)
         } else {
             None
         };
