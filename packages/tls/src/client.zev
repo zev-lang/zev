@@ -488,6 +488,434 @@ out_body: mut StrBuf,
     return Err(1)
 }
 
+// --- Reusable TLS 1.3 HTTP/1.1 Keep-Alive Session ---
+// State stored in caller-allocated Vecs inside the session's region:
+//   meta: [fd, c_ap_seq, s_ap_seq, rbuf_pos]
+//   keys: [c_ap_key(32), c_ap_iv(12), s_ap_key(32), s_ap_iv(12)] (88 ints)
+//   rbuf: raw socket read buffer
+
+fn tls_byte_lower(b: i64) -> i64 {
+    if b >= 65 && b <= 90 { return b + 32 }
+    return b
+}
+
+fn tls_find_hdr_end(s: str) -> i64 {
+    let n = str_len(s)
+    var i = 0
+    while i + 3 < n {
+        if str_byte_at(s, i) == 13 && str_byte_at(s, i + 1) == 10
+            && str_byte_at(s, i + 2) == 13 && str_byte_at(s, i + 3) == 10
+        {
+            return i + 4
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn tls_parse_content_length(s: str, hdr_end: i64) -> i64 {
+    let needle = "content-length:"
+    let m = str_len(needle)
+    var i = 0
+    while i + m <= hdr_end {
+        var ok = true
+        var j = 0
+        while j < m {
+            if tls_byte_lower(str_byte_at(s, i + j)) != str_byte_at(needle, j) {
+                ok = false
+                break
+            }
+            j = j + 1
+        }
+        if ok {
+            var p = i + m
+            while p < hdr_end && (str_byte_at(s, p) == 32 || str_byte_at(s, p) == 9) {
+                p = p + 1
+            }
+            var val = 0
+            var saw = false
+            while p < hdr_end {
+                let d = str_byte_at(s, p) - 48
+                if d >= 0 && d <= 9 {
+                    val = val * 10 + d
+                    saw = true
+                    p = p + 1
+                } else {
+                    break
+                }
+            }
+            if saw { return val }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn tls_http_has_chunked(s: str, hdr_end: i64) -> bool {
+    let needle = "chunked"
+    let m = str_len(needle)
+    var i = 0
+    while i + m <= hdr_end {
+        var ok = true
+        var j = 0
+        while j < m {
+            if tls_byte_lower(str_byte_at(s, i + j)) != str_byte_at(needle, j) {
+                ok = false
+                break
+            }
+            j = j + 1
+        }
+        if ok { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn tls_http_resp_complete(buf: str, hdr_end_cache: i64, clen_cache: i64) -> i64 {
+    // Returns: 0 = incomplete, 1 = complete, -1 = keep scanning (no Content-Length/chunked end yet)
+    if hdr_end_cache < 0 {
+        return 0
+    }
+    let total = str_len(buf)
+    if clen_cache >= 0 {
+        if total >= hdr_end_cache + clen_cache {
+            return 1
+        }
+        return 0
+    }
+    if tls_http_has_chunked(buf, hdr_end_cache) && total >= hdr_end_cache + 5 {
+        if str_byte_at(buf, total - 5) == 48
+            && str_byte_at(buf, total - 4) == 13
+            && str_byte_at(buf, total - 3) == 10
+            && str_byte_at(buf, total - 2) == 13
+            && str_byte_at(buf, total - 1) == 10
+        {
+            return 1
+        }
+    }
+    return 0
+}
+
+fn tls_session_open(
+ip_le: i64,
+port: i64,
+hostname: str,
+meta: mut Vec[i64],
+keys: mut Vec[i64],
+rbuf: mut Vec[i64],
+) -> Result[i64, i64] {
+    let fd = sys_tcp_connect_ip(ip_le, port)?
+    meta.clear()
+    keys.clear()
+    rbuf.clear()
+    region r {
+        var rstate = Vec[i64].with_cap(r, 2)
+        vec_push(mut rstate, 0)
+
+        var client_rand = Vec[i64].with_cap(r, 32)
+        tls_random_bytes(32, mut client_rand)
+        var priv_key = Vec[i64].with_cap(r, 32)
+        tls_random_bytes(32, mut priv_key)
+        var base_pt = Vec[i64].with_cap(r, 32)
+        vec_push(mut base_pt, 9)
+        var bi = 1
+        while bi < 32 {
+            vec_push(mut base_pt, 0)
+            bi = bi + 1
+        }
+        var pub_key = Vec[i64].with_cap(r, 32)
+        x25519_into(ref priv_key, ref base_pt, mut pub_key)
+
+        var ch_msg = Vec[i64].with_cap(r, 256)
+        tls_build_client_hello(ref client_rand, ref pub_key, hostname, mut ch_msg)
+        var transcript = Vec[i64].with_cap(r, 8192)
+        var i = 0
+        while i < vec_len(ref ch_msg) {
+            vec_push(mut transcript, ch_msg[i])
+            i = i + 1
+        }
+
+        var ch_rec = Vec[i64].with_cap(r, 300)
+        tls_encode_record_header(22, vec_len(ref ch_msg), mut ch_rec)
+        i = 0
+        while i < vec_len(ref ch_msg) {
+            vec_push(mut ch_rec, ch_msg[i])
+            i = i + 1
+        }
+        let _wch = tls_write_vec(fd, ref ch_rec)
+        if !is_ok(_wch) {
+            sys_close(fd)
+            return _wch
+        }
+
+        var sh_rec = Vec[i64].with_cap(r, 4096)
+        let _rsh = tls_read_record(fd, rbuf, mut rstate, mut sh_rec)
+        if !is_ok(_rsh) {
+            sys_close(fd)
+            return _rsh
+        }
+        if sh_rec[0] != 22 {
+            sys_close(fd)
+            return Err(71)
+        }
+        var sh_pub = Vec[i64].with_cap(r, 32)
+        let sh_len = vec_len(ref sh_rec) - 5
+        var sh_msg = Vec[i64].with_cap(r, sh_len)
+        i = 0
+        while i < sh_len {
+            let b = sh_rec[5 + i]
+            vec_push(mut sh_msg, b)
+            vec_push(mut transcript, b)
+            i = i + 1
+        }
+        let cs = tls_parse_server_hello(ref sh_msg, mut sh_pub)
+        if cs != 4867 {
+            sys_close(fd)
+            return Err(71)
+        }
+
+        var shared = Vec[i64].with_cap(r, 32)
+        x25519_into(ref priv_key, ref sh_pub, mut shared)
+        var hs_sec = Vec[i64].with_cap(r, 32)
+        var c_hs_sec = Vec[i64].with_cap(r, 32)
+        var s_hs_sec = Vec[i64].with_cap(r, 32)
+        tls_handshake_secrets(ref shared, ref transcript, mut c_hs_sec, mut s_hs_sec, mut hs_sec)
+
+        var c_hs_key = Vec[i64].with_cap(r, 32)
+        var c_hs_iv = Vec[i64].with_cap(r, 12)
+        var s_hs_key = Vec[i64].with_cap(r, 32)
+        var s_hs_iv = Vec[i64].with_cap(r, 12)
+        tls_derive_traffic_keys(ref c_hs_sec, mut c_hs_key, mut c_hs_iv)
+        tls_derive_traffic_keys(ref s_hs_sec, mut s_hs_key, mut s_hs_iv)
+
+        var s_hs_seq = 0
+        var hs_buf = Vec[i64].with_cap(r, 8192)
+        var saw_server_fin = false
+        var rec = Vec[i64].with_cap(r, 16640)
+        var pt = Vec[i64].with_cap(r, 16384)
+        while !saw_server_fin {
+            rec.clear()
+            let rr = tls_read_record(fd, rbuf, mut rstate, mut rec)
+            if !is_ok(rr) {
+                sys_close(fd)
+                return rr
+            }
+            if rec[0] == 20 { continue }
+            pt.clear()
+            let inner_ct = tls_open_record(ref s_hs_key, ref s_hs_iv, s_hs_seq, ref rec, mut pt)
+            s_hs_seq = s_hs_seq + 1
+            if inner_ct < 0 {
+                sys_close(fd)
+                return Err(20)
+            }
+            if inner_ct == 22 {
+                i = 0
+                while i < vec_len(ref pt) {
+                    vec_push(mut hs_buf, pt[i])
+                    i = i + 1
+                }
+                var hp = 0
+                while hp + 4 <= vec_len(ref hs_buf) {
+                    let htype = hs_buf[hp]
+                    let hlen = (hs_buf[hp + 1] << 16) | (hs_buf[hp + 2] << 8) | hs_buf[hp + 3]
+                    if hp + 4 + hlen > vec_len(ref hs_buf) { break }
+                    if htype == 20 {
+                        saw_server_fin = true
+                        var exp_fin = Vec[i64].with_cap(r, 32)
+                        tls_finished_verify(ref s_hs_sec, ref transcript, mut exp_fin)
+                        if hlen != 32 {
+                            sys_close(fd)
+                            return Err(42)
+                        }
+                        var fi = 0
+                        while fi < 32 {
+                            if hs_buf[hp + 4 + fi] != exp_fin[fi] {
+                                sys_close(fd)
+                                return Err(42)
+                            }
+                            fi = fi + 1
+                        }
+                    }
+                    var j = 0
+                    while j < 4 + hlen {
+                        vec_push(mut transcript, hs_buf[hp + j])
+                        j = j + 1
+                    }
+                    hp = hp + 4 + hlen
+                }
+                var rem = Vec[i64].with_cap(r, vec_len(ref hs_buf) - hp)
+                i = hp
+                while i < vec_len(ref hs_buf) {
+                    vec_push(mut rem, hs_buf[i])
+                    i = i + 1
+                }
+                hs_buf.clear()
+                i = 0
+                while i < vec_len(ref rem) {
+                    vec_push(mut hs_buf, rem[i])
+                    i = i + 1
+                }
+            }
+        }
+
+        var c_ap_sec = Vec[i64].with_cap(r, 32)
+        var s_ap_sec = Vec[i64].with_cap(r, 32)
+        tls_app_secrets(ref hs_sec, ref transcript, mut c_ap_sec, mut s_ap_sec)
+
+        var c_fin_data = Vec[i64].with_cap(r, 32)
+        tls_finished_verify(ref c_hs_sec, ref transcript, mut c_fin_data)
+        var c_fin_msg = Vec[i64].with_cap(r, 36)
+        vec_push(mut c_fin_msg, 20)
+        vec_push(mut c_fin_msg, 0)
+        vec_push(mut c_fin_msg, 0)
+        vec_push(mut c_fin_msg, 32)
+        i = 0
+        while i < 32 {
+            vec_push(mut c_fin_msg, c_fin_data[i])
+            i = i + 1
+        }
+        var c_fin_rec = Vec[i64].with_cap(r, 64)
+        tls_seal_record(ref c_hs_key, ref c_hs_iv, 0, 22, ref c_fin_msg, mut c_fin_rec)
+        let _wf = tls_write_vec(fd, ref c_fin_rec)
+        if !is_ok(_wf) {
+            sys_close(fd)
+            return _wf
+        }
+
+        var c_ap_key = Vec[i64].with_cap(r, 32)
+        var c_ap_iv = Vec[i64].with_cap(r, 12)
+        var s_ap_key = Vec[i64].with_cap(r, 32)
+        var s_ap_iv = Vec[i64].with_cap(r, 12)
+        tls_derive_traffic_keys(ref c_ap_sec, mut c_ap_key, mut c_ap_iv)
+        tls_derive_traffic_keys(ref s_ap_sec, mut s_ap_key, mut s_ap_iv)
+
+        meta.push(fd)
+        meta.push(0) // c_ap_seq
+        meta.push(0) // s_ap_seq
+        meta.push(rstate[0]) // rbuf_pos
+
+        i = 0
+        while i < 32 { keys.push(c_ap_key[i]); i = i + 1 }
+        i = 0
+        while i < 12 { keys.push(c_ap_iv[i]); i = i + 1 }
+        i = 0
+        while i < 32 { keys.push(s_ap_key[i]); i = i + 1 }
+        i = 0
+        while i < 12 { keys.push(s_ap_iv[i]); i = i + 1 }
+        return Ok(fd)
+    }
+    sys_close(fd)
+    return Err(1)
+}
+
+fn tls_session_get(
+meta: mut Vec[i64],
+keys: ref Vec[i64],
+rbuf: mut Vec[i64],
+hostname: str,
+path: str,
+accept: str,
+out_body: mut StrBuf,
+) -> Result[i64, i64] {
+    let fd = meta[0]
+    let c_seq = meta[1]
+    var s_seq = meta[2]
+    region r {
+        var rstate = Vec[i64].with_cap(r, 2)
+        vec_push(mut rstate, meta[3])
+
+        var c_ap_key = Vec[i64].with_cap(r, 32)
+        var c_ap_iv = Vec[i64].with_cap(r, 12)
+        var s_ap_key = Vec[i64].with_cap(r, 32)
+        var s_ap_iv = Vec[i64].with_cap(r, 12)
+        var i = 0
+        while i < 32 { c_ap_key.push(keys[i]); i = i + 1 }
+        i = 0
+        while i < 12 { c_ap_iv.push(keys[32 + i]); i = i + 1 }
+        i = 0
+        while i < 32 { s_ap_key.push(keys[44 + i]); i = i + 1 }
+        i = 0
+        while i < 12 { s_ap_iv.push(keys[76 + i]); i = i + 1 }
+
+        var req_sb = StrBuf.with_cap(r, 512)
+        sbuf_push_str(mut req_sb, "GET ")
+        sbuf_push_str(mut req_sb, path)
+        sbuf_push_str(mut req_sb, " HTTP/1.1\r\nHost: ")
+        sbuf_push_str(mut req_sb, hostname)
+        if str_len(accept) > 0 {
+            sbuf_push_str(mut req_sb, "\r\nAccept: ")
+            sbuf_push_str(mut req_sb, accept)
+        }
+        sbuf_push_str(mut req_sb, "\r\nConnection: keep-alive\r\n\r\n")
+        let req_s = sbuf_as_str(ref req_sb)
+        var req_bytes = Vec[i64].with_cap(r, str_len(req_s))
+        i = 0
+        while i < str_len(req_s) {
+            vec_push(mut req_bytes, str_byte_at(req_s, i) & 255)
+            i = i + 1
+        }
+        var app_rec = Vec[i64].with_cap(r, str_len(req_s) + 32)
+        tls_seal_record(ref c_ap_key, ref c_ap_iv, c_seq, 23, ref req_bytes, mut app_rec)
+        let _wa = tls_write_vec(fd, ref app_rec)
+        if !is_ok(_wa) {
+            return _wa
+        }
+        meta[1] = c_seq + 1
+
+        var total = 0
+        var hdr_end = -1
+        var clen = -1
+        var rrec = Vec[i64].with_cap(r, 16640)
+        var rpt = Vec[i64].with_cap(r, 16384)
+        while true {
+            rrec.clear()
+            let rr = tls_read_record(fd, rbuf, mut rstate, mut rrec)
+            if !is_ok(rr) {
+                break
+            }
+            rpt.clear()
+            let ict = tls_open_record(ref s_ap_key, ref s_ap_iv, s_seq, ref rrec, mut rpt)
+            s_seq = s_seq + 1
+            if ict < 0 {
+                meta[2] = s_seq
+                meta[3] = rstate[0]
+                return Err(20)
+            }
+            if ict == 23 {
+                i = 0
+                while i < vec_len(ref rpt) {
+                    sbuf_push_byte(out_body, rpt[i] & 255)
+                    total = total + 1
+                    i = i + 1
+                }
+                let so_far = sbuf_as_str(ref out_body)
+                if hdr_end < 0 {
+                    hdr_end = tls_find_hdr_end(so_far)
+                    if hdr_end >= 0 {
+                        clen = tls_parse_content_length(so_far, hdr_end)
+                    }
+                }
+                if tls_http_resp_complete(so_far, hdr_end, clen) == 1 {
+                    break
+                }
+            } else if ict == 21 {
+                break
+            }
+        }
+        meta[2] = s_seq
+        meta[3] = rstate[0]
+        return Ok(total)
+    }
+    return Err(1)
+}
+
+fn tls_session_close(meta: mut Vec[i64]) {
+    if meta.len() > 0 && meta[0] >= 0 {
+        let _ = sys_close(meta[0])
+        meta[0] = -1
+    }
+}
+
 @test
 fn test_tls_client_random_and_keys() -> i64 {
     region r {
