@@ -579,6 +579,25 @@ impl<'a> EmitCtx<'a> {
                     } else {
                         self.val_cache.insert(*dst, ValLoc::Reg(r));
                     }
+                } else if !self.cross_block_vregs.contains(dst)
+                    && !bb.insts[(inst_idx + 1)..inst_count].iter().any(|later| {
+                        matches!(later, Inst::StoreSlot { slot: s, .. } if s == slot)
+                            || matches!(
+                                later,
+                                Inst::AddrOfSlot { slot: s, .. } if s == slot
+                            )
+                            || matches!(
+                                later,
+                                Inst::Call { .. }
+                                    | Inst::Call2 { .. }
+                                    | Inst::Call3 { .. }
+                                    | Inst::CallIndirect { .. }
+                            )
+                    })
+                {
+                    // Reuse the stack slot directly instead of copying slot -> rax -> vreg_disp.
+                    self.val_cache
+                        .insert(*dst, ValLoc::Stack(self.slot_disp(*slot)));
                 } else {
                     self.enc.emit_load_reg_rbp(Reg::Rax, self.slot_disp(*slot));
                     self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
