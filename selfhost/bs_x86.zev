@@ -258,7 +258,7 @@ fn bs_emit_jcc_rel32_placeholder(code: mut Vec[i64], cc: i64) -> i64 {
     return patch
 }
 
-fn bs_emit_write_rodata_str(code: mut Vec[i64], slen: i64) -> i64 {
+fn bs_emit_write_rodata_str_fd(code: mut Vec[i64], slen: i64, fd: i64) -> i64 {
     // lea rsi, [rip + rel32]
     bs_u8(code, 0x48)
     bs_u8(code, 0x8D)
@@ -268,9 +268,9 @@ fn bs_emit_write_rodata_str(code: mut Vec[i64], slen: i64) -> i64 {
     // mov edx, slen
     bs_u8(code, 0xBA)
     bs_u32_le(code, slen)
-    // mov edi, 1 (stdout)
+    // mov edi, fd (1=stdout, 2=stderr)
     bs_u8(code, 0xBF)
-    bs_u32_le(code, 1)
+    bs_u32_le(code, fd)
     // mov eax, 1 (SYS_write)
     bs_u8(code, 0xB8)
     bs_u32_le(code, 1)
@@ -278,6 +278,27 @@ fn bs_emit_write_rodata_str(code: mut Vec[i64], slen: i64) -> i64 {
     bs_u8(code, 0x0F)
     bs_u8(code, 0x05)
     return patch
+}
+
+fn bs_emit_write_rodata_str(code: mut Vec[i64], slen: i64) -> i64 {
+    return bs_emit_write_rodata_str_fd(code, slen, 1)
+}
+
+fn bs_emit_write_newline_fd(code: mut Vec[i64], fd: i64) {
+    bs_u8(code, 0x6A)
+    bs_u8(code, 0x0A) // push 10 ('\n')
+    bs_u8(code, 0x48)
+    bs_u8(code, 0x89)
+    bs_u8(code, 0xE6) // mov rsi, rsp
+    bs_u8(code, 0xBA)
+    bs_u32_le(code, 1) // mov edx, 1
+    bs_u8(code, 0xBF)
+    bs_u32_le(code, fd) // mov edi, fd
+    bs_u8(code, 0xB8)
+    bs_u32_le(code, 1) // mov eax, 1 (SYS_write)
+    bs_u8(code, 0x0F)
+    bs_u8(code, 0x05) // syscall
+    bs_u8(code, 0x58) // pop rax
 }
 
 fn bs_emit_exit_rax(code: mut Vec[i64]) {
@@ -775,11 +796,11 @@ fn bs_emit_lea_rodata_rax(code: mut Vec[i64]) -> i64 {
     return patch_pos
 }
 
-fn bs_emit_write_str_slot(code: mut Vec[i64], ptr_slot: i64) {
+fn bs_emit_write_str_slot_fd(code: mut Vec[i64], ptr_slot: i64, fd: i64) {
     let pdisp = 0 - (ptr_slot + 1) * 8
     let ldisp = 0 - (ptr_slot + 2) * 8
     bs_u8(code, 0xBF)
-    bs_u32_le(code, 1) // mov edi, 1 (stdout)
+    bs_u32_le(code, fd) // mov edi, fd (1=stdout, 2=stderr)
     bs_u8(code, 0x48)
     bs_u8(code, 0x8B)
     bs_u8(code, 0xB5)
@@ -792,6 +813,10 @@ fn bs_emit_write_str_slot(code: mut Vec[i64], ptr_slot: i64) {
     bs_u32_le(code, 1) // mov eax, 1 (SYS_write)
     bs_u8(code, 0x0F)
     bs_u8(code, 0x05) // syscall
+}
+
+fn bs_emit_write_str_slot(code: mut Vec[i64], ptr_slot: i64) {
+    bs_emit_write_str_slot_fd(code, ptr_slot, 1)
 }
 
 // Expects `idx` in `rax`; returns unsigned byte (0..255) in `rax`.
