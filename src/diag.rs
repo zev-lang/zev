@@ -156,33 +156,57 @@ impl Diagnostic {
         let (line, col) = self.line_col(eff_source);
         let line_text = eff_source.lines().nth(line.saturating_sub(1)).unwrap_or("");
         let kind = self.severity();
-        let gutter_w = line.to_string().len().max(4);
+        let color = use_ansi_color();
+        let (c_sev, c_dim, c_help, c_rst) = if !color {
+            ("", "", "", "")
+        } else if self.is_warning {
+            ("\x1b[1;33m", "\x1b[36m", "\x1b[33m", "\x1b[0m")
+        } else {
+            ("\x1b[1;31m", "\x1b[36m", "\x1b[32m", "\x1b[0m")
+        };
+        let gutter_w = line.to_string().len().max(2);
         let pad = " ".repeat(gutter_w);
         let mut out = format!(
-            "{}[{}]: {}\n  --> {}:{}:{}\n",
-            kind, self.code, self.message, eff_file, line, col
+            "{}{}[{}]{}: {}\n{}{} ╭─[ {}:{}:{} ]{}\n{}{} │{}\n",
+            c_sev, kind, self.code, c_rst, self.message,
+            pad, c_dim, eff_file, line, col, c_rst,
+            pad, c_dim, c_rst,
         );
-        out.push_str(&format!("{:>w$} | {}\n", line, line_text, w = gutter_w));
+        out.push_str(&format!(
+            "{}{:>w$} │{} {}\n",
+            c_dim, line, c_rst, line_text, w = gutter_w
+        ));
         let caret_pos = col.saturating_sub(1);
         let span_len = (self.span.end.saturating_sub(self.span.start) as usize).max(1);
         let caret_len = span_len.min(line_text.len().saturating_sub(caret_pos).max(1));
+        let underline = "─".repeat(caret_len);
         out.push_str(&format!(
-            "{} | {}{}\n",
-            pad,
+            "{}{} │{} {}{}{}{}\n",
+            pad, c_dim, c_rst,
             " ".repeat(caret_pos),
-            "^".repeat(caret_len)
+            c_sev, underline, c_rst
         ));
+        if let Some(help) = &self.help {
+            let mid = caret_pos + caret_len / 2;
+            out.push_str(&format!(
+                "{}{} │{} {}{}╰─ {}{}\n",
+                pad, c_dim, c_rst,
+                " ".repeat(mid),
+                c_help, help, c_rst
+            ));
+        }
         for note in &self.notes {
             let (nf, nsrc) = lookup_source(note.file.as_deref(), eff_file, eff_source, cache);
             let (nl, nc) = line_col_at(nsrc, note.span.start);
             out.push_str(&format!(
-                "{} = note: {} ({}:{}:{})\n",
-                pad, note.label, nf, nl, nc
+                "{}{} │{} {}note:{} {} ({}:{}:{})\n",
+                pad, c_dim, c_rst, c_dim, c_rst, note.label, nf, nl, nc
             ));
         }
-        if let Some(help) = &self.help {
-            out.push_str(&format!("{} = help: {}\n", pad, help));
-        }
+        out.push_str(&format!(
+            "{}{}─╯{}\n",
+            c_dim, "─".repeat(gutter_w), c_rst
+        ));
         out
     }
 
@@ -264,6 +288,11 @@ fn line_col_at(source: &str, byte_offset: u32) -> (usize, usize) {
         }
     }
     (line, col)
+}
+
+fn use_ansi_color() -> bool {
+    use std::io::IsTerminal;
+    std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal()
 }
 
 fn cache_file_if_needed(
@@ -512,9 +541,9 @@ mod tests {
         assert!(j.contains("\"notes\":[{\"file\":\"main.zev\""));
         assert!(j.contains("\"replacement\":\"var\""));
         let h = d.format_human("main.zev", src);
-        assert!(h.contains("error[Z2001]:"));
-        assert!(h.contains("= note: immutable binding declared here (main.zev:2:5)"));
-        assert!(h.contains("= help: declare 'x' with 'var'"));
+        assert!(h.contains("error[") && h.contains("Z2001") && h.contains("cannot assign to immutable 'x'"));
+        assert!(h.contains("immutable binding declared here (main.zev:2:5)"));
+        assert!(h.contains("╰─ declare 'x' with 'var'"));
     }
 
     #[test]
