@@ -240,6 +240,7 @@ impl Parser {
                 },
                 TokenKind::True => Pattern::Bool(true),
                 TokenKind::False => Pattern::Bool(false),
+                TokenKind::Str(s) => Pattern::Str(s),
                 TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
                 TokenKind::Ident(variant)
                     if matches!(variant.as_str(), "Ok" | "Err" | "Some" | "None")

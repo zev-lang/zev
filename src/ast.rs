@@ -199,6 +199,7 @@ pub struct MatchArm {
 pub enum Pattern {
     Int(i64),
     Bool(bool),
+    Str(String),
     Variant {
         enum_name: String,
         variant: String,

@@ -267,9 +267,10 @@ fn expand_include_str_expr(
 
 /// Resolve an `import seg.seg2` path relative to `base_dir`, with automatic fallbacks:
 ///   1. Local project (`<base_dir>/<segs>.zev`)
-///   2. Explicit `std.<name>` (`std/<name>.zev`)
-///   3. Bare `<name>` in SDK `std/<name>.zev`
-///   4. Bare `<name>` in first-party `packages/<name>/src/main.zev`
+///   2. `[dependencies]` entries in the nearest ancestor `zev.toml` (`name = { path = "..." }`)
+///   3. Explicit `std.<name>` (`std/<name>.zev`)
+///   4. Bare `<name>` in SDK `std/<name>.zev`
+///   5. Bare `<name>` in first-party `packages/<name>/src/main.zev`
 pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> {
     let mut dep = base_dir.to_path_buf();
     for seg in segs {
@@ -278,6 +279,10 @@ pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> 
     dep.set_extension("zev");
     if dep.exists() {
         return Some(dep);
+    }
+
+    if let Some(found) = resolve_manifest_dependency(base_dir, segs) {
+        return Some(found);
     }
 
     let try_roots = |rel: &Path| -> Option<PathBuf> {
@@ -331,6 +336,102 @@ pub fn resolve_import_path(base_dir: &Path, segs: &[String]) -> Option<PathBuf> 
         let pkg_rel = PathBuf::from("packages").join(name).join("src").join("main.zev");
         if let Some(found) = try_roots(&pkg_rel) {
             return Some(found);
+        }
+    }
+    None
+}
+
+fn resolve_manifest_dependency(base_dir: &Path, segs: &[String]) -> Option<PathBuf> {
+    let dep_name = segs.first()?.as_str();
+    for anc in base_dir.ancestors() {
+        let toml_path = anc.join("zev.toml");
+        if !toml_path.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&toml_path) else {
+            continue;
+        };
+        let Some(raw_path) = parse_dependency_path(&text, dep_name) else {
+            continue;
+        };
+        let target = anc.join(raw_path);
+        if target.is_file() && segs.len() == 1 {
+            return Some(target);
+        }
+        if target.is_dir() {
+            if segs.len() > 1 {
+                let mut sub = target.join("src");
+                for seg in &segs[1..] {
+                    sub.push(seg);
+                }
+                sub.set_extension("zev");
+                if sub.is_file() {
+                    return Some(sub);
+                }
+                let mut sub_root = target.clone();
+                for seg in &segs[1..] {
+                    sub_root.push(seg);
+                }
+                sub_root.set_extension("zev");
+                if sub_root.is_file() {
+                    return Some(sub_root);
+                }
+            } else {
+                let candidates = [
+                    target.join("src").join(format!("{}.zev", dep_name)),
+                    target.join("src").join("lib.zev"),
+                    target.join("src").join("main.zev"),
+                    target.join(format!("{}.zev", dep_name)),
+                ];
+                for cand in candidates {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        // Stop at the nearest zev.toml even if the dependency was missing.
+        break;
+    }
+    None
+}
+
+fn parse_dependency_path(manifest: &str, dep_name: &str) -> Option<String> {
+    let mut in_deps = false;
+    for line in manifest.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let section = trimmed[1..trimmed.len() - 1].trim();
+            in_deps = section == "dependencies";
+            continue;
+        }
+        if !in_deps {
+            continue;
+        }
+        let (key, val) = trimmed.split_once('=')?;
+        if key.trim() != dep_name {
+            continue;
+        }
+        let val = val.trim();
+        if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            for part in inner.split(',') {
+                if let Some((pk, pv)) = part.split_once('=') {
+                    if pk.trim() == "path" {
+                        let p = pv.trim().trim_matches('"').trim_matches('\'');
+                        if !p.is_empty() {
+                            return Some(p.to_string());
+                        }
+                    }
+                }
+            }
+        } else {
+            let p = val.trim_matches('"').trim_matches('\'');
+            if !p.is_empty() {
+                return Some(p.to_string());
+            }
         }
     }
     None

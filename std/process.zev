@@ -1,0 +1,73 @@
+// Process execution helpers built over `sys_spawn` (zero extern "C").
+
+fn proc_spawn(cmd: str) -> Result[i64, i64] {
+    return sys_spawn(cmd)
+}
+
+fn proc_ok(cmd: str) -> bool {
+    let res = sys_spawn(cmd)
+    if !is_ok(res) {
+        return false
+    }
+    return unwrap_or(res, -1) == 0
+}
+
+fn proc_capture(cmd: str, out: mut StrBuf) -> Result[i64, i64] {
+    let tmp = "/tmp/zev_proc_capture.out"
+    let _ = sys_unlink(tmp)
+    region r {
+        var full = sbuf_new(r, str_len(cmd) + 64)
+        sbuf_push_str(mut full, cmd)
+        sbuf_push_str(mut full, " > ")
+        sbuf_push_str(mut full, tmp)
+        let rc = sys_spawn(sbuf_as_str(ref full))
+        if !is_ok(rc) {
+            let _ = sys_unlink(tmp)
+            return rc
+        }
+        let code = unwrap_or(rc, -1)
+        if code != 0 {
+            let _ = sys_unlink(tmp)
+            return Err(code)
+        }
+    }
+    let fd = sys_open_read(tmp)?
+    var total = 0
+    while true {
+        let rd = sys_read_fd(fd, out)
+        if !is_ok(rd) {
+            sys_close(fd)
+            let _ = sys_unlink(tmp)
+            return rd
+        }
+        let got = unwrap_or(rd, 0)
+        if got == 0 {
+            break
+        }
+        total = total + got
+    }
+    sys_close(fd)
+    let _ = sys_unlink(tmp)
+    return Ok(total)
+}
+
+@test
+fn test_std_process() -> i64 {
+    if !proc_ok("true") {
+        return 1
+    }
+    if proc_ok("false") {
+        return 2
+    }
+    region r {
+        var buf = sbuf_new(r, 64)
+        let res = proc_capture("printf hello", mut buf)
+        if !is_ok(res) {
+            return 3
+        }
+        if !str_eq(sbuf_as_str(ref buf), "hello") {
+            return 4
+        }
+    }
+    return 0
+}

@@ -434,6 +434,7 @@ impl Checker {
                     match (&arm.pattern, &scrut_ty) {
                         (Pattern::Wildcard, _) => has_wildcard = true,
                         (Pattern::Int(_), Some(Type::I64)) => {}
+                        (Pattern::Str(_), Some(Type::Str)) => {}
                         (Pattern::Bool(true), Some(Type::Bool)) => has_true = true,
                         (Pattern::Bool(false), Some(Type::Bool)) => has_false = true,
                         (

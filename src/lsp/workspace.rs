@@ -79,6 +79,7 @@ pub(super) fn check_buffer_with_imports(
         }
         let mut dep_structs = Vec::new();
         let mut dep_enums = Vec::new();
+        let mut dep_externs = Vec::new();
         let mut dep_funcs = Vec::new();
         while let Some(dep_uri) = stack.pop() {
             if !visited.insert(dep_uri.clone()) {
@@ -106,6 +107,7 @@ pub(super) fn check_buffer_with_imports(
             }
             dep_structs.extend(dep_prog.structs);
             dep_enums.extend(dep_prog.enums);
+            dep_externs.extend(dep_prog.externs);
             for mut f in dep_prog.functions {
                 if f.file.is_none() {
                     f.file = Some(dep_uri.clone());
@@ -115,9 +117,11 @@ pub(super) fn check_buffer_with_imports(
         }
         dep_structs.extend(prog.structs);
         dep_enums.extend(prog.enums);
+        dep_externs.extend(prog.externs);
         dep_funcs.extend(prog.functions);
         prog.structs = dep_structs;
         prog.enums = dep_enums;
+        prog.externs = dep_externs;
         prog.functions = dep_funcs;
         prog.imports.clear();
     }

@@ -212,6 +212,27 @@ impl<'a> FuncLowerer<'a> {
                     return out;
                 }
 
+                if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                    && self.infer_expr_type(lhs) == Type::Str
+                {
+                    let (a_ptr, a_len) = self.lower_pair_expr(lhs);
+                    let (b_ptr, b_len) = self.lower_pair_expr(rhs);
+                    let eq = self.new_vreg();
+                    self.emit(Inst::StrEq {
+                        dst: eq,
+                        a_ptr,
+                        a_len,
+                        b_ptr,
+                        b_len,
+                    });
+                    if matches!(op, BinaryOp::Eq) {
+                        return eq;
+                    }
+                    let neq = self.new_vreg();
+                    self.emit(Inst::Not { dst: neq, src: eq });
+                    return neq;
+                }
+
                 let is_float = self.infer_expr_type(lhs) == Type::F64;
                 let l = self.lower_expr(lhs);
                 let r = self.lower_expr(rhs);

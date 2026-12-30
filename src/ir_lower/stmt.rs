@@ -533,6 +533,9 @@ impl<'a> FuncLowerer<'a> {
                 let is_variant_match = arms
                     .iter()
                     .any(|a| matches!(a.pattern, Pattern::Variant { .. }));
+                let is_str_match = arms
+                    .iter()
+                    .any(|a| matches!(a.pattern, Pattern::Str(_)));
                 let match_ty = self.infer_pair_type(expr);
                 let is_sret_match = is_variant_match && match_ty.is_sret_ty();
                 let is_triple_match = is_variant_match && match_ty.is_triple_ty();
@@ -557,7 +560,7 @@ impl<'a> FuncLowerer<'a> {
                 } else if is_triple_match {
                     let (t, w1, w2) = self.lower_triple_expr(expr);
                     (t, Some(w1), Some(w2))
-                } else if is_variant_match {
+                } else if is_variant_match || is_str_match {
                     let (t, p) = self.lower_pair_expr(expr);
                     (t, Some(p), None)
                 } else {
@@ -748,6 +751,34 @@ impl<'a> FuncLowerer<'a> {
                             }
                             self.lower_block(&arm.body);
                             self.pop_scope();
+                            if !self.is_terminated() {
+                                self.set_term(Terminator::Br(merge_bb));
+                            }
+                            self.cur_bb = next_bb;
+                        }
+                        Pattern::Str(val) => {
+                            let (str_id, len_val) = self.intern_str(val);
+                            let b_ptr = self.new_vreg();
+                            self.emit(Inst::ConstStrPtr { dst: b_ptr, str_id });
+                            let b_len = self.new_vreg();
+                            self.emit(Inst::ConstInt { dst: b_len, val: len_val });
+                            let cmp_v = self.new_vreg();
+                            self.emit(Inst::StrEq {
+                                dst: cmp_v,
+                                a_ptr: scrut_tag,
+                                a_len: scrut_payload.expect("str match scrutinee length"),
+                                b_ptr,
+                                b_len,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = self.new_block();
+                            self.set_term(Terminator::CondBr {
+                                cond: cmp_v,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.cur_bb = arm_bb;
+                            self.lower_block(&arm.body);
                             if !self.is_terminated() {
                                 self.set_term(Terminator::Br(merge_bb));
                             }
