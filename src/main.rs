@@ -460,10 +460,17 @@ fn main() {
             }
             let mut passed = 0usize;
             let mut failed = 0usize;
+            let mut seen_tests = std::collections::HashSet::new();
             let mut all_tests = Vec::new();
             for tf in &project_files {
                 match compile_tests_file(tf, opts) {
-                    Ok(ts) => all_tests.extend(ts),
+                    Ok(ts) => {
+                        for t in ts {
+                            if seen_tests.insert(t.name.clone()) {
+                                all_tests.push(t);
+                            }
+                        }
+                    }
                     Err(diags) => {
                         let tf_str = tf.display().to_string();
                         let tf_src = fs::read_to_string(tf).unwrap_or_default();
@@ -651,10 +658,17 @@ fn main() {
             let mut passed = 0usize;
             let mut failed = 0usize;
             let mut json_items: Vec<String> = Vec::new();
+            let mut seen_tests = std::collections::HashSet::new();
             let mut all_tests = Vec::new();
             for tf in &test_files {
                 match compile_tests_file(tf, opts) {
-                    Ok(ts) => all_tests.extend(ts),
+                    Ok(ts) => {
+                        for t in ts {
+                            if seen_tests.insert(t.name.clone()) {
+                                all_tests.push(t);
+                            }
+                        }
+                    }
                     Err(diags) => {
                         let tf_str = tf.display().to_string();
                         let tf_src = fs::read_to_string(tf).unwrap_or_default();
