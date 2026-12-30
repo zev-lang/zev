@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::ast::*;
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Span};
 
 use super::checker::Checker;
 
@@ -42,14 +42,27 @@ impl Checker {
                     }
                 };
                 if *mutable && !info.mutable {
-                    self.diags.push(
-                        Diagnostic::new(
-                            "Z2005",
-                            format!("cannot borrow immutable variable '{}' as 'mut'", name),
-                            expr.span,
-                        )
-                        .with_help(format!("declare '{}' with `var` instead of `let`", name)),
-                    );
+                    let mut d = Diagnostic::new(
+                        "Z2005",
+                        format!("cannot borrow immutable variable '{}' as 'mut'", name),
+                        expr.span,
+                    )
+                    .with_help(format!("declare '{}' with `var` instead of `let`", name));
+                    if let Some(ds) = info.decl_span {
+                        d = d.with_note(
+                            None,
+                            ds,
+                            format!("immutable binding '{}' declared here", name),
+                        );
+                        if info.is_let && ds.end >= ds.start + 3 {
+                            d = d.with_fix(
+                                None,
+                                Span::new(ds.start as usize, (ds.start + 3) as usize),
+                                "var",
+                            );
+                        }
+                    }
+                    self.diags.push(d);
                 }
                 let inner = match info.ty {
                     Type::Ref(t) | Type::Mut(t) => *t,

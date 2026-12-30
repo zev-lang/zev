@@ -58,6 +58,8 @@ pub(super) struct VarInfo {
     pub(super) mutable: bool,
     pub(super) region_depth: Option<usize>,
     pub(super) decl_region_depth: usize,
+    pub(super) decl_span: Option<Span>,
+    pub(super) is_let: bool,
 }
 
 

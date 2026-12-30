@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Span};
 
 use super::expr::types_match;
 use super::{EnumLayout, FuncSig, StructLayout, VarInfo};
@@ -93,6 +93,8 @@ impl Checker {
                         mutable,
                         region_depth: None,
                         decl_region_depth: 0,
+                        decl_span: Some(p.span),
+                        is_let: false,
                     },
                 );
             }
@@ -118,6 +120,8 @@ impl Checker {
                             mutable: false,
                             region_depth: None,
                             decl_region_depth: 0,
+                            decl_span: None,
+                            is_let: false,
                         },
                     );
                 }
@@ -217,6 +221,8 @@ impl Checker {
                             mutable: *mutable,
                             region_depth: origin,
                             decl_region_depth: decl_depth,
+                            decl_span: Some(*span),
+                            is_let: !*mutable,
                         },
                     );
                 }
@@ -251,17 +257,30 @@ impl Checker {
                                     );
                                 }
                             if !info.mutable {
-                                self.diags.push(
-                                    Diagnostic::new(
-                                        "Z2001",
-                                        format!("cannot assign to immutable variable '{}'", name),
-                                        *span,
-                                    )
-                                    .with_help(format!(
-                                        "declare '{}' with `var` instead of `let`",
-                                        name
-                                    )),
-                                );
+                                let mut d = Diagnostic::new(
+                                    "Z2001",
+                                    format!("cannot assign to immutable variable '{}'", name),
+                                    *span,
+                                )
+                                .with_help(format!(
+                                    "declare '{}' with `var` instead of `let`",
+                                    name
+                                ));
+                                if let Some(ds) = info.decl_span {
+                                    d = d.with_note(
+                                        None,
+                                        ds,
+                                        format!("immutable binding '{}' declared here", name),
+                                    );
+                                    if info.is_let && ds.end >= ds.start + 3 {
+                                        d = d.with_fix(
+                                            None,
+                                            Span::new(ds.start as usize, (ds.start + 3) as usize),
+                                            "var",
+                                        );
+                                    }
+                                }
+                                self.diags.push(d);
                             }
                             if let Some(vt) = val_ty
                                 && !types_match(&info.ty, &vt) {
@@ -306,14 +325,27 @@ impl Checker {
                                 return false;
                             };
                             if !can_mutate {
-                                self.diags.push(
-                                    Diagnostic::new(
-                                        "Z2005",
-                                        format!("cannot mutate field '{}.{}' through immutable binding", base, field),
-                                        *span,
-                                    )
-                                    .with_help(format!("use `var {}` or parameter type `mut {}`", base, sname)),
-                                );
+                                let mut d = Diagnostic::new(
+                                    "Z2005",
+                                    format!("cannot mutate field '{}.{}' through immutable binding", base, field),
+                                    *span,
+                                )
+                                .with_help(format!("use `var {}` or parameter type `mut {}`", base, sname));
+                                if let Some(ds) = info.decl_span {
+                                    d = d.with_note(
+                                        None,
+                                        ds,
+                                        format!("immutable binding '{}' declared here", base),
+                                    );
+                                    if info.is_let && ds.end >= ds.start + 3 {
+                                        d = d.with_fix(
+                                            None,
+                                            Span::new(ds.start as usize, (ds.start + 3) as usize),
+                                            "var",
+                                        );
+                                    }
+                                }
+                                self.diags.push(d);
                             }
                             if let Some(layout) = self.structs.get(&sname) {
                                 match layout.field(field) {
@@ -385,6 +417,7 @@ impl Checker {
                 start,
                 end,
                 body,
+                span,
                 ..
             } => {
                 if let Some(st) = self.check_expr(start)
@@ -413,6 +446,8 @@ impl Checker {
                             mutable: false,
                             region_depth: None,
                             decl_region_depth: decl_depth,
+                            decl_span: Some(*span),
+                            is_let: false,
                         },
                     );
                 }
@@ -578,6 +613,8 @@ impl Checker {
                                     mutable: false,
                                     region_depth: None,
                                     decl_region_depth: decl_depth,
+                                    decl_span: Some(arm.span),
+                                    is_let: false,
                                 },
                             );
                         }

@@ -19,13 +19,19 @@ fn find_project_entry_uri(file_uri: &str) -> Option<String> {
                 let line = raw.trim();
                 if line.starts_with("entry") {
                     if let Some((_, val)) = line.split_once('=') {
-                        let entry = val.trim().trim_matches('"');
+                        let entry = val.trim().trim_matches('"').trim_matches('\'');
                         let entry_path = d.join(entry);
                         if entry_path.exists() {
                             return Some(path_to_uri(&entry_path));
                         }
                     }
                 }
+            }
+            if d.join("src/main.zev").exists() {
+                return Some(path_to_uri(&d.join("src/main.zev")));
+            }
+            if d.join("src/lib.zev").exists() {
+                return Some(path_to_uri(&d.join("src/lib.zev")));
             }
             return None;
         }
@@ -142,7 +148,10 @@ pub(super) fn publish_diagnostics(
         Ok(w) => w,
         Err(d) => d,
     };
-    let is_lib_path = uri.contains("/std/") || uri.contains("/packages/") || uri.ends_with("lex_core.zev");
+    let is_lib_path = uri.contains("/std/")
+        || uri.contains("/packages/")
+        || uri.ends_with("/src/lib.zev")
+        || uri.ends_with("lex_core.zev");
     let items: Vec<String> = diags
         .iter()
         .filter(|d| !(is_lib_path && d.code == "Z1002"))
@@ -167,15 +176,60 @@ fn diagnostic_to_lsp(d: &Diagnostic, source: &str) -> String {
         None => d.message.clone(),
     };
     let severity = if d.is_warning { 2 } else { 1 };
+    let related = if d.notes.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<String> = d
+            .notes
+            .iter()
+            .map(|n| {
+                let nuri = n.file.as_deref().unwrap_or("");
+                let (nl, nc) = d.line_col(source);
+                let _ = (nl, nc);
+                let nsrc_owned;
+                let nsrc = if let Some(f) = n.file.as_deref()
+                    && let Some(p) = uri_to_path(f)
+                    && let Ok(t) = fs::read_to_string(p)
+                {
+                    nsrc_owned = t;
+                    nsrc_owned.as_str()
+                } else {
+                    source
+                };
+                let start = (n.span.start as usize).min(nsrc.len());
+                let (mut rline, mut rcol) = (0usize, 0usize);
+                for b in nsrc[..start].bytes() {
+                    if b == b'\n' {
+                        rline += 1;
+                        rcol = 0;
+                    } else {
+                        rcol += 1;
+                    }
+                }
+                let rlen = n.span.end.saturating_sub(n.span.start).max(1) as usize;
+                format!(
+                    "{{\"location\":{{\"uri\":\"{}\",\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}}}},\"message\":\"{}\"}}",
+                    escape_json(nuri),
+                    rline,
+                    rcol,
+                    rline,
+                    rcol + rlen,
+                    escape_json(&n.label)
+                )
+            })
+            .collect();
+        format!(",\"relatedInformation\":[{}]", items.join(","))
+    };
     format!(
-        "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":{},\"code\":\"{}\",\"source\":\"zev\",\"message\":\"{}\"}}",
+        "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":{},\"code\":\"{}\",\"source\":\"zev\",\"message\":\"{}\"{}}}",
         l0,
         c0,
         l0,
         c0 + span_len,
         severity,
         escape_json(d.code),
-        escape_json(&message)
+        escape_json(&message),
+        related
     )
 }
 
