@@ -109,10 +109,26 @@ pub struct ImportDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub name: String,
+    pub methods: Vec<(String, usize, Span)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitImpl {
+    pub trait_name: String,
+    pub type_name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub traits: Vec<TraitDecl>,
+    pub trait_impls: Vec<TraitImpl>,
     pub externs: Vec<ExternFuncDecl>,
     pub functions: Vec<FuncDecl>,
 }

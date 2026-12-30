@@ -443,6 +443,55 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         );
     }
 
+    // Validate static `impl Trait for Type` blocks against declared trait signatures.
+    let trait_map: HashMap<&str, &TraitDecl> = program
+        .traits
+        .iter()
+        .map(|t| (t.name.as_str(), t))
+        .collect();
+    for ti in &program.trait_impls {
+        let Some(tr) = trait_map.get(ti.trait_name.as_str()) else {
+            checker.diags.push(Diagnostic::new(
+                "Z1004",
+                format!("unknown trait '{}'", ti.trait_name),
+                ti.span,
+            ));
+            continue;
+        };
+        for (mname, arity, _) in &tr.methods {
+            let mangled = format!("{}__{}", ti.type_name, mname);
+            match checker.funcs.get(&mangled) {
+                None => checker.diags.push(
+                    Diagnostic::new(
+                        "Z1005",
+                        format!(
+                            "missing method '{}' in impl '{}' for '{}'",
+                            mname, ti.trait_name, ti.type_name
+                        ),
+                        ti.span,
+                    )
+                    .with_help(format!(
+                        "add `fn {}(...)` inside `impl {} for {}`",
+                        mname, ti.trait_name, ti.type_name
+                    )),
+                ),
+                Some(sig) if sig.params.len() != *arity => checker.diags.push(Diagnostic::new(
+                    "Z1006",
+                    format!(
+                        "method '{}' in impl '{}' for '{}' expects {} parameter(s), found {}",
+                        mname,
+                        ti.trait_name,
+                        ti.type_name,
+                        arity,
+                        sig.params.len()
+                    ),
+                    ti.span,
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+
     match checker.funcs.get("main") {
         None => checker.diags.push(Diagnostic::new(
             "Z1002",

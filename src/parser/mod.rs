@@ -15,6 +15,8 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
     let mut imports = Vec::new();
     let mut structs = Vec::new();
     let mut enums = Vec::new();
+    let mut traits = Vec::new();
+    let mut trait_impls = Vec::new();
     let mut externs = Vec::new();
     let mut functions = Vec::new();
     while !p.is_eof() {
@@ -31,8 +33,17 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 Ok(e) => enums.push(e),
                 Err(()) => p.sync_to_top(),
             },
+            TokenKind::Trait => match p.parse_trait() {
+                Ok(tr) => traits.push(tr),
+                Err(()) => p.sync_to_top(),
+            },
             TokenKind::Impl => match p.parse_impl() {
-                Ok(mut methods) => functions.append(&mut methods),
+                Ok((ti, mut methods)) => {
+                    if let Some(t) = ti {
+                        trait_impls.push(t);
+                    }
+                    functions.append(&mut methods);
+                }
                 Err(()) => p.sync_to_top(),
             },
             TokenKind::Ident(s) if s == "extern" => match p.parse_extern_func() {
@@ -47,7 +58,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 let tok = p.peek().clone();
                 p.error(
                     "Z0101",
-                    format!("expected 'import', 'fn', 'extern', '@test', 'enum', 'struct', or 'impl', found {:?}", tok.kind),
+                    format!("expected 'import', 'fn', 'extern', '@test', 'enum', 'struct', 'trait', or 'impl', found {:?}", tok.kind),
                     tok.span,
                 );
                 p.advance();
@@ -59,6 +70,8 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
             imports,
             structs,
             enums,
+            traits,
+            trait_impls,
             externs,
             functions,
         })
@@ -137,7 +150,7 @@ impl Parser {
         while !self.is_eof() {
             if matches!(
                 self.peek_kind(),
-                TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Impl | TokenKind::Import | TokenKind::At
+                TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Trait | TokenKind::Impl | TokenKind::Import | TokenKind::At
             ) {
                 return;
             }

@@ -9,9 +9,9 @@ use super::json::Json;
 use super::workspace::collect_module_scope;
 
 const KEYWORDS: &[&str] = &[
-    "fn", "struct", "enum", "impl", "extern", "let", "var", "ref", "mut", "move", "if", "else",
-    "while", "for", "in", "match", "break", "continue", "return", "region", "requires", "ensures",
-    "import", "as", "true", "false",
+    "fn", "struct", "enum", "trait", "impl", "extern", "let", "var", "ref", "mut", "move", "if",
+    "else", "while", "for", "in", "match", "break", "continue", "return", "region", "requires",
+    "ensures", "import", "as", "true", "false",
 ];
 
 const TYPES: &[&str] = &[

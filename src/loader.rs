@@ -14,6 +14,8 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
         visited: HashSet::new(),
         structs: Vec::new(),
         enums: Vec::new(),
+        traits: Vec::new(),
+        trait_impls: Vec::new(),
         externs: Vec::new(),
         functions: Vec::new(),
     };
@@ -22,6 +24,8 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
         imports: Vec::new(),
         structs: loader.structs,
         enums: loader.enums,
+        traits: loader.traits,
+        trait_impls: loader.trait_impls,
         externs: loader.externs,
         functions: loader.functions,
     })
@@ -32,6 +36,8 @@ struct Loader {
     visited: HashSet<PathBuf>,
     structs: Vec<crate::ast::StructDecl>,
     enums: Vec<crate::ast::EnumDecl>,
+    traits: Vec<crate::ast::TraitDecl>,
+    trait_impls: Vec<crate::ast::TraitImpl>,
     externs: Vec<crate::ast::ExternFuncDecl>,
     functions: Vec<crate::ast::FuncDecl>,
 }
@@ -96,6 +102,8 @@ impl Loader {
 
         self.structs.extend(prog.structs);
         self.enums.extend(prog.enums);
+        self.traits.extend(prog.traits);
+        self.trait_impls.extend(prog.trait_impls);
         self.externs.extend(prog.externs);
         for mut f in prog.functions {
             if f.file.is_none() {

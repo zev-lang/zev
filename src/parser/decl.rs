@@ -5,9 +5,63 @@ use crate::lexer::TokenKind;
 use super::Parser;
 
 impl Parser {
-    pub(super) fn parse_impl(&mut self) -> Result<Vec<FuncDecl>, ()> {
-        self.expect(&TokenKind::Impl, "'impl'")?;
-        let (type_name, _) = self.expect_ident("type name")?;
+    pub(super) fn parse_trait(&mut self) -> Result<TraitDecl, ()> {
+        let kw = self.expect(&TokenKind::Trait, "'trait'")?;
+        let (name, _) = self.expect_ident("trait name")?;
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let fn_tok = self.expect(&TokenKind::Fn, "'fn'")?;
+            let (mname, mspan) = self.expect_ident("method name")?;
+            self.expect(&TokenKind::LParen, "'('")?;
+            let mut arity = 0usize;
+            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                let _ = self.expect_ident("parameter name")?;
+                self.expect(&TokenKind::Colon, "':'")?;
+                let _ = self.parse_type()?;
+                arity += 1;
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen, "')'")?;
+            if matches!(self.peek_kind(), TokenKind::Arrow) {
+                self.advance();
+                let _ = self.parse_type()?;
+            }
+            if matches!(self.peek_kind(), TokenKind::Semicolon) {
+                self.advance();
+            }
+            methods.push((mname, arity, fn_tok.span.merge(mspan)));
+        }
+        let close = self.expect(&TokenKind::RBrace, "'}'")?;
+        Ok(TraitDecl {
+            name,
+            methods,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    pub(super) fn parse_impl(&mut self) -> Result<(Option<TraitImpl>, Vec<FuncDecl>), ()> {
+        let kw = self.expect(&TokenKind::Impl, "'impl'")?;
+        let (first, first_span) = self.expect_ident("type or trait name")?;
+        let (trait_impl, type_name) = if matches!(self.peek_kind(), TokenKind::For) {
+            self.advance();
+            let (ty_name, ty_span) = self.expect_ident("type name after 'for'")?;
+            (
+                Some(TraitImpl {
+                    trait_name: first,
+                    type_name: ty_name.clone(),
+                    span: kw.span.merge(ty_span),
+                }),
+                ty_name,
+            )
+        } else {
+            let _ = first_span;
+            (None, first)
+        };
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
@@ -16,7 +70,7 @@ impl Parser {
             methods.push(f);
         }
         self.expect(&TokenKind::RBrace, "'}'")?;
-        Ok(methods)
+        Ok((trait_impl, methods))
     }
 
     pub(super) fn parse_import(&mut self) -> Result<ImportDecl, ()> {
@@ -215,6 +269,11 @@ impl Parser {
             self.advance();
             while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
                 let (tp, _) = self.expect_ident("type parameter")?;
+                // Optional static trait bound: `fn f[T: Ord](...)`
+                if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let _ = self.expect_ident("trait bound name")?;
+                }
                 type_params.push(tp);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
@@ -262,6 +321,11 @@ impl Parser {
             self.advance();
             while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
                 let (tp, _) = self.expect_ident("type parameter")?;
+                // Optional static trait bound: `fn f[T: Ord](...)`
+                if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let _ = self.expect_ident("trait bound name")?;
+                }
                 type_params.push(tp);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
@@ -323,6 +387,11 @@ impl Parser {
             self.advance();
             while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
                 let (tp, _) = self.expect_ident("type parameter")?;
+                // Optional static trait bound: `fn f[T: Ord](...)`
+                if matches!(self.peek_kind(), TokenKind::Colon) {
+                    self.advance();
+                    let _ = self.expect_ident("trait bound name")?;
+                }
                 type_params.push(tp);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();

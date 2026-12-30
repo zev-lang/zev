@@ -204,6 +204,40 @@ fn test_impl_blocks_and_method_resolution() -> i64 {
     return 0
 }
 
+trait Score {
+    fn score(self: ref Self) -> i64
+}
+
+impl Score for Rect {
+    fn score(self: ref Rect) -> i64 {
+        return self.w * self.h
+    }
+}
+
+impl Score for Vec2 {
+    fn score(self: ref Vec2) -> i64 {
+        return self.dx + self.dy
+    }
+}
+
+fn max_score[T: Score](a: ref T, b: ref T) -> i64 {
+    let sa = a.score()
+    let sb = b.score()
+    return if sa > sb { sa } else { sb }
+}
+
+@test
+fn test_static_traits_and_generic_bounds() -> i64 {
+    let r1 = Rect { w: 3, h: 4 }
+    let r2 = Rect { w: 5, h: 6 }
+    if r1.score() != 12 { return 1 }
+    if max_score[Rect](r1, r2) != 30 { return 2 }
+    let v1 = Vec2 { dx: 10, dy: 5 }
+    let v2 = Vec2 { dx: 20, dy: 22 }
+    if max_score[Vec2](v1, v2) != 42 { return 3 }
+    return 0
+}
+
 fn main() -> i64 {
     return 0
 }
