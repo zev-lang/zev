@@ -82,6 +82,268 @@ fn main() -> i64 {
 "#,
         "Z2004",
     );
+
+    // Reverse order: ref + mut borrow of same struct
+    assert_rejected(
+        "ref_and_mut_same_struct_reverse",
+        r#"
+struct S { x: i64 }
+fn f(a: ref S, b: mut S) -> i64 { return a.x }
+fn main() -> i64 {
+    var s = S { x: 1 }
+    return f(ref s, mut s)
+}
+"#,
+        "Z2004",
+    );
+
+    // Auto-mut method receiver overlapping with explicit ref arg of same struct
+    assert_rejected(
+        "method_mut_self_and_ref_same_struct",
+        r#"
+struct S { x: i64 }
+impl S {
+    fn copy_from(self: mut S, other: ref S) { self.x = other.x }
+}
+fn main() -> i64 {
+    var s = S { x: 1 }
+    s.copy_from(ref s)
+    return s.x
+}
+"#,
+        "Z2004",
+    );
+
+    // Auto-mut method receiver overlapping with implicit read-only ref arg of same struct
+    assert_rejected(
+        "method_mut_self_and_implicit_ref_same_struct",
+        r#"
+struct S { x: i64 }
+impl S {
+    fn copy_from(self: mut S, other: ref S) { self.x = other.x }
+}
+fn main() -> i64 {
+    var s = S { x: 1 }
+    s.copy_from(s)
+    return s.x
+}
+"#,
+        "Z2004",
+    );
+
+    // Auto-mut method receiver overlapping with explicit mut arg of same struct
+    assert_rejected(
+        "method_mut_self_and_mut_same_struct",
+        r#"
+struct S { x: i64 }
+impl S {
+    fn swap(self: mut S, other: mut S) {
+        let t = self.x
+        self.x = other.x
+        other.x = t
+    }
+}
+fn main() -> i64 {
+    var s = S { x: 1 }
+    s.swap(mut s)
+    return s.x
+}
+"#,
+        "Z2004",
+    );
+
+    // Two disjoint structs with mut + ref MUST succeed
+    let ok_src = r#"
+struct S { x: i64 }
+impl S {
+    fn add_from(self: mut S, other: ref S) { self.x += other.x }
+}
+fn main() -> i64 {
+    var a = S { x: 10 }
+    let b = S { x: 32 }
+    a.add_from(b)
+    return a.x
+}
+"#;
+    assert!(
+        check_source(ok_src).is_ok(),
+        "disjoint struct mut + ref should be allowed"
+    );
+}
+
+#[test]
+fn adversarial_nested_region_escapes_if_match_return() {
+    // Nested region escape into outer var inside an `if` branch
+    assert_rejected(
+        "nested_region_escape_in_if",
+        r#"
+fn main() -> i64 {
+    region outer {
+        var v = Vec[i64].new(outer)
+        region inner {
+            if true {
+                v = Vec[i64].new(inner)
+            }
+        }
+        return vec_len(v)
+    }
+    return 0
+}
+"#,
+        "Z2006",
+    );
+
+    // Nested region escape into outer var inside a `match` arm
+    assert_rejected(
+        "nested_region_escape_in_match",
+        r#"
+enum Mode { A, B }
+fn main() -> i64 {
+    region outer {
+        var v = Vec[i64].new(outer)
+        let m = Mode.A
+        region inner {
+            match m {
+                Mode.A => { v = Vec[i64].new(inner) }
+                Mode.B => {}
+            }
+        }
+        return vec_len(v)
+    }
+    return 0
+}
+"#,
+        "Z2006",
+    );
+
+    // Direct return of `Vec.filled` from region inside `if`
+    assert_rejected(
+        "return_vec_filled_in_if",
+        r#"
+fn bad(flag: bool) -> Vec[i64] {
+    region r {
+        if flag {
+            return Vec[i64].filled(r, 4, 0)
+        }
+    }
+    region r2 {
+        return Vec[i64].new(r2)
+    }
+}
+fn main() -> i64 { return 0 }
+"#,
+        "Z2006",
+    );
+
+    // Nested region escape via `Vec.from`
+    assert_rejected(
+        "nested_region_escape_vec_from",
+        r#"
+fn main() -> i64 {
+    region outer {
+        var v = Vec[i64].new(outer)
+        region inner {
+            v = Vec[i64].from(inner, [1, 2, 3])
+        }
+        return vec_len(v)
+    }
+    return 0
+}
+"#,
+        "Z2006",
+    );
+
+    // Region-allocated Vec escaping into an outer struct field
+    assert_rejected(
+        "nested_region_escape_into_struct_field",
+        r#"
+struct Box { v: Vec[i64] }
+fn main() -> i64 {
+    region outer {
+        var b = Box { v: Vec[i64].new(outer) }
+        region inner {
+            b.v = Vec[i64].new(inner)
+        }
+        return vec_len(b.v)
+    }
+    return 0
+}
+"#,
+        "Z2006",
+    );
+
+    // Struct literal wrapping a region-allocated Vec escaping via return
+    assert_rejected(
+        "return_struct_wrapping_region_vec",
+        r#"
+struct Box { v: Vec[i64] }
+fn bad() -> Box {
+    region r {
+        return Box { v: Vec[i64].new(r) }
+    }
+}
+fn main() -> i64 { return 0 }
+"#,
+        "Z2006",
+    );
+
+    // Struct literal wrapping an inner-region Vec escaping into outer var
+    assert_rejected(
+        "nested_region_escape_struct_literal",
+        r#"
+struct Box { v: Vec[i64] }
+fn main() -> i64 {
+    region outer {
+        var b = Box { v: Vec[i64].new(outer) }
+        region inner {
+            b = Box { v: Vec[i64].filled(inner, 2, 7) }
+        }
+        return vec_len(b.v)
+    }
+    return 0
+}
+"#,
+        "Z2006",
+    );
+
+    // Positive: nested regions with early returns and scalar extraction MUST work cleanly
+    // (also exercises arena cleanup without double-free on repeated region exit/early return).
+    let src = r#"
+enum Pick { First, Second }
+
+fn compute(p: Pick, n: i64) -> i64 {
+    var acc = 0
+    for i in 0..n {
+        region outer {
+            var a = Vec[i64].from(outer, [1, 2, 3, i])
+            var local = 0
+            region inner {
+                let b = Vec[i64].filled(inner, 3, i + 1)
+                match p {
+                    Pick.First => { local = b[0] + b[2] }
+                    Pick.Second => { local = b[1] }
+                }
+                if i == 7 {
+                    return acc + local + a[3]
+                }
+            }
+            acc += local + a[0]
+        }
+    }
+    return acc
+}
+
+fn main() -> i64 {
+    println("${compute(Pick.First, 5)},${compute(Pick.First, 10)},${compute(Pick.Second, 5)}")
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    // First, 5: sum_{i=0..4} (2*(i+1) + 1) = (3 + 5 + 7 + 9 + 11) = 35
+    // First, 10: stops at i=7 => sum_{i=0..6} (2i+3) + (2*8 + 7) = 63 + 23 = 86
+    // Second, 5: sum_{i=0..4} ((i+1) + 1) = 2+3+4+5+6 = 20
+    assert_eq!(stdout, "35,86,20\n");
 }
 
 #[test]

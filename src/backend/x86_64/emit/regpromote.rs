@@ -152,10 +152,16 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
     for &(_, pslot) in &func.params {
         pinned.insert(pslot);
     }
-    let mut first_use: HashMap<SlotId, usize> = HashMap::new();
-    let mut last_use: HashMap<SlotId, usize> = HashMap::new();
+    let mut use_blocks: HashMap<SlotId, Vec<usize>> = HashMap::new();
+    let mut def_blocks: HashMap<SlotId, Vec<usize>> = HashMap::new();
     let mut use_count: HashMap<SlotId, usize> = HashMap::new();
     let mut block_has_clobber: Vec<bool> = Vec::with_capacity(func.blocks.len());
+    let id_to_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, bb)| (bb.id, i))
+        .collect();
 
     for (pos, bb) in func.blocks.iter().enumerate() {
         let mut clobbers = false;
@@ -172,9 +178,13 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
                     pinned.insert(*state_slot);
                     clobbers = true;
                 }
-                Inst::LoadSlot { slot, .. } | Inst::StoreSlot { slot, .. } => {
-                    first_use.entry(*slot).or_insert(pos);
-                    last_use.insert(*slot, pos);
+                Inst::LoadSlot { slot, .. } => {
+                    use_blocks.entry(*slot).or_default().push(pos);
+                    *use_count.entry(*slot).or_insert(0) += 1;
+                }
+                Inst::StoreSlot { slot, .. } => {
+                    def_blocks.entry(*slot).or_default().push(pos);
+                    use_blocks.entry(*slot).or_default().push(pos);
                     *use_count.entry(*slot).or_insert(0) += 1;
                 }
                 Inst::Call { .. }
@@ -237,6 +247,33 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
         block_has_clobber.push(clobbers);
     }
 
+    // Build CFG adjacency lists so r10/r11 promotion respects loop backedges and branches.
+    let n_blocks = func.blocks.len();
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    for (pos, bb) in func.blocks.iter().enumerate() {
+        let add_edge = |target: BlockId, succs: &mut [Vec<usize>], preds: &mut [Vec<usize>]| {
+            if let Some(&t) = id_to_pos.get(&target) {
+                succs[pos].push(t);
+                preds[t].push(pos);
+            }
+        };
+        match bb.term {
+            Terminator::Br(t) => add_edge(t, &mut succs, &mut preds),
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                add_edge(then_bb, &mut succs, &mut preds);
+                add_edge(else_bb, &mut succs, &mut preds);
+            }
+            Terminator::Ret(_)
+            | Terminator::Ret2(_, _)
+            | Terminator::Ret3(_, _, _)
+            | Terminator::Trap(_)
+            | Terminator::Unreachable => {}
+        }
+    }
+
     let mut cands: Vec<(SlotId, usize)> = func
         .slot_words
         .iter()
@@ -246,8 +283,45 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
             if w != 1 || pinned.contains(&sid) || slot_regs.contains_key(&sid) {
                 return None;
             }
-            let (&lo, &hi) = (first_use.get(&sid)?, last_use.get(&sid)?);
-            if lo > hi || block_has_clobber[lo..=hi].iter().any(|&c| c) {
+            let ublocks = use_blocks.get(&sid)?;
+            let dblocks = def_blocks.get(&sid)?;
+            if ublocks.iter().any(|&b| block_has_clobber[b]) {
+                return None;
+            }
+            // Forward reachability from definitions.
+            let mut from_def = vec![false; n_blocks];
+            let mut stack: Vec<usize> = Vec::new();
+            for &b in dblocks {
+                if !from_def[b] {
+                    from_def[b] = true;
+                    stack.push(b);
+                }
+            }
+            while let Some(b) = stack.pop() {
+                for &s in &succs[b] {
+                    if !from_def[s] {
+                        from_def[s] = true;
+                        stack.push(s);
+                    }
+                }
+            }
+            // Backward reachability from uses (includes loop bodies that return to a use header).
+            let mut to_use = vec![false; n_blocks];
+            for &b in ublocks {
+                if !to_use[b] {
+                    to_use[b] = true;
+                    stack.push(b);
+                }
+            }
+            while let Some(b) = stack.pop() {
+                for &p in &preds[b] {
+                    if !to_use[p] {
+                        to_use[p] = true;
+                        stack.push(p);
+                    }
+                }
+            }
+            if (0..n_blocks).any(|b| from_def[b] && to_use[b] && block_has_clobber[b]) {
                 return None;
             }
             Some((sid, *use_count.get(&sid).unwrap_or(&0)))

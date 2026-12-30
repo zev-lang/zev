@@ -57,7 +57,12 @@ impl Checker {
             ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
             ExprKind::Borrow { name, .. } => self.lookup_var(name).and_then(|v| v.region_depth),
             ExprKind::Call { callee, args, .. }
-                if callee == "arena_new" || callee == "vec_new" || callee == "sbuf_new" => {
+                if callee == "arena_new"
+                    || callee == "vec_new"
+                    || callee == "vec_filled"
+                    || callee == "vec_from"
+                    || callee == "sbuf_new" =>
+            {
                 if let Some(Expr {
                     kind: ExprKind::Ident(rname),
                     ..
@@ -68,6 +73,10 @@ impl Checker {
                     None
                 }
             }
+            ExprKind::StructInit { fields, .. } => fields
+                .iter()
+                .filter_map(|(_, e)| self.expr_region_origin(e))
+                .max(),
             ExprKind::StrInterp(_) => {
                 if self.regions.is_empty() {
                     None
@@ -311,6 +320,21 @@ impl Checker {
                             *span,
                         )),
                         Some(info) => {
+                            if let Some(val_region) = self.expr_region_origin(value)
+                                && val_region > info.decl_region_depth
+                            {
+                                self.diags.push(
+                                    Diagnostic::new(
+                                        "Z2006",
+                                        format!(
+                                            "region-allocated value cannot escape into outer struct field '{}.{}'",
+                                            base, field
+                                        ),
+                                        *span,
+                                    )
+                                    .with_help("keep the struct inside the same `region` block or store scalar values instead"),
+                                );
+                            }
                             let (struct_name, can_mutate) = match &info.ty {
                                 Type::Struct(s) => (Some(s.clone()), info.mutable),
                                 Type::Mut(inner) => match inner.as_ref() {
