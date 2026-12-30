@@ -10,6 +10,7 @@ pub(crate) mod ir_opt;
 pub(crate) mod lexer;
 pub(crate) mod loader;
 pub mod lsp;
+pub mod manifest;
 pub(crate) mod mono;
 pub(crate) mod parser;
 pub(crate) mod sema;

@@ -64,19 +64,11 @@ fn collect_project_zev_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn read_manifest_entry(dir: &Path) -> Option<String> {
-    if let Ok(text) = fs::read_to_string(dir.join("zev.toml")) {
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("entry") {
-                let rest = rest.trim_start();
-                if let Some(val) = rest.strip_prefix('=') {
-                    let val = val.trim().trim_matches('"').trim_matches('\'');
-                    if !val.is_empty() {
-                        return Some(val.to_string());
-                    }
-                }
-            }
+    if let Ok(m) = zev::manifest::Manifest::load(dir) {
+        if let Some(p) = m.resolve_entry(dir) {
+            return Some(p.to_string_lossy().to_string());
         }
+        return None;
     }
     if dir.join("src/main.zev").exists() {
         return Some("src/main.zev".to_string());
@@ -117,6 +109,35 @@ fn main() {
         if let Err(e) = zev::lsp::run_stdio() {
             eprintln!("error: lsp failed: {}", e);
             process::exit(1);
+        }
+        return;
+    }
+    if cmd == "lock" {
+        let dir = Path::new(".");
+        let m = match zev::manifest::Manifest::load(dir) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+        };
+        if let Err(e) = m.check_sdk(env!("CARGO_PKG_VERSION")) {
+            eprintln!("error: {}", e);
+            process::exit(1);
+        }
+        match zev::manifest::resolve_local_lock(dir, &m) {
+            Ok(lf) => {
+                let rendered = lf.render();
+                if let Err(e) = fs::write(dir.join("zev.lock"), &rendered) {
+                    eprintln!("error: failed to write zev.lock: {}", e);
+                    process::exit(1);
+                }
+                println!("wrote zev.lock ({} package(s))", lf.packages.len());
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
         }
         return;
     }
@@ -733,6 +754,7 @@ fn print_usage() {
     eprintln!("  zev test      [file.zev|dir] [--target <triple>] [--release] [--json]");
     eprintln!("  zev fmt       [file.zev] [--check] [--stdout]");
     eprintln!("  zev explain   <Zxxxx> [--json]");
+    eprintln!("  zev lock      (resolve local deps, check semver, write zev.lock with sha256)");
     eprintln!("  zev llms      [--full]");
     eprintln!("  zev lsp       (start stdio JSON-RPC language server)");
     eprintln!("  zev upgrade   (upgrade Zev toolchain from GitHub Releases)");
