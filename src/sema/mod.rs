@@ -1,3 +1,4 @@
+mod builtins_check;
 mod checker;
 mod expr;
 

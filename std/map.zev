@@ -94,6 +94,18 @@ fn map_delete[K: Hash + Eq, V](m: mut Map[K, V], key: K) -> bool {
     return false
 }
 
+fn map_rehash[K: Hash + Eq, V](src: ref Map[K, V], dst: mut Map[K, V]) {
+    let keys = src.keys
+    let vals = src.vals
+    let states = src.states
+    let n = vec_len(states)
+    for i in 0..n {
+        if states[i] == 1 {
+            map_insert[K, V](dst, keys[i], vals[i])
+        }
+    }
+}
+
 @test
 fn test_std_generic_map() -> i64 {
     region r {
@@ -109,6 +121,15 @@ fn test_std_generic_map() -> i64 {
         if !map_delete[i64, i64](mut m, 10) { return 6 }
         if is_some(map_lookup[i64, i64](m, 10)) { return 7 }
         if unwrap_or(map_lookup[i64, i64](m, 26), -1) != 260 { return 8 }
+
+        var m2 = Map[i64, i64] {
+            keys: Vec[i64].filled(r, 32, 0),
+            vals: Vec[i64].filled(r, 32, 0),
+            states: Vec[i64].filled(r, 32, 0),
+        }
+        map_rehash[i64, i64](m, mut m2)
+        if is_some(map_lookup[i64, i64](m2, 10)) { return 10 }
+        if unwrap_or(map_lookup[i64, i64](m2, 26), -1) != 260 { return 11 }
         return 0
     }
     return 9

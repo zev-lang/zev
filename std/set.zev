@@ -100,6 +100,17 @@ fn set_count[T](s: ref Set[T]) -> i64 {
     return count
 }
 
+fn set_rehash[T: Hash + Eq](src: ref Set[T], dst: mut Set[T]) {
+    let keys = src.keys
+    let states = src.states
+    let n = vec_len(states)
+    for i in 0..n {
+        if states[i] == 1 {
+            set_insert[T](dst, keys[i])
+        }
+    }
+}
+
 @test
 fn test_std_generic_set() -> i64 {
     region r {
@@ -116,6 +127,15 @@ fn test_std_generic_set() -> i64 {
         if !set_delete[i64](mut s, 10) { return 8 }
         if set_contains[i64](s, 10) { return 9 }
         if set_count[i64](s) != 1 { return 10 }
+
+        var s2 = Set[i64] {
+            keys: Vec[i64].filled(r, 32, 0),
+            states: Vec[i64].filled(r, 32, 0),
+        }
+        set_rehash[i64](s, mut s2)
+        if set_contains[i64](s2, 10) { return 12 }
+        if !set_contains[i64](s2, 26) { return 13 }
+        if set_count[i64](s2) != 1 { return 14 }
         return 0
     }
     return 11

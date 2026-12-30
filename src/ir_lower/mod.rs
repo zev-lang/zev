@@ -1,3 +1,4 @@
+mod builtins_vec;
 mod expr;
 mod pair;
 mod place;
