@@ -152,12 +152,16 @@ fn test_indexing_syntax_read_write_and_compound() -> i64 {
         if v[2] != 42 { return 3 }
         var sum = 0
         var i = 0
-        while i < vec_len(ref v) {
+        while i < v.vec_len() {
             sum += v[i]
             i += 1
         }
         // 10 + 25 + 42 = 77
         if sum != 77 { return 4 }
+        // Implicit read-only `ref` on user functions (struct + Vec)
+        if sum_vec(v) != 77 { return 5 }
+        let p = Point { x: -3, y: 4 }
+        if manhattan(p) != 7 { return 6 }
         return 0
     }
     return 99

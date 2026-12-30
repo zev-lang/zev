@@ -611,6 +611,7 @@ impl Checker {
                             Type::Vec(e) => Some(e.as_ref().clone()),
                             _ => None,
                         },
+                        Some(Type::Vec(ref e)) => Some(e.as_ref().clone()),
                         _ => None,
                     };
                     if elem_ty.is_none() {
@@ -659,7 +660,9 @@ impl Checker {
                         return Some(Type::I64);
                     }
                     let vt = self.check_expr(&args[0]);
-                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_))) {
+                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
+                        && !matches!(vt, Some(Type::Vec(_)))
+                    {
                         self.diags.push(Diagnostic::new("Z1005", "'vec_len' requires 'ref Vec[T]' or 'mut Vec[T]'", args[0].span));
                     }
                     return Some(Type::I64);
@@ -670,7 +673,9 @@ impl Checker {
                         return Some(Type::I64);
                     }
                     let vt = self.check_expr(&args[0]);
-                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_))) {
+                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
+                        && !matches!(vt, Some(Type::Vec(_)))
+                    {
                         self.diags.push(Diagnostic::new("Z1005", "'vec_cap' requires 'ref Vec[T]' or 'mut Vec[T]'", args[0].span));
                     }
                     return Some(Type::I64);
@@ -779,10 +784,11 @@ impl Checker {
                     ));
                 }
 
-                // Aliasing exclusivity check across arguments in the same call (Z2004)
+                // Aliasing exclusivity check across arguments in the same call (Z2004).
+                // Implicit read-only `ref` borrows for `ref T` parameters also participate in aliasing checks.
                 let mut ref_borrows: HashSet<&str> = HashSet::new();
                 let mut mut_borrows: HashSet<&str> = HashSet::new();
-                for arg in args {
+                for (i, arg) in args.iter().enumerate() {
                     if let ExprKind::Borrow { mutable, name } = &arg.kind {
                         if *mutable {
                             if mut_borrows.contains(name.as_str())
@@ -811,25 +817,45 @@ impl Checker {
                             }
                             ref_borrows.insert(name.as_str());
                         }
+                    } else if let ExprKind::Ident(name) = &arg.kind
+                        && matches!(sig.params.get(i), Some(Type::Ref(_)))
+                    {
+                        if mut_borrows.contains(name.as_str()) {
+                            self.diags.push(Diagnostic::new(
+                                "Z2004",
+                                format!(
+                                    "conflicting borrow of '{}' in call to '{}'",
+                                    name, callee
+                                ),
+                                arg.span,
+                            ).with_help("a variable cannot be borrowed as `ref` while also borrowed as `mut`"));
+                        }
+                        ref_borrows.insert(name.as_str());
                     }
                 }
 
                 for (i, arg) in args.iter().enumerate() {
                     if let Some(at) = self.check_expr(arg)
                         && let Some(expected) = sig.params.get(i)
-                            && !types_match(expected, &at) {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1005",
-                                    format!(
-                                        "argument {} to '{}': expected '{}', found '{}'",
-                                        i + 1,
-                                        callee,
-                                        expected.name(),
-                                        at.name()
-                                    ),
-                                    arg.span,
-                                ));
-                            }
+                    {
+                        // Allow implicit read-only `ref` borrow at call site when passing an Ident.
+                        let ok = types_match(expected, &at)
+                            || (matches!(arg.kind, ExprKind::Ident(_))
+                                && matches!(expected, Type::Ref(inner) if types_match(inner, &at)));
+                        if !ok {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!(
+                                    "argument {} to '{}': expected '{}', found '{}'",
+                                    i + 1,
+                                    callee,
+                                    expected.name(),
+                                    at.name()
+                                ),
+                                arg.span,
+                            ));
+                        }
+                    }
                 }
                 Some(sig.ret_ty)
             }
