@@ -16,6 +16,17 @@ impl<'a> FuncLowerer<'a> {
                 Type::Option(Box::new(Type::TypeParam("_".to_string())))
             }
             ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Call { callee, args, .. }
+                if callee == "as_str"
+                    && !self.func_param_tys.contains_key("as_str")
+                    && args.len() == 1
+                    && matches!(
+                        self.infer_expr_type(&args[0]),
+                        Type::StrBuf | Type::Ref(_) | Type::Mut(_)
+                    ) =>
+            {
+                Type::Str
+            }
             ExprKind::Call { callee, .. }
                 if crate::builtins::return_type(callee).is_some() =>
             {
