@@ -7,7 +7,7 @@ use super::super::SysAbi;
 pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
-    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32 (sockaddr_in[16] + one[4] + saved port)
+    enc.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48 (16-byte aligned; ip_le at [rbp-40]) (sockaddr_in[16] + one[4] + saved port)
     enc.emit(&[0x66, 0xC1, 0xC7, 8]); // rol di, 8 (htons(port))
     enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // mov [rbp - 8], rdi (save htons(port))
 
@@ -113,10 +113,10 @@ pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi:
 pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
-    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48 (16-byte aligned; ip_le at [rbp-40])
     enc.emit(&[0x66, 0xC1, 0xC6, 8]); // rol si, 8 (htons(port))
     enc.emit(&[0x48, 0x89, 0x75, 0xF8]); // mov [rbp - 8], rsi (sin_port)
-    enc.emit(&[0x89, 0x7D, 0xEC]); // mov [rbp - 20], edi (ip_le)
+    enc.emit(&[0x48, 0x89, 0x7D, 0xD8]); // mov [rbp - 40], rdi (ip_le, outside sockaddr [rbp-32..rbp-16])
 
     // socket(AF_INET=2, SOCK_STREAM=1, 0)
     enc.emit_mov_edi_imm32(2);
@@ -138,7 +138,7 @@ pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, 
     }
     enc.emit(&[0x0F, 0xB7, 0x45, 0xF8]);
     enc.emit(&[0x66, 0x89, 0x45, 0xE2]); // sin_port
-    enc.emit(&[0x8B, 0x45, 0xEC]);
+    enc.emit(&[0x8B, 0x45, 0xD8]);
     enc.emit(&[0x89, 0x45, 0xE4]); // sin_addr = ip_le
 
     // connect(fd, [rbp - 32], 16)
@@ -190,7 +190,7 @@ pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, 
 pub(in crate::backend::x86_64) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
-    enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
+    enc.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48 (16-byte aligned; ip_le at [rbp-40])
     enc.emit(&[0x66, 0xC1, 0xC7, 8]); // rol di, 8 (htons(port))
     enc.emit(&[0x48, 0x89, 0x7D, 0xF8]); // mov [rbp - 8], rdi
 
