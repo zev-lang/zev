@@ -293,6 +293,7 @@ fn main() {
     let mut error_format = ErrorFormat::Human;
     let mut target = Target::LinuxX86_64;
     let mut link_libs: Vec<String> = Vec::new();
+    let mut linker: Option<String> = None;
     let mut run_args: Vec<String> = Vec::new();
 
     let mut i = 1;
@@ -320,6 +321,14 @@ fn main() {
                     process::exit(2);
                 }
                 link_libs.push(args[i].clone());
+            }
+            "--linker" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing linker name after --linker");
+                    process::exit(2);
+                }
+                linker = Some(args[i].clone());
             }
             "-w" | "--write" => fmt_stdout = false,
             "--stdout" => fmt_stdout = true,
@@ -576,7 +585,7 @@ fn main() {
                 }
                 let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
                 if bin.is_object {
-                    if let Err(e) = link_object(&bin.bytes, &out_path, &link_libs) {
+                    if let Err(e) = link_object(&bin.bytes, &out_path, &link_libs, linker.as_deref()) {
                         eprintln!("error: {}", e);
                         process::exit(1);
                     }
@@ -611,7 +620,7 @@ fn main() {
                 }
                 let tmp = TempFile::new(env::temp_dir().join(format!("zev_run_{}", process::id())));
                 if bin.is_object {
-                    if let Err(e) = link_object(&bin.bytes, tmp.path(), &link_libs) {
+                    if let Err(e) = link_object(&bin.bytes, tmp.path(), &link_libs, linker.as_deref()) {
                         eprintln!("error: {}", e);
                         drop(tmp);
                         process::exit(1);
@@ -775,7 +784,12 @@ fn default_out_path(input: &str) -> PathBuf {
     )
 }
 
-fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Result<(), String> {
+fn link_object(
+    obj_bytes: &[u8],
+    out_path: &Path,
+    link_libs: &[String],
+    linker: Option<&str>,
+) -> Result<(), String> {
     let obj_path = TempFile::new(env::temp_dir().join(format!("zev_obj_{}.o", process::id())));
     fs::write(obj_path.path(), obj_bytes).map_err(|e| {
         format!(
@@ -785,6 +799,9 @@ fn link_object(obj_bytes: &[u8], out_path: &Path, link_libs: &[String]) -> Resul
         )
     })?;
     let mut cmd = Command::new("cc");
+    if let Some(ld) = linker {
+        cmd.arg(format!("-fuse-ld={}", ld));
+    }
     cmd.arg("-no-pie")
         .arg(obj_path.path())
         .arg("-o")
