@@ -236,6 +236,208 @@ pub(super) fn eliminate_bounds_checks(func: &mut IrFunc) {
             }
         }
     }
+
+    // Step 5: `idx = x & (len - 1)` bounds-check elimination (e.g. open-addressing hash maps).
+    eliminate_masked_bounds_checks(func);
+}
+
+/// Eliminate bounds checks on `vec[idx]` when every store to `idx` is masked with
+/// `len - 1` (where `len = vec_len(vec)`) and the access executes inside a loop
+/// guarded by `step < len` (guaranteeing `len > 0` whenever the body runs).
+fn eliminate_masked_bounds_checks(func: &mut IrFunc) {
+    // 1. Exclude slots that are address-taken or resized.
+    let mut bad_vec: HashSet<SlotId> = HashSet::new();
+    let mut bad_idx: HashSet<SlotId> = HashSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::AddrOfSlot { slot, .. } = *inst {
+                bad_vec.insert(slot);
+                bad_idx.insert(slot);
+            }
+        }
+    }
+    // Map VRegs loaded from slots across blocks (safe because slot origin is checked per op).
+    let mut vreg_slot: HashMap<VReg, SlotId> = HashMap::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let Inst::LoadSlot { dst, slot } = *inst {
+                vreg_slot.insert(dst, slot);
+            }
+        }
+    }
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match *inst {
+                Inst::VecPush { vec_ptr, .. }
+                | Inst::VecPop { vec_ptr, .. }
+                | Inst::VecClear { vec_ptr } => {
+                    if let Some(&s) = vreg_slot.get(&vec_ptr) {
+                        bad_vec.insert(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 2. Find `len_slot` defined once as `vec_len(vslot)` (and never overwritten).
+    let mut len_stores: HashMap<SlotId, usize> = HashMap::new();
+    let mut len_of_vec: HashMap<SlotId, SlotId> = HashMap::new();
+    for bb in &func.blocks {
+        let mut vl: HashMap<VReg, SlotId> = HashMap::new();
+        for inst in &bb.insts {
+            match *inst {
+                Inst::VecLen { dst, vec_ptr } => {
+                    if let Some(&vs) = vreg_slot.get(&vec_ptr)
+                        && !bad_vec.contains(&vs)
+                    {
+                        vl.insert(dst, vs);
+                    }
+                }
+                Inst::StoreSlot { slot, src } => {
+                    *len_stores.entry(slot).or_insert(0) += 1;
+                    if let Some(&vs) = vl.get(&src) {
+                        len_of_vec.insert(slot, vs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    len_of_vec.retain(|ls, _| len_stores.get(ls).copied().unwrap_or(0) == 1);
+    if len_of_vec.is_empty() {
+        return;
+    }
+
+    // 3. Find `idx_slot` where every `StoreSlot` is masked with `len_slot - 1`.
+    let mut idx_bound: HashMap<SlotId, SlotId> = HashMap::new(); // idx_slot -> len_slot
+    for bb in &func.blocks {
+        let mut consts: HashMap<VReg, i64> = HashMap::new();
+        let mut len_minus1: HashMap<VReg, SlotId> = HashMap::new();
+        let mut masked_by: HashMap<VReg, SlotId> = HashMap::new();
+        for inst in &bb.insts {
+            match *inst {
+                Inst::ConstInt { dst, val } => {
+                    consts.insert(dst, val);
+                }
+                Inst::Sub { dst, lhs, rhs, .. }
+                    if consts.get(&rhs) == Some(&1)
+                        && let Some(&ls) = vreg_slot.get(&lhs)
+                        && len_of_vec.contains_key(&ls) =>
+                {
+                    len_minus1.insert(dst, ls);
+                }
+                Inst::BitAnd { dst, lhs, rhs } => {
+                    if let Some(&ls) = len_minus1.get(&rhs) {
+                        masked_by.insert(dst, ls);
+                    } else if let Some(&ls) = len_minus1.get(&lhs) {
+                        masked_by.insert(dst, ls);
+                    }
+                }
+                Inst::StoreSlot { slot, src } if !bad_idx.contains(&slot) => {
+                    if let Some(&ls) = masked_by.get(&src) {
+                        match idx_bound.get(&slot) {
+                            None => {
+                                idx_bound.insert(slot, ls);
+                            }
+                            Some(&prev) if prev == ls => {}
+                            Some(_) => {
+                                bad_idx.insert(slot);
+                            }
+                        }
+                    } else {
+                        bad_idx.insert(slot);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    idx_bound.retain(|is, _| !bad_idx.contains(is));
+    if idx_bound.is_empty() {
+        return;
+    }
+
+    // 4. Find loops guarded by `step < len_slot` (where `len_slot` is proven > 0 inside the body).
+    let bb_pos: HashMap<BlockId, usize> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let mut guarded_ranges: Vec<(usize, usize, SlotId)> = Vec::new();
+    for (hpos, hb) in func.blocks.iter().enumerate() {
+        let (cmp_dst, then_bb) = match hb.term {
+            Terminator::CondBr { cond, then_bb, .. } => (cond, then_bb),
+            _ => continue,
+        };
+        let Some(Inst::Cmp {
+            dst,
+            op: CmpOp::Lt,
+            lhs: _,
+            rhs,
+        }) = hb.insts.last()
+        else {
+            continue;
+        };
+        if *dst != cmp_dst {
+            continue;
+        }
+        let Some(&ls) = vreg_slot.get(rhs) else {
+            continue;
+        };
+        if !len_of_vec.contains_key(&ls) {
+            continue;
+        }
+        let Some(&tpos) = bb_pos.get(&then_bb) else {
+            continue;
+        };
+        if tpos <= hpos {
+            continue;
+        }
+        let mut max_back = tpos;
+        let mut found = false;
+        for (p, b) in func.blocks.iter().enumerate().skip(tpos) {
+            if matches!(b.term, Terminator::Br(t) if t == hb.id)
+                || matches!(b.term, Terminator::CondBr { then_bb: tb, else_bb: eb, .. } if tb == hb.id || eb == hb.id)
+            {
+                max_back = p;
+                found = true;
+            }
+        }
+        if found {
+            guarded_ranges.push((tpos, max_back, ls));
+        }
+    }
+
+    // 5. Clear `checked` on `vslot[idx_slot]` inside guarded loop bodies.
+    for (start_pos, end_pos, ls) in guarded_ranges {
+        let Some(&vs) = len_of_vec.get(&ls) else {
+            continue;
+        };
+        for bb in &mut func.blocks[start_pos..=end_pos] {
+            for inst in &mut bb.insts {
+                if let Inst::VecGet {
+                    vec_ptr,
+                    idx,
+                    checked,
+                    ..
+                }
+                | Inst::VecSet {
+                    vec_ptr,
+                    idx,
+                    checked,
+                    ..
+                } = inst
+                    && vreg_slot.get(vec_ptr) == Some(&vs)
+                    && let Some(&is) = vreg_slot.get(idx)
+                    && idx_bound.get(&is) == Some(&ls)
+                {
+                    *checked = false;
+                }
+            }
+        }
+    }
 }
 
 /// Hoist `data_ptr = [vec + 0]` into a dedicated local slot for unresized `Vec`

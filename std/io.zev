@@ -1,18 +1,6 @@
-fn println(s: str) -> i64 {
-    let n1 = write_str(s)
-    let n2 = write_str("\n")
-    return n1 + n2
-}
-
 fn println_i64(n: i64) -> i64 {
     let n1 = print_i64(n)
     let n2 = write_str("\n")
-    return n1 + n2
-}
-
-fn eprintln(s: str) -> i64 {
-    let n1 = eprint_str(s)
-    let n2 = eprint_str("\n")
     return n1 + n2
 }
 
