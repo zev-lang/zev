@@ -98,28 +98,13 @@ fn main() -> i64 {
     region r {
         let room = 10000
         let map_cap = 32768
-        var next = Vec[i64].with_cap(r, 10001)
-        var before = Vec[i64].with_cap(r, 10001)
-        var keys = Vec[i64].with_cap(r, 10001)
-        var values = Vec[i64].with_cap(r, 10001)
-        var z = 0
-        while z < 10001 {
-            vec_push(mut next, 0)
-            vec_push(mut before, 0)
-            vec_push(mut keys, 0)
-            vec_push(mut values, 0)
-            z += 1
-        }
-        var m_keys = Vec[i64].with_cap(r, map_cap)
-        var m_vals = Vec[i64].with_cap(r, map_cap)
-        var m_states = Vec[i64].with_cap(r, map_cap)
-        var mz = 0
-        while mz < map_cap {
-            vec_push(mut m_keys, 0)
-            vec_push(mut m_vals, 0)
-            vec_push(mut m_states, 0)
-            mz += 1
-        }
+        var next = Vec[i64].filled(r, 10001, 0)
+        var before = Vec[i64].filled(r, 10001, 0)
+        var keys = Vec[i64].filled(r, 10001, 0)
+        var values = Vec[i64].filled(r, 10001, 0)
+        var m_keys = Vec[i64].filled(r, map_cap, 0)
+        var m_vals = Vec[i64].filled(r, map_cap, 0)
+        var m_states = Vec[i64].filled(r, map_cap, 0)
         var used = 0
         var hits = 0
         var sum = 0

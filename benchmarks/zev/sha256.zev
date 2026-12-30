@@ -64,12 +64,7 @@ fn digest(message: ref Vec[u8], k: ref Vec[i64], h: mut Vec[i64], w: mut Vec[i64
 fn main() -> i64 {
     region r {
         let n = 33554432
-        var message = Vec[u8].with_cap(r, n)
-        var i = 0
-        while i < n {
-            vec_push(mut message, 0 as u8)
-            i += 1
-        }
+        var message = Vec[u8].filled(r, n, 0 as u8)
         var j = 0
         while j < n {
             message[j] = 97 as u8
@@ -149,12 +144,7 @@ fn main() -> i64 {
         vec_push(mut h, 2600822924)
         vec_push(mut h, 528734635)
         vec_push(mut h, 1541459225)
-        var w = Vec[i64].with_cap(r, 64)
-        var wi = 0
-        while wi < 64 {
-            vec_push(mut w, 0)
-            wi += 1
-        }
+        var w = Vec[i64].filled(r, 64, 0)
         digest(message, k, mut h, mut w)
         println("${h[0] * 1000003 + h[7]}")
         return 0

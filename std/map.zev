@@ -97,14 +97,9 @@ fn map_delete[K: Hash + Eq, V](m: mut Map[K, V], key: K) -> bool {
 @test
 fn test_std_generic_map() -> i64 {
     region r {
-        var ks = Vec[i64].with_cap(r, 16)
-        var vs = Vec[i64].with_cap(r, 16)
-        var ss = Vec[i64].with_cap(r, 16)
-        for i in 0..16 {
-            vec_push(mut ks, 0)
-            vec_push(mut vs, 0)
-            vec_push(mut ss, 0)
-        }
+        var ks = Vec[i64].filled(r, 16, 0)
+        var vs = Vec[i64].filled(r, 16, 0)
+        var ss = Vec[i64].filled(r, 16, 0)
         var m = Map[i64, i64] { keys: ks, vals: vs, states: ss }
         if !map_insert[i64, i64](mut m, 10, 100) { return 1 }
         if !map_insert[i64, i64](mut m, 26, 260) { return 2 }

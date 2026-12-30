@@ -536,7 +536,7 @@ fn rewrite_expr(ctx: &mut MonoCtx, expr: &mut Expr) {
             for a in args.iter_mut() {
                 rewrite_expr(ctx, a);
             }
-            if !type_args.is_empty() && callee != "vec_new" {
+            if !type_args.is_empty() && callee != "vec_new" && callee != "vec_filled" {
                 if let Some(tpl) = ctx.func_templates.get(callee.as_str()).cloned() {
                     let mangled = mangle(callee, type_args);
                     if ctx.inst_funcs.insert(mangled.clone()) {

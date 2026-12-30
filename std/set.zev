@@ -103,12 +103,8 @@ fn set_count[T](s: ref Set[T]) -> i64 {
 @test
 fn test_std_generic_set() -> i64 {
     region r {
-        var ks = Vec[i64].with_cap(r, 16)
-        var ss = Vec[i64].with_cap(r, 16)
-        for i in 0..16 {
-            vec_push(mut ks, 0)
-            vec_push(mut ss, 0)
-        }
+        var ks = Vec[i64].filled(r, 16, 0)
+        var ss = Vec[i64].filled(r, 16, 0)
         var s = Set[i64] { keys: ks, states: ss }
         if !set_insert[i64](mut s, 10) { return 1 }
         if !set_insert[i64](mut s, 26) { return 2 }

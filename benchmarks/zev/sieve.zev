@@ -1,11 +1,6 @@
 fn sieve(n: i64) -> i64 {
     region r {
-        var composite = Vec[u8].with_cap(r, n)
-        var fill = 0
-        while fill < n {
-            vec_push(mut composite, 0 as u8)
-            fill += 1
-        }
+        var composite = Vec[u8].filled(r, n, 0 as u8)
         var p = 2
         while p * p < n {
             if (composite[p] as i64) == 0 {

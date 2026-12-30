@@ -354,7 +354,7 @@ impl Parser {
                         // Generic enum variant init: `Maybe[i64].Just(42)` or `Maybe[i64].Nothing`
                         self.advance(); // '.'
                         let (variant, mut end) = self.expect_ident("variant name")?;
-                        if name == "Vec" && matches!(variant.as_str(), "new" | "with_cap") {
+                        if name == "Vec" && matches!(variant.as_str(), "new" | "with_cap" | "filled") {
                             self.expect(&TokenKind::LParen, "'('")?;
                             let mut args = Vec::new();
                             while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
@@ -372,9 +372,14 @@ impl Parser {
                                     span: close.span,
                                 });
                             }
+                            let callee = if variant == "filled" {
+                                "vec_filled"
+                            } else {
+                                "vec_new"
+                            };
                             return Ok(Expr {
                                 kind: ExprKind::Call {
-                                    callee: "vec_new".to_string(),
+                                    callee: callee.to_string(),
                                     type_args,
                                     args,
                                 },

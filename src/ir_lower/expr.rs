@@ -782,7 +782,8 @@ impl<'a> FuncLowerer<'a> {
                     return dst;
                 }
 
-                if callee == "vec_new" {
+                if callee == "vec_new" || callee == "vec_filled" {
+                    let is_filled = callee == "vec_filled";
                     let rname = match &args[0].kind {
                         ExprKind::Ident(n) => n.clone(),
                         _ => unreachable!(),
@@ -794,7 +795,8 @@ impl<'a> FuncLowerer<'a> {
                             Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
                         )
                     });
-                    let mut cap = self.lower_expr(&args[1]);
+                    let count_v = self.lower_expr(&args[1]);
+                    let mut cap = count_v;
                     if is_pair {
                         let one = self.new_vreg();
                         self.emit(Inst::ConstInt { dst: one, val: 1 });
@@ -816,6 +818,127 @@ impl<'a> FuncLowerer<'a> {
                         cap,
                         is_u8,
                     });
+                    if is_filled {
+                        let vec_slot = self.new_slot(1);
+                        self.emit(Inst::StoreSlot {
+                            slot: vec_slot,
+                            src: dst,
+                        });
+                        let n_slot = self.new_slot(1);
+                        self.emit(Inst::StoreSlot {
+                            slot: n_slot,
+                            src: count_v,
+                        });
+                        let idx_slot = self.new_slot(1);
+                        let zero = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: zero, val: 0 });
+                        self.emit(Inst::StoreSlot {
+                            slot: idx_slot,
+                            src: zero,
+                        });
+                        let (val_w1, val_w2) = if is_pair {
+                            let (t, v) = self.lower_pair_expr(&args[2]);
+                            (t, Some(v))
+                        } else {
+                            (self.lower_expr(&args[2]), None)
+                        };
+                        let val_slot = self.new_slot(1);
+                        self.emit(Inst::StoreSlot {
+                            slot: val_slot,
+                            src: val_w1,
+                        });
+                        let val2_slot = val_w2.map(|v| {
+                            let s = self.new_slot(1);
+                            self.emit(Inst::StoreSlot { slot: s, src: v });
+                            s
+                        });
+                        let head_bb = self.new_block();
+                        let body_bb = self.new_block();
+                        let exit_bb = self.new_block();
+                        self.set_term(Terminator::Br(head_bb));
+
+                        self.cur_bb = head_bb;
+                        let iv = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: iv,
+                            slot: idx_slot,
+                        });
+                        let nv = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: nv,
+                            slot: n_slot,
+                        });
+                        let cond = self.new_vreg();
+                        self.emit(Inst::Cmp {
+                            dst: cond,
+                            op: CmpOp::Lt,
+                            lhs: iv,
+                            rhs: nv,
+                        });
+                        self.set_term(Terminator::CondBr {
+                            cond,
+                            then_bb: body_bb,
+                            else_bb: exit_bb,
+                        });
+
+                        self.cur_bb = body_bb;
+                        let vp = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: vp,
+                            slot: vec_slot,
+                        });
+                        let v1 = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: v1,
+                            slot: val_slot,
+                        });
+                        self.emit(Inst::VecPush {
+                            vec_ptr: vp,
+                            val: v1,
+                            is_u8,
+                        });
+                        if let Some(vs2) = val2_slot {
+                            let vp2 = self.new_vreg();
+                            self.emit(Inst::LoadSlot {
+                                dst: vp2,
+                                slot: vec_slot,
+                            });
+                            let v2 = self.new_vreg();
+                            self.emit(Inst::LoadSlot { dst: v2, slot: vs2 });
+                            self.emit(Inst::VecPush {
+                                vec_ptr: vp2,
+                                val: v2,
+                                is_u8: false,
+                            });
+                        }
+                        let iv2 = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: iv2,
+                            slot: idx_slot,
+                        });
+                        let one = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: one, val: 1 });
+                        let next_i = self.new_vreg();
+                        self.emit(Inst::Add {
+                            dst: next_i,
+                            lhs: iv2,
+                            rhs: one,
+                            check_overflow: false,
+                        });
+                        self.emit(Inst::StoreSlot {
+                            slot: idx_slot,
+                            src: next_i,
+                        });
+                        self.set_term(Terminator::Br(head_bb));
+
+                        self.cur_bb = exit_bb;
+                        let out_v = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: out_v,
+                            slot: vec_slot,
+                        });
+                        return out_v;
+                    }
                     return dst;
                 }
                 if callee == "vec_push" {
