@@ -130,12 +130,12 @@ fn json_find_value_pos(src: str, key: str) -> i64 {
     return -1
 }
 
-// Returns the zero-copy string value for `key`, or `""` if missing / not a string.
-fn json_get_str(src: str, key: str) -> str {
+// Returns the zero-copy string value for `key`, or `None` if missing / not a string.
+fn json_get_str(src: str, key: str) -> Option[str] {
     let vpos = json_find_value_pos(src, key)
     let n = str_len(src)
     if vpos < 0 || vpos >= n || (str_byte_at(src, vpos) as i64) != 34 {
-        return ""
+        return None
     }
     let start = vpos + 1
     var j = start
@@ -146,15 +146,15 @@ fn json_get_str(src: str, key: str) -> str {
             j += 1
         }
     }
-    return str_slice(src, start, j)
+    return Some(str_slice(src, start, j))
 }
 
-// Parses a signed integer value for `key`, returning `fallback` if absent / invalid.
-fn json_get_i64(src: str, key: str, fallback: i64) -> i64 {
+// Parses a signed integer value for `key`, returning `None` if absent / invalid.
+fn json_get_i64(src: str, key: str) -> Option[i64] {
     let vpos = json_find_value_pos(src, key)
     let n = str_len(src)
     if vpos < 0 || vpos >= n {
-        return fallback
+        return None
     }
     var i = vpos
     var neg = false
@@ -163,11 +163,11 @@ fn json_get_i64(src: str, key: str, fallback: i64) -> i64 {
         i = i + 1
     }
     if i >= n {
-        return fallback
+        return None
     }
     let d0 = str_byte_at(src, i) as i64
     if d0 < 48 || d0 > 57 {
-        return fallback
+        return None
     }
     var acc = 0
     while i < n {
@@ -179,25 +179,25 @@ fn json_get_i64(src: str, key: str, fallback: i64) -> i64 {
         i += 1
     }
     if neg {
-        return 0 - acc
+        return Some(0 - acc)
     }
-    return acc
+    return Some(acc)
 }
 
-// Parses a boolean value for `key`, returning `fallback` if absent / invalid.
-fn json_get_bool(src: str, key: str, fallback: bool) -> bool {
+// Parses a boolean value for `key`, returning `None` if absent / invalid.
+fn json_get_bool(src: str, key: str) -> Option[bool] {
     let vpos = json_find_value_pos(src, key)
     let n = str_len(src)
     if vpos < 0 || vpos >= n {
-        return fallback
+        return None
     }
     if vpos + 4 <= n && str_eq(str_slice(src, vpos, vpos + 4), "true") {
-        return true
+        return Some(true)
     }
     if vpos + 5 <= n && str_eq(str_slice(src, vpos, vpos + 5), "false") {
-        return false
+        return Some(false)
     }
-    return fallback
+    return None
 }
 
 @test
@@ -215,19 +215,22 @@ fn test_std_json() -> i64 {
         if !str_eq(doc, "{\"runtime\":\"zev\",\"port\":3000,\"delta\":-7,\"ok\":true}") {
             return 1
         }
-        if !str_eq(json_get_str(doc, "runtime"), "zev") {
+        if !str_eq(unwrap_or(json_get_str(doc, "runtime"), ""), "zev") {
             return 2
         }
-        if json_get_i64(doc, "port", 0) != 3000 {
+        if is_some(json_get_str(doc, "missing_str")) {
+            return 8
+        }
+        if unwrap_or(json_get_i64(doc, "port"), 0) != 3000 {
             return 3
         }
-        if json_get_i64(doc, "delta", 0) != -7 {
+        if unwrap_or(json_get_i64(doc, "delta"), 0) != -7 {
             return 4
         }
-        if !json_get_bool(doc, "ok", false) {
+        if !unwrap_or(json_get_bool(doc, "ok"), false) {
             return 5
         }
-        if json_get_i64(doc, "missing", 99) != 99 {
+        if is_some(json_get_i64(doc, "missing")) {
             return 6
         }
         return 0

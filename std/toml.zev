@@ -60,7 +60,7 @@ fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
     return false
 }
 
-fn toml_get_bool(src: str, section: str, key: str, default_val: bool) -> bool {
+fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
     let n = str_len(src)
     var i = 0
     var in_sec = str_len(section) == 0
@@ -93,10 +93,10 @@ fn toml_get_bool(src: str, section: str, key: str, default_val: bool) -> bool {
                             p = p + 1
                         }
                         if p + 4 <= le && str_eq(str_slice(src, p, p + 4), "true") {
-                            return true
+                            return Some(true)
                         }
                         if p + 5 <= le && str_eq(str_slice(src, p, p + 5), "false") {
-                            return false
+                            return Some(false)
                         }
                     }
                 }
@@ -107,28 +107,28 @@ fn toml_get_bool(src: str, section: str, key: str, default_val: bool) -> bool {
             i = i + 1
         }
     }
-    return default_val
+    return None
 }
 
 @test
 fn test_toml_reader() -> i64 {
     let cfg = "# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n"
     region r {
-        var name = sbuf_new(r, 64)
-        if !toml_get_string(cfg, "package", "name", mut name) || !str_eq(sbuf_as_str(ref name), "kax") {
+        var name = StrBuf.with_cap(r, 64)
+        if !toml_get_string(cfg, "package", "name", mut name) || !str_eq(sbuf_as_str(name), "kax") {
             return 1
         }
-        var ver = sbuf_new(r, 64)
-        if !toml_get_string(cfg, "package", "version", mut ver) || !str_eq(sbuf_as_str(ref ver), "0.1.0") {
+        var ver = StrBuf.with_cap(r, 64)
+        if !toml_get_string(cfg, "package", "version", mut ver) || !str_eq(sbuf_as_str(ver), "0.1.0") {
             return 2
         }
-        if !toml_get_bool(cfg, "permissions", "net", false) {
+        if !unwrap_or(toml_get_bool(cfg, "permissions", "net"), false) {
             return 3
         }
-        if toml_get_bool(cfg, "permissions", "fs", true) {
+        if unwrap_or(toml_get_bool(cfg, "permissions", "fs"), true) {
             return 4
         }
-        if toml_get_bool(cfg, "permissions", "env", false) {
+        if is_some(toml_get_bool(cfg, "permissions", "env")) {
             return 5
         }
     }

@@ -83,24 +83,20 @@ fn sbuf_push_i64(buf: mut StrBuf, val: i64) {
     }
 }
 
-fn str_find_byte(s: str, target: i64, start: i64) -> i64 {
+fn str_find_byte(s: str, target: i64, start: i64) -> Option[i64] {
     let n = str_len(s)
     var i = start
     while i < n {
         if (str_byte_at(s, i) as i64) == target {
-            return i
+            return Some(i)
         }
-        i = i + 1
+        i += 1
     }
-    return -1
+    return None
 }
 
 fn str_line_end(s: str, start: i64) -> i64 {
-    let nl = str_find_byte(s, 10, start)
-    if nl < 0 {
-        return str_len(s)
-    }
-    return nl
+    return unwrap_or(str_find_byte(s, 10, start), str_len(s))
 }
 
 fn str_line_count(s: str) -> i64 {

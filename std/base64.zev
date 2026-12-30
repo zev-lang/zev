@@ -47,11 +47,12 @@ fn base64_encode_str(src: str, out: mut StrBuf) {
     }
 }
 
-fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
+fn base64_decode_str(src: str, out: mut StrBuf) -> Result[i64, i64] {
     let n = str_len(src)
     if n % 4 != 0 {
-        return 1
+        return Err(1)
     }
+    var written = 0
     var i = 0
     while i < n {
         let c0 = str_byte_at(src, i)
@@ -61,7 +62,7 @@ fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
         let v0 = b64_dec_val(c0)
         let v1 = b64_dec_val(c1)
         if v0 < 0 || v1 < 0 {
-            return 1
+            return Err(2)
         }
         var v2 = 0
         var v3 = 0
@@ -69,23 +70,26 @@ fn base64_decode_str(src: str, out: mut StrBuf) -> i64 {
         let pad3 = c3 == 61
         if !pad2 {
             v2 = b64_dec_val(c2)
-            if v2 < 0 { return 1 }
+            if v2 < 0 { return Err(2) }
         }
         if !pad3 {
             v3 = b64_dec_val(c3)
-            if v3 < 0 { return 1 }
+            if v3 < 0 { return Err(2) }
         }
         let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
         sbuf_push_byte(out, (triple >> 16) & 255)
+        written += 1
         if !pad2 {
             sbuf_push_byte(out, (triple >> 8) & 255)
+            written += 1
         }
         if !pad3 {
             sbuf_push_byte(out, triple & 255)
+            written += 1
         }
         i += 4
     }
-    return 0
+    return Ok(written)
 }
 
 @test
@@ -112,16 +116,18 @@ fn test_base64_rfc4648_vectors() -> i64 {
         if !str_eq(sbuf_as_str(e5), "Zm9vYmFy") { return 5 }
 
         var d1 = StrBuf.with_cap(r, 32)
-        if base64_decode_str("Zm9vYmFy", mut d1) != 0 || !str_eq(sbuf_as_str(d1), "foobar") {
+        let r1 = base64_decode_str("Zm9vYmFy", mut d1)
+        if !is_ok(r1) || unwrap_or(r1, -1) != 6 || !str_eq(sbuf_as_str(d1), "foobar") {
             return 6
         }
         var d2 = StrBuf.with_cap(r, 32)
-        if base64_decode_str("Zg==", mut d2) != 0 || !str_eq(sbuf_as_str(d2), "f") {
+        let r2 = base64_decode_str("Zg==", mut d2)
+        if !is_ok(r2) || unwrap_or(r2, -1) != 1 || !str_eq(sbuf_as_str(d2), "f") {
             return 7
         }
         // Invalid length must fail.
         var d3 = StrBuf.with_cap(r, 32)
-        if base64_decode_str("abc", mut d3) == 0 {
+        if is_ok(base64_decode_str("abc", mut d3)) {
             return 8
         }
     }

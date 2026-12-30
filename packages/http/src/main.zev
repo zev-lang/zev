@@ -402,7 +402,7 @@ fn test_std_http() -> i64 {
     if !str_eq(body, "{\"name\":\"zev\"}") {
         return 3
     }
-    if !str_eq(json_get_str(body, "name"), "zev") {
+    if !str_eq(unwrap_or(json_get_str(body, "name"), ""), "zev") {
         return 4
     }
     region arena {

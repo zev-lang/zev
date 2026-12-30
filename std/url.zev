@@ -1,19 +1,22 @@
 // Pure-Zev RFC 3986 URL parser (zero dependencies).
 // Extracts scheme, host, port, path, and query into caller-owned StrBufs.
 
-fn url_parse_u64(s: str) -> i64 {
+fn url_parse_u64(s: str) -> Result[i64, i64] {
     let n = str_len(s)
+    if n == 0 {
+        return Err(1)
+    }
     var val = 0
     var i = 0
     while i < n {
         let ch = str_byte_at(s, i)
         if ch < 48 || ch > 57 {
-            return -1
+            return Err(2)
         }
         val = val * 10 + (ch - 48)
         i += 1
     }
-    return val
+    return Ok(val)
 }
 
 // Parse `url` into `(scheme_out, host_out, path_out, query_out)` and return numeric port
@@ -64,7 +67,11 @@ query_out: mut StrBuf,
     }
     if colon >= 0 {
         sbuf_push_str(host_out, str_slice(url, auth_start, colon))
-        let parsed_port = url_parse_u64(str_slice(url, colon + 1, auth_end))
+        let parsed_res = url_parse_u64(str_slice(url, colon + 1, auth_end))
+        if !is_ok(parsed_res) {
+            return -1
+        }
+        let parsed_port = unwrap_or(parsed_res, -1)
         if parsed_port < 0 || parsed_port > 65535 {
             return -1
         }

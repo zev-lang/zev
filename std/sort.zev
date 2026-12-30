@@ -88,23 +88,9 @@ fn is_sorted_i64(v: ref Vec[i64]) -> bool {
     return true
 }
 
-// Returns index of `target` in an ascending-sorted `Vec[i64]`, or -1 if absent.
-fn binary_search_i64(v: ref Vec[i64], target: i64) -> i64 {
-    var lo = 0
-    var hi = vec_len(v) - 1
-    while lo <= hi {
-        let mid = lo + (hi - lo) / 2
-        let val = v[mid]
-        if val == target {
-            return mid
-        } else if val < target {
-            lo = mid + 1
-        } else {
-            hi = mid - 1
-        }
-    }
-    return -1
-}
+// (Use `std.algo::vec_binary_search` for Option-returning binary search.)
+
+import std.algo
 
 @test
 fn test_std_sort() -> i64 {
@@ -121,10 +107,10 @@ fn test_std_sort() -> i64 {
             return 1
         }
         let first = v[0]
-        if binary_search_i64(v, first) != 0 {
+        if unwrap_or(vec_binary_search(v, first), -1) != 0 {
             return 2
         }
-        if binary_search_i64(v, 9999) != -1 {
+        if is_some(vec_binary_search(v, 9999)) {
             return 3
         }
 
