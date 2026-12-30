@@ -613,42 +613,13 @@ impl<'a> FuncLowerer<'a> {
                 if let Some(pair) = self.lower_pair_builtin(expr) {
                     return pair;
                 }
-                let mut arg_regs = Vec::with_capacity(args.len());
-                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
-                for (i, a) in args.iter().enumerate() {
-                    if matches!(
-                        param_tys.get(i),
-                        Some(Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str)
-                    ) {
-                        let (t, v) = self.lower_pair_expr(a);
-                        arg_regs.push(t);
-                        arg_regs.push(v);
-                    } else if matches!(param_tys.get(i), Some(Type::Ref(_)))
-                        && let ExprKind::Ident(name) = &a.kind
-                    {
-                        let (slot, ty, is_indirect) = self.lookup_var_ext(name);
-                        let dst = self.new_vreg();
-                        match ty {
-                            Type::Ref(_) | Type::Mut(_) => {
-                                self.emit(Inst::LoadSlot { dst, slot });
-                            }
-                            _ if is_indirect => {
-                                self.emit(Inst::LoadSlot { dst, slot });
-                            }
-                            _ => {
-                                self.emit(Inst::AddrOfSlot { dst, slot });
-                            }
-                        }
-                        arg_regs.push(dst);
-                    } else {
-                        arg_regs.push(self.lower_expr(a));
-                    }
-                }
+                let (resolved_callee, is_method_call) = self.resolve_call_target(callee, args);
+                let arg_regs = self.lower_call_args(&resolved_callee, args, is_method_call);
                 let (dst_tag, dst_val) = (self.new_vreg(), self.new_vreg());
                 self.emit(Inst::Call2 {
                     dst_tag,
                     dst_val,
-                    callee: callee.clone(),
+                    callee: resolved_callee,
                     args: arg_regs,
                 });
                 (dst_tag, dst_val)

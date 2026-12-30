@@ -1011,62 +1011,9 @@ impl<'a> FuncLowerer<'a> {
                     };
                 }
 
-                let mut resolved_callee = callee.clone();
-                let mut is_method_call = false;
-                if !self.func_param_tys.contains_key(callee)
-                    && let Some(a0) = args.first()
-                {
-                    let recv_ty = self.infer_expr_type(a0);
-                    if let Some(tname) = recv_ty.method_type_name() {
-                        let mangled = format!("{}__{}", tname, callee);
-                        if self.func_param_tys.contains_key(&mangled) {
-                            resolved_callee = mangled;
-                            is_method_call = true;
-                        }
-                    }
-                }
+                let (resolved_callee, is_method_call) = self.resolve_call_target(callee, args);
                 let callee = &resolved_callee;
-                let mut arg_regs = Vec::with_capacity(args.len());
-                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
-                for (i, a) in args.iter().enumerate() {
-                    if let Some(pt) = param_tys.get(i) {
-                        if pt.is_triple_ty() {
-                            let (t, w1, w2) = self.lower_triple_expr(a);
-                            arg_regs.push(t);
-                            arg_regs.push(w1);
-                            arg_regs.push(w2);
-                        } else if matches!(
-                            pt,
-                            Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
-                        ) {
-                            let (t, v) = self.lower_pair_expr(a);
-                            arg_regs.push(t);
-                            arg_regs.push(v);
-                        } else if (matches!(pt, Type::Ref(_))
-                            || (is_method_call && i == 0 && matches!(pt, Type::Mut(_))))
-                            && let ExprKind::Ident(name) = &a.kind
-                        {
-                            let (slot, ty, is_indirect) = self.lookup_var_ext(name);
-                            let dst = self.new_vreg();
-                            match ty {
-                                Type::Ref(_) | Type::Mut(_) => {
-                                    self.emit(Inst::LoadSlot { dst, slot });
-                                }
-                                _ if is_indirect => {
-                                    self.emit(Inst::LoadSlot { dst, slot });
-                                }
-                                _ => {
-                                    self.emit(Inst::AddrOfSlot { dst, slot });
-                                }
-                            }
-                            arg_regs.push(dst);
-                        } else {
-                            arg_regs.push(self.lower_expr(a));
-                        }
-                    } else {
-                        arg_regs.push(self.lower_expr(a));
-                    }
-                }
+                let arg_regs = self.lower_call_args(callee, args, is_method_call);
                 let ret_ty = *self.func_ret_tys.get(callee).unwrap_or(&IrType::Void);
                 if ret_ty == IrType::Void {
                     self.emit(Inst::Call {
@@ -1135,4 +1082,68 @@ impl<'a> FuncLowerer<'a> {
         }
     }
 
+    pub(super) fn resolve_call_target(&self, callee: &str, args: &[Expr]) -> (String, bool) {
+        if !self.func_param_tys.contains_key(callee)
+            && let Some(a0) = args.first()
+        {
+            let recv_ty = self.infer_expr_type(a0);
+            if let Some(tname) = recv_ty.method_type_name() {
+                let mangled = format!("{}__{}", tname, callee);
+                if self.func_param_tys.contains_key(&mangled) {
+                    return (mangled, true);
+                }
+            }
+        }
+        (callee.to_string(), false)
+    }
+
+    pub(super) fn lower_call_args(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        is_method_call: bool,
+    ) -> Vec<VReg> {
+        let mut arg_regs = Vec::with_capacity(args.len());
+        let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
+        for (i, a) in args.iter().enumerate() {
+            if let Some(pt) = param_tys.get(i) {
+                if pt.is_triple_ty() {
+                    let (t, w1, w2) = self.lower_triple_expr(a);
+                    arg_regs.push(t);
+                    arg_regs.push(w1);
+                    arg_regs.push(w2);
+                } else if matches!(
+                    pt,
+                    Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+                ) {
+                    let (t, v) = self.lower_pair_expr(a);
+                    arg_regs.push(t);
+                    arg_regs.push(v);
+                } else if (matches!(pt, Type::Ref(_))
+                    || (is_method_call && i == 0 && matches!(pt, Type::Mut(_))))
+                    && let ExprKind::Ident(name) = &a.kind
+                {
+                    let (slot, ty, is_indirect) = self.lookup_var_ext(name);
+                    let dst = self.new_vreg();
+                    match ty {
+                        Type::Ref(_) | Type::Mut(_) => {
+                            self.emit(Inst::LoadSlot { dst, slot });
+                        }
+                        _ if is_indirect => {
+                            self.emit(Inst::LoadSlot { dst, slot });
+                        }
+                        _ => {
+                            self.emit(Inst::AddrOfSlot { dst, slot });
+                        }
+                    }
+                    arg_regs.push(dst);
+                } else {
+                    arg_regs.push(self.lower_expr(a));
+                }
+            } else {
+                arg_regs.push(self.lower_expr(a));
+            }
+        }
+        arg_regs
+    }
 }
