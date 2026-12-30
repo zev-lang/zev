@@ -138,6 +138,31 @@ fn test_nested_regions() -> i64 {
     return 0
 }
 
+@test
+fn test_indexing_syntax_read_write_and_compound() -> i64 {
+    region r {
+        var v = vec_new[i64](r, 4)
+        vec_push(mut v, 10)
+        vec_push(mut v, 20)
+        vec_push(mut v, 30)
+        if v[0] != 10 || v[1] != 20 || v[2] != 30 { return 1 }
+        v[1] = 25
+        if v[1] != 25 { return 2 }
+        v[2] += 12
+        if v[2] != 42 { return 3 }
+        var sum = 0
+        var i = 0
+        while i < vec_len(ref v) {
+            sum += v[i]
+            i += 1
+        }
+        // 10 + 25 + 42 = 77
+        if sum != 77 { return 4 }
+        return 0
+    }
+    return 99
+}
+
 fn main() -> i64 {
     return 0
 }

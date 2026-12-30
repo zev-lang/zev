@@ -20,6 +20,33 @@ fn compound_assign_op(tok: &TokenKind) -> Option<BinaryOp> {
 }
 
 impl Parser {
+    fn find_index_assign_offset(&self, start_offset: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut offset = start_offset;
+        while let Some(tok) = self.peek_at(offset) {
+            match tok {
+                TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let next = offset + 1;
+                        return if self.peek_at(next) == Some(&TokenKind::Eq)
+                            || self.peek_at(next).and_then(compound_assign_op).is_some()
+                        {
+                            Some(next)
+                        } else {
+                            None
+                        };
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+            offset += 1;
+        }
+        None
+    }
+
     pub(super) fn parse_block(&mut self) -> Result<Block, ()> {
         let open = self.expect(&TokenKind::LBrace, "'{'")?;
         let mut stmts = Vec::new();
@@ -87,6 +114,72 @@ impl Parser {
                         },
                         span,
                     })
+                } else if self.peek_at(1) == Some(&TokenKind::LBracket)
+                    && let Some(after_idx) = self.find_index_assign_offset(1)
+                {
+                    // `ident[idx] = val` or `ident[idx] op= val` -> `vec_set(mut ident, idx, ...)`
+                    let is_eq = self.peek_at(after_idx) == Some(&TokenKind::Eq);
+                    let bop_opt = self.peek_at(after_idx).and_then(compound_assign_op);
+                    if is_eq || bop_opt.is_some() {
+                        let start = self.advance().span; // ident
+                        self.advance(); // '['
+                        let idx_expr = self.parse_expr(0)?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        self.advance(); // '=' or 'op='
+                        let rhs = self.parse_expr(0)?;
+                        let span = start.merge(rhs.span);
+                        let val_expr = if let Some(bop) = bop_opt {
+                            let get_call = Expr {
+                                kind: ExprKind::Call {
+                                    callee: "vec_get".to_string(),
+                                    type_args: Vec::new(),
+                                    args: vec![
+                                        Expr {
+                                            kind: ExprKind::Borrow {
+                                                mutable: false,
+                                                name: name.clone(),
+                                            },
+                                            span: start,
+                                        },
+                                        idx_expr.clone(),
+                                    ],
+                                },
+                                span,
+                            };
+                            Expr {
+                                kind: ExprKind::Binary {
+                                    op: bop,
+                                    lhs: Box::new(get_call),
+                                    rhs: Box::new(rhs),
+                                },
+                                span,
+                            }
+                        } else {
+                            rhs
+                        };
+                        let call = Expr {
+                            kind: ExprKind::Call {
+                                callee: "vec_set".to_string(),
+                                type_args: Vec::new(),
+                                args: vec![
+                                    Expr {
+                                        kind: ExprKind::Borrow {
+                                            mutable: true,
+                                            name,
+                                        },
+                                        span: start,
+                                    },
+                                    idx_expr,
+                                    val_expr,
+                                ],
+                            },
+                            span,
+                        };
+                        return Ok(Stmt::Expr { expr: call, span });
+                    }
+                    let expr = self.parse_expr(0)?;
+                    let span = expr.span;
+                    Ok(Stmt::Expr { expr, span })
                 } else if self.peek_at(1) == Some(&TokenKind::Dot)
                     && matches!(self.peek_at(2), Some(TokenKind::Ident(_)))
                     && self.peek_at(3) == Some(&TokenKind::Eq)

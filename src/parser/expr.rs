@@ -142,6 +142,30 @@ impl Parser {
                         span,
                     };
                 }
+            } else if matches!(self.peek_kind(), TokenKind::LBracket) {
+                // Index syntax: `expr[idx]` -> `vec_get(ref expr, idx)` (borrows if `expr` is an Ident).
+                self.advance(); // '['
+                let idx = self.parse_expr(0)?;
+                let close = self.expect(&TokenKind::RBracket, "']'")?;
+                let span = expr.span.merge(close.span);
+                let vec_arg = match expr.kind {
+                    ExprKind::Ident(name) => Expr {
+                        kind: ExprKind::Borrow {
+                            mutable: false,
+                            name,
+                        },
+                        span: expr.span,
+                    },
+                    _ => expr,
+                };
+                expr = Expr {
+                    kind: ExprKind::Call {
+                        callee: "vec_get".to_string(),
+                        type_args: Vec::new(),
+                        args: vec![vec_arg, idx],
+                    },
+                    span,
+                };
             } else if matches!(self.peek_kind(), TokenKind::Question) {
                 let q = self.advance();
                 let span = expr.span.merge(q.span);
@@ -165,6 +189,32 @@ impl Parser {
             }
         }
         Ok(expr)
+    }
+
+    pub(super) fn looks_like_generic_args(&self) -> bool {
+        if self.peek_kind() != &TokenKind::LBracket {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut offset = 0usize;
+        while let Some(tok) = self.peek_at(offset) {
+            match tok {
+                TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return matches!(
+                            self.peek_at(offset + 1),
+                            Some(TokenKind::LParen | TokenKind::LBrace | TokenKind::Dot)
+                        );
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            offset += 1;
+        }
+        false
     }
 
     pub(super) fn looks_like_struct_init(&self) -> bool {
@@ -210,7 +260,7 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 // Generic call `name[T, U](args...)` OR generic struct init `Name[T, U] { ... }`
-                if matches!(self.peek_kind(), TokenKind::LBracket) {
+                if self.looks_like_generic_args() {
                     self.advance();
                     let mut type_args = Vec::new();
                     while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
