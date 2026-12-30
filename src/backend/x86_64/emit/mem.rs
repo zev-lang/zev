@@ -208,19 +208,48 @@ impl<'a> EmitCtx<'a> {
             } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let idx_loc = self.resolve(*idx);
+                if let (ValLoc::Reg(vr), ValLoc::Reg(ir)) = (vp_loc, idx_loc)
+                    && vr != Reg::Rcx
+                    && vr != Reg::Rdx
+                    && ir != Reg::Rcx
+                    && ir != Reg::Rdx
+                    && ir != Reg::Rsp
+                {
+                    if *checked {
+                        self.enc.emit_load_reg_mem_to(Reg::Rcx, vr, 8);
+                        self.enc.emit_cmp_rr(ir, Reg::Rcx);
+                        self.enc.emit_jae_fixup(FixupTarget::Trap);
+                    }
+                    self.enc.emit_load_reg_mem_to(Reg::Rdx, vr, 0);
+                    self.enc.emit_load_idx_rax(Reg::Rdx, ir, *is_u8);
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                    return;
+                }
+                if let ValLoc::Reg(vr) = vp_loc
+                    && vr != Reg::Rcx
+                    && vr != Reg::Rdx
+                    && vr != Reg::Rsi
+                {
+                    self.load_into(Reg::Rsi, idx_loc);
+                    if *checked {
+                        self.enc.emit_load_reg_mem_to(Reg::Rcx, vr, 8);
+                        self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
+                        self.enc.emit_jae_fixup(FixupTarget::Trap);
+                    }
+                    self.enc.emit_load_reg_mem_to(Reg::Rdx, vr, 0);
+                    self.enc.emit_load_idx_rax(Reg::Rdx, Reg::Rsi, *is_u8);
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                    return;
+                }
                 self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
                 if *checked {
-                    self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
+                    self.enc.emit_load_reg_mem_to(Reg::Rcx, Reg::Rax, 8);
                     self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                     self.enc.emit_jae_fixup(FixupTarget::Trap);
                 }
-                self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
-                if *is_u8 {
-                    self.enc.emit(&[0x0F, 0xB6, 0x04, 0x32]); // movzx eax, byte ptr [rdx + rsi]
-                } else {
-                    self.enc.emit(&[0x48, 0x8B, 0x04, 0xF2]); // mov rax, [rdx + rsi*8]
-                }
+                self.enc.emit_load_reg_mem_to(Reg::Rdx, Reg::Rax, 0);
+                self.enc.emit_load_idx_rax(Reg::Rdx, Reg::Rsi, *is_u8);
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
             Inst::VecSet {
@@ -233,20 +262,33 @@ impl<'a> EmitCtx<'a> {
                 let vp_loc = self.resolve(*vec_ptr);
                 let idx_loc = self.resolve(*idx);
                 let val_loc = self.resolve(*val);
+                if let (ValLoc::Reg(vr), ValLoc::Reg(ir)) = (vp_loc, idx_loc)
+                    && vr != Reg::Rcx
+                    && vr != Reg::Rdx
+                    && ir != Reg::Rcx
+                    && ir != Reg::Rdx
+                    && ir != Reg::Rsp
+                {
+                    if *checked {
+                        self.enc.emit_load_reg_mem_to(Reg::Rcx, vr, 8);
+                        self.enc.emit_cmp_rr(ir, Reg::Rcx);
+                        self.enc.emit_jae_fixup(FixupTarget::Trap);
+                    }
+                    self.enc.emit_load_reg_mem_to(Reg::Rdx, vr, 0);
+                    self.load_into(Reg::Rcx, val_loc);
+                    self.enc.emit_store_idx_rcx(Reg::Rdx, ir, *is_u8);
+                    return;
+                }
                 self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
                 if *checked {
-                    self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
+                    self.enc.emit_load_reg_mem_to(Reg::Rcx, Reg::Rax, 8);
                     self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                     self.enc.emit_jae_fixup(FixupTarget::Trap);
                 }
-                self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);
+                self.enc.emit_load_reg_mem_to(Reg::Rdx, Reg::Rax, 0);
                 self.load_into(Reg::Rcx, val_loc);
-                if *is_u8 {
-                    self.enc.emit(&[0x88, 0x0C, 0x32]); // mov [rdx + rsi], cl
-                } else {
-                    self.enc.emit(&[0x48, 0x89, 0x0C, 0xF2]); // mov [rdx + rsi*8], rcx
-                }
+                self.enc.emit_store_idx_rcx(Reg::Rdx, Reg::Rsi, *is_u8);
             }
             Inst::BoundsCheck { idx, len } => {
                 let idx_loc = self.resolve(*idx);
@@ -273,25 +315,7 @@ impl<'a> EmitCtx<'a> {
                     && br != Reg::Rsp
                     && ir != Reg::Rsp
                 {
-                    let rex = 0x40
-                        | (if !*is_u8 { 8 } else { 0 })
-                        | (if ir.hi() { 2 } else { 0 })
-                        | (if br.hi() { 1 } else { 0 });
-                    let need_disp0 = br.low() == 5; // r13/rbp require mod=01, disp8=0
-                    let modrm = if need_disp0 { 0x44 } else { 0x04 };
-                    let sib_scale = if *is_u8 { 0x00 } else { 0xC0 };
-                    let sib = sib_scale | (ir.low() << 3) | br.low();
-                    if *is_u8 {
-                        if rex != 0x40 {
-                            self.enc.emit(&[rex]);
-                        }
-                        self.enc.emit(&[0x0F, 0xB6, modrm, sib]);
-                    } else {
-                        self.enc.emit(&[rex, 0x8B, modrm, sib]);
-                    }
-                    if need_disp0 {
-                        self.enc.emit(&[0x00]);
-                    }
+                    self.enc.emit_load_idx_rax(br, ir, *is_u8);
                     self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
                     return;
                 }
@@ -318,25 +342,7 @@ impl<'a> EmitCtx<'a> {
                     && ir != Reg::Rsp
                 {
                     self.load_into(Reg::Rcx, val_loc);
-                    let rex = 0x40
-                        | (if !*is_u8 { 8 } else { 0 })
-                        | (if ir.hi() { 2 } else { 0 })
-                        | (if br.hi() { 1 } else { 0 });
-                    let need_disp0 = br.low() == 5;
-                    let modrm = if need_disp0 { 0x44 } else { 0x04 };
-                    let sib_scale = if *is_u8 { 0x00 } else { 0xC0 };
-                    let sib = sib_scale | (ir.low() << 3) | br.low();
-                    if *is_u8 {
-                        if rex != 0x40 {
-                            self.enc.emit(&[rex]);
-                        }
-                        self.enc.emit(&[0x88, modrm, sib]); // mov [base+idx], cl
-                    } else {
-                        self.enc.emit(&[rex, 0x89, modrm, sib]); // mov [base+idx*8], rcx
-                    }
-                    if need_disp0 {
-                        self.enc.emit(&[0x00]);
-                    }
+                    self.enc.emit_store_idx_rcx(br, ir, *is_u8);
                     return;
                 }
                 self.load_into(Reg::Rsi, idx_loc);

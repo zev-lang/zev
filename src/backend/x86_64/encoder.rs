@@ -297,6 +297,76 @@ impl Encoder {
         self.emit_i32(disp);
     }
 
+    /// `mov dst, [base + disp]` using compact disp0/disp8 encodings.
+    pub(super) fn emit_load_reg_mem_to(&mut self, dst: Reg, base: Reg, disp: i32) {
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 } | if base.hi() { 0x01 } else { 0 };
+        let needs_sib = base.low() == 4;
+        if disp == 0 && base.low() != 5 {
+            self.emit(&[rex, 0x8B, (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+        } else if let Ok(d8) = i8::try_from(disp) {
+            self.emit(&[rex, 0x8B, 0x40 | (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+            self.emit(&[d8 as u8]);
+        } else {
+            self.emit(&[rex, 0x8B, 0x80 | (dst.low() << 3) | base.low()]);
+            if needs_sib {
+                self.emit(&[0x24]);
+            }
+            self.emit_i32(disp);
+        }
+    }
+
+    /// `mov rax/eax, [base + idx*(1 or 8)]` (for `base` and `idx` != `rsp`).
+    pub(super) fn emit_load_idx_rax(&mut self, base: Reg, idx: Reg, is_u8: bool) {
+        let rex = 0x40
+            | (if !is_u8 { 8 } else { 0 })
+            | (if idx.hi() { 2 } else { 0 })
+            | (if base.hi() { 1 } else { 0 });
+        let need_disp0 = base.low() == 5;
+        let modrm = if need_disp0 { 0x44 } else { 0x04 };
+        let sib_scale = if is_u8 { 0x00 } else { 0xC0 };
+        let sib = sib_scale | (idx.low() << 3) | base.low();
+        if is_u8 {
+            if rex != 0x40 {
+                self.emit(&[rex]);
+            }
+            self.emit(&[0x0F, 0xB6, modrm, sib]);
+        } else {
+            self.emit(&[rex, 0x8B, modrm, sib]);
+        }
+        if need_disp0 {
+            self.emit(&[0x00]);
+        }
+    }
+
+    /// `mov [base + idx*(1 or 8)], rcx/cl` (for `base` and `idx` != `rsp`).
+    pub(super) fn emit_store_idx_rcx(&mut self, base: Reg, idx: Reg, is_u8: bool) {
+        let rex = 0x40
+            | (if !is_u8 { 8 } else { 0 })
+            | (if idx.hi() { 2 } else { 0 })
+            | (if base.hi() { 1 } else { 0 });
+        let need_disp0 = base.low() == 5;
+        let modrm = if need_disp0 { 0x4C } else { 0x0C };
+        let sib_scale = if is_u8 { 0x00 } else { 0xC0 };
+        let sib = sib_scale | (idx.low() << 3) | base.low();
+        if is_u8 {
+            if rex != 0x40 {
+                self.emit(&[rex]);
+            }
+            self.emit(&[0x88, modrm, sib]);
+        } else {
+            self.emit(&[rex, 0x89, modrm, sib]);
+        }
+        if need_disp0 {
+            self.emit(&[0x00]);
+        }
+    }
+
     pub(super) fn emit_jae_fixup(&mut self, target: FixupTarget) {
         self.emit(&[0x0F, 0x83]);
         let patch_offset = self.len();
