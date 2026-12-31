@@ -39,9 +39,10 @@ jobs:
       - name: Run native @test suites (Linux x86-64)
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
-          for f in std/algo.zev std/bits.zev std/char.zev std/fs.zev std/json.zev std/map.zev std/math.zev std/path.zev std/sort.zev std/str.zev std/time.zev packages/csv/src/main.zev packages/http/src/main.zev selfhost/lexer.zev selfhost/parser.zev selfhost/sema.zev selfhost/ir.zev selfhost/codegen.zev selfhost/elf.zev selfhost/bootstrap.zev; do
+          for f in std/algo.zev std/bits.zev std/char.zev std/fs.zev std/json.zev std/map.zev std/math.zev std/path.zev std/sort.zev std/str.zev std/time.zev selfhost/lexer.zev selfhost/parser.zev selfhost/sema.zev selfhost/ir.zev selfhost/codegen.zev selfhost/elf.zev selfhost/bootstrap.zev; do
             ./target/release/zev test "$f"
           done
+          ./target/release/zev test tests_zev/
           rm -f /tmp/zev_std_fs_test.txt
 
       - name: Smoke-test examples (Linux x86-64)
