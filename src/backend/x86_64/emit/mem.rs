@@ -477,6 +477,104 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::VecCopy {
+                dst_base,
+                src_base,
+                len,
+                is_u8,
+            } => {
+                let dst_loc = self.resolve(*dst_base);
+                let src_loc = self.resolve(*src_base);
+                let len_loc = self.resolve(*len);
+                // Stage safely through the stack so any register permutation works.
+                self.load_into(Reg::Rax, dst_loc);
+                self.enc.emit(&[0x50]); // push rax (dst)
+                self.load_into(Reg::Rax, src_loc);
+                self.enc.emit(&[0x50]); // push rax (src)
+                self.load_into(Reg::Rdx, len_loc); // rdx = element count
+                self.enc.emit(&[0x5E]); // pop rsi (src)
+                self.enc.emit(&[0x5F]); // pop rdi (dst)
+                // If dst == src, nothing to do.
+                self.enc.emit(&[0x48, 0x39, 0xF7]); // cmp rdi, rsi
+                self.enc.emit(&[0x0F, 0x84, 0x00, 0x00, 0x00, 0x00]); // je .done
+                let je_done = self.enc.len() - 4;
+                // Convert element count to byte count in rdx (unless is_u8).
+                if !*is_u8 {
+                    self.enc.emit(&[0x48, 0xC1, 0xE2, 0x03]); // shl rdx, 3
+                }
+                // If rdx <= 0, skip.
+                self.enc.emit(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+                self.enc.emit(&[0x0F, 0x8E, 0x00, 0x00, 0x00, 0x00]); // jle .done
+                let jle_done = self.enc.len() - 4;
+                // Preserve forward-copy semantics if dst > src (potential overlap).
+                self.enc.emit(&[0x48, 0x39, 0xF7]); // cmp rdi, rsi
+                self.enc.emit(&[0x0F, 0x87, 0x00, 0x00, 0x00, 0x00]); // ja .tail_byte
+                let ja_scalar = self.enc.len() - 4;
+                // .loop64: 64 bytes / iter (2x vmovdqu ymm)
+                let loop64 = self.enc.len();
+                self.enc.emit(&[0x48, 0x83, 0xFA, 0x40]); // cmp rdx, 64
+                self.enc.emit(&[0x7C, 0x00]); // jl .after64
+                let jl_after64 = self.enc.len() - 1;
+                self.enc.emit(&[0xC5, 0xFE, 0x6F, 0x06]); // vmovdqu ymm0, [rsi]
+                self.enc.emit(&[0xC5, 0xFE, 0x6F, 0x4E, 0x20]); // vmovdqu ymm1, [rsi + 32]
+                self.enc.emit(&[0xC5, 0xFE, 0x7F, 0x07]); // vmovdqu [rdi], ymm0
+                self.enc.emit(&[0xC5, 0xFE, 0x7F, 0x4F, 0x20]); // vmovdqu [rdi + 32], ymm1
+                self.enc.emit(&[0x48, 0x83, 0xC6, 0x40]); // add rsi, 64
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x40]); // add rdi, 64
+                self.enc.emit(&[0x48, 0x83, 0xEA, 0x40]); // sub rdx, 64
+                let back64 = (loop64 as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back64 as i8 as u8]);
+                let after64 = self.enc.len();
+                self.enc.code[jl_after64] = ((after64 as isize) - ((jl_after64 + 1) as isize)) as u8;
+                // .loop32: 32 bytes / iter
+                let loop32 = self.enc.len();
+                self.enc.emit(&[0x48, 0x83, 0xFA, 0x20]); // cmp rdx, 32
+                self.enc.emit(&[0x7C, 0x00]); // jl .after32
+                let jl_after32 = self.enc.len() - 1;
+                self.enc.emit(&[0xC5, 0xFE, 0x6F, 0x06]); // vmovdqu ymm0, [rsi]
+                self.enc.emit(&[0xC5, 0xFE, 0x7F, 0x07]); // vmovdqu [rdi], ymm0
+                self.enc.emit(&[0x48, 0x83, 0xC6, 0x20]); // add rsi, 32
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x20]); // add rdi, 32
+                self.enc.emit(&[0x48, 0x83, 0xEA, 0x20]); // sub rdx, 32
+                let back32 = (loop32 as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back32 as i8 as u8]);
+                let after32 = self.enc.len();
+                self.enc.code[jl_after32] = ((after32 as isize) - ((jl_after32 + 1) as isize)) as u8;
+                self.enc.emit_vzeroupper();
+                // .tail_qword: 8 bytes / iter
+                let tail_q = self.enc.len();
+                self.enc.emit(&[0x48, 0x83, 0xFA, 0x08]); // cmp rdx, 8
+                self.enc.emit(&[0x7C, 0x00]); // jl .tail_byte
+                let jl_tb = self.enc.len() - 1;
+                self.enc.emit(&[0x48, 0x8B, 0x06]); // mov rax, [rsi]
+                self.enc.emit(&[0x48, 0x89, 0x07]); // mov [rdi], rax
+                self.enc.emit(&[0x48, 0x83, 0xC6, 0x08]); // add rsi, 8
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x08]); // add rdi, 8
+                self.enc.emit(&[0x48, 0x83, 0xEA, 0x08]); // sub rdx, 8
+                let back_q = (tail_q as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back_q as i8 as u8]);
+                // .tail_byte: 1 byte / iter (also used as overlap-safe forward copy)
+                let tail_b = self.enc.len();
+                self.enc.code[jl_tb] = ((tail_b as isize) - ((jl_tb + 1) as isize)) as u8;
+                let ja_rel = (tail_b as i32) - ((ja_scalar + 4) as i32);
+                self.enc.code[ja_scalar..ja_scalar + 4].copy_from_slice(&ja_rel.to_le_bytes());
+                self.enc.emit(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+                self.enc.emit(&[0x7E, 0x00]); // jle .done
+                let jle_b_done = self.enc.len() - 1;
+                self.enc.emit(&[0x8A, 0x06]); // mov al, [rsi]
+                self.enc.emit(&[0x88, 0x07]); // mov [rdi], al
+                self.enc.emit(&[0x48, 0x83, 0xC6, 0x01]); // add rsi, 1
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x01]); // add rdi, 1
+                self.enc.emit(&[0x48, 0x83, 0xEA, 0x01]); // sub rdx, 1
+                let back_b = (tail_b as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back_b as i8 as u8]);
+                let done = self.enc.len();
+                self.enc.code[jle_b_done] = ((done as isize) - ((jle_b_done + 1) as isize)) as u8;
+                let je_rel = (done as i32) - ((je_done + 4) as i32);
+                self.enc.code[je_done..je_done + 4].copy_from_slice(&je_rel.to_le_bytes());
+                let jle_rel = (done as i32) - ((jle_done + 4) as i32);
+                self.enc.code[jle_done..jle_done + 4].copy_from_slice(&jle_rel.to_le_bytes());
+            }
             Inst::VecLen { dst, vec_ptr } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 self.load_into(Reg::Rax, vp_loc);

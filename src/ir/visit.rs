@@ -233,6 +233,7 @@ impl Inst {
             | Inst::BoundsCheck { .. }
             | Inst::VecClear { .. }
             | Inst::Call { dst: None, .. }
+            | Inst::VecCopy { .. }
             | Inst::CallIndirect { dst: None, .. } => {}
         }
     }
@@ -428,6 +429,7 @@ impl Inst {
             | Inst::BoundsCheck { .. }
             | Inst::VecClear { .. }
             | Inst::Call { dst: None, .. }
+            | Inst::VecCopy { .. }
             | Inst::CallIndirect { dst: None, .. } => {}
         }
     }
@@ -727,6 +729,16 @@ impl Inst {
             } => {
                 f(*vec_ptr);
                 f(*idx);
+            }
+            Inst::VecCopy {
+                dst_base,
+                src_base,
+                len,
+                ..
+            } => {
+                f(*dst_base);
+                f(*src_base);
+                f(*len);
             }
             Inst::VecSet {
                 vec_ptr, idx, val, ..
@@ -1055,6 +1067,16 @@ impl Inst {
             } => {
                 f(vec_ptr);
                 f(idx);
+            }
+            Inst::VecCopy {
+                dst_base,
+                src_base,
+                len,
+                ..
+            } => {
+                f(dst_base);
+                f(src_base);
+                f(len);
             }
             Inst::VecSet {
                 vec_ptr, idx, val, ..

@@ -507,6 +507,13 @@ pub enum Inst {
         base: VReg,
         len: VReg,
     },
+    /// Vectorized (AVX2 `vmovdqu` on x86-64-v3) forward copy of `len` elements from `src_base` to `dst_base`.
+    VecCopy {
+        dst_base: VReg,
+        src_base: VReg,
+        len: VReg,
+        is_u8: bool,
+    },
     VecLen {
         dst: VReg,
         vec_ptr: VReg,

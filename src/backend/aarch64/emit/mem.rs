@@ -396,6 +396,33 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_u32(0x9E66_0000 | X11); // fmov x11, d0
                     self.store_vreg(X11, *dst);
                 }
+                Inst::VecCopy {
+                    dst_base,
+                    src_base,
+                    len,
+                    is_u8,
+                } => {
+                    self.load_vreg(X9, *dst_base);
+                    self.load_vreg(X10, *src_base);
+                    self.load_vreg(X11, *len);
+                    let lp = self.enc.word_len();
+                    self.enc.emit_cmp_reg_imm0(X11);
+                    self.enc.emit_bcond_imm(COND_LE, 6);
+                    if *is_u8 {
+                        self.enc.emit_u32(0x3940_0000 | (X10 << 5) | X12); // ldrb w12, [x10]
+                        self.enc.emit_u32(0x3900_0000 | (X9 << 5) | X12); // strb w12, [x9]
+                        self.enc.emit_add_imm12(X10, X10, 1);
+                        self.enc.emit_add_imm12(X9, X9, 1);
+                    } else {
+                        self.enc.emit_ldr_uimm(X12, X10, 0);
+                        self.enc.emit_str_uimm(X12, X9, 0);
+                        self.enc.emit_add_imm12(X10, X10, 8);
+                        self.enc.emit_add_imm12(X9, X9, 8);
+                    }
+                    self.enc.emit_sub_imm12(X11, X11, 1);
+                    let back = (lp as i32) - (self.enc.word_len() as i32);
+                    self.enc.emit_b_imm(back);
+                }
                 Inst::SBufClear { buf_ptr } => {
                     self.load_vreg(X9, *buf_ptr);
                     self.enc.emit_str_uimm(XZR, X9, 1); // len = 0

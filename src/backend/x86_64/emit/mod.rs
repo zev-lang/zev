@@ -716,6 +716,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::StoreIdx { .. }
             | Inst::VecSumI64 { .. }
             | Inst::VecSumF64 { .. }
+            | Inst::VecCopy { .. }
             | Inst::BoundsCheck { .. }
             | Inst::VecLen { .. }
             | Inst::VecCap { .. }

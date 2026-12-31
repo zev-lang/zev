@@ -21,7 +21,7 @@ use fold::{fold_and_strength_reduce, propagate_entry_const_slots};
 use inline::inline_tiny_leaves;
 use licm::hoist_loop_invariants;
 use tco::optimize_tail_calls;
-use vec_avx2::vectorize_vec_sum;
+use vec_avx2::{vectorize_vec_copy, vectorize_vec_sum};
 
 /// Module-level dead-function elimination (tree-shaking) rooted at `main`.
 /// Follows both direct calls (`Inst::Call`) and function pointers (`Inst::FuncAddr`).
@@ -110,6 +110,7 @@ pub fn optimize(module: &mut IrModule) {
         optimize_counted_vec_fill(func);
         hoist_vec_data_ptrs(func);
         vectorize_vec_sum(func);
+        vectorize_vec_copy(func);
         hoist_loop_invariants(func);
         prune_unreachable_blocks(func);
         dead_code_eliminate(func);

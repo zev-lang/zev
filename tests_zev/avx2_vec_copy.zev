@@ -1,0 +1,61 @@
+fn copy_i64(dst: mut Vec[i64], src: ref Vec[i64]) {
+    let n = src.len()
+    var i = 0
+    while i < n {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+
+fn copy_u8(dst: mut Vec[u8], src: ref Vec[u8]) {
+    let n = src.len()
+    var i = 0
+    while i < n {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+
+@test
+fn test_avx2_vec_copy_i64() -> i64 {
+    region r {
+        var src = Vec[i64].with_cap(r, 101)
+        var dst = Vec[i64].filled(r, 101, 0)
+        var i = 0
+        while i < 101 {
+            src.push(i * 3 + 7)
+            i += 1
+        }
+        copy_i64(mut dst, src)
+        var j = 0
+        while j < 101 {
+            if dst[j] != j * 3 + 7 {
+                return 1
+            }
+            j += 1
+        }
+        return 0
+    }
+}
+
+@test
+fn test_avx2_vec_copy_u8() -> i64 {
+    region r {
+        var src = Vec[u8].with_cap(r, 137)
+        var dst = Vec[u8].filled(r, 137, 0 as u8)
+        var i = 0
+        while i < 137 {
+            src.push(((i * 5 + 11) % 251) as u8)
+            i += 1
+        }
+        copy_u8(mut dst, src)
+        var j = 0
+        while j < 137 {
+            if (dst[j] as i64) != ((j * 5 + 11) % 251) {
+                return 1
+            }
+            j += 1
+        }
+        return 0
+    }
+}
