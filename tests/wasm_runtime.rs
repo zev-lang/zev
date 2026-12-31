@@ -274,3 +274,66 @@ if (e.main() !== 300n) throw new Error("main=" + e.main());
 "#;
     compile_and_eval_wasm(src, true, check);
 }
+
+#[test]
+fn wasm32_unsigned_ops_and_volatile() {
+    let src = r#"
+@export("u64_cmp_hi")
+fn u64_cmp_hi(a: u64, b: u64) -> i64 {
+    if a < b { return 1 }
+    if a > b { return 2 }
+    return 0
+}
+
+@export("u64_div_op")
+fn u64_div_op(a: u64, b: u64) -> u64 {
+    return a / b
+}
+
+@export("u64_rem_op")
+fn u64_rem_op(a: u64, b: u64) -> u64 {
+    return a % b
+}
+
+@export("vol_rw")
+fn vol_rw() -> i64 {
+    let s = "ABCDEFGH"
+    var res: i64 = 0
+    unsafe {
+        let p = str_raw_ptr(s)
+        volatile_write_u8(p, 77)
+        let _drop = volatile_read_u8(p)
+        res = volatile_read_u8(p)
+        volatile_write_u32(p, 305419896)
+        if volatile_read_u32(p) != 305419896 {
+            return -1
+        }
+        volatile_write_u64(p, 12345678901234)
+        if volatile_read_u64(p) != 12345678901234 {
+            return -2
+        }
+    }
+    return res
+}
+
+fn main() -> i64 {
+    return vol_rw()
+}
+"#;
+    let check = r#"
+const HI = 1n << 63n;
+const MAX = (1n << 64n) - 1n;
+if (e.u64_cmp_hi(0n, HI) !== 1n) throw new Error("cmp 0 < HI failed");
+if (e.u64_cmp_hi(MAX, HI) !== 2n) throw new Error("cmp MAX > HI failed");
+if (e.u64_cmp_hi(HI, HI) !== 0n) throw new Error("cmp HI == HI failed");
+if (BigInt.asUintN(64, e.u64_div_op(MAX, 3n)) !== 6148914691236517205n) {
+  throw new Error("u64_div_op MAX/3 failed: " + BigInt.asUintN(64, e.u64_div_op(MAX, 3n)));
+}
+if (BigInt.asUintN(64, e.u64_rem_op(MAX, 7n)) !== 1n) {
+  throw new Error("u64_rem_op MAX%7 failed: " + BigInt.asUintN(64, e.u64_rem_op(MAX, 7n)));
+}
+if (e.vol_rw() !== 77n) throw new Error("vol_rw=" + e.vol_rw());
+"#;
+    compile_and_eval_wasm(src, true, check);
+    compile_and_eval_wasm(src, false, check);
+}

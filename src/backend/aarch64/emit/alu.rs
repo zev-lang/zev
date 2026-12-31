@@ -38,6 +38,24 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_store_fp(X9, self.slot_disp(*slot));
                 }
             }
+            Inst::VolatileLoad { dst, ptr, width } => {
+                self.load_vreg(X9, *ptr);
+                match *width {
+                    1 => self.enc.emit_u32(0x3940_0000 | (X9 << 5) | X11),
+                    4 => self.enc.emit_u32(0xB940_0000 | (X9 << 5) | X11),
+                    _ => self.enc.emit_u32(0xF940_0000 | (X9 << 5) | X11),
+                }
+                self.store_vreg(X11, *dst);
+            }
+            Inst::VolatileStore { ptr, src, width } => {
+                self.load_vreg(X9, *ptr);
+                self.load_vreg(X11, *src);
+                match *width {
+                    1 => self.enc.emit_u32(0x3900_0000 | (X9 << 5) | X11),
+                    4 => self.enc.emit_u32(0xB900_0000 | (X9 << 5) | X11),
+                    _ => self.enc.emit_u32(0xF900_0000 | (X9 << 5) | X11),
+                }
+            }
             Inst::LoadMem { dst, ptr, offset } => {
                 self.load_vreg(X9, *ptr);
                 self.enc.emit_mov_imm64(X10, *offset as i64);
@@ -163,6 +181,40 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_bcond_fixup(COND_NE, tgt);
                 }
                 self.store_vreg(X11, *dst);
+            }
+            Inst::UDiv { dst, lhs, rhs } => {
+                self.load_vreg(X9, *lhs);
+                self.load_vreg(X10, *rhs);
+                self.enc.emit_cmp_reg_imm0(X10);
+                let tgt = self.trap_fixup("division by zero");
+                self.enc.emit_bcond_fixup(COND_EQ, tgt);
+                self.enc.emit_udiv(X9, X9, X10);
+                self.store_vreg(X9, *dst);
+            }
+            Inst::URem { dst, lhs, rhs } => {
+                self.load_vreg(X9, *lhs);
+                self.load_vreg(X10, *rhs);
+                self.enc.emit_cmp_reg_imm0(X10);
+                let tgt = self.trap_fixup("division by zero");
+                self.enc.emit_bcond_fixup(COND_EQ, tgt);
+                self.enc.emit_udiv(X11, X9, X10);
+                self.enc.emit_msub(X12, X11, X10, X9);
+                self.store_vreg(X12, *dst);
+            }
+            Inst::UCmp { dst, op, lhs, rhs } => {
+                self.load_vreg(X9, *lhs);
+                self.load_vreg(X10, *rhs);
+                self.enc.emit_cmp_rr(X9, X10);
+                let cond = match op {
+                    CmpOp::Eq => COND_EQ,
+                    CmpOp::NotEq => COND_NE,
+                    CmpOp::Lt => COND_CC,
+                    CmpOp::LtEq => COND_LS,
+                    CmpOp::Gt => COND_HI,
+                    CmpOp::GtEq => COND_CS,
+                };
+                self.enc.emit_cset(X9, cond);
+                self.store_vreg(X9, *dst);
             }
             Inst::Div { dst, lhs, rhs } => {
                 self.load_vreg(X9, *lhs);

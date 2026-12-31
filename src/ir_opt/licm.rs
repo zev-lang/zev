@@ -92,7 +92,10 @@ pub(super) fn hoist_loop_invariants(func: &mut IrFunc) {
                     | Inst::RegionEnter { .. }
                     | Inst::RegionExit { .. }
                     | Inst::RegionAlloc { .. }
-                    | Inst::StoreMem { .. } => {
+                    | Inst::StoreMem { .. }
+                    | Inst::StoreMemN { .. }
+                    | Inst::VolatileLoad { .. }
+                    | Inst::VolatileStore { .. } => {
                         may_resize = true;
                         break;
                     }

@@ -631,6 +631,10 @@ impl Encoder {
         self.emit(&[0x48, 0xF7, 0xF9]);
     }
 
+    pub(super) fn emit_div_rcx(&mut self) {
+        self.emit(&[0x48, 0xF7, 0xF1]);
+    }
+
     pub(super) fn emit_neg_rax(&mut self) {
         self.emit(&[0x48, 0xF7, 0xD8]);
     }
@@ -647,6 +651,18 @@ impl Encoder {
             CmpOp::LtEq => 0x9E,
             CmpOp::Gt => 0x9F,
             CmpOp::GtEq => 0x9D,
+        };
+        self.emit(&[0x0F, opcode, 0xC0]);
+    }
+
+    pub(super) fn emit_usetcc_al(&mut self, op: CmpOp) {
+        let opcode = match op {
+            CmpOp::Eq => 0x94,
+            CmpOp::NotEq => 0x95,
+            CmpOp::Lt => 0x92,
+            CmpOp::LtEq => 0x96,
+            CmpOp::Gt => 0x97,
+            CmpOp::GtEq => 0x93,
         };
         self.emit(&[0x0F, opcode, 0xC0]);
     }

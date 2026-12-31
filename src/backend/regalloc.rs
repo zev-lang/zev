@@ -235,6 +235,8 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
                 | Inst::Rem { dst, .. }
+                | Inst::UDiv { dst, .. }
+                | Inst::URem { dst, .. }
                 | Inst::Neg { dst, .. }
                 | Inst::Not { dst, .. }
                 | Inst::Cast { dst, .. }
@@ -385,6 +387,8 @@ pub(super) fn linear_scan_caller_saved_blocks<R: Copy + Eq + Hash>(
                 | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
                 | Inst::Rem { dst, .. }
+                | Inst::UDiv { dst, .. }
+                | Inst::URem { dst, .. }
                 | Inst::Neg { dst, .. }
                 | Inst::Not { dst, .. }
                 | Inst::Cast { dst, .. }

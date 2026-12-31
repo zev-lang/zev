@@ -340,16 +340,36 @@ impl<'a> FuncLowerer<'a> {
                         rhs: r,
                         check_overflow: check,
                     }),
-                    BinaryOp::Div => self.emit(Inst::Div {
-                        dst,
-                        lhs: l,
-                        rhs: r,
-                    }),
-                    BinaryOp::Rem => self.emit(Inst::Rem {
-                        dst,
-                        lhs: l,
-                        rhs: r,
-                    }),
+                    BinaryOp::Div => {
+                        if is_unsigned {
+                            self.emit(Inst::UDiv {
+                                dst,
+                                lhs: l,
+                                rhs: r,
+                            });
+                        } else {
+                            self.emit(Inst::Div {
+                                dst,
+                                lhs: l,
+                                rhs: r,
+                            });
+                        }
+                    }
+                    BinaryOp::Rem => {
+                        if is_unsigned {
+                            self.emit(Inst::URem {
+                                dst,
+                                lhs: l,
+                                rhs: r,
+                            });
+                        } else {
+                            self.emit(Inst::Rem {
+                                dst,
+                                lhs: l,
+                                rhs: r,
+                            });
+                        }
+                    }
                     BinaryOp::BitAnd => self.emit(Inst::BitAnd {
                         dst,
                         lhs: l,
@@ -386,42 +406,32 @@ impl<'a> FuncLowerer<'a> {
                             })
                         }
                     }
-                    BinaryOp::Eq => self.emit(Inst::Cmp {
-                        dst,
-                        op: CmpOp::Eq,
-                        lhs: l,
-                        rhs: r,
-                    }),
-                    BinaryOp::NotEq => self.emit(Inst::Cmp {
-                        dst,
-                        op: CmpOp::NotEq,
-                        lhs: l,
-                        rhs: r,
-                    }),
-                    BinaryOp::Lt => self.emit(Inst::Cmp {
-                        dst,
-                        op: CmpOp::Lt,
-                        lhs: l,
-                        rhs: r,
-                    }),
-                    BinaryOp::LtEq => self.emit(Inst::Cmp {
-                        dst,
-                        op: CmpOp::LtEq,
-                        lhs: l,
-                        rhs: r,
-                    }),
-                    BinaryOp::Gt => self.emit(Inst::Cmp {
-                        dst,
-                        op: CmpOp::Gt,
-                        lhs: l,
-                        rhs: r,
-                    }),
-                    BinaryOp::GtEq => self.emit(Inst::Cmp {
-                        dst,
-                        op: CmpOp::GtEq,
-                        lhs: l,
-                        rhs: r,
-                    }),
+                    BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                        let cmp_op = match op {
+                            BinaryOp::Eq => CmpOp::Eq,
+                            BinaryOp::NotEq => CmpOp::NotEq,
+                            BinaryOp::Lt => CmpOp::Lt,
+                            BinaryOp::LtEq => CmpOp::LtEq,
+                            BinaryOp::Gt => CmpOp::Gt,
+                            BinaryOp::GtEq => CmpOp::GtEq,
+                            _ => unreachable!(),
+                        };
+                        if is_unsigned {
+                            self.emit(Inst::UCmp {
+                                dst,
+                                op: cmp_op,
+                                lhs: l,
+                                rhs: r,
+                            });
+                        } else {
+                            self.emit(Inst::Cmp {
+                                dst,
+                                op: cmp_op,
+                                lhs: l,
+                                rhs: r,
+                            });
+                        }
+                    }
                     BinaryOp::And | BinaryOp::Or => unreachable!(),
                 }
                 dst
@@ -654,17 +664,14 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_read_u8" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::LoadMemN {
+                    self.emit(Inst::VolatileLoad {
                         dst,
                         ptr,
-                        offset: 0,
                         width: 1,
-                        signed: false,
-                        is_f32: false,
                     });
                     return dst;
                 }
-                if callee == "ptr_write_u8" || callee == "volatile_write_u8" {
+                if callee == "ptr_write_u8" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
                     self.emit(Inst::StoreMemN {
@@ -678,7 +685,19 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::ConstInt { dst, val: 0 });
                     return dst;
                 }
-                if callee == "ptr_read_u32" || callee == "volatile_read_u32" {
+                if callee == "volatile_write_u8" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let src = self.lower_expr(&args[1]);
+                    self.emit(Inst::VolatileStore {
+                        ptr,
+                        src,
+                        width: 1,
+                    });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst, val: 0 });
+                    return dst;
+                }
+                if callee == "ptr_read_u32" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::LoadMemN {
@@ -691,7 +710,17 @@ impl<'a> FuncLowerer<'a> {
                     });
                     return dst;
                 }
-                if callee == "ptr_write_u32" || callee == "volatile_write_u32" {
+                if callee == "volatile_read_u32" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VolatileLoad {
+                        dst,
+                        ptr,
+                        width: 4,
+                    });
+                    return dst;
+                }
+                if callee == "ptr_write_u32" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
                     self.emit(Inst::StoreMemN {
@@ -705,7 +734,19 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::ConstInt { dst, val: 0 });
                     return dst;
                 }
-                if callee == "ptr_read_i64" || callee == "volatile_read_u64" {
+                if callee == "volatile_write_u32" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let src = self.lower_expr(&args[1]);
+                    self.emit(Inst::VolatileStore {
+                        ptr,
+                        src,
+                        width: 4,
+                    });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst, val: 0 });
+                    return dst;
+                }
+                if callee == "ptr_read_i64" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::LoadMem {
@@ -715,13 +756,35 @@ impl<'a> FuncLowerer<'a> {
                     });
                     return dst;
                 }
-                if callee == "ptr_write_i64" || callee == "volatile_write_u64" {
+                if callee == "volatile_read_u64" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::VolatileLoad {
+                        dst,
+                        ptr,
+                        width: 8,
+                    });
+                    return dst;
+                }
+                if callee == "ptr_write_i64" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
                     self.emit(Inst::StoreMem {
                         ptr,
                         offset: 0,
                         src,
+                    });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst, val: 0 });
+                    return dst;
+                }
+                if callee == "volatile_write_u64" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let src = self.lower_expr(&args[1]);
+                    self.emit(Inst::VolatileStore {
+                        ptr,
+                        src,
+                        width: 8,
                     });
                     let dst = self.new_vreg();
                     self.emit(Inst::ConstInt { dst, val: 0 });

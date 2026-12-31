@@ -413,6 +413,53 @@ impl<'a> EmitCtx<'a> {
                     self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
                 }
             }
+            Inst::UDiv { dst, lhs, rhs } => {
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if let ValLoc::Imm(d) = rl
+                    && d != 0
+                    && (d as u64).is_power_of_two()
+                {
+                    let k = (d as u64).trailing_zeros() as u8;
+                    self.load_into(Reg::Rax, ll);
+                    if k > 0 {
+                        self.enc.emit(&[0x48, 0xC1, 0xE8, k]); // shr rax, k
+                    }
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                } else {
+                    self.load_pair_rax_rcx(*lhs, *rhs);
+                    self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
+                    self.enc.emit_div_rcx();
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                }
+            }
+            Inst::URem { dst, lhs, rhs } => {
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if let ValLoc::Imm(d) = rl
+                    && d != 0
+                    && (d as u64).is_power_of_two()
+                {
+                    let mask = (d as u64) - 1;
+                    self.load_into(Reg::Rax, ll);
+                    if mask == 0 {
+                        self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                    } else if mask <= 0x7FFF_FFFFu64 {
+                        self.enc.emit(&[0x48, 0x25]); // and rax, imm32 (zero-high safe since <= i32::MAX)
+                        self.enc.emit_i32(mask as i32);
+                    } else {
+                        self.enc.emit_mov_r_imm64(Reg::Rcx, mask as i64);
+                        self.enc.emit(&[0x48, 0x21, 0xC8]); // and rax, rcx
+                    }
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                } else {
+                    self.load_pair_rax_rcx(*lhs, *rhs);
+                    self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
+                    self.enc.emit_div_rcx();
+                    self.enc.emit_mov_rr(Reg::Rax, Reg::Rdx);
+                    self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+                }
+            }
             Inst::Rem { dst, lhs, rhs } => {
                 let ll = self.resolve(*lhs);
                 let rl = self.resolve(*rhs);
@@ -543,6 +590,30 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0xC1, 0xC8, bits & 31]); // ror eax, imm8 (zero-extends to rax!)
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::UCmp { dst, op, lhs, rhs } => {
+                let ll = self.resolve(*lhs);
+                let rl = self.resolve(*rhs);
+                if matches!(rl, ValLoc::Reg(Reg::Rax)) {
+                    self.enc.emit_mov_rr(Reg::Rcx, Reg::Rax);
+                    self.load_into(Reg::Rax, ll);
+                    self.enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                } else {
+                    self.load_into(Reg::Rax, ll);
+                    match rl {
+                        ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                            self.enc.emit_cmp_reg_imm32(Reg::Rax, imm as i32);
+                        }
+                        ValLoc::Reg(r) => self.enc.emit_cmp_rr(Reg::Rax, r),
+                        other => {
+                            self.load_into(Reg::Rcx, other);
+                            self.enc.emit_cmp_rr(Reg::Rax, Reg::Rcx);
+                        }
+                    }
+                }
+                self.enc.emit_usetcc_al(*op);
+                self.enc.emit_movzx_eax_al();
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
             Inst::Cmp { dst, op, lhs, rhs } => {
                 let ll = self.resolve(*lhs);

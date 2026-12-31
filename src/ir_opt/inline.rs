@@ -36,6 +36,8 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                         | Inst::Mul { .. }
                         | Inst::Div { .. }
                         | Inst::Rem { .. }
+                        | Inst::UDiv { .. }
+                        | Inst::URem { .. }
                         | Inst::FAdd { .. }
                         | Inst::FSub { .. }
                         | Inst::FMul { .. }
@@ -48,6 +50,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                         | Inst::UShr { .. }
                         | Inst::RotR32 { .. }
                         | Inst::Cmp { .. }
+                        | Inst::UCmp { .. }
                         | Inst::FCmp { .. }
                         | Inst::VecGet { .. }
                         | Inst::VecSet { .. }

@@ -137,6 +137,19 @@ fn emit_cmp_op(c: &mut Vec<u8>, op: CmpOp) {
     c.push(0xAD); // i64.extend_i32_u
 }
 
+fn emit_ucmp_op(c: &mut Vec<u8>, op: CmpOp) {
+    let byte = match op {
+        CmpOp::Eq => 0x51,
+        CmpOp::NotEq => 0x52,
+        CmpOp::Lt => 0x54,
+        CmpOp::Gt => 0x56,
+        CmpOp::LtEq => 0x58,
+        CmpOp::GtEq => 0x5A,
+    };
+    c.push(byte);
+    c.push(0xAD); // i64.extend_i32_u
+}
+
 fn emit_fcmp_op(c: &mut Vec<u8>, op: CmpOp) {
     let byte = match op {
         CmpOp::Eq => 0x61,
@@ -398,6 +411,24 @@ fn emit_func(
                         c.push(0xAD); // i64.extend_i32_u
                         emit_lset(c, vreg_loc(*dst));
                     }
+                    Inst::VolatileLoad { dst, ptr, width } => {
+                        emit_addr(c, vreg_loc(*ptr), 0);
+                        match *width {
+                            1 => c.extend_from_slice(&[0x31, 0x00, 0x00]), // i64.load8_u
+                            4 => c.extend_from_slice(&[0x35, 0x00, 0x00]), // i64.load32_u
+                            _ => c.extend_from_slice(&[0x29, 0x00, 0x00]), // i64.load
+                        }
+                        emit_lset(c, vreg_loc(*dst));
+                    }
+                    Inst::VolatileStore { ptr, src, width } => {
+                        emit_addr(c, vreg_loc(*ptr), 0);
+                        emit_lget(c, vreg_loc(*src));
+                        match *width {
+                            1 => c.extend_from_slice(&[0x3C, 0x00, 0x00]), // i64.store8
+                            4 => c.extend_from_slice(&[0x3E, 0x00, 0x00]), // i64.store32
+                            _ => c.extend_from_slice(&[0x37, 0x00, 0x00]), // i64.store
+                        }
+                    }
                     Inst::LoadMem { dst, ptr, offset } => {
                         emit_addr(c, vreg_loc(*ptr), *offset);
                         c.extend_from_slice(&[0x29, 0x03, 0x00]); // i64.load align=8 offset=0
@@ -470,6 +501,24 @@ fn emit_func(
                         emit_lget(c, vreg_loc(*lhs));
                         emit_lget(c, vreg_loc(*rhs));
                         c.push(0x7E);
+                        emit_lset(c, vreg_loc(*dst));
+                    }
+                    Inst::UDiv { dst, lhs, rhs } => {
+                        emit_lget(c, vreg_loc(*lhs));
+                        emit_lget(c, vreg_loc(*rhs));
+                        c.push(0x80); // i64.div_u
+                        emit_lset(c, vreg_loc(*dst));
+                    }
+                    Inst::URem { dst, lhs, rhs } => {
+                        emit_lget(c, vreg_loc(*lhs));
+                        emit_lget(c, vreg_loc(*rhs));
+                        c.push(0x82); // i64.rem_u
+                        emit_lset(c, vreg_loc(*dst));
+                    }
+                    Inst::UCmp { dst, op, lhs, rhs } => {
+                        emit_lget(c, vreg_loc(*lhs));
+                        emit_lget(c, vreg_loc(*rhs));
+                        emit_ucmp_op(c, *op);
                         emit_lset(c, vreg_loc(*dst));
                     }
                     Inst::Div { dst, lhs, rhs } => {

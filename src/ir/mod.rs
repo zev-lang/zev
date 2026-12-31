@@ -637,7 +637,39 @@ pub enum Inst {
         src: VReg,
         bits: u8,
     },
+    /// Unsigned 64-bit integer division (traps on division by zero).
+    UDiv {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    /// Unsigned 64-bit integer remainder (traps on division by zero).
+    URem {
+        dst: VReg,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    /// Volatile MMIO load of `width` bytes (1, 4, or 8) at `ptr` (never dropped, CSE'd, or hoisted).
+    VolatileLoad {
+        dst: VReg,
+        ptr: VReg,
+        width: u8,
+    },
+    /// Volatile MMIO store of `width` bytes (1, 4, or 8) to `ptr` (never dropped, CSE'd, or hoisted).
+    VolatileStore {
+        ptr: VReg,
+        src: VReg,
+        width: u8,
+    },
+    /// Signed 64-bit integer comparison (`Eq`, `NotEq`, `Lt`, `LtEq`, `Gt`, `GtEq`).
     Cmp {
+        dst: VReg,
+        op: CmpOp,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    /// Unsigned 64-bit integer comparison (`Eq`, `NotEq`, `Lt`, `LtEq`, `Gt`, `GtEq`).
+    UCmp {
         dst: VReg,
         op: CmpOp,
         lhs: VReg,

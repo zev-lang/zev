@@ -100,7 +100,8 @@ pub(super) fn local_cse(func: &mut IrFunc) {
                 | Inst::Call3 { .. }
                 | Inst::CallIndirect { .. }
                 | Inst::StoreMem { .. }
-                | Inst::StoreMemN { .. } => {
+                | Inst::StoreMemN { .. }
+                | Inst::VolatileStore { .. } => {
                     // Calls and raw stores could mutate address-taken slots; keep non-address-taken slots.
                     slot_vals.retain(|s, _| !addr_taken.contains(s));
                     continue;

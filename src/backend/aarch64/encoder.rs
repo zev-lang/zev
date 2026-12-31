@@ -106,6 +106,10 @@ impl Encoder {
         self.emit_u32(0x9AC0_0C00 | (b << 16) | (a << 5) | dst);
     }
 
+    pub(super) fn emit_udiv(&mut self, dst: u32, a: u32, b: u32) {
+        self.emit_u32(0x9AC0_0800 | (b << 16) | (a << 5) | dst);
+    }
+
     pub(super) fn emit_msub(&mut self, dst: u32, n: u32, m: u32, a: u32) {
         self.emit_u32(0x9B00_8000 | (m << 16) | (a << 10) | (n << 5) | dst);
     }

@@ -55,8 +55,10 @@ pub(super) const ARG_REGS: [u32; 8] = [X0, X1, X2, X3, X4, X5, X6, X7];
 pub(super) const COND_EQ: u32 = 0x0;
 pub(super) const COND_NE: u32 = 0x1;
 pub(super) const COND_CS: u32 = 0x2; // unsigned >= (HS)
+pub(super) const COND_CC: u32 = 0x3; // unsigned < (LO)
 pub(super) const COND_VS: u32 = 0x6; // overflow
 pub(super) const COND_HI: u32 = 0x8; // unsigned >
+pub(super) const COND_LS: u32 = 0x9; // unsigned <=
 pub(super) const COND_GE: u32 = 0xA;
 pub(super) const COND_LT: u32 = 0xB;
 pub(super) const COND_GT: u32 = 0xC;

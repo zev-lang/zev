@@ -18,6 +18,7 @@ impl Inst {
             | Inst::UShr { dst, .. }
             | Inst::RotR32 { dst, .. }
             | Inst::Cmp { dst, .. }
+            | Inst::UCmp { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
@@ -52,6 +53,7 @@ impl Inst {
             | Inst::LoadSlot { dst, .. }
             | Inst::LoadMem { dst, .. }
             | Inst::LoadMemN { dst, .. }
+            | Inst::VolatileLoad { dst, .. }
             | Inst::WriteStr { dst, .. }
             | Inst::PrintI64 { dst, .. }
             | Inst::SysClose { dst, .. }
@@ -84,6 +86,8 @@ impl Inst {
             | Inst::Mul { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::Rem { dst, .. }
+            | Inst::UDiv { dst, .. }
+            | Inst::URem { dst, .. }
             | Inst::BitAnd { dst, .. }
             | Inst::BitOr { dst, .. }
             | Inst::BitXor { dst, .. }
@@ -92,6 +96,7 @@ impl Inst {
             | Inst::UShr { dst, .. }
             | Inst::RotR32 { dst, .. }
             | Inst::Cmp { dst, .. }
+            | Inst::UCmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
             | Inst::FMul { dst, .. }
@@ -226,6 +231,7 @@ impl Inst {
             Inst::StoreSlot { .. }
             | Inst::StoreMem { .. }
             | Inst::StoreMemN { .. }
+            | Inst::VolatileStore { .. }
             | Inst::Exit { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
@@ -253,6 +259,7 @@ impl Inst {
             | Inst::LoadSlot { dst, .. }
             | Inst::LoadMem { dst, .. }
             | Inst::LoadMemN { dst, .. }
+            | Inst::VolatileLoad { dst, .. }
             | Inst::WriteStr { dst, .. }
             | Inst::PrintI64 { dst, .. }
             | Inst::SysClose { dst, .. }
@@ -285,6 +292,8 @@ impl Inst {
             | Inst::Mul { dst, .. }
             | Inst::Div { dst, .. }
             | Inst::Rem { dst, .. }
+            | Inst::UDiv { dst, .. }
+            | Inst::URem { dst, .. }
             | Inst::BitAnd { dst, .. }
             | Inst::BitOr { dst, .. }
             | Inst::BitXor { dst, .. }
@@ -293,6 +302,7 @@ impl Inst {
             | Inst::UShr { dst, .. }
             | Inst::RotR32 { dst, .. }
             | Inst::Cmp { dst, .. }
+            | Inst::UCmp { dst, .. }
             | Inst::FAdd { dst, .. }
             | Inst::FSub { dst, .. }
             | Inst::FMul { dst, .. }
@@ -427,6 +437,7 @@ impl Inst {
             Inst::StoreSlot { .. }
             | Inst::StoreMem { .. }
             | Inst::StoreMemN { .. }
+            | Inst::VolatileStore { .. }
             | Inst::Exit { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
@@ -452,8 +463,12 @@ impl Inst {
             | Inst::FNeg { src, .. }
             | Inst::Not { src, .. }
             | Inst::Cast { src, .. } => f(*src),
-            Inst::LoadMem { ptr, .. } | Inst::LoadMemN { ptr, .. } => f(*ptr),
-            Inst::StoreMem { ptr, src, .. } | Inst::StoreMemN { ptr, src, .. } => {
+            Inst::LoadMem { ptr, .. }
+            | Inst::LoadMemN { ptr, .. }
+            | Inst::VolatileLoad { ptr, .. } => f(*ptr),
+            Inst::StoreMem { ptr, src, .. }
+            | Inst::StoreMemN { ptr, src, .. }
+            | Inst::VolatileStore { ptr, src, .. } => {
                 f(*ptr);
                 f(*src);
             }
@@ -685,6 +700,8 @@ impl Inst {
             | Inst::Mul { lhs, rhs, .. }
             | Inst::Div { lhs, rhs, .. }
             | Inst::Rem { lhs, rhs, .. }
+            | Inst::UDiv { lhs, rhs, .. }
+            | Inst::URem { lhs, rhs, .. }
             | Inst::BitAnd { lhs, rhs, .. }
             | Inst::BitOr { lhs, rhs, .. }
             | Inst::BitXor { lhs, rhs, .. }
@@ -692,6 +709,7 @@ impl Inst {
             | Inst::Shr { lhs, rhs, .. }
             | Inst::UShr { lhs, rhs, .. }
             | Inst::Cmp { lhs, rhs, .. }
+            | Inst::UCmp { lhs, rhs, .. }
             | Inst::FAdd { lhs, rhs, .. }
             | Inst::FSub { lhs, rhs, .. }
             | Inst::FMul { lhs, rhs, .. }
@@ -791,8 +809,12 @@ impl Inst {
             | Inst::FNeg { src, .. }
             | Inst::Not { src, .. }
             | Inst::Cast { src, .. } => f(src),
-            Inst::LoadMem { ptr, .. } | Inst::LoadMemN { ptr, .. } => f(ptr),
-            Inst::StoreMem { ptr, src, .. } | Inst::StoreMemN { ptr, src, .. } => {
+            Inst::LoadMem { ptr, .. }
+            | Inst::LoadMemN { ptr, .. }
+            | Inst::VolatileLoad { ptr, .. } => f(ptr),
+            Inst::StoreMem { ptr, src, .. }
+            | Inst::StoreMemN { ptr, src, .. }
+            | Inst::VolatileStore { ptr, src, .. } => {
                 f(ptr);
                 f(src);
             }
@@ -1024,6 +1046,8 @@ impl Inst {
             | Inst::Mul { lhs, rhs, .. }
             | Inst::Div { lhs, rhs, .. }
             | Inst::Rem { lhs, rhs, .. }
+            | Inst::UDiv { lhs, rhs, .. }
+            | Inst::URem { lhs, rhs, .. }
             | Inst::BitAnd { lhs, rhs, .. }
             | Inst::BitOr { lhs, rhs, .. }
             | Inst::BitXor { lhs, rhs, .. }
@@ -1031,6 +1055,7 @@ impl Inst {
             | Inst::Shr { lhs, rhs, .. }
             | Inst::UShr { lhs, rhs, .. }
             | Inst::Cmp { lhs, rhs, .. }
+            | Inst::UCmp { lhs, rhs, .. }
             | Inst::FAdd { lhs, rhs, .. }
             | Inst::FSub { lhs, rhs, .. }
             | Inst::FMul { lhs, rhs, .. }

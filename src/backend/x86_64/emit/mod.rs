@@ -911,6 +911,33 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_store_rbp_rax(self.slot_disp(*slot));
                 }
             }
+            Inst::VolatileLoad { dst, ptr, width } => {
+                let loc = self.resolve(*ptr);
+                self.load_into(Reg::Rcx, loc);
+                match *width {
+                    1 => self.enc.emit(&[0x0F, 0xB6, 0x01]), // movzx eax, byte ptr [rcx]
+                    4 => self.enc.emit(&[0x8B, 0x01]),       // mov eax, dword ptr [rcx]
+                    _ => self.enc.emit(&[0x48, 0x8B, 0x01]), // mov rax, qword ptr [rcx]
+                }
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::VolatileStore { ptr, src, width } => {
+                let ptr_loc = self.resolve(*ptr);
+                let src_loc = self.resolve(*src);
+                if matches!(ptr_loc, ValLoc::Reg(Reg::Rax)) {
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                    self.load_into(Reg::Rax, src_loc);
+                    self.enc.emit_mov_rr(Reg::Rcx, Reg::Rdx);
+                } else {
+                    self.load_into(Reg::Rax, src_loc);
+                    self.load_into(Reg::Rcx, ptr_loc);
+                }
+                match *width {
+                    1 => self.enc.emit(&[0x88, 0x01]),       // mov byte ptr [rcx], al
+                    4 => self.enc.emit(&[0x89, 0x01]),       // mov dword ptr [rcx], eax
+                    _ => self.enc.emit(&[0x48, 0x89, 0x01]), // mov qword ptr [rcx], rax
+                }
+            }
             Inst::LoadMem { dst, ptr, offset } => {
                 let loc = self.resolve(*ptr);
                 self.load_into(Reg::Rax, loc);
@@ -1329,6 +1356,8 @@ fn compute_vreg_spills(
                 | Inst::Mul { dst, .. }
                 | Inst::Div { dst, .. }
                 | Inst::Rem { dst, .. }
+                | Inst::UDiv { dst, .. }
+                | Inst::URem { dst, .. }
                 | Inst::BitAnd { dst, .. }
                 | Inst::BitOr { dst, .. }
                 | Inst::BitXor { dst, .. }
@@ -1369,6 +1398,7 @@ fn compute_vreg_spills(
                 | Inst::AddrOfSlot { dst, .. }
                 | Inst::LoadMem { dst, .. }
                 | Inst::LoadMemN { dst, .. }
+                | Inst::VolatileLoad { dst, .. }
                 | Inst::WriteStr { dst, .. }
                 | Inst::PrintI64 { dst, .. }
                 | Inst::SysClose { dst, .. }
@@ -1379,6 +1409,7 @@ fn compute_vreg_spills(
                 | Inst::VecCap { dst, .. }
                 | Inst::VecPop { dst, .. }
                 | Inst::Cmp { dst, .. }
+                | Inst::UCmp { dst, .. }
                 | Inst::FCmp { dst, .. } => {
                     always_spill.insert(*dst);
                 }

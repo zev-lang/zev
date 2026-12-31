@@ -1,0 +1,113 @@
+fn u64_div(a: u64, b: u64) -> u64 {
+    return a / b
+}
+
+fn u64_rem(a: u64, b: u64) -> u64 {
+    return a % b
+}
+
+fn u64_lt(a: u64, b: u64) -> bool {
+    return a < b
+}
+
+fn u64_le(a: u64, b: u64) -> bool {
+    return a <= b
+}
+
+fn u64_gt(a: u64, b: u64) -> bool {
+    return a > b
+}
+
+fn u64_ge(a: u64, b: u64) -> bool {
+    return a >= b
+}
+
+@test
+fn test_u64_high_bit_cmp() -> i64 {
+    let zero = 0 as u64
+    let one = 1 as u64
+    let hi = (1 as u64) << (63 as u64)
+    let max = (0 - 1) as u64
+    if !u64_lt(zero, hi) {
+        return 1
+    }
+    if u64_lt(hi, zero) {
+        return 2
+    }
+    if !u64_gt(hi, one) {
+        return 3
+    }
+    if !u64_gt(max, hi) {
+        return 4
+    }
+    if !u64_le(hi, hi) || u64_le(max, hi) {
+        return 5
+    }
+    if !u64_ge(max, one) || u64_ge(one, max) {
+        return 6
+    }
+    // Constant-folded high-bit comparisons
+    if !(((0 as u64) < ((1 as u64) << (63 as u64)))) {
+        return 7
+    }
+    if (((0 - 1) as u64) < (1 as u64)) {
+        return 8
+    }
+    // Signed regression check
+    let neg: i64 = -1
+    let pos: i64 = 1
+    if !(neg < pos) {
+        return 9
+    }
+    return 0
+}
+
+@test
+fn test_u64_high_bit_div_rem() -> i64 {
+    let hi = (1 as u64) << (63 as u64)
+    let max = (0 - 1) as u64
+    let two = 2 as u64
+    let three = 3 as u64
+    let seven = 7 as u64
+    let p32 = (1 as u64) << (32 as u64)
+
+    if (u64_div(hi, two) as i64) != ((1 as u64) << (62 as u64)) as i64 {
+        return 1
+    }
+    if (u64_div(max, three) as i64) != 6148914691236517205 {
+        return 2
+    }
+    if (u64_rem(max, three) as i64) != 0 {
+        return 3
+    }
+    if (u64_rem(max, seven) as i64) != 1 {
+        return 4
+    }
+    if (u64_div(max, seven) as i64) != 2635249153387078802 {
+        return 5
+    }
+    // Power-of-two immediate >= 2^32 (verifies mask is not sign-extended imm32)
+    let rem32 = max % ((1 as u64) << (32 as u64))
+    if (rem32 as i64) != 4294967295 {
+        return 6
+    }
+    if (u64_rem(max, p32) as i64) != 4294967295 {
+        return 7
+    }
+    if (u64_div(max, p32) as i64) != 4294967295 {
+        return 8
+    }
+    if (u64_div(max, hi) as i64) != 1 {
+        return 9
+    }
+    if (u64_rem(max, hi) as i64) != 9223372036854775807 {
+        return 10
+    }
+    // Signed division/remainder regression check
+    let a: i64 = -10
+    let b: i64 = 3
+    if (a / b) != -3 || (a % b) != -1 {
+        return 11
+    }
+    return 0
+}

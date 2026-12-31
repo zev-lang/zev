@@ -152,7 +152,12 @@ pub(super) fn func_has_div_rem(func: &IrFunc) -> bool {
     func.blocks.iter().any(|bb| {
         bb.insts
             .iter()
-            .any(|inst| matches!(inst, Inst::Div { .. } | Inst::Rem { .. }))
+            .any(|inst| {
+                matches!(
+                    inst,
+                    Inst::Div { .. } | Inst::Rem { .. } | Inst::UDiv { .. } | Inst::URem { .. }
+                )
+            })
     })
 }
 

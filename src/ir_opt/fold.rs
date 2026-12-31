@@ -337,6 +337,38 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                         None
                     }
                 }
+                Inst::UDiv { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        if b != 0 {
+                            let res = ((a as u64) / (b as u64)) as i64;
+                            const_ints.insert(dst, res);
+                            Some(Inst::ConstInt { dst, val: res })
+                        } else {
+                            None
+                        }
+                    } else if const_ints.get(&rhs) == Some(&1) {
+                        copies.insert(dst, lhs);
+                        None
+                    } else {
+                        None
+                    }
+                }
+                Inst::URem { dst, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        if b != 0 {
+                            let res = ((a as u64) % (b as u64)) as i64;
+                            const_ints.insert(dst, res);
+                            Some(Inst::ConstInt { dst, val: res })
+                        } else {
+                            None
+                        }
+                    } else if const_ints.get(&rhs) == Some(&1) {
+                        const_ints.insert(dst, 0);
+                        Some(Inst::ConstInt { dst, val: 0 })
+                    } else {
+                        None
+                    }
+                }
                 Inst::Div { dst, lhs, rhs } => {
                     if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
                         if b != 0 {
@@ -472,6 +504,23 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                     } else if const_ints.get(&rhs) == Some(&0) {
                         copies.insert(dst, lhs);
                         None
+                    } else {
+                        None
+                    }
+                }
+                Inst::UCmp { dst, op, lhs, rhs } => {
+                    if let (Some(&a), Some(&b)) = (const_ints.get(&lhs), const_ints.get(&rhs)) {
+                        let (ua, ub) = (a as u64, b as u64);
+                        let res = match op {
+                            CmpOp::Eq => ua == ub,
+                            CmpOp::NotEq => ua != ub,
+                            CmpOp::Lt => ua < ub,
+                            CmpOp::LtEq => ua <= ub,
+                            CmpOp::Gt => ua > ub,
+                            CmpOp::GtEq => ua >= ub,
+                        };
+                        const_bools.insert(dst, res);
+                        Some(Inst::ConstBool { dst, val: res })
                     } else {
                         None
                     }
