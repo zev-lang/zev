@@ -152,24 +152,38 @@ fn emit_fcmp_op(c: &mut Vec<u8>, op: CmpOp) {
 
 pub fn compile_module_wasm(module: &IrModule) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let mut diags = Vec::new();
+    let needs_wasi_fd_write = module.funcs.iter().any(|f| {
+        f.blocks.iter().any(|bb| {
+            bb.insts
+                .iter()
+                .any(|inst| matches!(inst, Inst::WriteStr { .. } | Inst::PrintI64 { .. }))
+        })
+    });
+    let func_base: u32 = if needs_wasi_fd_write { 1 } else { 0 };
+    let rodata_base: u32 = if needs_wasi_fd_write { 64 } else { 16 };
+
     let mut func_idx: HashMap<&str, u32> = HashMap::new();
     for (i, f) in module.funcs.iter().enumerate() {
-        func_idx.insert(f.name.as_str(), i as u32);
+        func_idx.insert(f.name.as_str(), func_base + i as u32);
     }
 
-    // Build rodata data segment starting at byte offset 16.
+    // Build rodata data segment starting at `rodata_base` (reserving 0..64 when WASI scratch is used).
     let mut rodata: Vec<u8> = Vec::new();
     let mut str_offsets: Vec<u32> = Vec::with_capacity(module.strings.len());
     for s in &module.strings {
-        let off = 16 + rodata.len() as u32;
+        let off = rodata_base + rodata.len() as u32;
         str_offsets.push(off);
         rodata.extend_from_slice(s);
     }
-    let heap_base = (16 + rodata.len() + 7) & !7;
+    let heap_base = (rodata_base as usize + rodata.len() + 7) & !7;
 
-    // 1. Type section (one type entry per function signature).
+    // 1. Type section (optional WASI fd_write type 0 + one type entry per function signature).
     let mut type_sec = Vec::new();
-    push_uleb(&mut type_sec, module.funcs.len() as u64);
+    push_uleb(&mut type_sec, (func_base as usize + module.funcs.len()) as u64);
+    if needs_wasi_fd_write {
+        // fd_write(fd: i32, iovs: i32, iovs_len: i32, nwritten: i32) -> i32
+        type_sec.extend_from_slice(&[0x60, 0x04, VAL_I32, VAL_I32, VAL_I32, VAL_I32, 0x01, VAL_I32]);
+    }
     for f in &module.funcs {
         type_sec.push(0x60); // func type
         push_uleb(&mut type_sec, f.params.len() as u64);
@@ -182,11 +196,21 @@ pub fn compile_module_wasm(module: &IrModule) -> Result<Vec<u8>, Vec<Diagnostic>
         }
     }
 
-    // 2. Function section (maps func idx -> type idx).
+    // 1b. Optional Import section for wasi_snapshot_preview1::fd_write (func 0, type 0).
+    let mut import_sec = Vec::new();
+    if needs_wasi_fd_write {
+        push_uleb(&mut import_sec, 1);
+        push_str(&mut import_sec, "wasi_snapshot_preview1");
+        push_str(&mut import_sec, "fd_write");
+        import_sec.push(0x00); // func import
+        push_uleb(&mut import_sec, 0); // type idx 0
+    }
+
+    // 2. Function section (maps defined func idx -> type idx).
     let mut func_sec = Vec::new();
     push_uleb(&mut func_sec, module.funcs.len() as u64);
     for i in 0..module.funcs.len() {
-        push_uleb(&mut func_sec, i as u64);
+        push_uleb(&mut func_sec, (func_base as usize + i) as u64);
     }
 
     // 3. Memory section (16 pages = 1 MiB initial, unbounded growth).
@@ -206,10 +230,11 @@ pub fn compile_module_wasm(module: &IrModule) -> Result<Vec<u8>, Vec<Diagnostic>
     // 5. Export section (`memory`, `main`, and all `@export("sym")` funcs).
     let mut exports: Vec<(String, u8, u32)> = vec![("memory".to_string(), 0x02, 0)];
     for (i, f) in module.funcs.iter().enumerate() {
+        let fidx = func_base + i as u32;
         if let Some(ref sym) = f.export_name {
-            exports.push((sym.clone(), 0x00, i as u32));
+            exports.push((sym.clone(), 0x00, fidx));
         } else if f.name == "main" {
-            exports.push(("main".to_string(), 0x00, i as u32));
+            exports.push(("main".to_string(), 0x00, fidx));
         }
     }
     let mut exp_sec = Vec::new();
@@ -237,6 +262,9 @@ pub fn compile_module_wasm(module: &IrModule) -> Result<Vec<u8>, Vec<Diagnostic>
     let mut out = Vec::new();
     out.extend_from_slice(b"\0asm\x01\0\0\0");
     push_section(&mut out, 1, &type_sec);
+    if needs_wasi_fd_write {
+        push_section(&mut out, 2, &import_sec);
+    }
     push_section(&mut out, 3, &func_sec);
     push_section(&mut out, 5, &mem_sec);
     push_section(&mut out, 6, &glob_sec);
@@ -247,7 +275,7 @@ pub fn compile_module_wasm(module: &IrModule) -> Result<Vec<u8>, Vec<Diagnostic>
         let mut data_sec = Vec::new();
         push_uleb(&mut data_sec, 1);
         data_sec.push(0x00); // active segment, memory 0
-        emit_i32_const(&mut data_sec, 16);
+        emit_i32_const(&mut data_sec, rodata_base as i32);
         data_sec.push(0x0B); // end offset expr
         push_uleb(&mut data_sec, rodata.len() as u64);
         data_sec.extend_from_slice(&rodata);
@@ -1082,6 +1110,106 @@ fn emit_func(
                         c.push(0x7C);
                         emit_lset(c, tmp2_local);
                         c.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]);
+                    }
+                    Inst::WriteStr { dst, fd, ptr, len } => {
+                        // iovec at linear memory 0..8, nwritten at 8..12.
+                        emit_i32_const(c, 0);
+                        emit_lget(c, vreg_loc(*ptr));
+                        c.push(0xA7); // i32.wrap_i64
+                        c.extend_from_slice(&[0x36, 0x02, 0x00]); // i32.store
+                        emit_i32_const(c, 4);
+                        emit_lget(c, vreg_loc(*len));
+                        c.push(0xA7); // i32.wrap_i64
+                        c.extend_from_slice(&[0x36, 0x02, 0x00]); // i32.store
+                        emit_i32_const(c, *fd);
+                        emit_i32_const(c, 0);
+                        emit_i32_const(c, 1);
+                        emit_i32_const(c, 8);
+                        c.extend_from_slice(&[0x10, 0x00]); // call wasi fd_write (func 0)
+                        c.push(0x45); // i32.eqz (errno == 0)
+                        c.extend_from_slice(&[0x04, VAL_I64]);
+                        emit_i32_const(c, 8);
+                        c.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load nwritten
+                        c.push(0xAD); // i64.extend_i32_u
+                        c.push(0x05);
+                        emit_i64_const(c, -1);
+                        c.push(0x0B);
+                        emit_lset(c, vreg_loc(*dst));
+                    }
+                    Inst::PrintI64 { dst, val, fd } => {
+                        // Format signed i64 right-to-left into scratch bytes 16..48.
+                        emit_lget(c, vreg_loc(*val));
+                        emit_lset(c, tmp_local);
+                        emit_i32_const(c, 0);
+                        emit_lset(c, mem_end_i32); // neg flag
+                        emit_lget(c, tmp_local);
+                        emit_i64_const(c, 0);
+                        c.push(0x53); // i64.lt_s
+                        c.extend_from_slice(&[0x04, 0x40]);
+                        emit_i32_const(c, 1);
+                        emit_lset(c, mem_end_i32);
+                        emit_i64_const(c, 0);
+                        emit_lget(c, tmp_local);
+                        c.push(0x7D); // i64.sub
+                        emit_lset(c, tmp_local);
+                        c.push(0x0B);
+                        emit_i32_const(c, 48);
+                        emit_lset(c, tmp_i32);
+                        c.extend_from_slice(&[0x03, 0x40]); // loop
+                        emit_lget(c, tmp_i32);
+                        emit_i32_const(c, 1);
+                        c.push(0x6B); // i32.sub
+                        emit_lset(c, tmp_i32);
+                        emit_lget(c, tmp_i32);
+                        emit_lget(c, tmp_local);
+                        emit_i64_const(c, 10);
+                        c.push(0x82); // i64.rem_u
+                        emit_i64_const(c, 48);
+                        c.push(0x7C); // i64.add
+                        c.push(0xA7); // i32.wrap_i64
+                        c.extend_from_slice(&[0x3A, 0x00, 0x00]); // i32.store8
+                        emit_lget(c, tmp_local);
+                        emit_i64_const(c, 10);
+                        c.push(0x80); // i64.div_u
+                        emit_lset(c, tmp_local);
+                        emit_lget(c, tmp_local);
+                        emit_i64_const(c, 0);
+                        c.push(0x52); // i64.ne
+                        c.extend_from_slice(&[0x0D, 0x00]); // br_if 0
+                        c.push(0x0B); // end loop
+                        emit_lget(c, mem_end_i32);
+                        c.extend_from_slice(&[0x04, 0x40]); // if neg
+                        emit_lget(c, tmp_i32);
+                        emit_i32_const(c, 1);
+                        c.push(0x6B);
+                        emit_lset(c, tmp_i32);
+                        emit_lget(c, tmp_i32);
+                        emit_i32_const(c, 45); // '-'
+                        c.extend_from_slice(&[0x3A, 0x00, 0x00]);
+                        c.push(0x0B);
+                        // iovec { buf: tmp_i32, len: 48 - tmp_i32 }
+                        emit_i32_const(c, 0);
+                        emit_lget(c, tmp_i32);
+                        c.extend_from_slice(&[0x36, 0x02, 0x00]);
+                        emit_i32_const(c, 4);
+                        emit_i32_const(c, 48);
+                        emit_lget(c, tmp_i32);
+                        c.push(0x6B);
+                        c.extend_from_slice(&[0x36, 0x02, 0x00]);
+                        emit_i32_const(c, *fd);
+                        emit_i32_const(c, 0);
+                        emit_i32_const(c, 1);
+                        emit_i32_const(c, 8);
+                        c.extend_from_slice(&[0x10, 0x00]); // call fd_write
+                        c.push(0x45);
+                        c.extend_from_slice(&[0x04, VAL_I64]);
+                        emit_i32_const(c, 8);
+                        c.extend_from_slice(&[0x28, 0x02, 0x00]);
+                        c.push(0xAD);
+                        c.push(0x05);
+                        emit_i64_const(c, -1);
+                        c.push(0x0B);
+                        emit_lset(c, vreg_loc(*dst));
                     }
                     other => {
                         diags.push(Diagnostic::new(

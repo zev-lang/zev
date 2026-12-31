@@ -169,127 +169,64 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 }
             };
 
-            match inst {
-                Inst::StoreSlot { src, .. }
-                | Inst::Neg { src, .. }
-                | Inst::FNeg { src, .. }
-                | Inst::Not { src, .. } => {
-                    record(
-                        *src,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                }
-                Inst::Add { lhs, rhs, .. }
-                | Inst::Sub { lhs, rhs, .. }
-                | Inst::Mul { lhs, rhs, .. }
-                | Inst::Div { lhs, rhs, .. }
-                | Inst::Rem { lhs, rhs, .. }
-                | Inst::BitAnd { lhs, rhs, .. }
-                | Inst::BitOr { lhs, rhs, .. }
-                | Inst::BitXor { lhs, rhs, .. }
-                | Inst::Shl { lhs, rhs, .. }
-                | Inst::Shr { lhs, rhs, .. }
-                | Inst::UShr { lhs, rhs, .. }
-                | Inst::FAdd { lhs, rhs, .. }
-                | Inst::FSub { lhs, rhs, .. }
-                | Inst::FMul { lhs, rhs, .. }
-                | Inst::FDiv { lhs, rhs, .. }
-                | Inst::Cmp { lhs, rhs, .. }
-                | Inst::FCmp { lhs, rhs, .. } => {
-                    record(
-                        *lhs,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                    record(
-                        *rhs,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                }
-                Inst::RotR32 { src, .. } => {
-                    record(
-                        *src,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                }
-                Inst::VecGet { vec_ptr, idx, .. }
-                | Inst::LoadIdx {
-                    base: vec_ptr, idx, ..
-                }
-                | Inst::BoundsCheck { idx, len: vec_ptr } => {
-                    record(
-                        *vec_ptr,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                    record(
-                        *idx,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                }
-                Inst::VecSet {
-                    vec_ptr, idx, val, ..
-                }
-                | Inst::StoreIdx {
-                    base: vec_ptr,
-                    idx,
-                    val,
-                    ..
-                } => {
-                    record(
-                        *vec_ptr,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                    record(
-                        *idx,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                    record(
-                        *val,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                }
-                Inst::VecLen { vec_ptr, .. } | Inst::VecCap { vec_ptr, .. } => {
-                    record(
-                        *vec_ptr,
-                        &defs,
-                        &mut last_use,
-                        &mut has_call_between,
-                        &calls_seen,
-                    );
-                }
-                Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
-                    for a in args {
-                        record(*a, &defs, &mut last_use, &mut has_call_between, &calls_seen);
-                    }
-                    calls_seen.push(cur);
-                }
-                _ => {}
+            inst.for_each_use(|v| {
+                record(v, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+            });
+            let is_call_like = matches!(
+                inst,
+                Inst::Call { .. }
+                    | Inst::Call2 { .. }
+                    | Inst::Call3 { .. }
+                    | Inst::CallIndirect { .. }
+                    | Inst::WriteStr { .. }
+                    | Inst::PrintI64 { .. }
+                    | Inst::VecNew { .. }
+                    | Inst::VecPush { .. }
+                    | Inst::SBufNew { .. }
+                    | Inst::SBufPushStr { .. }
+                    | Inst::RegionEnter { .. }
+                    | Inst::RegionAlloc { .. }
+                    | Inst::RegionExit { .. }
+                    | Inst::SysOpenRead { .. }
+                    | Inst::SysOpenWrite { .. }
+                    | Inst::SysWriteFd { .. }
+                    | Inst::SysClose { .. }
+                    | Inst::SysReadEcho { .. }
+                    | Inst::SysReadFd { .. }
+                    | Inst::SysTcpListen { .. }
+                    | Inst::SysTcpAccept { .. }
+                    | Inst::SysSetNonblock { .. }
+                    | Inst::SysPollRead { .. }
+                    | Inst::SysEpollCreate { .. }
+                    | Inst::SysEpollCtl { .. }
+                    | Inst::SysEpollWaitOne { .. }
+                    | Inst::SysEpollWait { .. }
+                    | Inst::SysThreadSpawn { .. }
+                    | Inst::SysThreadJoin { .. }
+                    | Inst::SysAtomicNew { .. }
+                    | Inst::SysUnlink { .. }
+                    | Inst::SysLink { .. }
+                    | Inst::SysSymlink { .. }
+                    | Inst::SysRename { .. }
+                    | Inst::SysChmod { .. }
+                    | Inst::SysMkdir { .. }
+                    | Inst::SysStat { .. }
+                    | Inst::SysReaddir { .. }
+                    | Inst::SysReadByte { .. }
+                    | Inst::SysSpawn { .. }
+                    | Inst::SysEnvGet { .. }
+                    | Inst::SysTcpConnect { .. }
+                    | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysUdpExchange { .. }
+                    | Inst::SysTimeNs { .. }
+                    | Inst::SysTimeWallMs { .. }
+                    | Inst::SysGetRandom { .. }
+                    | Inst::SysSleepMs { .. }
+                    | Inst::ArgAt { .. }
+                    | Inst::StrEq { .. }
+            );
+            if is_call_like {
+                calls_seen.push(cur);
             }
 
             let def = match inst {
@@ -330,14 +267,14 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
 
         let term_idx = global_idx;
         global_idx += 1;
-        if let Terminator::Ret(Some(v)) = &bb.term
-            && let Some(&d) = defs.get(v)
-        {
-            last_use.insert(*v, term_idx);
-            if calls_seen.iter().any(|&c| c > d && c < term_idx) {
-                has_call_between.insert(*v);
+        bb.term.for_each_use(|v| {
+            if let Some(&d) = defs.get(&v) {
+                last_use.insert(v, term_idx);
+                if calls_seen.iter().any(|&c| c > d && c < term_idx) {
+                    has_call_between.insert(v);
+                }
             }
-        }
+        });
 
         for (v, d) in defs {
             if let Some(&u) = last_use.get(&v)

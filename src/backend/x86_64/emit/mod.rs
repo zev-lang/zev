@@ -1019,6 +1019,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysReadFd { .. }
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
+            | Inst::SysTimeWallMs { .. }
             | Inst::SysGetRandom { .. }
             | Inst::SysSleepMs { .. }
             | Inst::ArgAt { .. }
@@ -1349,6 +1350,7 @@ fn compute_vreg_spills(
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }
                 | Inst::SysTimeNs { dst }
+                | Inst::SysTimeWallMs { dst }
                 | Inst::SysAtomicLoad { dst, .. }
                 | Inst::SysAtomicAdd { dst, .. }
                 | Inst::SysAtomicCas { dst, .. }

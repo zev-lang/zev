@@ -570,6 +570,12 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::I64),
     },
     BuiltinDef {
+        name: "sys_time_wall_ms",
+        signature: "fn sys_time_wall_ms() -> i64",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
         name: "sys_getrandom",
         signature: "fn sys_getrandom() -> i64",
         params: Some(P_EMPTY),

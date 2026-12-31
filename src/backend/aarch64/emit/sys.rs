@@ -1048,6 +1048,27 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.store_vreg(X0, *dst);
             }
+            Inst::SysTimeWallMs { dst } => {
+                if !self.abi.is_macos {
+                    // sub sp, sp, #16; clock_gettime(CLOCK_REALTIME=0, sp)
+                    self.enc.emit_sub_sp(16);
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.enc.emit_add_imm12(X1, SP, 0);
+                    self.enc.emit_mov_imm64(self.abi.sys_reg, 113); // SYS_clock_gettime (Linux ARM64)
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.enc.emit_ldr_uimm(X9, SP, 0); // tv_sec
+                    self.enc.emit_ldr_uimm(X10, SP, 1); // tv_nsec
+                    self.enc.emit_add_sp(16);
+                    self.enc.emit_mov_imm64(X11, 1_000);
+                    self.enc.emit_mul(X9, X9, X11);
+                    self.enc.emit_mov_imm64(X12, 1_000_000);
+                    self.enc.emit_sdiv(X10, X10, X12);
+                    self.enc.emit_add_rr(X0, X9, X10);
+                } else {
+                    self.enc.emit_mov_imm64(X0, 0);
+                }
+                self.store_vreg(X0, *dst);
+            }
             Inst::SysSleepMs { dst, ms } => {
                 if !self.abi.is_macos {
                     self.load_vreg(X9, *ms);

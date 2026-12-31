@@ -737,6 +737,11 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::SysTimeNs { dst });
                     return dst;
                 }
+                if callee == "sys_time_wall_ms" {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysTimeWallMs { dst });
+                    return dst;
+                }
                 if callee == "sys_getrandom" {
                     let dst = self.new_vreg();
                     self.emit(Inst::SysGetRandom { dst });

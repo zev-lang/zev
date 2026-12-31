@@ -1687,3 +1687,60 @@ fn selfhost_bootstrap_compiles_itself_to_stage2() {
 
     assert_eq!(s3_out.status.code(), Some(42));
 }
+
+#[test]
+fn e2e_regalloc_print_liveness_and_cse_cross_block() {
+    let src = r#"
+    fn d1(y_in: i64, m: i64, d: i64) -> i64 {
+        let y = if m <= 2 { y_in - 1 } else { y_in }
+        let era = (if y >= 0 { y } else { y - 399 }) / 400
+        let yoe = y - era * 400
+        let mp = if m > 2 { m - 3 } else { m + 9 }
+        let doy = (153 * mp + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
+    fn d_bf(y_in: i64, m: i64, d: i64) -> i64 {
+        let is_jf = (14 - m) / 12
+        let y = y_in - is_jf
+        let era = y / 400
+        let yoe = y - era * 400
+        let mp = m + 12 * is_jf - 3
+        let doy = (153 * mp + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        println("is_jf=$is_jf y=$y era=$era yoe=$yoe mp=$mp doy=$doy doe=$doe")
+        return era * 146097 + doe - 719468
+    }
+
+    fn main() -> i64 {
+        println("d1=${d1(2026, 12, 20)},${d1(2027, 2, 18)}")
+        println("bf=${d_bf(2026, 12, 20)},${d_bf(2027, 2, 18)}")
+        return 0
+    }
+    "#;
+    let opts = CompileOptions {
+        optimize: true,
+        ..Default::default()
+    };
+    let bin = compile_source(src, opts).unwrap();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("zev_regalloc_cse_{}_{}", std::process::id(), id));
+    write_executable(&path, &bin.bytes).unwrap();
+    let out = exec_with_retry(&path);
+    let _ = fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("d1=20807,20867"),
+        "unexpected d1 output: {stdout}"
+    );
+    assert!(
+        stdout.contains("is_jf=1 y=2026 era=5 yoe=26 mp=11 doy=354 doe=9850"),
+        "unexpected d_bf intermediates: {stdout}"
+    );
+    assert!(
+        stdout.contains("20807") && stdout.contains("20867"),
+        "unexpected bf output: {stdout}"
+    );
+}

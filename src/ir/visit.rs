@@ -57,6 +57,7 @@ impl Inst {
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
+            | Inst::SysTimeWallMs { dst }
             | Inst::SysAtomicLoad { dst, .. }
             | Inst::SysAtomicAdd { dst, .. }
             | Inst::SysAtomicCas { dst, .. }
@@ -257,6 +258,7 @@ impl Inst {
             | Inst::SysClose { dst, .. }
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
+            | Inst::SysTimeWallMs { dst }
             | Inst::SysAtomicLoad { dst, .. }
             | Inst::SysAtomicAdd { dst, .. }
             | Inst::SysAtomicCas { dst, .. }
@@ -772,6 +774,7 @@ impl Inst {
             | Inst::LoadSlot { .. }
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
+            | Inst::SysTimeWallMs { .. }
             | Inst::SysGetRandom { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
@@ -1110,6 +1113,7 @@ impl Inst {
             | Inst::LoadSlot { .. }
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
+            | Inst::SysTimeWallMs { .. }
             | Inst::SysGetRandom { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }

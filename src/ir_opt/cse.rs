@@ -159,8 +159,10 @@ pub(super) fn local_cse(func: &mut IrFunc) {
 
             if let Some((key, dst)) = key_dst {
                 if let Some(&existing) = exprs.get(&key) {
-                    copies.insert(dst, existing);
-                    drop_indices.push(idx);
+                    if !cross_block_vregs.contains(&dst) {
+                        copies.insert(dst, existing);
+                        drop_indices.push(idx);
+                    }
                 } else {
                     exprs.insert(key, dst);
                 }

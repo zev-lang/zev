@@ -395,6 +395,10 @@ pub enum Inst {
     SysTimeNs {
         dst: VReg,
     },
+    /// Wall-clock Unix epoch time in milliseconds (`clock_gettime(CLOCK_REALTIME)`).
+    SysTimeWallMs {
+        dst: VReg,
+    },
     /// 8 cryptographically secure random bytes (`getrandom`).
     SysGetRandom {
         dst: VReg,

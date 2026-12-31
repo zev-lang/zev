@@ -547,6 +547,27 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::SysTimeWallMs { dst } => {
+                if self.abi.target == Target::LinuxX86_64 {
+                    // sub rsp, 16; clock_gettime(CLOCK_REALTIME=0, rsp)
+                    self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
+                    self.enc.emit(&[0xB8, 0xE4, 0x00, 0x00, 0x00]); // mov eax, 228
+                    self.enc.emit(&[0x31, 0xFF]); // xor edi, edi (CLOCK_REALTIME=0)
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit(&[0x0F, 0x05]); // syscall
+                    self.enc.emit(&[0x48, 0x8B, 0x44, 0x24, 0x08]); // mov rax, [rsp+8] (tv_nsec)
+                    self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
+                    self.enc.emit(&[0xB9, 0x40, 0x42, 0x0F, 0x00]); // mov ecx, 1_000_000
+                    self.enc.emit(&[0x48, 0xF7, 0xF1]); // div rcx
+                    self.enc.emit(&[0x48, 0x8B, 0x0C, 0x24]); // mov rcx, [rsp] (tv_sec)
+                    self.enc.emit(&[0x48, 0x69, 0xC9, 0xE8, 0x03, 0x00, 0x00]); // imul rcx, rcx, 1000
+                    self.enc.emit(&[0x48, 0x01, 0xC8]); // add rax, rcx
+                    self.enc.emit(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+                } else {
+                    self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::SysSleepMs { dst, ms } => {
                 let ms_loc = self.resolve(*ms);
                 self.load_into(Reg::Rax, ms_loc);
