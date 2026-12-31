@@ -730,7 +730,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 Clean `zev check --json` prints `[]` and exits `0`.
 
 ## Targets (`--target`)
-`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`
+`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, `wasm32`
 
 ## Exit Codes
 `0` = ok | `1` = compile/test/fmt error | `2` = CLI usage error

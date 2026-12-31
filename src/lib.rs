@@ -251,6 +251,16 @@ pub(crate) fn compile_program_owned(
     if opts.optimize {
         ir_opt::optimize(&mut ir);
     }
+    if opts.target == Target::Wasm32 {
+        let bytes = backend::wasm::compile_module_wasm(&ir)?;
+        return Ok(CompiledBinary {
+            ir,
+            code: Vec::new(),
+            entry_offset: 0,
+            bytes,
+            is_object: false,
+        });
+    }
     if !ir.externs.is_empty() || ir.funcs.iter().any(|f| f.export_name.is_some()) {
         let (obj, bytes) = match opts.target {
             Target::LinuxX86_64 => {
@@ -278,6 +288,7 @@ pub(crate) fn compile_program_owned(
                 let b = coff_obj::emit_coff_x86_64_object(&o);
                 (o, b)
             }
+            Target::Wasm32 => unreachable!("handled above"),
         };
         return Ok(CompiledBinary {
             ir,
@@ -313,6 +324,7 @@ pub(crate) fn compile_program_owned(
             let b = macho::emit_macho64_arm64(&a.code, a.entry_offset);
             (a, b)
         }
+        Target::Wasm32 => unreachable!("handled above"),
     };
     Ok(CompiledBinary {
         ir,

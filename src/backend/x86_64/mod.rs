@@ -173,6 +173,7 @@ impl SysAbi {
                 mmap_flags: 0x22, // MAP_PRIVATE | MAP_ANONYMOUS (Linux)
                 o_wronly_creat_trunc: 0x241,
             },
+            Target::Wasm32 => unreachable!("wasm32 uses backend::wasm"),
         }
     }
 }

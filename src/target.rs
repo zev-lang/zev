@@ -12,6 +12,7 @@ pub enum Target {
     MacosX86_64,
     MacosAarch64,
     WindowsX86_64,
+    Wasm32,
 }
 
 impl Target {
@@ -47,6 +48,7 @@ impl Target {
             | "x86_64-windows"
             | "x86_64-pc-windows-msvc"
             | "x86_64-pc-windows-gnu" => Some(Self::WindowsX86_64),
+            "wasm32" | "wasm32-unknown" | "wasm32-unknown-unknown" => Some(Self::Wasm32),
             _ => None,
         }
     }
@@ -59,6 +61,7 @@ impl Target {
             Self::MacosX86_64 => "macos-x86_64",
             Self::MacosAarch64 => "macos-aarch64",
             Self::WindowsX86_64 => "windows-x86_64",
+            Self::Wasm32 => "wasm32",
         }
     }
 
@@ -66,6 +69,7 @@ impl Target {
     pub fn exe_ext(self) -> &'static str {
         match self {
             Self::WindowsX86_64 => ".exe",
+            Self::Wasm32 => ".wasm",
             Self::LinuxX86_64 | Self::LinuxAarch64 | Self::MacosX86_64 | Self::MacosAarch64 => "",
         }
     }
@@ -79,6 +83,7 @@ impl Target {
                 | Self::MacosX86_64
                 | Self::MacosAarch64
                 | Self::WindowsX86_64
+                | Self::Wasm32
         )
     }
 
@@ -95,6 +100,7 @@ impl Target {
             Self::MacosX86_64,
             Self::MacosAarch64,
             Self::WindowsX86_64,
+            Self::Wasm32,
         ]
     }
 }
@@ -128,7 +134,7 @@ mod tests {
             Target::parse("x86_64-pc-windows-msvc"),
             Some(Target::WindowsX86_64)
         );
-        assert_eq!(Target::parse("wasm32-unknown"), None);
+        assert_eq!(Target::parse("wasm32-unknown"), Some(Target::Wasm32));
     }
 
     #[test]
