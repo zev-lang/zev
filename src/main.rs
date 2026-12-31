@@ -849,6 +849,10 @@ fn link_object(
     Ok(())
 }
 
+const DEFAULT_GITIGNORE: &str = "target/\nbuild/\n.zev/\n*.o\n*.out\n*.exe\n.DS_Store\n.env\n.env.*\n!.env.example\n";
+
+const MIT_LICENSE: &str = "MIT License\n\nCopyright (c) 2026\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n";
+
 fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
     let abs = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let name = abs
@@ -864,7 +868,7 @@ fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
         fs::write(dir.join("zev.toml"), manifest)?;
     }
     if !dir.join(".gitignore").exists() {
-        fs::write(dir.join(".gitignore"), "target/\n*.out\n")?;
+        fs::write(dir.join(".gitignore"), DEFAULT_GITIGNORE)?;
     }
     if is_lib {
         if !dir.join("src/lib.zev").exists() {
@@ -883,7 +887,7 @@ fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
             fs::write(dir.join("CHANGELOG.md"), "# Changelog\n\n## 0.1.0\n\n- Initial release.\n")?;
         }
         if !dir.join("LICENSE").exists() {
-            fs::write(dir.join("LICENSE"), "MIT License\n\nCopyright (c) 2026\n")?;
+            fs::write(dir.join("LICENSE"), MIT_LICENSE)?;
         }
     } else {
         if !dir.join("src/main.zev").exists() {
@@ -913,7 +917,7 @@ fn scaffold_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
         name
     );
     fs::write(dir.join("zev.toml"), manifest)?;
-    fs::write(dir.join(".gitignore"), "target/\n*.out\n")?;
+    fs::write(dir.join(".gitignore"), DEFAULT_GITIGNORE)?;
     if is_lib {
         let lib_zev = r#"fn add(a: i64, b: i64) -> i64 {
     return a + b
@@ -932,11 +936,10 @@ fn test_add() -> i64 {
             name
         );
         let changelog = "# Changelog\n\n## 0.1.0\n\n- Initial release.\n";
-        let license = "MIT License\n\nCopyright (c) 2026\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n";
         fs::write(dir.join("src/lib.zev"), lib_zev)?;
         fs::write(dir.join("README.md"), readme)?;
         fs::write(dir.join("CHANGELOG.md"), changelog)?;
-        fs::write(dir.join("LICENSE"), license)?;
+        fs::write(dir.join("LICENSE"), MIT_LICENSE)?;
     } else {
         let main_zev = r#"fn greet() -> i64 {
     println("Hello from Zev!")
