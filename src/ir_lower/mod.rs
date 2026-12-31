@@ -230,7 +230,15 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
 
 pub(super) fn lower_type(ty: &Type) -> IrType {
     match ty {
-        Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 => IrType::I64,
+        Type::I64
+        | Type::I32
+        | Type::I16
+        | Type::I8
+        | Type::U64
+        | Type::U32
+        | Type::U16
+        | Type::U8
+        | Type::F64 => IrType::I64,
         Type::Bool => IrType::Bool,
         t if t.is_sret_ty() => IrType::Void,
         t if t.is_triple_ty() => IrType::Triple,

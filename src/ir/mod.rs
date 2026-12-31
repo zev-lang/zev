@@ -29,6 +29,10 @@ pub enum IrType {
 pub enum CastKind {
     Identity,
     TruncU8,
+    SignI8,
+    TruncU16,
+    SignI16,
+    TruncU32,
     SignI32,
     IntToF64,
     F64ToInt,

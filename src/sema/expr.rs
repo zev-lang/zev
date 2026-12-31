@@ -32,7 +32,11 @@ impl Checker {
                                     | Type::Bool
                                     | Type::I64
                                     | Type::I32
+                                    | Type::I16
+                                    | Type::I8
                                     | Type::U64
+                                    | Type::U32
+                                    | Type::U16
                                     | Type::U8
                             );
                             if !ok {
@@ -589,7 +593,11 @@ impl Checker {
                                             | Type::Bool
                                             | Type::I64
                                             | Type::I32
+                                            | Type::I16
+                                            | Type::I8
                                             | Type::U64
+                                            | Type::U32
+                                            | Type::U16
                                             | Type::U8
                                     );
                                     if !ok {
@@ -602,7 +610,7 @@ impl Checker {
                                                 ),
                                                 e.span,
                                             )
-                                            .with_help("supported interpolation types: str, bool, i64, i32, u64, u8"),
+                                            .with_help("supported interpolation types: str, bool, i64, i32, i16, i8, u64, u32, u16, u8"),
                                         );
                                     }
                                 }
@@ -617,7 +625,11 @@ impl Checker {
                                 | Type::Bool
                                 | Type::I64
                                 | Type::I32
+                                | Type::I16
+                                | Type::I8
                                 | Type::U64
+                                | Type::U32
+                                | Type::U16
                                 | Type::U8
                         );
                         if !ok {

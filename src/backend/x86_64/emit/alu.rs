@@ -80,6 +80,10 @@ impl<'a> EmitCtx<'a> {
                 match kind {
                     CastKind::Identity => {}
                     CastKind::TruncU8 => self.enc.emit(&[0x0F, 0xB6, 0xC0]),
+                    CastKind::SignI8 => self.enc.emit(&[0x48, 0x0F, 0xBE, 0xC0]),
+                    CastKind::TruncU16 => self.enc.emit(&[0x0F, 0xB7, 0xC0]),
+                    CastKind::SignI16 => self.enc.emit(&[0x48, 0x0F, 0xBF, 0xC0]),
+                    CastKind::TruncU32 => self.enc.emit(&[0x89, 0xC0]),
                     CastKind::SignI32 => self.enc.emit(&[0x48, 0x63, 0xC0]),
                     CastKind::IntToF64 => {
                         self.enc.emit(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);

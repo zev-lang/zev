@@ -1,0 +1,80 @@
+@test
+fn test_i8_sign_extend() -> i64 {
+    let a = 255 as i8
+    let b = a as i64
+    if b != -1 {
+        return 1
+    }
+    let c = 127 as i8
+    if (c as i64) != 127 {
+        return 2
+    }
+    let d = 128 as i8
+    if (d as i64) != -128 {
+        return 3
+    }
+    return 0
+}
+
+@test
+fn test_i16_sign_extend() -> i64 {
+    let a = 65535 as i16
+    if (a as i64) != -1 {
+        return 1
+    }
+    let b = 32768 as i16
+    if (b as i64) != -32768 {
+        return 2
+    }
+    return 0
+}
+
+@test
+fn test_u16_zero_extend() -> i64 {
+    let a = 65536 as u16
+    if (a as i64) != 0 {
+        return 1
+    }
+    let b = 65535 as u16
+    if (b as i64) != 65535 {
+        return 2
+    }
+    let c = (-1) as u16
+    if (c as i64) != 65535 {
+        return 3
+    }
+    return 0
+}
+
+@test
+fn test_u32_zero_extend() -> i64 {
+    let a = 4294967296 as u32
+    if (a as i64) != 0 {
+        return 1
+    }
+    let b = (-1) as u32
+    if (b as i64) != 4294967295 {
+        return 2
+    }
+    return 0
+}
+
+@test
+fn test_f64_to_narrow_ints() -> i64 {
+    let x: f64 = 300.9
+    let b = x as u8
+    if (b as i64) != 44 {
+        return 1
+    }
+    let y: f64 = -1.5
+    let s = y as i8
+    if (s as i64) != -1 {
+        return 2
+    }
+    let z: f64 = 70000.2
+    let u = z as u16
+    if (u as i64) != 4464 {
+        return 3
+    }
+    return 0
+}

@@ -370,7 +370,17 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
                 other => other.clone(),
             };
             let fsize = match &norm_ty {
-                Type::I64 | Type::I32 | Type::U64 | Type::U8 | Type::F64 | Type::Bool | Type::Fn(_, _) => 8,
+                Type::I64
+                | Type::I32
+                | Type::I16
+                | Type::I8
+                | Type::U64
+                | Type::U32
+                | Type::U16
+                | Type::U8
+                | Type::F64
+                | Type::Bool
+                | Type::Fn(_, _) => 8,
                 Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_) => 16,
                 Type::Vec(_) | Type::StrBuf => 24,
                 Type::Unit => 0,
@@ -501,7 +511,11 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         let self_ty = match ti.type_name.as_str() {
             "i64" => Type::I64,
             "i32" => Type::I32,
+            "i16" => Type::I16,
+            "i8" => Type::I8,
             "u64" => Type::U64,
+            "u32" => Type::U32,
+            "u16" => Type::U16,
             "u8" => Type::U8,
             "f64" => Type::F64,
             "bool" => Type::Bool,

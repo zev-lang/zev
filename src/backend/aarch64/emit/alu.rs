@@ -209,6 +209,10 @@ impl<'a> EmitCtx<'a> {
                     match kind {
                         CastKind::Identity => {}
                         CastKind::TruncU8 => self.enc.emit_u32(0xD340_1C00 | (X9 << 5) | X9),
+                        CastKind::SignI8 => self.enc.emit_u32(0x9340_1C00 | (X9 << 5) | X9),
+                        CastKind::TruncU16 => self.enc.emit_u32(0xD340_3C00 | (X9 << 5) | X9),
+                        CastKind::SignI16 => self.enc.emit_u32(0x9340_3C00 | (X9 << 5) | X9),
+                        CastKind::TruncU32 => self.enc.emit_u32(0xD340_7C00 | (X9 << 5) | X9),
                         CastKind::SignI32 => self.enc.emit_u32(0x9340_7C00 | (X9 << 5) | X9),
                         CastKind::IntToF64 => {
                             self.enc.emit_u32(0x9E62_0000 | (X9 << 5)); // scvtf d0, x9

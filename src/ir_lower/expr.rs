@@ -241,7 +241,7 @@ impl<'a> FuncLowerer<'a> {
                 let l = self.lower_expr(lhs);
                 let r = self.lower_expr(rhs);
                 let dst = self.new_vreg();
-                let is_unsigned = matches!(self.infer_expr_type(lhs), Type::U64 | Type::U8);
+                let is_unsigned = self.infer_expr_type(lhs).is_unsigned_int();
                 let check = self.check_overflow && !is_unsigned;
                 if is_float {
                     match op {
@@ -309,10 +309,7 @@ impl<'a> FuncLowerer<'a> {
                         rhs: r,
                     }),
                     BinaryOp::Shr => {
-                        let is_unsigned = matches!(
-                            self.infer_expr_type(lhs),
-                            Type::U64 | Type::U8
-                        );
+                        let is_unsigned = self.infer_expr_type(lhs).is_unsigned_int();
                         if is_unsigned {
                             self.emit(Inst::UShr {
                                 dst,
@@ -851,25 +848,38 @@ impl<'a> FuncLowerer<'a> {
                 let src_ty = self.infer_expr_type(inner);
                 let src = self.lower_expr(inner);
                 let dst = self.new_vreg();
-                let kind = match (&src_ty, target) {
-                    (s, Type::F64) if s.is_int() || *s == Type::Bool => CastKind::IntToF64,
-                    (Type::F64, t) if t.is_int() => CastKind::F64ToInt,
-                    (_, Type::U8) => CastKind::TruncU8,
-                    (_, Type::I32) => CastKind::SignI32,
-                    _ => CastKind::Identity,
+                let narrow_kind = match target {
+                    Type::U8 => Some(CastKind::TruncU8),
+                    Type::I8 => Some(CastKind::SignI8),
+                    Type::U16 => Some(CastKind::TruncU16),
+                    Type::I16 => Some(CastKind::SignI16),
+                    Type::U32 => Some(CastKind::TruncU32),
+                    Type::I32 => Some(CastKind::SignI32),
+                    _ => None,
                 };
-                self.emit(Inst::Cast { dst, kind, src });
-                if matches!(target, Type::U8) {
-                    dst
-                } else if matches!(src_ty, Type::F64) && matches!(target, Type::U8) {
-                    let masked = self.new_vreg();
+                if matches!(src_ty, Type::F64) && target.is_int() {
                     self.emit(Inst::Cast {
-                        dst: masked,
-                        kind: CastKind::TruncU8,
-                        src: dst,
+                        dst,
+                        kind: CastKind::F64ToInt,
+                        src,
                     });
-                    masked
+                    if let Some(nk) = narrow_kind {
+                        let narrowed = self.new_vreg();
+                        self.emit(Inst::Cast {
+                            dst: narrowed,
+                            kind: nk,
+                            src: dst,
+                        });
+                        narrowed
+                    } else {
+                        dst
+                    }
                 } else {
+                    let kind = match (&src_ty, target) {
+                        (s, Type::F64) if s.is_int() || *s == Type::Bool => CastKind::IntToF64,
+                        _ => narrow_kind.unwrap_or(CastKind::Identity),
+                    };
+                    self.emit(Inst::Cast { dst, kind, src });
                     dst
                 }
             }
