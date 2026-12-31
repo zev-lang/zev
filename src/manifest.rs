@@ -90,6 +90,20 @@ pub struct DepSpec {
     pub path: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeSpec {
+    pub allow_ffi: bool,
+    pub c_sources: Vec<String>,
+    pub include_dirs: Vec<String>,
+    pub libs: Vec<String>,
+}
+
+impl NativeSpec {
+    pub fn has_inputs(&self) -> bool {
+        !self.c_sources.is_empty() || !self.libs.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub name: String,
@@ -102,6 +116,7 @@ pub struct Manifest {
     pub sdk: Option<String>,
     pub dependencies: BTreeMap<String, DepSpec>,
     pub workspace_members: Vec<String>,
+    pub native: NativeSpec,
 }
 
 impl Manifest {
@@ -157,6 +172,22 @@ impl Manifest {
                     let dep = parse_dep_spec(val);
                     m.dependencies.insert(key.to_string(), dep);
                 }
+                "native" => match key {
+                    "allow_ffi" => match val {
+                        "true" => m.native.allow_ffi = true,
+                        "false" => m.native.allow_ffi = false,
+                        _ => {
+                            return Err(format!(
+                                "zev.toml line {}: expected boolean for 'allow_ffi'",
+                                line_no + 1
+                            ));
+                        }
+                    },
+                    "c_sources" => m.native.c_sources = parse_str_array(val),
+                    "include_dirs" => m.native.include_dirs = parse_str_array(val),
+                    "libs" => m.native.libs = parse_str_array(val),
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -615,6 +646,30 @@ local_lib = { path = "../local_lib", version = ">=0.1.0" }
         let rendered = lf.render();
         let parsed = LockFile::parse(&rendered);
         assert_eq!(parsed.packages, lf.packages);
+    }
+
+    #[test]
+    fn manifest_parses_native_section() {
+        let raw = r#"
+[package]
+name = "ui_app"
+version = "0.1.0"
+
+[native]
+allow_ffi = true
+c_sources = ["native/shim.c", "native/text.c"]
+include_dirs = ["native/include"]
+libs = ["m", "native/libhost.a"]
+"#;
+        let m = Manifest::parse(raw).unwrap();
+        assert!(m.native.allow_ffi);
+        assert!(m.native.has_inputs());
+        assert_eq!(m.native.c_sources, vec!["native/shim.c", "native/text.c"]);
+        assert_eq!(m.native.include_dirs, vec!["native/include"]);
+        assert_eq!(m.native.libs, vec!["m", "native/libhost.a"]);
+
+        let bad = "[native]\nallow_ffi = yes\n";
+        assert!(Manifest::parse(bad).is_err());
     }
 
     #[test]

@@ -748,9 +748,14 @@ fn main() {
                     let _ = fs::create_dir_all(parent);
                 }
                 if bin.is_object {
-                    if let Err(e) =
-                        link_object(&bin.bytes, &out_path, &link_libs, linker.as_deref())
-                    {
+                    if let Err(e) = link_with_native(
+                        path,
+                        &bin.bytes,
+                        &out_path,
+                        &link_libs,
+                        linker.as_deref(),
+                        release,
+                    ) {
                         eprintln!("error: {}", e);
                         process::exit(1);
                     }
@@ -785,9 +790,14 @@ fn main() {
                 }
                 let tmp = TempFile::new(env::temp_dir().join(format!("zev_run_{}", process::id())));
                 if bin.is_object {
-                    if let Err(e) =
-                        link_object(&bin.bytes, tmp.path(), &link_libs, linker.as_deref())
-                    {
+                    if let Err(e) = link_with_native(
+                        path,
+                        &bin.bytes,
+                        tmp.path(),
+                        &link_libs,
+                        linker.as_deref(),
+                        release,
+                    ) {
                         eprintln!("error: {}", e);
                         drop(tmp);
                         process::exit(1);
@@ -987,22 +997,103 @@ fn default_out_path(input: &str) -> PathBuf {
     PathBuf::from("build").join(stem)
 }
 
-/// Auto-update `zev.lock` next to the enclosing `zev.toml` when `[dependencies]` are declared.
-fn maybe_update_lockfile(source_path: &Path) {
-    let mut dir = source_path.parent();
+fn find_enclosing_manifest(source_path: &Path) -> Option<(PathBuf, zev::manifest::Manifest)> {
+    let abs = fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
+    let mut dir = abs.parent();
     while let Some(d) = dir {
         let manifest_path = d.join("zev.toml");
         if manifest_path.is_file() {
-            if let Ok(m) = zev::manifest::Manifest::load(&manifest_path)
-                && !m.dependencies.is_empty()
-                && let Ok(lf) = zev::manifest::resolve_local_lock(d, &m)
-            {
-                let _ = fs::write(d.join("zev.lock"), lf.render());
-            }
-            return;
+            let m = zev::manifest::Manifest::load(d).ok()?;
+            return Some((d.to_path_buf(), m));
         }
         dir = d.parent();
     }
+    None
+}
+
+/// Auto-update `zev.lock` next to the enclosing `zev.toml` when `[dependencies]` are declared.
+fn maybe_update_lockfile(source_path: &Path) {
+    if let Some((d, m)) = find_enclosing_manifest(source_path)
+        && !m.dependencies.is_empty()
+        && let Ok(lf) = zev::manifest::resolve_local_lock(&d, &m)
+    {
+        let _ = fs::write(d.join("zev.lock"), lf.render());
+    }
+}
+
+fn compile_native_sources(
+    manifest_dir: &Path,
+    native: &zev::manifest::NativeSpec,
+    release: bool,
+) -> Result<(Vec<TempFile>, Vec<String>), String> {
+    if native.has_inputs() && !native.allow_ffi {
+        return Err(
+            "native build requires 'allow_ffi = true' in [native] section of zev.toml".to_string(),
+        );
+    }
+    let mut objs = Vec::with_capacity(native.c_sources.len());
+    let mut extra_links = Vec::with_capacity(native.c_sources.len() + native.libs.len());
+    for (idx, rel_c) in native.c_sources.iter().enumerate() {
+        let src_path = manifest_dir.join(rel_c);
+        let obj_tmp =
+            TempFile::new(env::temp_dir().join(format!("zev_native_{}_{}.o", process::id(), idx)));
+        let mut cmd = Command::new("cc");
+        cmd.arg("-c");
+        if release {
+            cmd.arg("-O2");
+        }
+        for inc in &native.include_dirs {
+            cmd.arg(format!("-I{}", manifest_dir.join(inc).display()));
+        }
+        cmd.arg(&src_path).arg("-o").arg(obj_tmp.path());
+        let output = cmd
+            .output()
+            .map_err(|e| format!("failed to invoke 'cc' for '{}': {}", src_path.display(), e))?;
+        if !output.status.success() {
+            return Err(format!(
+                "failed to compile native C source '{}':\n{}",
+                src_path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        extra_links.push(obj_tmp.path().display().to_string());
+        objs.push(obj_tmp);
+    }
+    for lib in &native.libs {
+        if lib.ends_with(".o")
+            || lib.ends_with(".a")
+            || lib.ends_with(".so")
+            || lib.ends_with(".dylib")
+            || lib.contains('/')
+        {
+            extra_links.push(manifest_dir.join(lib).display().to_string());
+        } else {
+            extra_links.push(lib.clone());
+        }
+    }
+    Ok((objs, extra_links))
+}
+
+fn link_with_native(
+    source_path: &Path,
+    obj_bytes: &[u8],
+    out_path: &Path,
+    cli_link_libs: &[String],
+    linker: Option<&str>,
+    release: bool,
+) -> Result<(), String> {
+    let (_native_objs, mut merged_libs) =
+        if let Some((dir, m)) = find_enclosing_manifest(source_path) {
+            if m.native.has_inputs() {
+                compile_native_sources(&dir, &m.native, release)?
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
+    merged_libs.extend_from_slice(cli_link_libs);
+    link_object(obj_bytes, out_path, &merged_libs, linker)
 }
 
 fn link_object(
@@ -1028,7 +1119,12 @@ fn link_object(
         .arg("-o")
         .arg(out_path);
     for lib in link_libs {
-        if lib.ends_with(".o") || lib.ends_with(".a") || lib.contains('/') {
+        if lib.ends_with(".o")
+            || lib.ends_with(".a")
+            || lib.ends_with(".so")
+            || lib.ends_with(".dylib")
+            || lib.contains('/')
+        {
             cmd.arg(lib);
         } else {
             cmd.arg(format!("-l{}", lib));
