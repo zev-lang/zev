@@ -4,5 +4,5 @@ version = 1
 [[package]]
 name = "http"
 version = "0.1.0"
-source = "local:../../packages/http"
-checksum = "sha256:0552a40166da29afeca41bed5b82a198bf40a7c2a55baf1744650cf2f3ed518c"
+source = "local:../../../packages/http"
+checksum = "sha256:6049a75bd05c9bdbfc29878063d2daf11414ab6ddbec7ac65eb2c4a74f39b179"
