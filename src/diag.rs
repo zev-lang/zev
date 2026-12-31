@@ -480,7 +480,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - Containers: `Vec[T]` (all scalars + `str`/`Option`/`Result`/`enum`), `StrBuf`, `Option[T]`, `Result[T, E]`, `fn(A) -> B`
 - Borrows (second-class): `ref x` (implicit on read calls), `mut x` (explicit on regular calls; auto-borrowed on `var`/`mut` method receivers). Never store refs in structs (`Z2002`) or return local refs (`Z2003`).
 - Arenas: `region r { var v = Vec[i64].with_cap(r, 8); v.push(42); return v[0] }` (escape is `Z2006`)
-- Errors: `Some(v)`/`None`, `Ok(v)`/`Err(e)`, `?` propagation, exhaustive `match`
+- Errors: `Some(v)`/`None`, `Ok(v)`/`Err(e)`, `?` propagation, `if let Some(v) = x { ... } else { ... }`, exhaustive `match`
 - Tests: `@test fn test_name() -> i64 { return 0 }` (0 = pass, non-zero = fail)
 
 ## CLI (Zero-Arg Defaults Inside Project Dirs)

@@ -1,0 +1,53 @@
+enum Msg {
+    Add(i64),
+    Reset,
+}
+
+@test
+fn test_if_let_option_and_result() -> i64 {
+    let a: Option[i64] = Some(42)
+    var out = 0
+    if let Some(v) = a {
+        out = v
+    } else {
+        return 1
+    }
+    if out != 42 {
+        return 2
+    }
+
+    let b: Option[i64] = None
+    if let Some(v) = b {
+        return 3
+    }
+
+    let r: Result[i64, i64] = Ok(7)
+    if let Ok(x) = r {
+        if x != 7 {
+            return 4
+        }
+    } else {
+        return 5
+    }
+
+    let e: Result[i64, i64] = Err(9)
+    if let Ok(x) = e {
+        return 6
+    } else if let Err(code) = e {
+        if code != 9 {
+            return 7
+        }
+    } else {
+        return 8
+    }
+
+    let m = Msg.Add(15)
+    if let Msg.Add(n) = m {
+        if n != 15 {
+            return 9
+        }
+    } else {
+        return 10
+    }
+    return 0
+}

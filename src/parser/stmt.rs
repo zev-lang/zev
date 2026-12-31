@@ -269,6 +269,51 @@ impl Parser {
 
     fn parse_if(&mut self) -> Result<Stmt, ()> {
         let kw = self.expect(&TokenKind::If, "'if'")?;
+        if matches!(self.peek_kind(), TokenKind::Let) {
+            self.advance();
+            let (pattern, pspan) = self.parse_pattern()?;
+            self.expect(&TokenKind::Eq, "'='")?;
+            let expr = self.parse_expr(0)?;
+            let then_bb = self.parse_block()?;
+            let else_bb = if matches!(self.peek_kind(), TokenKind::Else) {
+                self.advance();
+                if matches!(self.peek_kind(), TokenKind::If) {
+                    let nested = self.parse_if()?;
+                    let span = match &nested {
+                        Stmt::If { span, .. } | Stmt::Match { span, .. } => *span,
+                        _ => kw.span,
+                    };
+                    Block {
+                        stmts: vec![nested],
+                        span,
+                    }
+                } else {
+                    self.parse_block()?
+                }
+            } else {
+                Block {
+                    stmts: Vec::new(),
+                    span: then_bb.span,
+                }
+            };
+            let end = else_bb.span;
+            return Ok(Stmt::Match {
+                expr,
+                arms: vec![
+                    MatchArm {
+                        pattern,
+                        body: then_bb.clone(),
+                        span: pspan.merge(then_bb.span),
+                    },
+                    MatchArm {
+                        pattern: Pattern::Wildcard,
+                        body: else_bb.clone(),
+                        span: else_bb.span,
+                    },
+                ],
+                span: kw.span.merge(end),
+            });
+        }
         let cond = self.parse_expr(0)?;
         let then_bb = self.parse_block()?;
         let else_bb = if matches!(self.peek_kind(), TokenKind::Else) {
@@ -276,7 +321,7 @@ impl Parser {
             if matches!(self.peek_kind(), TokenKind::If) {
                 let nested = self.parse_if()?;
                 let span = match &nested {
-                    Stmt::If { span, .. } => *span,
+                    Stmt::If { span, .. } | Stmt::Match { span, .. } => *span,
                     _ => kw.span,
                 };
                 Some(Block {
@@ -387,71 +432,77 @@ impl Parser {
         })
     }
 
+    fn parse_pattern(&mut self) -> Result<(Pattern, crate::diag::Span), ()> {
+        let ptok = self.advance();
+        let pattern = match ptok.kind {
+            TokenKind::Int(v) => Pattern::Int(v),
+            TokenKind::Minus => match self.advance().kind {
+                TokenKind::Int(v) => Pattern::Int(-v),
+                other => {
+                    self.error("Z0105", format!("expected integer after '-', found {:?}", other), ptok.span);
+                    return Err(());
+                }
+            },
+            TokenKind::True => Pattern::Bool(true),
+            TokenKind::False => Pattern::Bool(false),
+            TokenKind::Str(s) => Pattern::Str(s),
+            TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
+            TokenKind::Ident(variant)
+                if matches!(variant.as_str(), "Ok" | "Err" | "Some" | "None")
+                    && !matches!(self.peek_kind(), TokenKind::Dot) =>
+            {
+                let enum_name = if variant == "Ok" || variant == "Err" {
+                    "Result".to_string()
+                } else {
+                    "Option".to_string()
+                };
+                let binding = if matches!(self.peek_kind(), TokenKind::LParen) {
+                    self.advance();
+                    let (bname, _) = self.expect_ident("binding name")?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    Some(bname)
+                } else {
+                    None
+                };
+                Pattern::Variant {
+                    enum_name,
+                    variant,
+                    binding,
+                }
+            }
+            TokenKind::Ident(enum_name) if matches!(self.peek_kind(), TokenKind::Dot) => {
+                self.advance(); // '.'
+                let (variant, _) = self.expect_ident("variant name")?;
+                let binding = if matches!(self.peek_kind(), TokenKind::LParen) {
+                    self.advance();
+                    let (bname, _) = self.expect_ident("binding name")?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    Some(bname)
+                } else {
+                    None
+                };
+                Pattern::Variant {
+                    enum_name,
+                    variant,
+                    binding,
+                }
+            }
+            other => {
+                self.error("Z0105", format!("expected match pattern, found {:?}", other), ptok.span);
+                return Err(());
+            }
+        };
+        Ok((pattern, ptok.span))
+    }
+
     fn parse_match(&mut self) -> Result<Stmt, ()> {
         let kw = self.expect(&TokenKind::Match, "'match'")?;
         let expr = self.parse_expr(0)?;
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut arms = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
-            let ptok = self.advance();
-            let pattern = match ptok.kind {
-                TokenKind::Int(v) => Pattern::Int(v),
-                TokenKind::Minus => match self.advance().kind {
-                    TokenKind::Int(v) => Pattern::Int(-v),
-                    other => {
-                        self.error("Z0105", format!("expected integer after '-', found {:?}", other), ptok.span);
-                        return Err(());
-                    }
-                },
-                TokenKind::True => Pattern::Bool(true),
-                TokenKind::False => Pattern::Bool(false),
-                TokenKind::Str(s) => Pattern::Str(s),
-                TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
-                TokenKind::Ident(variant)
-                    if matches!(variant.as_str(), "Ok" | "Err" | "Some" | "None")
-                        && !matches!(self.peek_kind(), TokenKind::Dot) =>
-                {
-                    let enum_name = if variant == "Ok" || variant == "Err" {
-                        "Result".to_string()
-                    } else {
-                        "Option".to_string()
-                    };
-                    let binding = if matches!(self.peek_kind(), TokenKind::LParen) {
-                        self.advance();
-                        let (bname, _) = self.expect_ident("binding name")?;
-                        self.expect(&TokenKind::RParen, "')'")?;
-                        Some(bname)
-                    } else {
-                        None
-                    };
-                    Pattern::Variant {
-                        enum_name,
-                        variant,
-                        binding,
-                    }
-                }
-                TokenKind::Ident(enum_name) if matches!(self.peek_kind(), TokenKind::Dot) => {
-                    self.advance(); // '.'
-                    let (variant, _) = self.expect_ident("variant name")?;
-                    let binding = if matches!(self.peek_kind(), TokenKind::LParen) {
-                        self.advance();
-                        let (bname, _) = self.expect_ident("binding name")?;
-                        self.expect(&TokenKind::RParen, "')'")?;
-                        Some(bname)
-                    } else {
-                        None
-                    };
-                    Pattern::Variant {
-                        enum_name,
-                        variant,
-                        binding,
-                    }
-                }
-                other => {
-                    self.error("Z0105", format!("expected match pattern, found {:?}", other), ptok.span);
-                    return Err(());
-                }
-            };
+            let (pattern, pspan) = self.parse_pattern()?;
+            let ptok = crate::lexer::Token { kind: TokenKind::Eof, span: pspan };
             self.expect(&TokenKind::FatArrow, "'=>'")?;
             let body = if matches!(self.peek_kind(), TokenKind::LBrace) {
                 self.parse_block()?
