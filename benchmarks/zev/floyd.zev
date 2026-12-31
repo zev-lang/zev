@@ -30,7 +30,7 @@ fn main() -> i64 {
         var idx = 0
         while idx < total_cells {
             state = (state * 1103515245 + 12345) & 2147483647
-            vec_push(mut d, (state % 10000) + 1)
+            d.push((state % 10000) + 1)
             idx += 1
         }
         var i = 0

@@ -46,7 +46,7 @@ fn main() -> i64 {
         var idx = 0
         while idx < n {
             state = (state * 1103515245 + 12345) & 2147483647
-            vec_push(mut a, state)
+            a.push(state)
             idx += 1
         }
         quick(mut a, 0, n - 1)
