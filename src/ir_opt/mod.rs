@@ -71,6 +71,9 @@ fn prune_dead_functions(module: &mut IrModule) {
 }
 
 pub fn optimize(module: &mut IrModule) {
+    // Pass 0: tree-shake unreachable functions immediately so Passes 1–5 skip dead code.
+    prune_dead_functions(module);
+
     // Pass 1: constant folding, cross-block entry const prop, algebraic identities, strength reduction, jump threading, block merging, DCE.
     for func in &mut module.funcs {
         propagate_entry_const_slots(func);

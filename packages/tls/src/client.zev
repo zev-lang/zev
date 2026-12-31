@@ -1099,6 +1099,154 @@ fn tls_session_close(meta: mut Vec[i64]) {
     }
 }
 
+fn tls_session_request(
+meta: mut Vec[i64],
+keys: ref Vec[i64],
+rbuf: mut Vec[i64],
+method: str,
+hostname: str,
+path: str,
+extra_hdrs: str,
+body: str,
+out_body: mut StrBuf,
+) -> Result[i64, i64] {
+    let fd = meta[0]
+    let c_seq = meta[1]
+    var s_seq = meta[2]
+    region r {
+        var rstate = Vec[i64].with_cap(r, 2)
+        vec_push(mut rstate, meta[3])
+
+        var c_ap_key = Vec[i64].with_cap(r, 32)
+        var c_ap_iv = Vec[i64].with_cap(r, 12)
+        var s_ap_key = Vec[i64].with_cap(r, 32)
+        var s_ap_iv = Vec[i64].with_cap(r, 12)
+        var i = 0
+        while i < 32 { c_ap_key.push(keys[i]); i = i + 1 }
+        i = 0
+        while i < 12 { c_ap_iv.push(keys[32 + i]); i = i + 1 }
+        i = 0
+        while i < 32 { s_ap_key.push(keys[44 + i]); i = i + 1 }
+        i = 0
+        while i < 12 { s_ap_iv.push(keys[76 + i]); i = i + 1 }
+
+        var req_sb = StrBuf.with_cap(r, 512 + str_len(extra_hdrs) + str_len(body))
+        sbuf_push_str(mut req_sb, method)
+        sbuf_push_byte(mut req_sb, 32)
+        sbuf_push_str(mut req_sb, path)
+        sbuf_push_str(mut req_sb, " HTTP/1.1\r\nHost: ")
+        sbuf_push_str(mut req_sb, hostname)
+        sbuf_push_str(mut req_sb, "\r\n")
+        if str_len(extra_hdrs) > 0 {
+            sbuf_push_str(mut req_sb, extra_hdrs)
+        }
+        if str_len(body) > 0 {
+            sbuf_push_str(mut req_sb, "Content-Length: ")
+            var digits = Vec[i64].with_cap(r, 24)
+            var tmp = str_len(body)
+            while tmp > 0 {
+                vec_push(mut digits, 48 + (tmp % 10))
+                tmp = tmp / 10
+            }
+            var di = vec_len(ref digits) - 1
+            while di >= 0 {
+                sbuf_push_byte(mut req_sb, digits[di])
+                di = di - 1
+            }
+            sbuf_push_str(mut req_sb, "\r\n")
+        }
+        sbuf_push_str(mut req_sb, "Connection: close\r\n\r\n")
+        if str_len(body) > 0 {
+            sbuf_push_str(mut req_sb, body)
+        }
+
+        let req_s = sbuf_as_str(ref req_sb)
+        var req_bytes = Vec[i64].with_cap(r, str_len(req_s))
+        i = 0
+        while i < str_len(req_s) {
+            vec_push(mut req_bytes, str_byte_at(req_s, i) & 255)
+            i = i + 1
+        }
+        var app_rec = Vec[i64].with_cap(r, str_len(req_s) + 32)
+        tls_seal_record(ref c_ap_key, ref c_ap_iv, c_seq, 23, ref req_bytes, mut app_rec)
+        let _wa = tls_write_vec(fd, ref app_rec)
+        if !is_ok(_wa) {
+            return _wa
+        }
+        meta[1] = c_seq + 1
+
+        var total = 0
+        var hdr_end = -1
+        var clen = -1
+        var rrec = Vec[i64].with_cap(r, 16640)
+        var rpt = Vec[i64].with_cap(r, 16384)
+        while true {
+            rrec.clear()
+            let rr = tls_read_record(fd, rbuf, mut rstate, mut rrec)
+            if !is_ok(rr) {
+                break
+            }
+            rpt.clear()
+            let ict = tls_open_record(ref s_ap_key, ref s_ap_iv, s_seq, ref rrec, mut rpt)
+            s_seq = s_seq + 1
+            if ict < 0 {
+                meta[2] = s_seq
+                meta[3] = rstate[0]
+                return Err(20)
+            }
+            if ict == 23 {
+                i = 0
+                while i < vec_len(ref rpt) {
+                    sbuf_push_byte(out_body, rpt[i] & 255)
+                    total = total + 1
+                    i = i + 1
+                }
+                let so_far = sbuf_as_str(ref out_body)
+                if hdr_end < 0 {
+                    hdr_end = tls_find_hdr_end(so_far)
+                    if hdr_end >= 0 {
+                        clen = tls_parse_content_length(so_far, hdr_end)
+                    }
+                }
+                if tls_http_resp_complete(so_far, hdr_end, clen) == 1 {
+                    break
+                }
+            } else if ict == 21 {
+                break
+            }
+        }
+        meta[2] = s_seq
+        meta[3] = rstate[0]
+        return Ok(total)
+    }
+    return Err(1)
+}
+
+fn tls_https_request(
+ip_le: i64,
+port: i64,
+method: str,
+hostname: str,
+path: str,
+extra_hdrs: str,
+body: str,
+out_body: mut StrBuf,
+) -> Result[i64, i64] {
+    region r {
+        var meta = Vec[i64].with_cap(r, 8)
+        var keys = Vec[i64].with_cap(r, 96)
+        var rbuf = Vec[i64].with_cap(r, 16384)
+        let hr = tls_session_open(ip_le, port, hostname, mut meta, mut keys, mut rbuf)
+        if !is_ok(hr) {
+            return hr
+        }
+        let rr = tls_session_request(mut meta, ref keys, mut rbuf, method, hostname, path, extra_hdrs, body, out_body)
+        tls_session_close(mut meta)
+        return rr
+    }
+    return Err(1)
+}
+
 @test
 fn test_tls_client_random_and_keys() -> i64 {
     region r {
