@@ -942,7 +942,14 @@ impl<'a> EmitCtx<'a> {
                 }
             }
             Terminator::Trap(_) | Terminator::Unreachable => {
-                self.enc.emit_ud2();
+                self.enc.emit(&[0xE9]); // jmp rel32 to shared trap stub (ud2 or --trace stderr)
+                let patch_offset = self.enc.len();
+                self.enc.emit_i32(0);
+                self.enc.fixups.push(super::Fixup {
+                    patch_offset,
+                    is_abs64: false,
+                    target: FixupTarget::Trap,
+                });
             }
         }
     }

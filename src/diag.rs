@@ -609,6 +609,12 @@ pub fn explain_code(code: &str) -> Option<DiagExplain> {
             "fn make(k: i64) -> fn(i64) -> i64 {\n    return |x: i64| x + k\n}",
             "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { return f(x) }\nlet k = 10\nlet y = apply(5, |x: i64| x + k)",
         ),
+        "Z2009" => (
+            "Unsafe cross-thread argument",
+            "Passing region-allocated handles or raw pointers to 'sys_thread_spawn' risks use-after-free or data races if the parent region exits before 'sys_thread_join'.",
+            "sys_thread_spawn(worker, str_raw_ptr(s))",
+            "let counter = sys_atomic_new(0)?\nlet h = sys_thread_spawn(worker, counter)?",
+        ),
         "Z3003" => (
             "Unsupported backend feature",
             "This construct is not yet lowered by the selected target backend.",
@@ -660,6 +666,7 @@ fn explain_static_code(code: &str) -> Option<&'static str> {
         "Z2006" => "Z2006",
         "Z2007" => "Z2007",
         "Z2008" => "Z2008",
+        "Z2009" => "Z2009",
         "Z3003" => "Z3003",
         _ => return None,
     })
@@ -719,7 +726,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - `StrBuf`: `StrBuf.with_cap(r, cap)`, `sb.push_str(s)`, `sb.push_byte(b)`, `sb.as_str()`, `sb.len()`, `sb.clear()`
 - `str`: `s.len()`, `s.byte_at(i)`, `s.slice(start, end)`, `str_eq(a, b)`
 - Control flow: `if cond { ... } else { ... }`, `if c { a } else { b }`, `while cond { ... }`, `for i in 0..n { ... }`, `match x { ... }`
-- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*`/`str_raw_ptr` require `unsafe { ... }` (`Z2007`); `sys_thread_*` is low-level (no data-race checker yet); capturing closures (`|x: i64| x + k`) are stack-scoped and cannot escape (`Z2008`).
+- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*`/`str_raw_ptr` require `unsafe { ... }` (`Z2007`); `sys_thread_spawn` rejects region-backed/raw-ptr args outside `unsafe` (`Z2009`); capturing closures (`|x: i64| x + k`) are stack-scoped and cannot escape (`Z2008`).
 
 ## Import Resolution Order
 1. Local project (`./<name>.zev`)

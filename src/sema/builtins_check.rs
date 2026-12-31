@@ -25,6 +25,26 @@ impl Checker {
                 ),
             );
         }
+        if callee == "sys_thread_spawn" && self.unsafe_depth == 0 && args.len() >= 2 {
+            let arg = &args[1];
+            let is_raw_ptr = matches!(
+                &arg.kind,
+                ExprKind::Call { callee: c, .. } if c == "str_raw_ptr"
+            );
+            if self.expr_region_origin(arg).is_some() || is_raw_ptr {
+                self.diags.push(
+                    Diagnostic::new(
+                        "Z2009",
+                        "cannot pass region-backed or raw-pointer argument to 'sys_thread_spawn' outside 'unsafe'",
+                        arg.span,
+                    )
+                    .with_help(
+                        "share cross-thread state via `sys_atomic_new` (OS-mapped), or wrap in `unsafe { ... }` and guarantee the region outlives `sys_thread_join`"
+                            .to_string(),
+                    ),
+                );
+            }
+        }
         // Dot-method sugar for Vec[T], StrBuf, and str
         let (callee, dot_vec_sugar) = if !self.funcs.contains_key(callee)
             && let Some(a0) = args.first()

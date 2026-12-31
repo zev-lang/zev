@@ -245,8 +245,16 @@ pub fn check_file_cached(path: &Path, opts: CompileOptions) -> Result<bool, Vec<
 }
 
 pub(crate) fn compile_program_owned(
+    ast: Program,
+    opts: CompileOptions,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    compile_program_owned_ext(ast, opts, false)
+}
+
+pub(crate) fn compile_program_owned_ext(
     mut ast: Program,
     opts: CompileOptions,
+    trace: bool,
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
@@ -306,12 +314,12 @@ pub(crate) fn compile_program_owned(
     }
     let (asm, bytes) = match opts.target {
         Target::LinuxX86_64 => {
-            let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
+            let a = backend::x86_64::compile_module_for_target_with_opts(&ir, opts.target, trace)?;
             let b = elf::emit_elf64(&a.code, a.entry_offset);
             (a, b)
         }
         Target::MacosX86_64 => {
-            let a = backend::x86_64::compile_module_for_target(&ir, opts.target)?;
+            let a = backend::x86_64::compile_module_for_target_with_opts(&ir, opts.target, trace)?;
             let b = macho::emit_macho64(&a.code, a.entry_offset);
             (a, b)
         }
@@ -353,6 +361,15 @@ pub fn compile_source(
 pub fn compile_file(path: &Path, opts: CompileOptions) -> Result<CompiledBinary, Vec<Diagnostic>> {
     let ast = loader::load_program(path)?;
     compile_program_owned(ast, opts)
+}
+
+pub fn compile_file_with_trace(
+    path: &Path,
+    opts: CompileOptions,
+    trace: bool,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    let ast = loader::load_program(path)?;
+    compile_program_owned_ext(ast, opts, trace)
 }
 
 /// Compile every `@test` function in `path` (and its imports) into its own standalone ELF64 binary.

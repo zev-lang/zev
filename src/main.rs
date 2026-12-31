@@ -5,7 +5,8 @@ use std::process::{self, Command};
 
 use zev::diag::{ErrorFormat, render_diagnostics};
 use zev::{
-    CompileOptions, Target, check_file_with, compile_file, compile_tests_file, write_executable,
+    CompileOptions, Target, check_file_with, compile_file_with_trace, compile_tests_file,
+    write_executable,
 };
 
 struct TempFile(PathBuf);
@@ -360,6 +361,7 @@ fn main() {
     let mut dump_asm = false;
     let mut release = false;
     let mut no_cache = false;
+    let mut trace = false;
     let mut fmt_stdout = false;
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
@@ -395,6 +397,7 @@ fn main() {
             "--dump-asm" => dump_asm = true,
             "--release" => release = true,
             "--no-cache" => no_cache = true,
+            "--trace" => trace = true,
             "--link" => {
                 i += 1;
                 if i >= args.len() {
@@ -747,7 +750,7 @@ fn main() {
                 }
             }
         }
-        "build" => match compile_file(path, opts) {
+        "build" => match compile_file_with_trace(path, opts, trace) {
             Ok(bin) => {
                 maybe_update_lockfile(path);
                 if let Some(ref hpath) = emit_header {
@@ -809,7 +812,7 @@ fn main() {
                 process::exit(1);
             }
         },
-        "run" => match compile_file(path, opts) {
+        "run" => match compile_file_with_trace(path, opts, trace) {
             Ok(bin) => {
                 if dump_ir {
                     print!("{}", bin.ir);
@@ -1386,10 +1389,10 @@ fn print_usage() {
         "  zev show      [--sig|--callers] [--json] <sym> [path]  (inspect definitions & call sites)"
     );
     eprintln!(
-        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--dump-ir] [--dump-asm] [--json]"
+        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--trace] [--dump-ir] [--dump-asm] [--json]"
     );
     eprintln!(
-        "  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]"
+        "  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--trace] [--dump-ir] [--dump-asm] [--json] [-- <args...>]"
     );
     eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");
     eprintln!(

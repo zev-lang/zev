@@ -55,6 +55,7 @@ pub(super) enum FixupTarget {
     Func(String),
     Block(usize, BlockId),
     Trap,
+    TrapMsg(usize),
     StrAddr(StrId),
     GotPcrel(String),
     PeIat(usize),
@@ -182,6 +183,14 @@ pub fn compile_module_for_target(
     module: &IrModule,
     target: Target,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
+    compile_module_for_target_with_opts(module, target, false)
+}
+
+pub fn compile_module_for_target_with_opts(
+    module: &IrModule,
+    target: Target,
+    trace: bool,
+) -> Result<AsmOutput, Vec<Diagnostic>> {
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
     let mut diags = Vec::new();
@@ -248,9 +257,33 @@ pub fn compile_module_for_target(
         );
     }
 
-    // Shared hardware trap stub for checked overflow / div-by-zero / arena OOM
+    // Shared hardware trap stub for checked overflow / div-by-zero / bounds / contracts.
+    // With `--trace` on Unix targets, print a diagnostic to stderr and exit 101.
+    let mut trap_msgs: Vec<Vec<u8>> = Vec::new();
     let trap_offset = enc.len();
-    enc.emit_ud2();
+    if trace && target != Target::WindowsX86_64 {
+        let msg = b"zev trap: runtime fault (overflow/bounds/div-by-zero/contract)\n".to_vec();
+        let msg_id = trap_msgs.len();
+        trap_msgs.push(msg);
+        enc.emit(&[0x48, 0x8D, 0x35]); // lea rsi, [rip + disp32]
+        let patch_offset = enc.len();
+        enc.emit_i32(0);
+        enc.fixups.push(Fixup {
+            patch_offset,
+            is_abs64: false,
+            target: FixupTarget::TrapMsg(msg_id),
+        });
+        let len_le = (trap_msgs[msg_id].len() as u32).to_le_bytes();
+        enc.emit(&[0xBA, len_le[0], len_le[1], len_le[2], len_le[3]]); // mov edx, len
+        enc.emit(&[0xBF, 2, 0, 0, 0]); // mov edi, 2 (stderr)
+        enc.emit_mov_eax_imm32(abi.sys_write);
+        enc.emit_syscall();
+        enc.emit(&[0xBF, 101, 0, 0, 0]); // mov edi, 101
+        enc.emit_mov_eax_imm32(abi.sys_exit);
+        enc.emit_syscall();
+    } else {
+        enc.emit_ud2();
+    }
 
     // Dead-strip runtime helpers: emit only the helpers actually referenced by IR.
     let mut needs_print_i64 = false;
@@ -408,6 +441,11 @@ pub fn compile_module_for_target(
         str_offsets.push(enc.len());
         enc.emit(s);
     }
+    let mut trap_msg_offsets: Vec<usize> = Vec::with_capacity(trap_msgs.len());
+    for m in &trap_msgs {
+        trap_msg_offsets.push(enc.len());
+        enc.emit(m);
+    }
 
     // Patch all fixups (rel32 branches/calls and abs64 rodata/IAT addresses)
     let total_text_len = enc.code.len();
@@ -453,6 +491,7 @@ pub fn compile_module_for_target(
                     }
                 },
                 FixupTarget::Trap => trap_offset,
+                FixupTarget::TrapMsg(id) => trap_msg_offsets[id],
                 FixupTarget::StrAddr(_)
                 | FixupTarget::GotPcrel(_)
                 | FixupTarget::PeIat(_)
@@ -767,6 +806,7 @@ pub fn compile_module_object_for_target(
                     continue;
                 }
                 FixupTarget::Trap => trap_offset,
+                FixupTarget::TrapMsg(_) => unreachable!(),
                 FixupTarget::PeBss => {
                     relocs.push(ObjReloc {
                         offset: fx.patch_offset as u64,
