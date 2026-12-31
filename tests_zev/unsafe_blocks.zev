@@ -1,13 +1,60 @@
 @test
 fn test_unsafe_block_str_raw_ptr() -> i64 {
-    let s = "Zev"
+    let s = "Zev!"
     var first: i64 = 0
+    var vfirst: i64 = 0
+    var word: i64 = 0
+    var vword: i64 = 0
     unsafe {
         let p = str_raw_ptr(s)
         first = ptr_read_u8(p)
+        vfirst = volatile_read_u8(p)
+        word = ptr_read_u32(p)
+        vword = volatile_read_u32(p)
     }
-    if first != 90 {
+    if first != 90 || vfirst != 90 {
         return 1
     }
+    if word != 561407322 || vword != 561407322 {
+        return 2
+    }
     return 0
+}
+
+@test
+fn test_unsafe_ptr_and_volatile_writes() -> i64 {
+    region r {
+        var b = sbuf_new(r, 16)
+        sbuf_push_str(mut b, "ABCDEFGH")
+        var b0: i64 = 0
+        var w1: i64 = 0
+        var q0: i64 = 0
+        unsafe {
+            let p = str_raw_ptr(sbuf_as_str(ref b))
+            ptr_write_u8(p, 90)
+            b0 = volatile_read_u8(p)
+            volatile_write_u32(p, 305419896)
+            w1 = ptr_read_u32(p)
+            volatile_write_u64(p, 12345678901234)
+            q0 = volatile_read_u64(p)
+            volatile_write_u8(p, 77)
+            if volatile_read_u8(p) != 77 {
+                return 4
+            }
+            ptr_write_u32(p, 65537)
+            if volatile_read_u32(p) != 65537 {
+                return 5
+            }
+        }
+        if b0 != 90 {
+            return 1
+        }
+        if w1 != 305419896 {
+            return 2
+        }
+        if q0 != 12345678901234 {
+            return 3
+        }
+        return 0
+    }
 }

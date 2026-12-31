@@ -12,11 +12,7 @@ impl Checker {
         type_args: &[Type],
         args: &[Expr],
     ) -> Option<Option<Type>> {
-        if matches!(
-            callee,
-            "str_raw_ptr" | "ptr_read_u8" | "ptr_read_i64" | "ptr_write_i64"
-        ) && self.unsafe_depth == 0
-        {
+        if crate::builtins::is_unsafe_builtin(callee) && self.unsafe_depth == 0 {
             self.diags.push(
                 Diagnostic::new(
                     "Z2007",

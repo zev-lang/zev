@@ -651,7 +651,61 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::PtrReadU8 { dst, ptr });
                     return dst;
                 }
-                if callee == "ptr_read_i64" {
+                if callee == "volatile_read_u8" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::LoadMemN {
+                        dst,
+                        ptr,
+                        offset: 0,
+                        width: 1,
+                        signed: false,
+                        is_f32: false,
+                    });
+                    return dst;
+                }
+                if callee == "ptr_write_u8" || callee == "volatile_write_u8" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let src = self.lower_expr(&args[1]);
+                    self.emit(Inst::StoreMemN {
+                        ptr,
+                        offset: 0,
+                        src,
+                        width: 1,
+                        is_f32: false,
+                    });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst, val: 0 });
+                    return dst;
+                }
+                if callee == "ptr_read_u32" || callee == "volatile_read_u32" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::LoadMemN {
+                        dst,
+                        ptr,
+                        offset: 0,
+                        width: 4,
+                        signed: false,
+                        is_f32: false,
+                    });
+                    return dst;
+                }
+                if callee == "ptr_write_u32" || callee == "volatile_write_u32" {
+                    let ptr = self.lower_expr(&args[0]);
+                    let src = self.lower_expr(&args[1]);
+                    self.emit(Inst::StoreMemN {
+                        ptr,
+                        offset: 0,
+                        src,
+                        width: 4,
+                        is_f32: false,
+                    });
+                    let dst = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst, val: 0 });
+                    return dst;
+                }
+                if callee == "ptr_read_i64" || callee == "volatile_read_u64" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
                     self.emit(Inst::LoadMem {
@@ -661,7 +715,7 @@ impl<'a> FuncLowerer<'a> {
                     });
                     return dst;
                 }
-                if callee == "ptr_write_i64" {
+                if callee == "ptr_write_i64" || callee == "volatile_write_u64" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
                     self.emit(Inst::StoreMem {

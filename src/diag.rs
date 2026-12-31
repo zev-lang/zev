@@ -599,7 +599,7 @@ pub fn explain_code(code: &str) -> Option<DiagExplain> {
         ),
         "Z2007" => (
             "Unsafe operation outside unsafe block",
-            "Raw-pointer builtins (str_raw_ptr, ptr_read_u8, ptr_read_i64, ptr_write_i64) require an explicit 'unsafe { ... }' block.",
+            "Raw-pointer and volatile builtins (str_raw_ptr, ptr_read_*/ptr_write_*, volatile_read_*/volatile_write_*) require an explicit 'unsafe { ... }' block.",
             "let p = str_raw_ptr(s)",
             "var p = 0\nunsafe { p = str_raw_ptr(s) }",
         ),

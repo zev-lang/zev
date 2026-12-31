@@ -87,6 +87,26 @@ const P_UDP_EXCHANGE: &[BuiltinParam] = &[
     BuiltinParam::MutStrBuf,
 ];
 
+/// Builtins that perform unchecked raw memory access and must be inside `unsafe { ... }`.
+pub fn is_unsafe_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "str_raw_ptr"
+            | "ptr_read_u8"
+            | "ptr_write_u8"
+            | "ptr_read_u32"
+            | "ptr_write_u32"
+            | "ptr_read_i64"
+            | "ptr_write_i64"
+            | "volatile_read_u8"
+            | "volatile_write_u8"
+            | "volatile_read_u32"
+            | "volatile_write_u32"
+            | "volatile_read_u64"
+            | "volatile_write_u64"
+    )
+}
+
 /// Canonical catalog of all Zev built-in functions shared across sema, IR lowering, and LSP.
 pub const ALL: &[BuiltinDef] = &[
     // I/O & process
@@ -176,6 +196,24 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::I64),
     },
     BuiltinDef {
+        name: "ptr_write_u8",
+        signature: "fn ptr_write_u8(ptr: i64, val: i64) -> ()",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "ptr_read_u32",
+        signature: "fn ptr_read_u32(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "ptr_write_u32",
+        signature: "fn ptr_write_u32(ptr: i64, val: i64) -> ()",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
         name: "ptr_read_i64",
         signature: "fn ptr_read_i64(ptr: i64) -> i64",
         params: Some(P_I64),
@@ -184,6 +222,42 @@ pub const ALL: &[BuiltinDef] = &[
     BuiltinDef {
         name: "ptr_write_i64",
         signature: "fn ptr_write_i64(ptr: i64, val: i64) -> ()",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "volatile_read_u8",
+        signature: "fn volatile_read_u8(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "volatile_write_u8",
+        signature: "fn volatile_write_u8(ptr: i64, val: i64) -> ()",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "volatile_read_u32",
+        signature: "fn volatile_read_u32(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "volatile_write_u32",
+        signature: "fn volatile_write_u32(ptr: i64, val: i64) -> ()",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::Unit),
+    },
+    BuiltinDef {
+        name: "volatile_read_u64",
+        signature: "fn volatile_read_u64(ptr: i64) -> i64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "volatile_write_u64",
+        signature: "fn volatile_write_u64(ptr: i64, val: i64) -> ()",
         params: Some(P_I64_I64),
         ret: Some(BuiltinRet::Unit),
     },
