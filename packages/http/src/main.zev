@@ -4,11 +4,11 @@
 import std.json
 
 // Returns the HTTP request method (e.g. "GET", "POST"), or "" if malformed.
-fn http_method(req: str) -> str {
-    let n = str_len(req)
+pub fn http_method(req: str) -> str {
+    let n = req.len()
     var i = 0
-    while i < n && (str_byte_at(req, i) as i64) != 32 {
-        if (str_byte_at(req, i) as i64) == 13 || (str_byte_at(req, i) as i64) == 10 {
+    while i < n && (req.byte_at(i) as i64) != 32 {
+        if (req.byte_at(i) as i64) == 13 || (req.byte_at(i) as i64) == 10 {
             return ""
         }
         i = i + 1
@@ -20,10 +20,10 @@ fn http_method(req: str) -> str {
 }
 
 // Returns the HTTP request path (e.g. "/users", query string stripped), or "" if malformed.
-fn http_path(req: str) -> str {
-    let n = str_len(req)
+pub fn http_path(req: str) -> str {
+    let n = req.len()
     var i = 0
-    while i < n && (str_byte_at(req, i) as i64) != 32 {
+    while i < n && (req.byte_at(i) as i64) != 32 {
         i = i + 1
     }
     if i >= n {
@@ -32,7 +32,7 @@ fn http_path(req: str) -> str {
     let start = i + 1
     var j = start
     while j < n {
-        let b = str_byte_at(req, j) as i64
+        let b = req.byte_at(j) as i64
         if b == 32 || b == 63 || b == 13 || b == 10 {
             break
         }
@@ -41,7 +41,7 @@ fn http_path(req: str) -> str {
     return str_slice(req, start, j)
 }
 
-fn http_status_text(code: i64) -> str {
+pub fn http_status_text(code: i64) -> str {
     if code == 200 { return "OK" }
     if code == 201 { return "Created" }
     if code == 204 { return "No Content" }
@@ -54,14 +54,14 @@ fn http_status_text(code: i64) -> str {
 }
 
 // Returns the HTTP request body after `\r\n\r\n`, or "" if absent.
-fn http_body(req: str) -> str {
-    let n = str_len(req)
+pub fn http_body(req: str) -> str {
+    let n = req.len()
     var i = 0
     while i + 3 < n {
-        if (str_byte_at(req, i) as i64) == 13
-        && (str_byte_at(req, i + 1) as i64) == 10
-        && (str_byte_at(req, i + 2) as i64) == 13
-        && (str_byte_at(req, i + 3) as i64) == 10
+        if (req.byte_at(i) as i64) == 13
+        && (req.byte_at(i + 1) as i64) == 10
+        && (req.byte_at(i + 2) as i64) == 13
+        && (req.byte_at(i + 3) as i64) == 10
         {
             return str_slice(req, i + 4, n)
         }
@@ -70,59 +70,59 @@ fn http_body(req: str) -> str {
     return ""
 }
 
-fn http_write_response_ka(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str, keep_alive: bool) {
-    sbuf_push_str(out, "HTTP/1.1 ")
+pub fn http_write_response_ka(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str, keep_alive: bool) {
+    out.push_str("HTTP/1.1 ")
     json_push_i64(out, status)
-    sbuf_push_byte(out, 32)
-    sbuf_push_str(out, reason)
-    sbuf_push_str(out, "\r\nContent-Type: ")
-    sbuf_push_str(out, content_type)
+    out.push_byte(32)
+    out.push_str(reason)
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(content_type)
     if keep_alive {
-        sbuf_push_str(out, "\r\nConnection: keep-alive\r\nContent-Length: ")
+        out.push_str("\r\nConnection: keep-alive\r\nContent-Length: ")
     } else {
-        sbuf_push_str(out, "\r\nConnection: close\r\nContent-Length: ")
+        out.push_str("\r\nConnection: close\r\nContent-Length: ")
     }
-    json_push_i64(out, str_len(body))
-    sbuf_push_str(out, "\r\n\r\n")
-    sbuf_push_str(out, body)
+    json_push_i64(out, body.len())
+    out.push_str("\r\n\r\n")
+    out.push_str(body)
 }
 
-fn http_write_response(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str) {
+pub fn http_write_response(out: mut StrBuf, status: i64, reason: str, content_type: str, body: str) {
     http_write_response_ka(out, status, reason, content_type, body, false)
 }
 
-fn http_write_json(out: mut StrBuf, status: i64, reason: str, json_body: str) {
+pub fn http_write_json(out: mut StrBuf, status: i64, reason: str, json_body: str) {
     http_write_response(out, status, reason, "application/json", json_body)
 }
 
-fn http_write_json_ka(out: mut StrBuf, status: i64, reason: str, json_body: str, keep_alive: bool) {
+pub fn http_write_json_ka(out: mut StrBuf, status: i64, reason: str, json_body: str, keep_alive: bool) {
     http_write_response_ka(out, status, reason, "application/json", json_body, keep_alive)
 }
 
-fn http_write_text(out: mut StrBuf, status: i64, reason: str, text_body: str) {
+pub fn http_write_text(out: mut StrBuf, status: i64, reason: str, text_body: str) {
     http_write_response(out, status, reason, "text/plain", text_body)
 }
 
-fn http_write_text_ka(out: mut StrBuf, status: i64, reason: str, text_body: str, keep_alive: bool) {
+pub fn http_write_text_ka(out: mut StrBuf, status: i64, reason: str, text_body: str, keep_alive: bool) {
     http_write_response_ka(out, status, reason, "text/plain", text_body, keep_alive)
 }
 
-fn http_lower_byte(b: i64) -> i64 {
+pub fn http_lower_byte(b: i64) -> i64 {
     if b >= 65 && b <= 90 {
         return b + 32
     }
     return b
 }
 
-fn http_eq_ci(a: str, b: str) -> bool {
-    let na = str_len(a)
-    let nb = str_len(b)
+pub fn http_eq_ci(a: str, b: str) -> bool {
+    let na = a.len()
+    let nb = b.len()
     if na != nb {
         return false
     }
     var i = 0
     while i < na {
-        if http_lower_byte(str_byte_at(a, i) as i64) != http_lower_byte(str_byte_at(b, i) as i64) {
+        if http_lower_byte(a.byte_at(i) as i64) != http_lower_byte(b.byte_at(i) as i64) {
             return false
         }
         i = i + 1
@@ -131,10 +131,10 @@ fn http_eq_ci(a: str, b: str) -> bool {
 }
 
 // Returns the raw query string (without leading `?`), or "" if absent.
-fn http_query(req: str) -> str {
-    let n = str_len(req)
+pub fn http_query(req: str) -> str {
+    let n = req.len()
     var i = 0
-    while i < n && (str_byte_at(req, i) as i64) != 32 {
+    while i < n && (req.byte_at(i) as i64) != 32 {
         i = i + 1
     }
     if i >= n {
@@ -142,12 +142,12 @@ fn http_query(req: str) -> str {
     }
     var j = i + 1
     while j < n {
-        let b = str_byte_at(req, j) as i64
+        let b = req.byte_at(j) as i64
         if b == 63 { // '?'
             let start = j + 1
             var k = start
             while k < n {
-                let bk = str_byte_at(req, k) as i64
+                let bk = req.byte_at(k) as i64
                 if bk == 32 || bk == 13 || bk == 10 {
                     break
                 }
@@ -164,13 +164,13 @@ fn http_query(req: str) -> str {
 }
 
 // Looks up `key` in a query string like "page=2&sort=asc". Returns "" if missing.
-fn http_query_param(query: str, key: str) -> str {
-    let n = str_len(query)
+pub fn http_query_param(query: str, key: str) -> str {
+    let n = query.len()
     var i = 0
     while i < n {
         let kstart = i
         while i < n {
-            let b = str_byte_at(query, i) as i64
+            let b = query.byte_at(i) as i64
             if b == 61 || b == 38 { // '=' or '&'
                 break
             }
@@ -179,10 +179,10 @@ fn http_query_param(query: str, key: str) -> str {
         let kend = i
         var vstart = i
         var vend = i
-        if i < n && (str_byte_at(query, i) as i64) == 61 {
+        if i < n && (query.byte_at(i) as i64) == 61 {
             i = i + 1
             vstart = i
-            while i < n && (str_byte_at(query, i) as i64) != 38 {
+            while i < n && (query.byte_at(i) as i64) != 38 {
                 i = i + 1
             }
             vend = i
@@ -190,7 +190,7 @@ fn http_query_param(query: str, key: str) -> str {
         if str_eq(str_slice(query, kstart, kend), key) {
             return str_slice(query, vstart, vend)
         }
-        if i < n && (str_byte_at(query, i) as i64) == 38 {
+        if i < n && (query.byte_at(i) as i64) == 38 {
             i = i + 1
         }
     }
@@ -198,31 +198,31 @@ fn http_query_param(query: str, key: str) -> str {
 }
 
 // Case-insensitive HTTP/1.1 header lookup. Trims optional leading/trailing OWS.
-fn http_header(req: str, name: str) -> str {
-    let n = str_len(req)
+pub fn http_header(req: str, name: str) -> str {
+    let n = req.len()
     var i = 0
     // Skip request line
-    while i < n && (str_byte_at(req, i) as i64) != 10 {
+    while i < n && (req.byte_at(i) as i64) != 10 {
         i = i + 1
     }
     if i < n {
         i = i + 1
     }
     while i < n {
-        let b0 = str_byte_at(req, i) as i64
+        let b0 = req.byte_at(i) as i64
         if b0 == 13 || b0 == 10 {
             return ""
         }
         let lstart = i
         var colon = -1
-        while i < n && (str_byte_at(req, i) as i64) != 10 {
-            if colon < 0 && (str_byte_at(req, i) as i64) == 58 { // ':'
+        while i < n && (req.byte_at(i) as i64) != 10 {
+            if colon < 0 && (req.byte_at(i) as i64) == 58 { // ':'
                 colon = i
             }
             i = i + 1
         }
         var lend = i
-        if lend > lstart && (str_byte_at(req, lend - 1) as i64) == 13 {
+        if lend > lstart && (req.byte_at(lend - 1) as i64) == 13 {
             lend = lend - 1
         }
         if colon > lstart {
@@ -230,7 +230,7 @@ fn http_header(req: str, name: str) -> str {
             if http_eq_ci(hname, name) {
                 var vstart = colon + 1
                 while vstart < lend {
-                    let bv = str_byte_at(req, vstart) as i64
+                    let bv = req.byte_at(vstart) as i64
                     if bv == 32 || bv == 9 {
                         vstart = vstart + 1
                     } else {
@@ -239,7 +239,7 @@ fn http_header(req: str, name: str) -> str {
                 }
                 var vend = lend
                 while vend > vstart {
-                    let bv = str_byte_at(req, vend - 1) as i64
+                    let bv = req.byte_at(vend - 1) as i64
                     if bv == 32 || bv == 9 {
                         vend = vend - 1
                     } else {
@@ -257,9 +257,9 @@ fn http_header(req: str, name: str) -> str {
 }
 
 // Returns true if the request prefers HTTP keep-alive.
-fn http_keep_alive(req: str) -> bool {
+pub fn http_keep_alive(req: str) -> bool {
     let conn = http_header(req, "Connection")
-    if str_len(conn) > 0 {
+    if conn.len() > 0 {
         if http_eq_ci(conn, "keep-alive") {
             return true
         }
@@ -268,9 +268,9 @@ fn http_keep_alive(req: str) -> bool {
         }
     }
     // Check request line for HTTP/1.0 (default close) vs HTTP/1.1 (default keep-alive).
-    let n = str_len(req)
+    let n = req.len()
     var i = 0
-    while i < n && (str_byte_at(req, i) as i64) != 13 && (str_byte_at(req, i) as i64) != 10 {
+    while i < n && (req.byte_at(i) as i64) != 13 && (req.byte_at(i) as i64) != 10 {
         i = i + 1
     }
     if i >= 8 {
@@ -282,28 +282,28 @@ fn http_keep_alive(req: str) -> bool {
     return true
 }
 
-fn http_skip_slash(s: str, pos: i64) -> i64 {
-    let n = str_len(s)
+pub fn http_skip_slash(s: str, pos: i64) -> i64 {
+    let n = s.len()
     var i = pos
-    if i < n && (str_byte_at(s, i) as i64) == 47 { // '/'
+    if i < n && (s.byte_at(i) as i64) == 47 { // '/'
         i = i + 1
     }
     return i
 }
 
-fn http_seg_end(s: str, pos: i64) -> i64 {
-    let n = str_len(s)
+pub fn http_seg_end(s: str, pos: i64) -> i64 {
+    let n = s.len()
     var i = pos
-    while i < n && (str_byte_at(s, i) as i64) != 47 {
+    while i < n && (s.byte_at(i) as i64) != 47 {
         i = i + 1
     }
     return i
 }
 
 // Matches a route pattern with `:param` segments (e.g. "/users/:id") against `path`.
-fn http_route_match(pattern: str, path: str) -> bool {
-    let np = str_len(pattern)
-    let nt = str_len(path)
+pub fn http_route_match(pattern: str, path: str) -> bool {
+    let np = pattern.len()
+    let nt = path.len()
     var pi = http_skip_slash(pattern, 0)
     var ti = http_skip_slash(path, 0)
     while pi < np || ti < nt {
@@ -314,8 +314,8 @@ fn http_route_match(pattern: str, path: str) -> bool {
         let te = http_seg_end(path, ti)
         let pseg = str_slice(pattern, pi, pe)
         let tseg = str_slice(path, ti, te)
-        if str_len(pseg) > 1 && (str_byte_at(pseg, 0) as i64) == 58 { // ':'
-            if str_len(tseg) == 0 {
+        if pseg.len() > 1 && (pseg.byte_at(0) as i64) == 58 { // ':'
+            if tseg.len() == 0 {
                 return false
             }
         } else if !str_eq(pseg, tseg) {
@@ -328,9 +328,9 @@ fn http_route_match(pattern: str, path: str) -> bool {
 }
 
 // Extracts `:name` parameter value from `path` using `pattern`, or "" if no match.
-fn http_route_param(pattern: str, path: str, name: str) -> str {
-    let np = str_len(pattern)
-    let nt = str_len(path)
+pub fn http_route_param(pattern: str, path: str, name: str) -> str {
+    let np = pattern.len()
+    let nt = path.len()
     var pi = http_skip_slash(pattern, 0)
     var ti = http_skip_slash(path, 0)
     while pi < np && ti < nt {
@@ -338,11 +338,11 @@ fn http_route_param(pattern: str, path: str, name: str) -> str {
         let te = http_seg_end(path, ti)
         let pseg = str_slice(pattern, pi, pe)
         let tseg = str_slice(path, ti, te)
-        if str_len(pseg) > 1 && (str_byte_at(pseg, 0) as i64) == 58 {
-            if str_len(tseg) == 0 {
+        if pseg.len() > 1 && (pseg.byte_at(0) as i64) == 58 {
+            if tseg.len() == 0 {
                 return ""
             }
-            if str_eq(str_slice(pseg, 1, str_len(pseg)), name) {
+            if str_eq(str_slice(pseg, 1, pseg.len()), name) {
                 return tseg
             }
         } else if !str_eq(pseg, tseg) {

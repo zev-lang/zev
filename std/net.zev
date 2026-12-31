@@ -1,14 +1,14 @@
 // Planned built-in SDK module: clean TCP/UDP/poll/epoll socket wrappers.
 // Higher-level protocols (HTTP, TLS, WebSocket) live in packages/.
-fn net_listen_tcp(port: i64) -> Result[i64, i64] {
+pub fn net_listen_tcp(port: i64) -> Result[i64, i64] {
     return sys_tcp_listen(port)
 }
 
-fn net_accept(listen_fd: i64) -> Result[i64, i64] {
+pub fn net_accept(listen_fd: i64) -> Result[i64, i64] {
     return sys_tcp_accept(listen_fd)
 }
 
-fn net_connect_loopback(port: i64) -> Result[i64, i64] {
+pub fn net_connect_loopback(port: i64) -> Result[i64, i64] {
     return sys_tcp_connect(port)
 }
 

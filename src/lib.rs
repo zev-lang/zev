@@ -191,15 +191,15 @@ pub fn compile_tests_file(
     opts: CompileOptions,
 ) -> Result<Vec<CompiledTest>, Vec<Diagnostic>> {
     let base_ast = loader::load_program(path)?;
-    let test_fns: Vec<(String, Type)> = base_ast
+    let test_fns: Vec<(String, Type, Option<String>)> = base_ast
         .functions
         .iter()
         .filter(|f| f.is_test)
-        .map(|f| (f.name.clone(), f.ret_ty.clone()))
+        .map(|f| (f.name.clone(), f.ret_ty.clone(), f.file.clone()))
         .collect();
 
     let mut out = Vec::with_capacity(test_fns.len());
-    for (name, ret_ty) in test_fns {
+    for (name, ret_ty, test_file) in test_fns {
         let mut prog = base_ast.clone();
         // Drop any user-defined `main` so our synthetic test harness owns the entry point.
         prog.functions.retain(|f| f.name != "main");
@@ -234,6 +234,7 @@ pub fn compile_tests_file(
         };
 
         prog.functions.push(FuncDecl {
+            is_pub: false,
             name: "main".to_string(),
             type_params: Vec::new(),
             type_bounds: Vec::new(),
@@ -247,7 +248,7 @@ pub fn compile_tests_file(
                 span: Span::new(0, 0),
             },
             span: Span::new(0, 0),
-            file: None,
+            file: test_file,
         });
 
         let bin = compile_program_owned(prog, opts)?;

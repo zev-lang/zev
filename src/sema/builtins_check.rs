@@ -23,6 +23,25 @@ impl Checker {
                                 other => other.clone(),
                             })
                         }
+                        ExprKind::Field { base, field } => {
+                            let base_ty = match &base.kind {
+                                ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
+                                    self.lookup_var(name).map(|v| match &v.ty {
+                                        Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                                        other => other.clone(),
+                                    })
+                                }
+                                _ => None,
+                            };
+                            if let Some(Type::Struct(sname)) = base_ty {
+                                self.structs
+                                    .get(&sname)
+                                    .and_then(|l| l.field(field))
+                                    .map(|(ty, _)| ty.clone())
+                            } else {
+                                None
+                            }
+                        }
                         ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
                         _ => None,
                     };
@@ -39,11 +58,32 @@ impl Checker {
                         };
                         (mapped, true)
                     } else if let Some(Type::Str) = recv_ty
-                        && callee == "len"
-                        && args.len() == 1
+                        && matches!(callee, "len" | "is_empty" | "byte_at")
                     {
                         self.check_expr(&args[0]);
-                        return Some(Some(Type::I64));
+                        match callee {
+                            "len" if args.len() == 1 => return Some(Some(Type::I64)),
+                            "is_empty" if args.len() == 1 => return Some(Some(Type::Bool)),
+                            "byte_at" if args.len() == 2 => {
+                                let t = self.check_expr(&args[1]);
+                                if t != Some(Type::I64) {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        "'byte_at' expects 'i64' index",
+                                        args[1].span,
+                                    ));
+                                }
+                                return Some(Some(Type::I64));
+                            }
+                            _ => {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1006",
+                                    format!("wrong argument count for str method '{}'", callee),
+                                    expr.span,
+                                ));
+                                return Some(None);
+                            }
+                        }
                     } else if let Some(Type::StrBuf) = recv_ty
                         && matches!(callee, "len" | "clear" | "as_str" | "push_str" | "push_byte")
                     {

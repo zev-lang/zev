@@ -139,14 +139,35 @@ impl Loader {
             self.load_file(&dep, imp.span)?;
         }
 
-        self.structs.extend(prog.structs);
-        self.enums.extend(prog.enums);
-        self.traits.extend(prog.traits);
+        let canonical_label = canonical.display().to_string();
+        for mut s in prog.structs {
+            if s.file.is_none() {
+                s.file = Some(canonical_label.clone());
+            }
+            self.structs.push(s);
+        }
+        for mut e in prog.enums {
+            if e.file.is_none() {
+                e.file = Some(canonical_label.clone());
+            }
+            self.enums.push(e);
+        }
+        for mut t in prog.traits {
+            if t.file.is_none() {
+                t.file = Some(canonical_label.clone());
+            }
+            self.traits.push(t);
+        }
         self.trait_impls.extend(prog.trait_impls);
-        self.externs.extend(prog.externs);
+        for mut ef in prog.externs {
+            if ef.file.is_none() {
+                ef.file = Some(canonical_label.clone());
+            }
+            self.externs.push(ef);
+        }
         for mut f in prog.functions {
             if f.file.is_none() {
-                f.file = Some(file_label.clone());
+                f.file = Some(canonical_label.clone());
             }
             self.functions.push(f);
         }

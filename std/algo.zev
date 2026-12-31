@@ -1,14 +1,14 @@
-fn vec_sum(v: ref Vec[i64]) -> i64 {
+pub fn vec_sum(v: ref Vec[i64]) -> i64 {
     var total = 0
-    let n = vec_len(v)
+    let n = v.len()
     for i in 0..n {
         total += v[i]
     }
     return total
 }
 
-fn vec_min(v: ref Vec[i64]) -> Option[i64] {
-    let n = vec_len(v)
+pub fn vec_min(v: ref Vec[i64]) -> Option[i64] {
+    let n = v.len()
     if n == 0 {
         return None
     }
@@ -22,8 +22,8 @@ fn vec_min(v: ref Vec[i64]) -> Option[i64] {
     return Some(best)
 }
 
-fn vec_max(v: ref Vec[i64]) -> Option[i64] {
-    let n = vec_len(v)
+pub fn vec_max(v: ref Vec[i64]) -> Option[i64] {
+    let n = v.len()
     if n == 0 {
         return None
     }
@@ -37,8 +37,8 @@ fn vec_max(v: ref Vec[i64]) -> Option[i64] {
     return Some(best)
 }
 
-fn vec_find(v: ref Vec[i64], target: i64) -> Option[i64] {
-    let n = vec_len(v)
+pub fn vec_find(v: ref Vec[i64], target: i64) -> Option[i64] {
+    let n = v.len()
     for i in 0..n {
         if v[i] == target {
             return Some(i)
@@ -47,13 +47,13 @@ fn vec_find(v: ref Vec[i64], target: i64) -> Option[i64] {
     return None
 }
 
-fn vec_contains(v: ref Vec[i64], target: i64) -> bool {
+pub fn vec_contains(v: ref Vec[i64], target: i64) -> bool {
     return is_some(vec_find(v, target))
 }
 
-fn vec_reverse(v: mut Vec[i64]) {
+pub fn vec_reverse(v: mut Vec[i64]) {
     var lo = 0
-    var hi = vec_len(v) - 1
+    var hi = v.len() - 1
     while lo < hi {
         let tmp = v[lo]
         v[lo] = v[hi]
@@ -63,8 +63,8 @@ fn vec_reverse(v: mut Vec[i64]) {
     }
 }
 
-fn vec_sort(v: mut Vec[i64]) {
-    let n = vec_len(v)
+pub fn vec_sort(v: mut Vec[i64]) {
+    let n = v.len()
     for i in 1..n {
         let key = v[i]
         var j = i - 1
@@ -76,9 +76,9 @@ fn vec_sort(v: mut Vec[i64]) {
     }
 }
 
-fn vec_binary_search(v: ref Vec[i64], target: i64) -> Option[i64] {
+pub fn vec_binary_search(v: ref Vec[i64], target: i64) -> Option[i64] {
     var lo = 0
-    var hi = vec_len(v) - 1
+    var hi = v.len() - 1
     while lo <= hi {
         let mid = lo + ((hi - lo) >> 1)
         let mv = v[mid]
@@ -97,10 +97,10 @@ fn vec_binary_search(v: ref Vec[i64], target: i64) -> Option[i64] {
 fn test_std_algo() -> i64 {
     region arena {
         var v = Vec[i64].with_cap(arena, 8)
-        vec_push(mut v, 40)
-        vec_push(mut v, 10)
-        vec_push(mut v, 30)
-        vec_push(mut v, 20)
+        v.push(40)
+        v.push(10)
+        v.push(30)
+        v.push(20)
 
         if vec_sum(v) != 100 {
             return 1

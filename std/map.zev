@@ -4,17 +4,17 @@
 
 import std.core
 
-struct Map[K, V] {
+pub struct Map[K, V] {
     keys: Vec[K],
     vals: Vec[V],
     states: Vec[i64],
 }
 
-fn map_insert[K: Hash + Eq, V](m: mut Map[K, V], key: K, val: V) -> bool {
+pub fn map_insert[K: Hash + Eq, V](m: mut Map[K, V], key: K, val: V) -> bool {
     var keys = m.keys
     var vals = m.vals
     var states = m.states
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = key.hash() & (cap - 1)
     var first_tomb = -1
     for step in 0..cap {
@@ -50,11 +50,11 @@ fn map_insert[K: Hash + Eq, V](m: mut Map[K, V], key: K, val: V) -> bool {
     return false
 }
 
-fn map_lookup[K: Hash + Eq, V](m: ref Map[K, V], key: K) -> Option[V] {
+pub fn map_lookup[K: Hash + Eq, V](m: ref Map[K, V], key: K) -> Option[V] {
     let keys = m.keys
     let vals = m.vals
     let states = m.states
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = key.hash() & (cap - 1)
     for step in 0..cap {
         let st = states[idx]
@@ -72,10 +72,10 @@ fn map_lookup[K: Hash + Eq, V](m: ref Map[K, V], key: K) -> Option[V] {
     return None
 }
 
-fn map_delete[K: Hash + Eq, V](m: mut Map[K, V], key: K) -> bool {
+pub fn map_delete[K: Hash + Eq, V](m: mut Map[K, V], key: K) -> bool {
     var keys = m.keys
     var states = m.states
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = key.hash() & (cap - 1)
     for step in 0..cap {
         let st = states[idx]
@@ -94,11 +94,11 @@ fn map_delete[K: Hash + Eq, V](m: mut Map[K, V], key: K) -> bool {
     return false
 }
 
-fn map_rehash[K: Hash + Eq, V](src: ref Map[K, V], dst: mut Map[K, V]) {
+pub fn map_rehash[K: Hash + Eq, V](src: ref Map[K, V], dst: mut Map[K, V]) {
     let keys = src.keys
     let vals = src.vals
     let states = src.states
-    let n = vec_len(states)
+    let n = states.len()
     for i in 0..n {
         if states[i] == 1 {
             map_insert[K, V](dst, keys[i], vals[i])

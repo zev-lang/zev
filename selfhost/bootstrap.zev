@@ -461,7 +461,7 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                         bs_u8(mut code, 0x89)
                         bs_u8(mut code, 0xD0) // mov rax, rdx
                         bs_emit_store_slot(mut code, base_slot + 1) // len / val (rdx)
-                    } else if kinds[rhs_pos] == 1 && bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], rhs_name) >= 0 && sym_toks[256 + bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], rhs_name)] == -3 && (rhs_pos + 1 >= n || kinds[rhs_pos + 1] != 60) {
+                    } else if kinds[rhs_pos] == 1 && bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], rhs_name) >= 0 && sym_toks[256 + bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], rhs_name)] == -3 && (rhs_pos + 1 >= n || (kinds[rhs_pos + 1] != 60 && kinds[rhs_pos + 1] != 68)) {
                         // String local alias: `let|var a = b` -> copy 2 slots (ptr, len)
                         let rslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], rhs_name)
                         let base_slot = st[1]
@@ -630,6 +630,42 @@ fn compile_mini_program_to_elf(src: str, out_path: str) -> i64 {
                     let slot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, cur_syms, name)
                     if slot >= 0 {
                         bs_emit_store_slot(mut code, slot)
+                    }
+                } else if k == 1 && pos + 3 < n && kinds[pos + 1] == 68 && kinds[pos + 2] == 1 && kinds[pos + 3] == 60 {
+                    // Dot-method statement: `v.push(expr)`, `buf.push_byte(expr)`, `buf.push_str(s)`
+                    let bslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], txt)
+                    let mname = bs_tok_text(src, ref starts, ref ends, pos + 2)
+                    if str_eq(mname, "push") {
+                        st[0] = pos + 4
+                        bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        if st[0] < n && kinds[st[0]] == 61 {
+                            st[0] = st[0] + 1
+                        }
+                        if bslot >= 0 {
+                            bs_emit_vec_push(mut code, bslot)
+                        }
+                    } else if str_eq(mname, "push_byte") {
+                        st[0] = pos + 4
+                        bs_emit_expr(src, ref kinds, ref starts, ref ends, ref sym_toks, mut st, mut code, mut call_patches, mut call_targets)
+                        if st[0] < n && kinds[st[0]] == 61 {
+                            st[0] = st[0] + 1
+                        }
+                        if bslot >= 0 {
+                            bs_emit_sbuf_push_byte(mut code, bslot)
+                        }
+                    } else if str_eq(mname, "push_str") {
+                        let sname = bs_tok_text(src, ref starts, ref ends, pos + 4)
+                        let sslot = bs_sym_find(src, ref starts, ref ends, ref sym_toks, st[1], sname)
+                        var p = pos + 5
+                        if p < n && kinds[p] == 61 {
+                            p = p + 1
+                        }
+                        st[0] = p
+                        if bslot >= 0 && sslot >= 0 {
+                            bs_emit_sbuf_push_str(mut code, bslot, sslot)
+                        }
+                    } else {
+                        st[0] = pos + 4
                     }
                 } else if str_eq(txt, "sbuf_push_byte") {
                     // `sbuf_push_byte([mut] buf, byte_expr)`

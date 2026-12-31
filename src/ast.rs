@@ -143,9 +143,11 @@ pub struct TraitMethodSig {
 
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
+    pub is_pub: bool,
     pub name: String,
     pub methods: Vec<TraitMethodSig>,
     pub span: Span,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,18 +170,22 @@ pub struct Program {
 
 #[derive(Debug, Clone)]
 pub struct ExternFuncDecl {
+    pub is_pub: bool,
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Type,
     pub span: Span,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
+    pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<String>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -191,14 +197,17 @@ pub struct VariantDecl {
 
 #[derive(Debug, Clone)]
 pub struct StructDecl {
+    pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<String>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct FieldDecl {
+    pub is_pub: bool,
     pub name: String,
     pub ty: Type,
     pub span: Span,
@@ -206,6 +215,7 @@ pub struct FieldDecl {
 
 #[derive(Debug, Clone)]
 pub struct FuncDecl {
+    pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<String>,
     /// Optional static trait bounds: `(type_param, trait_name)` from `[T: Trait]`.

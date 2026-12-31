@@ -1,10 +1,10 @@
 // Process execution helpers built over `sys_spawn` (zero extern "C").
 
-fn proc_spawn(cmd: str) -> Result[i64, i64] {
+pub fn proc_spawn(cmd: str) -> Result[i64, i64] {
     return sys_spawn(cmd)
 }
 
-fn proc_ok(cmd: str) -> bool {
+pub fn proc_ok(cmd: str) -> bool {
     let res = sys_spawn(cmd)
     if !is_ok(res) {
         return false
@@ -12,14 +12,14 @@ fn proc_ok(cmd: str) -> bool {
     return unwrap_or(res, -1) == 0
 }
 
-fn proc_capture(cmd: str, out: mut StrBuf) -> Result[i64, i64] {
+pub fn proc_capture(cmd: str, out: mut StrBuf) -> Result[i64, i64] {
     let tmp = "/tmp/zev_proc_capture.out"
     let _ = sys_unlink(tmp)
     region r {
-        var full = StrBuf.with_cap(r, str_len(cmd) + 64)
-        sbuf_push_str(mut full, cmd)
-        sbuf_push_str(mut full, " > ")
-        sbuf_push_str(mut full, tmp)
+        var full = StrBuf.with_cap(r, cmd.len() + 64)
+        full.push_str(cmd)
+        full.push_str(" > ")
+        full.push_str(tmp)
         let rc = sys_spawn(sbuf_as_str(ref full))
         if !is_ok(rc) {
             let _ = sys_unlink(tmp)

@@ -13,48 +13,48 @@ import ./dns
 import ./client
 
 // Content types (RFC 8446 §5.1)
-fn tls_ct_change_cipher_spec() -> i64 { return 20 }
-fn tls_ct_alert() -> i64 { return 21 }
-fn tls_ct_handshake() -> i64 { return 22 }
-fn tls_ct_application_data() -> i64 { return 23 }
+pub fn tls_ct_change_cipher_spec() -> i64 { return 20 }
+pub fn tls_ct_alert() -> i64 { return 21 }
+pub fn tls_ct_handshake() -> i64 { return 22 }
+pub fn tls_ct_application_data() -> i64 { return 23 }
 
 // Legacy record version (0x0303 = TLS 1.2 compat on wire for TLS 1.3)
-fn tls_legacy_version() -> i64 { return 771 }
+pub fn tls_legacy_version() -> i64 { return 771 }
 
 // Cipher suites (RFC 8446 Appendix B.4)
-fn tls_cs_aes_128_gcm_sha256() -> i64 { return 4865 }
-fn tls_cs_chacha20_poly1305_sha256() -> i64 { return 4867 }
+pub fn tls_cs_aes_128_gcm_sha256() -> i64 { return 4865 }
+pub fn tls_cs_chacha20_poly1305_sha256() -> i64 { return 4867 }
 
 // Handshake message types (RFC 8446 §4)
-fn tls_hs_client_hello() -> i64 { return 1 }
-fn tls_hs_server_hello() -> i64 { return 2 }
-fn tls_hs_encrypted_extensions() -> i64 { return 8 }
-fn tls_hs_certificate() -> i64 { return 11 }
-fn tls_hs_certificate_verify() -> i64 { return 15 }
-fn tls_hs_finished() -> i64 { return 20 }
+pub fn tls_hs_client_hello() -> i64 { return 1 }
+pub fn tls_hs_server_hello() -> i64 { return 2 }
+pub fn tls_hs_encrypted_extensions() -> i64 { return 8 }
+pub fn tls_hs_certificate() -> i64 { return 11 }
+pub fn tls_hs_certificate_verify() -> i64 { return 15 }
+pub fn tls_hs_finished() -> i64 { return 20 }
 
 // Encode a 5-byte TLS record header into `out`.
-fn tls_encode_record_header(content_type: i64, payload_len: i64, out: mut Vec[i64]) {
+pub fn tls_encode_record_header(content_type: i64, payload_len: i64, out: mut Vec[i64]) {
     let ver = tls_legacy_version()
-    vec_push(out, content_type & 255)
-    vec_push(out, (ver >> 8) & 255)
-    vec_push(out, ver & 255)
-    vec_push(out, (payload_len >> 8) & 255)
-    vec_push(out, payload_len & 255)
+    out.push(content_type & 255)
+    out.push((ver >> 8) & 255)
+    out.push(ver & 255)
+    out.push((payload_len >> 8) & 255)
+    out.push(payload_len & 255)
 }
 
 // Decode a 5-byte TLS record header starting at `off`.
 // Writes `[content_type, version, payload_len]` into `hdr_out`. Returns 0 on ok, 1 if truncated.
-fn tls_decode_record_header(buf: ref Vec[i64], off: i64, hdr_out: mut Vec[i64]) -> i64 {
-    if off + 5 > vec_len(buf) {
+pub fn tls_decode_record_header(buf: ref Vec[i64], off: i64, hdr_out: mut Vec[i64]) -> i64 {
+    if off + 5 > buf.len() {
         return 1
     }
     let ct = buf[off] & 255
     let ver = ((buf[off + 1] & 255) << 8) | (buf[off + 2] & 255)
     let plen = ((buf[off + 3] & 255) << 8) | (buf[off + 4] & 255)
-    vec_push(hdr_out, ct)
-    vec_push(hdr_out, ver)
-    vec_push(hdr_out, plen)
+    hdr_out.push(ct)
+    hdr_out.push(ver)
+    hdr_out.push(plen)
     return 0
 }
 
@@ -63,7 +63,7 @@ fn test_tls_record_header_roundtrip() -> i64 {
     region r {
         var wire = Vec[i64].with_cap(r, 16)
         tls_encode_record_header(tls_ct_handshake(), 517, mut wire)
-        if vec_len(ref wire) != 5 {
+        if wire.len() != 5 {
             return 1
         }
         var hdr = Vec[i64].with_cap(r, 4)
@@ -81,7 +81,7 @@ fn test_tls_record_header_roundtrip() -> i64 {
         }
         // Truncated header must return error.
         var short_buf = Vec[i64].with_cap(r, 4)
-        vec_push(mut short_buf, 22)
+        short_buf.push(22)
         var hdr2 = Vec[i64].with_cap(r, 4)
         if tls_decode_record_header(ref short_buf, 0, mut hdr2) == 0 {
             return 6

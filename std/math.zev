@@ -1,4 +1,4 @@
-fn abs_i64(x: i64) -> i64
+pub fn abs_i64(x: i64) -> i64
     ensures result >= 0
 {
     if x < 0 {
@@ -7,21 +7,21 @@ fn abs_i64(x: i64) -> i64
     return x
 }
 
-fn min_i64(a: i64, b: i64) -> i64 {
+pub fn min_i64(a: i64, b: i64) -> i64 {
     if a < b {
         return a
     }
     return b
 }
 
-fn max_i64(a: i64, b: i64) -> i64 {
+pub fn max_i64(a: i64, b: i64) -> i64 {
     if a > b {
         return a
     }
     return b
 }
 
-fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64
+pub fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64
     requires lo <= hi
 {
     if x < lo {
@@ -33,7 +33,7 @@ fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64
     return x
 }
 
-fn pow_i64(base: i64, exp: i64) -> i64
+pub fn pow_i64(base: i64, exp: i64) -> i64
     requires exp >= 0
 {
     var res = 1
@@ -51,7 +51,7 @@ fn pow_i64(base: i64, exp: i64) -> i64
     return res
 }
 
-fn gcd(a: i64, b: i64) -> i64 {
+pub fn gcd(a: i64, b: i64) -> i64 {
     var x = abs_i64(a)
     var y = abs_i64(b)
     while y != 0 {
@@ -62,36 +62,36 @@ fn gcd(a: i64, b: i64) -> i64 {
     return x
 }
 
-fn is_even(n: i64) -> bool {
+pub fn is_even(n: i64) -> bool {
     return (n & 1) == 0
 }
 
-fn is_odd(n: i64) -> bool {
+pub fn is_odd(n: i64) -> bool {
     return (n & 1) == 1
 }
 
-fn abs_f64(x: f64) -> f64 {
+pub fn abs_f64(x: f64) -> f64 {
     if x < 0.0 {
         return -x
     }
     return x
 }
 
-fn min_f64(a: f64, b: f64) -> f64 {
+pub fn min_f64(a: f64, b: f64) -> f64 {
     if a < b {
         return a
     }
     return b
 }
 
-fn max_f64(a: f64, b: f64) -> f64 {
+pub fn max_f64(a: f64, b: f64) -> f64 {
     if a > b {
         return a
     }
     return b
 }
 
-fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
     if x < lo {
         return lo
     }
@@ -101,7 +101,7 @@ fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
     return x
 }
 
-fn sqrt_f64(x: f64) -> f64 {
+pub fn sqrt_f64(x: f64) -> f64 {
     if x <= 0.0 {
         return 0.0
     }

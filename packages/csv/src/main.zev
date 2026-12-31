@@ -2,29 +2,29 @@
 // Splits a single line into `(start, end)` field spans stored in `starts`/`ends`.
 // Handles both plain and double-quoted fields (e.g. `"a,b",c,42`).
 
-fn csv_parse_row(line: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
-    let n = str_len(line)
+pub fn csv_parse_row(line: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    let n = line.len()
     var pos = 0
 
     while pos <= n {
-        if pos < n && str_byte_at(line, pos) == 34 {
+        if pos < n && line.byte_at(pos) == 34 {
             // Quoted field: skip opening '"'
             let start = pos + 1
             pos = start
-            while pos < n && str_byte_at(line, pos) != 34 {
+            while pos < n && line.byte_at(pos) != 34 {
                 pos = pos + 1
             }
             let end = pos
             if pos < n {
                 pos = pos + 1 // skip closing '"'
             }
-            vec_push(starts, start)
-            vec_push(ends, end)
-            if pos < n && str_byte_at(line, pos) == 44 {
+            starts.push(start)
+            ends.push(end)
+            if pos < n && line.byte_at(pos) == 44 {
                 pos = pos + 1
                 if pos == n {
-                    vec_push(starts, n)
-                    vec_push(ends, n)
+                    starts.push(n)
+                    ends.push(n)
                     break
                 }
             } else {
@@ -33,16 +33,16 @@ fn csv_parse_row(line: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
         } else {
             // Plain field up to ',' or EOL
             let start = pos
-            while pos < n && str_byte_at(line, pos) != 44 {
+            while pos < n && line.byte_at(pos) != 44 {
                 pos = pos + 1
             }
-            vec_push(starts, start)
-            vec_push(ends, pos)
-            if pos < n && str_byte_at(line, pos) == 44 {
+            starts.push(start)
+            ends.push(pos)
+            if pos < n && line.byte_at(pos) == 44 {
                 pos = pos + 1
                 if pos == n {
-                    vec_push(starts, n)
-                    vec_push(ends, n)
+                    starts.push(n)
+                    ends.push(n)
                     break
                 }
             } else {
@@ -51,7 +51,7 @@ fn csv_parse_row(line: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
         }
     }
 
-    return vec_len(ref starts)
+    return starts.len()
 }
 
 @test

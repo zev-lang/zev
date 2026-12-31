@@ -2,14 +2,14 @@
 // WARNING: PRE-ALPHA / UNAUDITED — do NOT use for production TLS connections.
 
 fn hs_push_u16(out: mut Vec[i64], v: i64) {
-    vec_push(out, (v >> 8) & 255)
-    vec_push(out, v & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
 }
 
 fn hs_push_u24(out: mut Vec[i64], v: i64) {
-    vec_push(out, (v >> 16) & 255)
-    vec_push(out, (v >> 8) & 255)
-    vec_push(out, v & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
 }
 
 fn hs_read_u16(buf: ref Vec[i64], off: i64) -> i64 {
@@ -18,8 +18,8 @@ fn hs_read_u16(buf: ref Vec[i64], off: i64) -> i64 {
 
 fn hs_push_bytes(out: mut Vec[i64], src: ref Vec[i64]) {
     var i = 0
-    while i < vec_len(src) {
-        vec_push(out, src[i] & 255)
+    while i < src.len() {
+        out.push(src[i] & 255)
         i = i + 1
     }
 }
@@ -27,7 +27,7 @@ fn hs_push_bytes(out: mut Vec[i64], src: ref Vec[i64]) {
 // Build a TLS 1.3 ClientHello handshake message (without 5-byte record header).
 // Includes: SNI, supported_versions (TLS 1.3), supported_groups (X25519),
 // signature_algorithms (ed25519 + ecdsa_secp256r1_sha256), and X25519 key_share.
-fn tls_build_client_hello(
+pub fn tls_build_client_hello(
 client_random: ref Vec[i64],
 x25519_pubkey: ref Vec[i64],
 hostname: str,
@@ -35,18 +35,18 @@ out: mut Vec[i64],
 ) {
     region r {
         var exts = Vec[i64].with_cap(r, 256)
-        let hlen = str_len(hostname)
+        let hlen = hostname.len()
 
         // Extension: server_name (0x0000)
         if hlen > 0 {
             hs_push_u16(mut exts, 0)
             hs_push_u16(mut exts, hlen + 5)
             hs_push_u16(mut exts, hlen + 3)
-            vec_push(mut exts, 0) // host_name
+            exts.push(0) // host_name
             hs_push_u16(mut exts, hlen)
             var hi = 0
             while hi < hlen {
-                vec_push(mut exts, str_byte_at(hostname, hi) & 255)
+                exts.push(hostname.byte_at(hi) & 255)
                 hi = hi + 1
             }
         }
@@ -54,7 +54,7 @@ out: mut Vec[i64],
         // Extension: supported_versions (0x002b) -> [0x0304 (TLS 1.3)]
         hs_push_u16(mut exts, 43)
         hs_push_u16(mut exts, 3)
-        vec_push(mut exts, 2)
+        exts.push(2)
         hs_push_u16(mut exts, 772) // 0x0304
 
         // Extension: supported_groups (0x000a) -> [x25519 (0x001d)]
@@ -81,17 +81,17 @@ out: mut Vec[i64],
         var body = Vec[i64].with_cap(r, 384)
         hs_push_u16(mut body, 771) // legacy_version = 0x0303
         hs_push_bytes(mut body, client_random)
-        vec_push(mut body, 0) // legacy_session_id len = 0
+        body.push(0) // legacy_session_id len = 0
         hs_push_u16(mut body, 2) // cipher_suites len = 2 (only advertise implemented suites)
         hs_push_u16(mut body, 4867) // TLS_CHACHA20_POLY1305_SHA256 (0x1303)
-        vec_push(mut body, 1) // legacy_compression_methods len = 1
-        vec_push(mut body, 0) // null compression
-        hs_push_u16(mut body, vec_len(ref exts))
+        body.push(1) // legacy_compression_methods len = 1
+        body.push(0) // null compression
+        hs_push_u16(mut body, exts.len())
         hs_push_bytes(mut body, ref exts)
 
         // Handshake header: msg_type=1 (ClientHello) + uint24 length
-        vec_push(out, 1)
-        hs_push_u24(out, vec_len(ref body))
+        out.push(1)
+        hs_push_u24(out, body.len())
         hs_push_bytes(out, ref body)
     }
 }
@@ -99,8 +99,8 @@ out: mut Vec[i64],
 // Parse a ServerHello handshake message (starting at msg_type=2).
 // Returns selected cipher suite (>0) and copies 32-byte X25519 server share into `server_pub_out`.
 // Returns -1 if malformed or X25519 key_share is missing.
-fn tls_parse_server_hello(hs: ref Vec[i64], server_pub_out: mut Vec[i64]) -> i64 {
-    let n = vec_len(hs)
+pub fn tls_parse_server_hello(hs: ref Vec[i64], server_pub_out: mut Vec[i64]) -> i64 {
+    let n = hs.len()
     if n < 42 || hs[0] != 2 {
         return -1
     }
@@ -138,7 +138,7 @@ fn tls_parse_server_hello(hs: ref Vec[i64], server_pub_out: mut Vec[i64]) -> i64
             if group == 29 && klen == 32 && p + 4 + 32 <= exts_end {
                 var i = 0
                 while i < 32 {
-                    vec_push(server_pub_out, hs[p + 4 + i] & 255)
+                    server_pub_out.push(hs[p + 4 + i] & 255)
                     i = i + 1
                 }
                 found_share = true
@@ -159,24 +159,24 @@ fn test_tls13_handshake_messages() -> i64 {
         var pubk = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
-            vec_push(mut rnd, i)
-            vec_push(mut pubk, 255 - i)
+            rnd.push(i)
+            pubk.push(255 - i)
             i = i + 1
         }
         var ch = Vec[i64].with_cap(r, 512)
         tls_build_client_hello(ref rnd, ref pubk, "example.com", mut ch)
-        if ch[0] != 1 || vec_len(ref ch) < 100 {
+        if ch[0] != 1 || ch.len() < 100 {
             return 1
         }
         // Build a synthetic ServerHello with X25519 key_share + TLS_CHACHA20_POLY1305_SHA256 (0x1303)
         var sh = Vec[i64].with_cap(r, 128)
-        vec_push(mut sh, 2) // ServerHello
+        sh.push(2) // ServerHello
         hs_push_u24(mut sh, 2 + 32 + 1 + 2 + 1 + 2 + 40)
         hs_push_u16(mut sh, 771)
         hs_push_bytes(mut sh, ref rnd)
-        vec_push(mut sh, 0) // sid_len
+        sh.push(0) // sid_len
         hs_push_u16(mut sh, 4867) // 0x1303
-        vec_push(mut sh, 0) // compression
+        sh.push(0) // compression
         hs_push_u16(mut sh, 40) // exts_len
         hs_push_u16(mut sh, 51) // key_share
         hs_push_u16(mut sh, 36)
@@ -186,7 +186,7 @@ fn test_tls13_handshake_messages() -> i64 {
 
         var spub = Vec[i64].with_cap(r, 32)
         let cs = tls_parse_server_hello(ref sh, mut spub)
-        if cs != 4867 || vec_len(ref spub) != 32 {
+        if cs != 4867 || spub.len() != 32 {
             return 2
         }
         if spub[0] != 255 || spub[31] != 224 {

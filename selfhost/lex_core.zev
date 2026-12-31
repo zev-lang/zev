@@ -103,7 +103,7 @@ fn one_char_kind(b: i64) -> i64 {
     }
 }
 
-fn lex_into(src: str, kinds: mut Vec[i64], starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+pub fn lex_into(src: str, kinds: mut Vec[i64], starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
     let n = str_len(src)
     var pos = 0
 

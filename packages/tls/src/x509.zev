@@ -8,7 +8,7 @@ import ./ed25519
 // Writes `[tag, content_offset, content_len, next_offset]` into `tlv_out`.
 // Returns 0 on ok, 1 if truncated or unsupported indefinite/oversized length.
 fn der_read_tlv(buf: ref Vec[i64], off: i64, tlv_out: mut Vec[i64]) -> i64 {
-    let n = vec_len(buf)
+    let n = buf.len()
     if off + 2 > n {
         return 1
     }
@@ -33,10 +33,10 @@ fn der_read_tlv(buf: ref Vec[i64], off: i64, tlv_out: mut Vec[i64]) -> i64 {
     if c_off + c_len > n {
         return 1
     }
-    vec_push(tlv_out, tag)
-    vec_push(tlv_out, c_off)
-    vec_push(tlv_out, c_len)
-    vec_push(tlv_out, c_off + c_len)
+    tlv_out.push(tag)
+    tlv_out.push(c_off)
+    tlv_out.push(c_len)
+    tlv_out.push(c_off + c_len)
     return 0
 }
 
@@ -45,11 +45,11 @@ fn tls_hostname_matches(pattern: str, host: str) -> bool {
     if str_eq(pattern, host) {
         return true
     }
-    let plen = str_len(pattern)
-    let hlen = str_len(host)
-    if plen >= 3 && str_byte_at(pattern, 0) == 42 && str_byte_at(pattern, 1) == 46 {
+    let plen = pattern.len()
+    let hlen = host.len()
+    if plen >= 3 && pattern.byte_at(0) == 42 && pattern.byte_at(1) == 46 {
         let suffix = str_slice(pattern, 1, plen) // ".example.com"
-        let slen = str_len(suffix)
+        let slen = suffix.len()
         if hlen <= slen {
             return false
         }
@@ -57,7 +57,7 @@ fn tls_hostname_matches(pattern: str, host: str) -> bool {
         // Reject multi-label wildcard match (e.g. *.example.com must NOT match a.b.example.com)
         var i = 0
         while i < prefix_len {
-            if str_byte_at(host, i) == 46 {
+            if host.byte_at(i) == 46 {
                 return false
             }
             i = i + 1
@@ -69,13 +69,13 @@ fn tls_hostname_matches(pattern: str, host: str) -> bool {
 
 // Parse the first (leaf) DER certificate out of a TLS 1.3 Certificate handshake
 // message body starting at `body_off` (after the 4-byte handshake header).
-fn tls_extract_leaf_cert(
+pub fn tls_extract_leaf_cert(
 msg: ref Vec[i64],
 body_off: i64,
 body_len: i64,
 out: mut Vec[i64],
 ) -> bool {
-    if body_len < 4 || body_off + body_len > vec_len(msg) {
+    if body_len < 4 || body_off + body_len > msg.len() {
         return false
     }
     let ctx_len = msg[body_off] & 255
@@ -99,14 +99,14 @@ out: mut Vec[i64],
     }
     var i = 0
     while i < cert_len {
-        vec_push(out, msg[cert_start + i] & 255)
+        out.push(msg[cert_start + i] & 255)
         i = i + 1
     }
     return true
 }
 
 fn x509_oid_eq3(buf: ref Vec[i64], off: i64, len: i64, a: i64, b: i64, c: i64) -> bool {
-    if len != 3 || off + 3 > vec_len(buf) {
+    if len != 3 || off + 3 > buf.len() {
         return false
     }
     return (buf[off] & 255) == a
@@ -117,16 +117,16 @@ fn x509_oid_eq3(buf: ref Vec[i64], off: i64, len: i64, a: i64, b: i64, c: i64) -
 fn x509_slice_to_sbuf(buf: ref Vec[i64], off: i64, len: i64, out: mut StrBuf) {
     sbuf_clear(out)
     var i = 0
-    while i < len && off + i < vec_len(buf) {
-        sbuf_push_byte(out, buf[off + i] & 255)
+    while i < len && off + i < buf.len() {
+        out.push_byte(buf[off + i] & 255)
         i = i + 1
     }
 }
 
 // Extract a 32-byte Ed25519 SubjectPublicKeyInfo key from a leaf X.509 DER certificate.
 // Looks for OID 1.3.101.112 (`06 03 2b 65 70`) followed by BIT STRING of 33 bytes (0x00 unused + 32-byte key).
-fn x509_extract_ed25519_pubkey(cert_der: ref Vec[i64], pk_out: mut Vec[i64]) -> bool {
-    let n = vec_len(cert_der)
+pub fn x509_extract_ed25519_pubkey(cert_der: ref Vec[i64], pk_out: mut Vec[i64]) -> bool {
+    let n = cert_der.len()
     var i = 0
     while i + 40 <= n {
         if (cert_der[i] & 255) == 6
@@ -143,7 +143,7 @@ fn x509_extract_ed25519_pubkey(cert_der: ref Vec[i64], pk_out: mut Vec[i64]) -> 
             {
                 var k = 0
                 while k < 32 {
-                    vec_push(pk_out, cert_der[p + 3 + k] & 255)
+                    pk_out.push(cert_der[p + 3 + k] & 255)
                     k = k + 1
                 }
                 return true
@@ -157,8 +157,8 @@ fn x509_extract_ed25519_pubkey(cert_der: ref Vec[i64], pk_out: mut Vec[i64]) -> 
 // Verify `host` against a leaf X.509 DER certificate's Subject Alternative Name
 // (`2.5.29.17` dNSName entries) or, if no SAN extension is present, its subject CN (`2.5.4.3`).
 // Note: does NOT yet verify certificate cryptographic signatures against a CA bundle.
-fn x509_verify_hostname(cert_der: ref Vec[i64], host: str) -> bool {
-    let n = vec_len(cert_der)
+pub fn x509_verify_hostname(cert_der: ref Vec[i64], host: str) -> bool {
+    let n = cert_der.len()
     var has_san = false
     var i = 0
     region r {
@@ -251,12 +251,12 @@ fn test_x509_der_and_hostname() -> i64 {
     region r {
         // DER SEQUENCE { IA5String "hi" }
         var der = Vec[i64].with_cap(r, 16)
-        vec_push(mut der, 48) // SEQUENCE (0x30)
-        vec_push(mut der, 4)
-        vec_push(mut der, 22) // IA5String (0x16)
-        vec_push(mut der, 2)
-        vec_push(mut der, 104) // 'h'
-        vec_push(mut der, 105) // 'i'
+        der.push(48) // SEQUENCE (0x30)
+        der.push(4)
+        der.push(22) // IA5String (0x16)
+        der.push(2)
+        der.push(104) // 'h'
+        der.push(105) // 'i'
 
         var outer = Vec[i64].with_cap(r, 4)
         if der_read_tlv(ref der, 0, mut outer) != 0 {
@@ -274,12 +274,12 @@ fn test_x509_der_and_hostname() -> i64 {
         }
         // Long-form DER length (0x81 0x03)
         var long_der = Vec[i64].with_cap(r, 8)
-        vec_push(mut long_der, 4)
-        vec_push(mut long_der, 129) // 0x81
-        vec_push(mut long_der, 3)
-        vec_push(mut long_der, 1)
-        vec_push(mut long_der, 2)
-        vec_push(mut long_der, 3)
+        long_der.push(4)
+        long_der.push(129) // 0x81
+        long_der.push(3)
+        long_der.push(1)
+        long_der.push(2)
+        long_der.push(3)
         var ltlv = Vec[i64].with_cap(r, 4)
         if der_read_tlv(ref long_der, 0, mut ltlv) != 0 || ltlv[2] != 3 || ltlv[3] != 6 {
             return 5
@@ -320,8 +320,8 @@ fn x509_b64_val(c: i64) -> i64 {
 }
 
 fn pem_find_sub(hay: str, start: i64, needle: str) -> i64 {
-    let hlen = str_len(hay)
-    let nlen = str_len(needle)
+    let hlen = hay.len()
+    let nlen = needle.len()
     if nlen == 0 || start + nlen > hlen {
         return -1
     }
@@ -345,7 +345,7 @@ fn pem_decode_block(pem: str, start_off: i64, out_der: mut Vec[i64]) -> i64 {
     if bpos < 0 {
         return -1
     }
-    let body_start = bpos + str_len(begin_hdr)
+    let body_start = bpos + begin_hdr.len()
     let epos = pem_find_sub(pem, body_start, end_hdr)
     if epos < 0 {
         return -1
@@ -354,7 +354,7 @@ fn pem_decode_block(pem: str, start_off: i64, out_der: mut Vec[i64]) -> i64 {
     var bits = 0
     var i = body_start
     while i < epos {
-        let ch = str_byte_at(pem, i) & 255
+        let ch = pem.byte_at(i) & 255
         if ch == 61 {
             // '=' padding ends this PEM block
             break
@@ -365,12 +365,12 @@ fn pem_decode_block(pem: str, start_off: i64, out_der: mut Vec[i64]) -> i64 {
             bits = bits + 6
             if bits >= 8 {
                 bits = bits - 8
-                vec_push(out_der, (acc >> bits) & 255)
+                out_der.push((acc >> bits) & 255)
             }
         }
         i = i + 1
     }
-    return epos + str_len(end_hdr)
+    return epos + end_hdr.len()
 }
 
 // Parse an X.509 DER Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }.
@@ -426,12 +426,12 @@ sig_out: mut Vec[i64],
 
         var i = cert_body
         while i < tbs_end {
-            vec_push(tbs_out, cert_der[i] & 255)
+            tbs_out.push(cert_der[i] & 255)
             i = i + 1
         }
         var k = 0
         while k < 64 {
-            vec_push(sig_out, cert_der[sig_off + 1 + k] & 255)
+            sig_out.push(cert_der[sig_off + 1 + k] & 255)
             k = k + 1
         }
         return true
@@ -441,8 +441,8 @@ sig_out: mut Vec[i64],
 // Extract uncompressed NIST P-256 (secp256r1) public key (64 bytes X||Y) from X.509 DER.
 // Matches OID 1.2.840.10045.3.1.7 (`06 08 2A 86 48 CE 3D 03 01 07`) followed by
 // BIT STRING `03 42 00 04 <64-byte X||Y>`.
-fn x509_extract_p256_pubkey(cert_der: ref Vec[i64], out_xy: mut Vec[i64]) -> bool {
-    let n = vec_len(cert_der)
+pub fn x509_extract_p256_pubkey(cert_der: ref Vec[i64], out_xy: mut Vec[i64]) -> bool {
+    let n = cert_der.len()
     var i = 0
     while i + 14 < n {
         if (cert_der[i] & 255) == 0x06
@@ -466,7 +466,7 @@ fn x509_extract_p256_pubkey(cert_der: ref Vec[i64], out_xy: mut Vec[i64]) -> boo
                 {
                     var k = 0
                     while k < 64 {
-                        vec_push(out_xy, cert_der[j + 4 + k] & 255)
+                        out_xy.push(cert_der[j + 4 + k] & 255)
                         k = k + 1
                     }
                     return true
@@ -550,12 +550,12 @@ fn x509_extract_tbs_and_ecdsa_sig_ex(cert_der: ref Vec[i64], tbs_out: mut Vec[i6
         }
         var i = cert_body
         while i < tbs_end {
-            vec_push(tbs_out, cert_der[i] & 255)
+            tbs_out.push(cert_der[i] & 255)
             i = i + 1
         }
         var k = 0
         while k < 64 {
-            vec_push(sig_rs_out, rs_buf[k] & 255)
+            sig_rs_out.push(rs_buf[k] & 255)
             k = k + 1
         }
         return hash_bits
@@ -589,8 +589,8 @@ fn x509_verify_p256_cert_against_ca(leaf_der: ref Vec[i64], ca_der: ref Vec[i64]
 
 // Extract RSA public key (modulus big-endian bytes into `out_mod`, returns exponent `e` or 0 on error).
 // Matches rsaEncryption OID 1.2.840.113549.1.1.1 (`06 09 2A 86 48 86 F7 0D 01 01 01`).
-fn x509_extract_rsa_pubkey(cert_der: ref Vec[i64], out_mod: mut Vec[i64]) -> i64 {
-    let n = vec_len(cert_der)
+pub fn x509_extract_rsa_pubkey(cert_der: ref Vec[i64], out_mod: mut Vec[i64]) -> i64 {
+    let n = cert_der.len()
     var i = 0
     region r {
         var tlv = Vec[i64].with_cap(r, 4)
@@ -640,7 +640,7 @@ fn x509_extract_rsa_pubkey(cert_der: ref Vec[i64], out_mod: mut Vec[i64]) -> i64
                                 }
                                 var mi = 0
                                 while mi < m_len {
-                                    vec_push(out_mod, cert_der[m_off + mi] & 255)
+                                    out_mod.push(cert_der[m_off + mi] & 255)
                                     mi += 1
                                 }
                                 return exp
@@ -703,12 +703,12 @@ fn x509_extract_tbs_and_rsa_sig(cert_der: ref Vec[i64], tbs_out: mut Vec[i64], s
         }
         var i = cert_body
         while i < tbs_end {
-            vec_push(tbs_out, cert_der[i] & 255)
+            tbs_out.push(cert_der[i] & 255)
             i += 1
         }
         var k = 0
         while k < sig_len - 1 {
-            vec_push(sig_out, cert_der[sig_off + 1 + k] & 255)
+            sig_out.push(cert_der[sig_off + 1 + k] & 255)
             k += 1
         }
         return true
@@ -773,7 +773,7 @@ fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) 
                 }
             } else if is_rsa {
                 let exp = x509_extract_rsa_pubkey(ref ca_der, mut pk)
-                if exp > 0 && vec_len(ref pk) == vec_len(ref sig) {
+                if exp > 0 && pk.len() == sig.len() {
                     if rsa_pkcs1_v15_verify_sha256(ref pk, exp, ref sig, ref tbs) {
                         return true
                     }
@@ -825,7 +825,7 @@ fn tls_verify_cert_chain_against_pem(
     body_len: i64,
     pem_bundle: str,
 ) -> bool {
-    if body_len < 4 || body_off + body_len > vec_len(msg) {
+    if body_len < 4 || body_off + body_len > msg.len() {
         return false
     }
     let ctx_len = msg[body_off] & 255
@@ -854,7 +854,7 @@ fn tls_verify_cert_chain_against_pem(
             vec_clear(mut cur)
             var i = 0
             while i < clen {
-                vec_push(mut cur, msg[p + i] & 255)
+                cur.push(msg[p + i] & 255)
                 i += 1
             }
             p += clen
@@ -871,8 +871,8 @@ fn tls_verify_cert_chain_against_pem(
             // Move cur -> prev
             vec_clear(mut prev)
             var k = 0
-            while k < vec_len(ref cur) {
-                vec_push(mut prev, cur[k])
+            while k < cur.len() {
+                prev.push(cur[k])
                 k += 1
             }
             count += 1
@@ -893,31 +893,31 @@ fn test_tls_cert_chain_verify() -> i64 {
         var leaf_der = Vec[i64].with_cap(r, 1024)
         if pem_decode_block(leaf_pem, 0, mut leaf_der) < 0 { return 1 }
         // Build TLS 1.3 Certificate message with single leaf entry (signed by root_pem)
-        let llen = vec_len(ref leaf_der)
+        let llen = leaf_der.len()
         let entry_len = 3 + llen + 2
         var msg = Vec[i64].with_cap(r, 4 + entry_len)
-        vec_push(mut msg, 0) // context len
-        vec_push(mut msg, (entry_len >> 16) & 255)
-        vec_push(mut msg, (entry_len >> 8) & 255)
-        vec_push(mut msg, entry_len & 255)
-        vec_push(mut msg, (llen >> 16) & 255)
-        vec_push(mut msg, (llen >> 8) & 255)
-        vec_push(mut msg, llen & 255)
+        msg.push(0) // context len
+        msg.push((entry_len >> 16) & 255)
+        msg.push((entry_len >> 8) & 255)
+        msg.push(entry_len & 255)
+        msg.push((llen >> 16) & 255)
+        msg.push((llen >> 8) & 255)
+        msg.push(llen & 255)
         var i = 0
-        while i < llen { vec_push(mut msg, leaf_der[i]); i += 1 }
-        vec_push(mut msg, 0) // ext len hi
-        vec_push(mut msg, 0) // ext len lo
+        while i < llen { msg.push(leaf_der[i]); i += 1 }
+        msg.push(0) // ext len hi
+        msg.push(0) // ext len lo
 
-        if !tls_verify_cert_chain_against_pem(ref msg, 0, vec_len(ref msg), root_pem) {
+        if !tls_verify_cert_chain_against_pem(ref msg, 0, msg.len(), root_pem) {
             return 2
         }
         // Wrong CA (leaf cannot verify itself) -> must reject
-        if tls_verify_cert_chain_against_pem(ref msg, 0, vec_len(ref msg), leaf_pem) {
+        if tls_verify_cert_chain_against_pem(ref msg, 0, msg.len(), leaf_pem) {
             return 3
         }
         // Tamper leaf byte inside message -> must reject
         msg[30] = msg[30] ^ 1
-        if tls_verify_cert_chain_against_pem(ref msg, 0, vec_len(ref msg), root_pem) {
+        if tls_verify_cert_chain_against_pem(ref msg, 0, msg.len(), root_pem) {
             return 4
         }
     }
@@ -930,7 +930,7 @@ fn test_x509_p256_ca_verify() -> i64 {
     region r {
         var cert_der = Vec[i64].with_cap(r, 1024)
         let next = pem_decode_block(test_p256_pem, 0, mut cert_der)
-        if next < 0 || vec_len(ref cert_der) == 0 {
+        if next < 0 || cert_der.len() == 0 {
             return 1
         }
         if !x509_verify_p256_cert_against_ca(ref cert_der, ref cert_der) {
@@ -940,10 +940,10 @@ fn test_x509_p256_ca_verify() -> i64 {
             return 3
         }
         // Flip one byte in tbsCertificate -> must reject!
-        var tampered = Vec[i64].with_cap(r, vec_len(ref cert_der))
+        var tampered = Vec[i64].with_cap(r, cert_der.len())
         var i = 0
-        while i < vec_len(ref cert_der) {
-            vec_push(mut tampered, cert_der[i])
+        while i < cert_der.len() {
+            tampered.push(cert_der[i])
             i = i + 1
         }
         let orig = tampered[20]
@@ -978,7 +978,7 @@ fn tls_verify_cert_chain_against_ca_file(
             if !is_ok(rd) { break }
             let n = unwrap_or(rd, 0)
             if n <= 0 { break }
-            sbuf_push_str(mut pem_buf, sbuf_as_str(ref chunk))
+            pem_buf.push_str(sbuf_as_str(ref chunk))
         }
         ok = tls_verify_cert_chain_against_pem(msg, body_off, body_len, sbuf_as_str(ref pem_buf))
     }
@@ -1007,7 +1007,7 @@ fn x509_verify_leaf_against_ca_file(leaf_der: ref Vec[i64], ca_path: str) -> boo
             if n <= 0 {
                 break
             }
-            sbuf_push_str(mut pem_buf, sbuf_as_str(ref chunk))
+            pem_buf.push_str(sbuf_as_str(ref chunk))
         }
         ok = x509_verify_leaf_against_pem_bundle(leaf_der, sbuf_as_str(ref pem_buf))
     }
@@ -1021,7 +1021,7 @@ fn test_x509_pem_and_ed25519_ca_verify() -> i64 {
     region r {
         var cert_der = Vec[i64].with_cap(r, 512)
         let next = pem_decode_block(test_ca_pem, 0, mut cert_der)
-        if next < 0 || vec_len(ref cert_der) == 0 {
+        if next < 0 || cert_der.len() == 0 {
             return 1
         }
         if !x509_verify_ed25519_cert_against_ca(ref cert_der, ref cert_der) {
@@ -1031,10 +1031,10 @@ fn test_x509_pem_and_ed25519_ca_verify() -> i64 {
             return 3
         }
         // Flip one byte in tbsCertificate -> verification must fail!
-        var tampered = Vec[i64].with_cap(r, vec_len(ref cert_der))
+        var tampered = Vec[i64].with_cap(r, cert_der.len())
         var i = 0
-        while i < vec_len(ref cert_der) {
-            vec_push(mut tampered, cert_der[i])
+        while i < cert_der.len() {
+            tampered.push(cert_der[i])
             i = i + 1
         }
         let orig = tampered[20]

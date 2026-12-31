@@ -13,11 +13,42 @@ pub(super) struct Checker {
     pub(super) scopes: Vec<HashMap<String, VarInfo>>,
     pub(super) regions: Vec<String>,
     pub(super) current_ret: Type,
+    pub(super) current_file: Option<String>,
     pub(super) loop_depth: usize,
     pub(super) diags: Vec<Diagnostic>,
 }
 
 impl Checker {
+    pub(super) fn is_visible(&self, item_pub: bool, item_file: &Option<String>) -> bool {
+        if item_pub {
+            return true;
+        }
+        match (&self.current_file, item_file) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_visible(
+        &mut self,
+        item_pub: bool,
+        item_file: &Option<String>,
+        kind: &str,
+        name: &str,
+        span: Span,
+    ) {
+        if !self.is_visible(item_pub, item_file) {
+            self.diags.push(
+                Diagnostic::new(
+                    "Z1013",
+                    format!("{} '{}' is private to its module", kind, name),
+                    span,
+                )
+                .with_help(format!("mark '{}' as 'pub' in its defining module", name)),
+            );
+        }
+    }
     pub(super) fn norm_ty(&self, ty: &Type) -> Type {
         match ty {
             Type::Struct(n) if self.enums.contains_key(n) => Type::Enum(n.clone()),
@@ -95,6 +126,7 @@ impl Checker {
 
     pub(super) fn check_func(&mut self, f: &FuncDecl) {
         self.current_ret = self.norm_ty(&f.ret_ty);
+        self.current_file = f.file.clone();
         self.loop_depth = 0;
         self.regions.clear();
         self.push_scope();
@@ -355,6 +387,17 @@ impl Checker {
                                 ));
                                 return false;
                             };
+                            if let Some(layout) = self.structs.get(&sname).cloned() {
+                                if layout.field(field).is_some() {
+                                    self.check_visible(
+                                        layout.is_field_pub(field),
+                                        &layout.file,
+                                        "field",
+                                        &format!("{}.{}", sname, field),
+                                        *span,
+                                    );
+                                }
+                            }
                             if !can_mutate {
                                 let mut d = Diagnostic::new(
                                     "Z2005",

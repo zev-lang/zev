@@ -8,7 +8,7 @@
 //   4 = CRC-32 mismatch
 //   5 = ISIZE mismatch
 
-fn gz_crc32(data: ref Vec[i64]) -> i64 {
+pub fn gz_crc32(data: ref Vec[i64]) -> i64 {
     var crc = 4294967295
     var i = 0
     let n = data.len()
@@ -28,7 +28,7 @@ fn gz_crc32(data: ref Vec[i64]) -> i64 {
     return (crc ^ 4294967295) & 4294967295
 }
 
-fn gz_read_u32_le(data: ref Vec[i64], off: i64) -> i64 {
+pub fn gz_read_u32_le(data: ref Vec[i64], off: i64) -> i64 {
     return (data[off] & 255)
         | ((data[off + 1] & 255) << 8)
         | ((data[off + 2] & 255) << 16)
@@ -36,7 +36,7 @@ fn gz_read_u32_le(data: ref Vec[i64], off: i64) -> i64 {
 }
 
 // Bit reader state: br = [byte_pos, bit_buf, bit_cnt]
-fn br_read_bits(data: ref Vec[i64], br: mut Vec[i64], nbits: i64) -> Result[i64, i64] {
+pub fn br_read_bits(data: ref Vec[i64], br: mut Vec[i64], nbits: i64) -> Result[i64, i64] {
     if nbits == 0 {
         return Ok(0)
     }
@@ -60,7 +60,7 @@ fn br_read_bits(data: ref Vec[i64], br: mut Vec[i64], nbits: i64) -> Result[i64,
     return Ok(val)
 }
 
-fn br_align_byte(br: mut Vec[i64]) {
+pub fn br_align_byte(br: mut Vec[i64]) {
     let drop = br[2] % 8
     if drop != 0 {
         br[1] = br[1] >> drop
@@ -68,7 +68,7 @@ fn br_align_byte(br: mut Vec[i64]) {
     }
 }
 
-fn br_read_byte_aligned(data: ref Vec[i64], br: mut Vec[i64]) -> Result[i64, i64] {
+pub fn br_read_byte_aligned(data: ref Vec[i64], br: mut Vec[i64]) -> Result[i64, i64] {
     if br[2] >= 8 {
         let v = br[1] & 255
         br[1] = br[1] >> 8
@@ -86,7 +86,7 @@ fn br_read_byte_aligned(data: ref Vec[i64], br: mut Vec[i64]) -> Result[i64, i64
 // Canonical Huffman table encoded in two Vec[i64]:
 //   counts[0..=15]: number of codes of each bit length
 //   symbols[0..]:   symbols ordered by (bit_length, symbol_value)
-fn huff_build(lengths: ref Vec[i64], num_syms: i64, counts: mut Vec[i64], symbols: mut Vec[i64]) -> Result[i64, i64] {
+pub fn huff_build(lengths: ref Vec[i64], num_syms: i64, counts: mut Vec[i64], symbols: mut Vec[i64]) -> Result[i64, i64] {
     var i = 0
     while i < 16 {
         counts[i] = 0
@@ -125,7 +125,7 @@ fn huff_build(lengths: ref Vec[i64], num_syms: i64, counts: mut Vec[i64], symbol
     return Ok(0)
 }
 
-fn huff_decode(data: ref Vec[i64], br: mut Vec[i64], counts: ref Vec[i64], symbols: ref Vec[i64]) -> Result[i64, i64] {
+pub fn huff_decode(data: ref Vec[i64], br: mut Vec[i64], counts: ref Vec[i64], symbols: ref Vec[i64]) -> Result[i64, i64] {
     var code = 0
     var first = 0
     var index = 0
@@ -146,7 +146,7 @@ fn huff_decode(data: ref Vec[i64], br: mut Vec[i64], counts: ref Vec[i64], symbo
     return Err(3)
 }
 
-fn inflate_codes(
+pub fn inflate_codes(
     data: ref Vec[i64],
     br: mut Vec[i64],
     lit_counts: ref Vec[i64],
@@ -208,7 +208,7 @@ fn inflate_codes(
     return Err(3)
 }
 
-fn inflate_fixed(data: ref Vec[i64], br: mut Vec[i64], out: mut Vec[i64]) -> Result[i64, i64] {
+pub fn inflate_fixed(data: ref Vec[i64], br: mut Vec[i64], out: mut Vec[i64]) -> Result[i64, i64] {
     region r {
         var lit_lens = Vec[i64].filled(r, 288, 0)
         var i = 0
@@ -229,7 +229,7 @@ fn inflate_fixed(data: ref Vec[i64], br: mut Vec[i64], out: mut Vec[i64]) -> Res
     return Err(3)
 }
 
-fn inflate_dynamic(data: ref Vec[i64], br: mut Vec[i64], out: mut Vec[i64]) -> Result[i64, i64] {
+pub fn inflate_dynamic(data: ref Vec[i64], br: mut Vec[i64], out: mut Vec[i64]) -> Result[i64, i64] {
     region r {
         let nlen = br_read_bits(data, mut br, 5)? + 257
         let ndist = br_read_bits(data, mut br, 5)? + 1
@@ -301,7 +301,7 @@ fn inflate_dynamic(data: ref Vec[i64], br: mut Vec[i64], out: mut Vec[i64]) -> R
     return Err(3)
 }
 
-fn gzip_decompress(data: ref Vec[i64], out: mut Vec[i64]) -> Result[i64, i64] {
+pub fn gzip_decompress(data: ref Vec[i64], out: mut Vec[i64]) -> Result[i64, i64] {
     let total = data.len()
     if total < 18 {
         return Err(1)
@@ -406,7 +406,7 @@ fn test_gzip_rfc1952_vectors() -> i64 {
         let expected = "hello, zev!"
         var i = 0
         while i < expected.len() {
-            if out_hello[i] != str_byte_at(expected, i) { return 5 }
+            if out_hello[i] != expected.byte_at(i) { return 5 }
             i += 1
         }
 
@@ -424,7 +424,7 @@ fn test_gzip_rfc1952_vectors() -> i64 {
         let pat = "abc123"
         i = 0
         while i < 120 {
-            if out_rep[i] != str_byte_at(pat, i % 6) { return 8 }
+            if out_rep[i] != pat.byte_at(i % 6) { return 8 }
             i += 1
         }
 

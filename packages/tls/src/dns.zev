@@ -1,51 +1,51 @@
 // Pure-Zev RFC 1035 DNS wire query encoder & A-record extractor (v0.1.0, pre-alpha).
 
 // Encode a standard recursive DNS A-record query for `hostname` with `tx_id`.
-fn dns_encode_query_a(hostname: str, tx_id: i64, out: mut Vec[i64]) {
+pub fn dns_encode_query_a(hostname: str, tx_id: i64, out: mut Vec[i64]) {
     // 12-byte header
-    vec_push(out, (tx_id >> 8) & 255)
-    vec_push(out, tx_id & 255)
-    vec_push(out, 1) // RD=1 (recursion desired)
-    vec_push(out, 0)
-    vec_push(out, 0) // QDCOUNT = 1
-    vec_push(out, 1)
-    vec_push(out, 0) // ANCOUNT = 0
-    vec_push(out, 0)
-    vec_push(out, 0) // NSCOUNT = 0
-    vec_push(out, 0)
-    vec_push(out, 0) // ARCOUNT = 0
-    vec_push(out, 0)
+    out.push((tx_id >> 8) & 255)
+    out.push(tx_id & 255)
+    out.push(1) // RD=1 (recursion desired)
+    out.push(0)
+    out.push(0) // QDCOUNT = 1
+    out.push(1)
+    out.push(0) // ANCOUNT = 0
+    out.push(0)
+    out.push(0) // NSCOUNT = 0
+    out.push(0)
+    out.push(0) // ARCOUNT = 0
+    out.push(0)
 
     // QNAME labels
-    let n = str_len(hostname)
+    let n = hostname.len()
     var i = 0
     while i < n {
         var j = i
-        while j < n && str_byte_at(hostname, j) != 46 {
+        while j < n && hostname.byte_at(j) != 46 {
             j = j + 1
         }
         let llen = j - i
         if llen > 0 {
-            vec_push(out, llen & 255)
+            out.push(llen & 255)
             var k = i
             while k < j {
-                vec_push(out, str_byte_at(hostname, k) & 255)
+                out.push(hostname.byte_at(k) & 255)
                 k = k + 1
             }
         }
         i = j + 1
     }
-    vec_push(out, 0) // root terminator
-    vec_push(out, 0) // QTYPE = A (1)
-    vec_push(out, 1)
-    vec_push(out, 0) // QCLASS = IN (1)
-    vec_push(out, 1)
+    out.push(0) // root terminator
+    out.push(0) // QTYPE = A (1)
+    out.push(1)
+    out.push(0) // QCLASS = IN (1)
+    out.push(1)
 }
 
 // Extract the first IPv4 A-record from a DNS response as network-byte-order u32
 // (ready for `sys_tcp_connect_ip(ip_le, port)`). Returns -1 if not found.
-fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
-    let n = vec_len(resp)
+pub fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
+    let n = resp.len()
     if n < 12 {
         return -1
     }
@@ -103,15 +103,15 @@ fn dns_parse_first_a(resp: ref Vec[i64]) -> i64 {
 
 // Resolve `hostname` to an IPv4 address (`ip_le`) by sending a DNS A-record query
 // over UDP to `(dns_ip_le, dns_port)`. Returns `Ok(ip_le)` or `Err(code)`.
-fn dns_resolve_ipv4(dns_ip_le: i64, dns_port: i64, hostname: str) -> Result[i64, i64] {
+pub fn dns_resolve_ipv4(dns_ip_le: i64, dns_port: i64, hostname: str) -> Result[i64, i64] {
     region r {
         var q = Vec[i64].with_cap(r, 128)
         let tx = sys_getrandom() & 65535
         dns_encode_query_a(hostname, tx, mut q)
-        var q_sb = StrBuf.with_cap(r, vec_len(ref q) + 1)
+        var q_sb = StrBuf.with_cap(r, q.len() + 1)
         var i = 0
-        while i < vec_len(ref q) {
-            sbuf_push_byte(mut q_sb, q[i] & 255)
+        while i < q.len() {
+            q_sb.push_byte(q[i] & 255)
             i = i + 1
         }
         var resp_sb = StrBuf.with_cap(r, 512)
@@ -120,10 +120,10 @@ fn dns_resolve_ipv4(dns_ip_le: i64, dns_port: i64, hostname: str) -> Result[i64,
             return rx
         }
         let rs = sbuf_as_str(ref resp_sb)
-        var resp_vec = Vec[i64].with_cap(r, str_len(rs))
+        var resp_vec = Vec[i64].with_cap(r, rs.len())
         i = 0
-        while i < str_len(rs) {
-            vec_push(mut resp_vec, str_byte_at(rs, i) & 255)
+        while i < rs.len() {
+            resp_vec.push(rs.byte_at(i) & 255)
             i = i + 1
         }
         let ip = dns_parse_first_a(ref resp_vec)
@@ -141,7 +141,7 @@ fn test_dns_query_and_parse_a() -> i64 {
         var q = Vec[i64].with_cap(r, 64)
         dns_encode_query_a("a.b", 4660, mut q)
         // Header(12) + "\x01a\x01b\x00"(5) + QTYPE(2) + QCLASS(2) = 21 bytes
-        if vec_len(ref q) != 21 {
+        if q.len() != 21 {
             return 1
         }
         if q[12] != 1 || q[13] != 97 || q[14] != 1 || q[15] != 98 {
@@ -151,27 +151,27 @@ fn test_dns_query_and_parse_a() -> i64 {
         var resp = Vec[i64].with_cap(r, 64)
         var i = 0
         while i < 21 {
-            vec_push(mut resp, q[i])
+            resp.push(q[i])
             i = i + 1
         }
         vec_set(mut resp, 7, 1) // ANCOUNT = 1
         // Answer: ptr to 12 (0xc0 0x0c), TYPE=A(1), CLASS=IN(1), TTL=60, RDLEN=4, 127.0.0.1
-        vec_push(mut resp, 192)
-        vec_push(mut resp, 12)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 1)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 1)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 60)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 4)
-        vec_push(mut resp, 127)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 0)
-        vec_push(mut resp, 1)
+        resp.push(192)
+        resp.push(12)
+        resp.push(0)
+        resp.push(1)
+        resp.push(0)
+        resp.push(1)
+        resp.push(0)
+        resp.push(0)
+        resp.push(0)
+        resp.push(60)
+        resp.push(0)
+        resp.push(4)
+        resp.push(127)
+        resp.push(0)
+        resp.push(0)
+        resp.push(1)
         if dns_parse_first_a(ref resp) != 16777343 {
             return 3
         }

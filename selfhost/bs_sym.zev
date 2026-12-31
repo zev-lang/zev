@@ -1,6 +1,6 @@
 // Token, symbol, struct/field lookup, and rodata escaping helpers for the self-hosted bootstrap compiler.
 
-fn bs_parse_i64(src: str, start: i64, end: i64) -> i64 {
+pub fn bs_parse_i64(src: str, start: i64, end: i64) -> i64 {
     var acc = 0
     var i = start
     if end - start >= 3 && (str_byte_at(src, start) as i64) == 48 {
@@ -48,11 +48,11 @@ fn bs_parse_i64(src: str, start: i64, end: i64) -> i64 {
     return acc
 }
 
-fn bs_tok_text(src: str, starts: ref Vec[i64], ends: ref Vec[i64], idx: i64) -> str {
+pub fn bs_tok_text(src: str, starts: ref Vec[i64], ends: ref Vec[i64], idx: i64) -> str {
     return str_slice(src, starts[idx], ends[idx])
 }
 
-fn bs_sym_find(
+pub fn bs_sym_find(
 src: str,
 starts: ref Vec[i64],
 ends: ref Vec[i64],
@@ -71,7 +71,7 @@ name: str,
     return -1
 }
 
-fn bs_fn_find(
+pub fn bs_fn_find(
 src: str,
 starts: ref Vec[i64],
 ends: ref Vec[i64],
@@ -96,7 +96,7 @@ name: str,
 //   [160..192] struct field start offset (into [224..320])
 //   [192..224] struct field count
 //   [224..320] flattened field name token indices
-fn bs_struct_find(
+pub fn bs_struct_find(
 src: str,
 starts: ref Vec[i64],
 ends: ref Vec[i64],
@@ -115,7 +115,7 @@ name: str,
     return -1
 }
 
-fn bs_field_find(
+pub fn bs_field_find(
 src: str,
 starts: ref Vec[i64],
 ends: ref Vec[i64],
@@ -144,7 +144,7 @@ name: str,
 //   [352..384] enum variant start offset (into [416..640])
 //   [384..416] enum variant count
 //   [416..640] flattened variant name token indices (up to 224 variants)
-fn bs_enum_find(
+pub fn bs_enum_find(
 src: str,
 starts: ref Vec[i64],
 ends: ref Vec[i64],
@@ -163,7 +163,7 @@ name: str,
     return -1
 }
 
-fn bs_variant_find(
+pub fn bs_variant_find(
 src: str,
 starts: ref Vec[i64],
 ends: ref Vec[i64],
@@ -188,7 +188,7 @@ name: str,
 }
 
 // Decode a string literal token (including `\"` quotes) into `rodata`, returning byte length appended.
-fn bs_append_str_rodata(src: str, start: i64, end: i64, rodata: mut StrBuf) -> i64 {
+pub fn bs_append_str_rodata(src: str, start: i64, end: i64, rodata: mut StrBuf) -> i64 {
     var written = 0
     var i = start + 1 // skip opening '"'
     let limit = end - 1 // skip closing '"'

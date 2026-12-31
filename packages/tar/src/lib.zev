@@ -6,7 +6,7 @@
 //   4 = disallowed entry typeflag (only regular files '0'/NUL and dirs '5' allowed)
 //   5 = truncated entry payload
 
-fn tar_is_zero_block(data: ref Vec[i64], off: i64) -> bool {
+pub fn tar_is_zero_block(data: ref Vec[i64], off: i64) -> bool {
     var i = 0
     while i < 512 {
         if (data[off + i] & 255) != 0 {
@@ -17,7 +17,7 @@ fn tar_is_zero_block(data: ref Vec[i64], off: i64) -> bool {
     return true
 }
 
-fn tar_parse_octal(data: ref Vec[i64], off: i64, len: i64) -> i64 {
+pub fn tar_parse_octal(data: ref Vec[i64], off: i64, len: i64) -> i64 {
     var val = 0
     var i = 0
     while i < len {
@@ -36,7 +36,7 @@ fn tar_parse_octal(data: ref Vec[i64], off: i64, len: i64) -> i64 {
     return val
 }
 
-fn tar_verify_checksum(data: ref Vec[i64], off: i64) -> bool {
+pub fn tar_verify_checksum(data: ref Vec[i64], off: i64) -> bool {
     let expected = tar_parse_octal(data, off + 148, 8)
     if expected < 0 {
         return false
@@ -54,7 +54,7 @@ fn tar_verify_checksum(data: ref Vec[i64], off: i64) -> bool {
     return sum == expected
 }
 
-fn tar_append_cstr(data: ref Vec[i64], off: i64, max_len: i64, out: mut StrBuf) {
+pub fn tar_append_cstr(data: ref Vec[i64], off: i64, max_len: i64, out: mut StrBuf) {
     var i = 0
     while i < max_len {
         let b = data[off + i] & 255
@@ -66,7 +66,7 @@ fn tar_append_cstr(data: ref Vec[i64], off: i64, max_len: i64, out: mut StrBuf) 
     }
 }
 
-fn tar_extract_name(data: ref Vec[i64], off: i64, out: mut StrBuf) {
+pub fn tar_extract_name(data: ref Vec[i64], off: i64, out: mut StrBuf) {
     out.clear()
     let has_prefix = (data[off + 345] & 255) != 0
     if has_prefix {
@@ -76,13 +76,13 @@ fn tar_extract_name(data: ref Vec[i64], off: i64, out: mut StrBuf) {
     tar_append_cstr(data, off, 100, mut out)
 }
 
-fn tar_is_safe_path(path: str) -> bool {
+pub fn tar_is_safe_path(path: str) -> bool {
     let n = path.len()
     if n == 0 {
         return false
     }
     // Reject absolute paths starting with '/'
-    if str_byte_at(path, 0) == 47 {
+    if path.byte_at(0) == 47 {
         return false
     }
     var seg_start = 0
@@ -90,7 +90,7 @@ fn tar_is_safe_path(path: str) -> bool {
     while i <= n {
         var at_sep = i == n
         if i < n {
-            let b = str_byte_at(path, i)
+            let b = path.byte_at(i)
             if b == 0 || b == 92 {
                 // Reject NUL and backslash
                 return false
@@ -102,8 +102,8 @@ fn tar_is_safe_path(path: str) -> bool {
         if at_sep {
             let seg_len = i - seg_start
             if seg_len == 2
-                && str_byte_at(path, seg_start) == 46
-                && str_byte_at(path, seg_start + 1) == 46
+                && path.byte_at(seg_start) == 46
+                && path.byte_at(seg_start + 1) == 46
             {
                 return false
             }
@@ -114,12 +114,12 @@ fn tar_is_safe_path(path: str) -> bool {
     return true
 }
 
-fn tar_is_safe_typeflag(tf: i64) -> bool {
+pub fn tar_is_safe_typeflag(tf: i64) -> bool {
     // 0 (old-style regular), '0' (48 = regular), '5' (53 = directory)
     return tf == 0 || tf == 48 || tf == 53
 }
 
-fn tar_validate_archive(data: ref Vec[i64], out_count: mut Vec[i64], out_bytes: mut Vec[i64]) -> Result[i64, i64] {
+pub fn tar_validate_archive(data: ref Vec[i64], out_count: mut Vec[i64], out_bytes: mut Vec[i64]) -> Result[i64, i64] {
     region r {
         let total = data.len()
         var off = 0
@@ -164,10 +164,10 @@ fn tar_validate_archive(data: ref Vec[i64], out_count: mut Vec[i64], out_bytes: 
     return Err(1)
 }
 
-fn tar_write_header(buf: mut Vec[i64], off: i64, name: str, size: i64, tf: i64) {
+pub fn tar_write_header(buf: mut Vec[i64], off: i64, name: str, size: i64, tf: i64) {
     var i = 0
     while i < name.len() && i < 100 {
-        buf[off + i] = str_byte_at(name, i)
+        buf[off + i] = name.byte_at(i)
         i += 1
     }
     // ustar magic "ustar\0" at 257

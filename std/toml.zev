@@ -7,45 +7,45 @@ fn toml_ws(ch: i64) -> bool {
 
 // Look up `key` inside `[section]` and copy its string value (unquoted) into `out`.
 // Returns true if found.
-fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
-    let n = str_len(src)
+pub fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
+    let n = src.len()
     var i = 0
-    var in_sec = str_len(section) == 0
+    var in_sec = section.len() == 0
     while i < n {
         var ls = i
-        while ls < n && toml_ws(str_byte_at(src, ls)) {
+        while ls < n && toml_ws(src.byte_at(ls)) {
             ls = ls + 1
         }
         var le = ls
-        while le < n && str_byte_at(src, le) != 10 && str_byte_at(src, le) != 13 {
+        while le < n && src.byte_at(le) != 10 && src.byte_at(le) != 13 {
             le = le + 1
         }
-        if ls < le && str_byte_at(src, ls) != 35 {
-            if str_byte_at(src, ls) == 91 {
+        if ls < le && src.byte_at(ls) != 35 {
+            if src.byte_at(ls) == 91 {
                 var re = ls + 1
-                while re < le && str_byte_at(src, re) != 93 {
+                while re < le && src.byte_at(re) != 93 {
                     re = re + 1
                 }
                 in_sec = str_eq(str_slice(src, ls + 1, re), section)
             } else if in_sec {
-                let klen = str_len(key)
+                let klen = key.len()
                 if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
                     var p = ls + klen
-                    while p < le && toml_ws(str_byte_at(src, p)) {
+                    while p < le && toml_ws(src.byte_at(p)) {
                         p = p + 1
                     }
-                    if p < le && str_byte_at(src, p) == 61 {
+                    if p < le && src.byte_at(p) == 61 {
                         p = p + 1
-                        while p < le && toml_ws(str_byte_at(src, p)) {
+                        while p < le && toml_ws(src.byte_at(p)) {
                             p = p + 1
                         }
-                        if p < le && str_byte_at(src, p) == 34 {
+                        if p < le && src.byte_at(p) == 34 {
                             let vs = p + 1
                             var ve = vs
-                            while ve < le && str_byte_at(src, ve) != 34 {
+                            while ve < le && src.byte_at(ve) != 34 {
                                 ve = ve + 1
                             }
-                            sbuf_push_str(out, str_slice(src, vs, ve))
+                            out.push_str(str_slice(src, vs, ve))
                             return true
                         }
                     }
@@ -53,43 +53,43 @@ fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
             }
         }
         i = le + 1
-        while i < n && (str_byte_at(src, i) == 10 || str_byte_at(src, i) == 13) {
+        while i < n && (src.byte_at(i) == 10 || src.byte_at(i) == 13) {
             i = i + 1
         }
     }
     return false
 }
 
-fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
-    let n = str_len(src)
+pub fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
+    let n = src.len()
     var i = 0
-    var in_sec = str_len(section) == 0
+    var in_sec = section.len() == 0
     while i < n {
         var ls = i
-        while ls < n && toml_ws(str_byte_at(src, ls)) {
+        while ls < n && toml_ws(src.byte_at(ls)) {
             ls = ls + 1
         }
         var le = ls
-        while le < n && str_byte_at(src, le) != 10 && str_byte_at(src, le) != 13 {
+        while le < n && src.byte_at(le) != 10 && src.byte_at(le) != 13 {
             le = le + 1
         }
-        if ls < le && str_byte_at(src, ls) != 35 {
-            if str_byte_at(src, ls) == 91 {
+        if ls < le && src.byte_at(ls) != 35 {
+            if src.byte_at(ls) == 91 {
                 var re = ls + 1
-                while re < le && str_byte_at(src, re) != 93 {
+                while re < le && src.byte_at(re) != 93 {
                     re = re + 1
                 }
                 in_sec = str_eq(str_slice(src, ls + 1, re), section)
             } else if in_sec {
-                let klen = str_len(key)
+                let klen = key.len()
                 if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
                     var p = ls + klen
-                    while p < le && toml_ws(str_byte_at(src, p)) {
+                    while p < le && toml_ws(src.byte_at(p)) {
                         p = p + 1
                     }
-                    if p < le && str_byte_at(src, p) == 61 {
+                    if p < le && src.byte_at(p) == 61 {
                         p = p + 1
-                        while p < le && toml_ws(str_byte_at(src, p)) {
+                        while p < le && toml_ws(src.byte_at(p)) {
                             p = p + 1
                         }
                         if p + 4 <= le && str_eq(str_slice(src, p, p + 4), "true") {
@@ -103,7 +103,7 @@ fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
             }
         }
         i = le + 1
-        while i < n && (str_byte_at(src, i) == 10 || str_byte_at(src, i) == 13) {
+        while i < n && (src.byte_at(i) == 10 || src.byte_at(i) == 13) {
             i = i + 1
         }
     }

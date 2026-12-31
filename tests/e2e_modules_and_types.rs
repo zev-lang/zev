@@ -20,17 +20,17 @@ fn e2e_multifile_import_and_diamond_dedup() {
     fs::create_dir_all(dir.join("math")).unwrap();
     fs::write(
         dir.join("math/base.zev"),
-        "fn base_val() -> i64 { return 10 }\n",
+        "pub fn base_val() -> i64 { return 10 }\n",
     )
     .unwrap();
     fs::write(
         dir.join("math/left.zev"),
-        "import base\nfn left_val() -> i64 { return base_val() + 5 }\n",
+        "import base\npub fn left_val() -> i64 { return base_val() + 5 }\n",
     )
     .unwrap();
     fs::write(
         dir.join("math/right.zev"),
-        "import base\nfn right_val() -> i64 { return base_val() * 2 }\n",
+        "import base\npub fn right_val() -> i64 { return base_val() * 2 }\n",
     )
     .unwrap();
     let main_path = dir.join("main.zev");

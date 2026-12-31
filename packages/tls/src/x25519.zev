@@ -11,7 +11,7 @@ fn gf_zero(o: mut Vec[i64]) {
     }
 }
 
-fn gf_copy(dst: mut Vec[i64], src: ref Vec[i64]) {
+pub fn gf_copy(dst: mut Vec[i64], src: ref Vec[i64]) {
     var i = 0
     while i < 16 {
         dst[i] = src[i]
@@ -35,7 +35,7 @@ fn gf_carry(o: mut Vec[i64]) {
     }
 }
 
-fn gf_add(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
+pub fn gf_add(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
     var i = 0
     while i < 16 {
         o[i] = a[i] + b[i]
@@ -43,7 +43,7 @@ fn gf_add(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
     }
 }
 
-fn gf_sub(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
+pub fn gf_sub(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
     var i = 0
     while i < 16 {
         o[i] = a[i] - b[i]
@@ -51,12 +51,12 @@ fn gf_sub(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
     }
 }
 
-fn gf_mul(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
+pub fn gf_mul(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
     region r {
         var t = Vec[i64].with_cap(r, 31)
         var i = 0
         while i < 31 {
-            vec_push(mut t, 0)
+            t.push(0)
             i = i + 1
         }
         i = 0
@@ -85,11 +85,11 @@ fn gf_mul(o: mut Vec[i64], a: ref Vec[i64], b: ref Vec[i64]) {
     }
 }
 
-fn gf_sqr(o: mut Vec[i64], a: ref Vec[i64]) {
+pub fn gf_sqr(o: mut Vec[i64], a: ref Vec[i64]) {
     gf_mul(o, a, a)
 }
 
-fn gf_cswap(p: mut Vec[i64], q: mut Vec[i64], b: i64) {
+pub fn gf_cswap(p: mut Vec[i64], q: mut Vec[i64], b: i64) {
     let mask = 0 - (b & 1)
     var i = 0
     while i < 16 {
@@ -102,14 +102,14 @@ fn gf_cswap(p: mut Vec[i64], q: mut Vec[i64], b: i64) {
     }
 }
 
-fn gf_inv(o: mut Vec[i64], inp: ref Vec[i64]) {
+pub fn gf_inv(o: mut Vec[i64], inp: ref Vec[i64]) {
     region r {
         var c = Vec[i64].with_cap(r, 16)
         var t = Vec[i64].with_cap(r, 16)
         var i = 0
         while i < 16 {
-            vec_push(mut c, inp[i])
-            vec_push(mut t, 0)
+            c.push(inp[i])
+            t.push(0)
             i = i + 1
         }
         var a = 253
@@ -126,7 +126,7 @@ fn gf_inv(o: mut Vec[i64], inp: ref Vec[i64]) {
     }
 }
 
-fn gf_unpack(o: mut Vec[i64], n: ref Vec[i64]) {
+pub fn gf_unpack(o: mut Vec[i64], n: ref Vec[i64]) {
     var i = 0
     while i < 16 {
         let lo = n[2 * i] & 255
@@ -137,14 +137,14 @@ fn gf_unpack(o: mut Vec[i64], n: ref Vec[i64]) {
     o[15] = o[15] & 32767
 }
 
-fn gf_pack(o: mut Vec[i64], n: ref Vec[i64]) {
+pub fn gf_pack(o: mut Vec[i64], n: ref Vec[i64]) {
     region r {
         var t = Vec[i64].with_cap(r, 16)
         var m = Vec[i64].with_cap(r, 16)
         var i = 0
         while i < 16 {
-            vec_push(mut t, n[i])
-            vec_push(mut m, 0)
+            t.push(n[i])
+            m.push(0)
             i = i + 1
         }
         gf_carry(mut t)
@@ -170,8 +170,8 @@ fn gf_pack(o: mut Vec[i64], n: ref Vec[i64]) {
         i = 0
         while i < 16 {
             let v = t[i]
-            vec_push(o, v & 255)
-            vec_push(o, (v >> 8) & 255)
+            o.push(v & 255)
+            o.push((v >> 8) & 255)
             i = i + 1
         }
     }
@@ -185,12 +185,12 @@ fn gf_new16(v0: i64) -> i64 {
 // `scalar`: 32 bytes (clamped internally per RFC 7748 §5)
 // `u_coord`: 32 bytes little-endian u-coordinate
 // `out`: receives 32-byte little-endian shared secret / public key
-fn x25519_into(scalar: ref Vec[i64], u_coord: ref Vec[i64], out: mut Vec[i64]) {
+pub fn x25519_into(scalar: ref Vec[i64], u_coord: ref Vec[i64], out: mut Vec[i64]) {
     region r {
         var z = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
-            vec_push(mut z, scalar[i] & 255)
+            z.push(scalar[i] & 255)
             i = i + 1
         }
         z[0] = z[0] & 248
@@ -207,15 +207,15 @@ fn x25519_into(scalar: ref Vec[i64], u_coord: ref Vec[i64], out: mut Vec[i64]) {
         var tmp = Vec[i64].with_cap(r, 16)
         i = 0
         while i < 16 {
-            vec_push(mut x, 0)
-            vec_push(mut a, 0)
-            vec_push(mut b, 0)
-            vec_push(mut c, 0)
-            vec_push(mut d, 0)
-            vec_push(mut e, 0)
-            vec_push(mut f, 0)
-            vec_push(mut a24, 0)
-            vec_push(mut tmp, 0)
+            x.push(0)
+            a.push(0)
+            b.push(0)
+            c.push(0)
+            d.push(0)
+            e.push(0)
+            f.push(0)
+            a24.push(0)
+            tmp.push(0)
             i = i + 1
         }
         vec_set(mut a24, 0, 56129) // 121665 = 0x1db41 -> 0xdb41 (56129)
@@ -272,8 +272,8 @@ fn x25519_into(scalar: ref Vec[i64], u_coord: ref Vec[i64], out: mut Vec[i64]) {
 
 fn x25519_push_hex_byte(b: i64, out: mut StrBuf) {
     let hex = "0123456789abcdef"
-    sbuf_push_byte(out, str_byte_at(hex, (b >> 4) & 15))
-    sbuf_push_byte(out, str_byte_at(hex, b & 15))
+    out.push_byte(hex.byte_at((b >> 4) & 15))
+    out.push_byte(hex.byte_at(b & 15))
 }
 
 @test
@@ -284,72 +284,72 @@ fn test_x25519_rfc7748() -> i64 {
         // u      = e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c
         // out    = c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552
         var sc = Vec[i64].with_cap(r, 32)
-        vec_push(mut sc, 165)
-        vec_push(mut sc, 70)
-        vec_push(mut sc, 227)
-        vec_push(mut sc, 107)
-        vec_push(mut sc, 240)
-        vec_push(mut sc, 82)
-        vec_push(mut sc, 124)
-        vec_push(mut sc, 157)
-        vec_push(mut sc, 59)
-        vec_push(mut sc, 22)
-        vec_push(mut sc, 21)
-        vec_push(mut sc, 75)
-        vec_push(mut sc, 130)
-        vec_push(mut sc, 70)
-        vec_push(mut sc, 94)
-        vec_push(mut sc, 221)
-        vec_push(mut sc, 98)
-        vec_push(mut sc, 20)
-        vec_push(mut sc, 76)
-        vec_push(mut sc, 10)
-        vec_push(mut sc, 193)
-        vec_push(mut sc, 252)
-        vec_push(mut sc, 90)
-        vec_push(mut sc, 24)
-        vec_push(mut sc, 80)
-        vec_push(mut sc, 106)
-        vec_push(mut sc, 34)
-        vec_push(mut sc, 68)
-        vec_push(mut sc, 186)
-        vec_push(mut sc, 68)
-        vec_push(mut sc, 154)
-        vec_push(mut sc, 196)
+        sc.push(165)
+        sc.push(70)
+        sc.push(227)
+        sc.push(107)
+        sc.push(240)
+        sc.push(82)
+        sc.push(124)
+        sc.push(157)
+        sc.push(59)
+        sc.push(22)
+        sc.push(21)
+        sc.push(75)
+        sc.push(130)
+        sc.push(70)
+        sc.push(94)
+        sc.push(221)
+        sc.push(98)
+        sc.push(20)
+        sc.push(76)
+        sc.push(10)
+        sc.push(193)
+        sc.push(252)
+        sc.push(90)
+        sc.push(24)
+        sc.push(80)
+        sc.push(106)
+        sc.push(34)
+        sc.push(68)
+        sc.push(186)
+        sc.push(68)
+        sc.push(154)
+        sc.push(196)
 
         var uc = Vec[i64].with_cap(r, 32)
-        vec_push(mut uc, 230)
-        vec_push(mut uc, 219)
-        vec_push(mut uc, 104)
-        vec_push(mut uc, 103)
-        vec_push(mut uc, 88)
-        vec_push(mut uc, 48)
-        vec_push(mut uc, 48)
-        vec_push(mut uc, 219)
-        vec_push(mut uc, 53)
-        vec_push(mut uc, 148)
-        vec_push(mut uc, 193)
-        vec_push(mut uc, 164)
-        vec_push(mut uc, 36)
-        vec_push(mut uc, 177)
-        vec_push(mut uc, 95)
-        vec_push(mut uc, 124)
-        vec_push(mut uc, 114)
-        vec_push(mut uc, 102)
-        vec_push(mut uc, 36)
-        vec_push(mut uc, 236)
-        vec_push(mut uc, 38)
-        vec_push(mut uc, 179)
-        vec_push(mut uc, 53)
-        vec_push(mut uc, 59)
-        vec_push(mut uc, 16)
-        vec_push(mut uc, 169)
-        vec_push(mut uc, 3)
-        vec_push(mut uc, 166)
-        vec_push(mut uc, 208)
-        vec_push(mut uc, 171)
-        vec_push(mut uc, 28)
-        vec_push(mut uc, 76)
+        uc.push(230)
+        uc.push(219)
+        uc.push(104)
+        uc.push(103)
+        uc.push(88)
+        uc.push(48)
+        uc.push(48)
+        uc.push(219)
+        uc.push(53)
+        uc.push(148)
+        uc.push(193)
+        uc.push(164)
+        uc.push(36)
+        uc.push(177)
+        uc.push(95)
+        uc.push(124)
+        uc.push(114)
+        uc.push(102)
+        uc.push(36)
+        uc.push(236)
+        uc.push(38)
+        uc.push(179)
+        uc.push(53)
+        uc.push(59)
+        uc.push(16)
+        uc.push(169)
+        uc.push(3)
+        uc.push(166)
+        uc.push(208)
+        uc.push(171)
+        uc.push(28)
+        uc.push(76)
 
         var out = Vec[i64].with_cap(r, 32)
         x25519_into(ref sc, ref uc, mut out)

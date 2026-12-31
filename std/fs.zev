@@ -1,11 +1,11 @@
-fn write_file(path: str, content: str) -> Result[i64, i64] {
+pub fn write_file(path: str, content: str) -> Result[i64, i64] {
     let fd = sys_open_write(path)?
     let res = sys_write_fd(fd, content)
     sys_close(fd)
     return res
 }
 
-fn read_file(path: str, buf: mut StrBuf) -> Result[i64, i64] {
+pub fn read_file(path: str, buf: mut StrBuf) -> Result[i64, i64] {
     let fd = sys_open_read(path)?
     var total = 0
     while true {
@@ -24,7 +24,7 @@ fn read_file(path: str, buf: mut StrBuf) -> Result[i64, i64] {
     return Ok(total)
 }
 
-fn file_exists(path: str) -> bool {
+pub fn file_exists(path: str) -> bool {
     let res = sys_open_read(path)
     if !is_ok(res) {
         return false
@@ -33,27 +33,27 @@ fn file_exists(path: str) -> bool {
     return true
 }
 
-fn remove_file(path: str) -> Result[i64, i64] {
+pub fn remove_file(path: str) -> Result[i64, i64] {
     return sys_unlink(path)
 }
 
-fn create_dir(path: str) -> Result[i64, i64] {
+pub fn create_dir(path: str) -> Result[i64, i64] {
     return sys_mkdir(path)
 }
 
-fn hard_link(old_path: str, new_path: str) -> Result[i64, i64] {
+pub fn hard_link(old_path: str, new_path: str) -> Result[i64, i64] {
     return sys_link(old_path, new_path)
 }
 
-fn sym_link(target: str, link_path: str) -> Result[i64, i64] {
+pub fn sym_link(target: str, link_path: str) -> Result[i64, i64] {
     return sys_symlink(target, link_path)
 }
 
-fn rename_path(old_path: str, new_path: str) -> Result[i64, i64] {
+pub fn rename_path(old_path: str, new_path: str) -> Result[i64, i64] {
     return sys_rename(old_path, new_path)
 }
 
-fn chmod_path(path: str, mode: i64) -> Result[i64, i64] {
+pub fn chmod_path(path: str, mode: i64) -> Result[i64, i64] {
     return sys_chmod(path, mode)
 }
 
@@ -81,11 +81,11 @@ fn test_std_fs_links_and_rename() -> i64 {
     return 0
 }
 
-fn file_size(path: str) -> Result[i64, i64] {
+pub fn file_size(path: str) -> Result[i64, i64] {
     return sys_stat_size(path)
 }
 
-fn is_dir(path: str) -> bool {
+pub fn is_dir(path: str) -> bool {
     let res = sys_stat_is_dir(path)
     if !is_ok(res) {
         return false
@@ -93,11 +93,11 @@ fn is_dir(path: str) -> bool {
     return unwrap_or(res, 0) == 1
 }
 
-fn read_dir(path: str, buf: mut StrBuf) -> Result[i64, i64] {
+pub fn read_dir(path: str, buf: mut StrBuf) -> Result[i64, i64] {
     return sys_readdir(path, buf)
 }
 
-fn cat_file(path: str) -> Result[i64, i64] {
+pub fn cat_file(path: str) -> Result[i64, i64] {
     let fd = sys_open_read(path)?
     let res = sys_read_echo(fd)
     sys_close(fd)
@@ -174,7 +174,7 @@ fn test_std_fs_write_file() -> i64 {
         var payload = StrBuf.with_cap(br, 6000)
         var bi = 0
         while bi < 5000 {
-            sbuf_push_byte(mut payload, 65 + (bi % 26))
+            payload.push_byte(65 + (bi % 26))
             bi = bi + 1
         }
         let bw = write_file(big_path, sbuf_as_str(ref payload))

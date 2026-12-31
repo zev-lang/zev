@@ -4,7 +4,7 @@ import bs_sym
 
 // Precedence expression and short-circuit boolean condition codegen for the self-hosted bootstrap compiler.
 
-fn bs_emit_atom(
+pub fn bs_emit_atom(
 src: str,
 kinds: ref Vec[i64],
 starts: ref Vec[i64],
@@ -758,6 +758,68 @@ call_targets: mut Vec[i64],
             bs_u8(code, 0xC4)
             bs_u32_le(code, (nargs + extra) * 8) // add rsp, (nargs + extra) * 8
         }
+    } else if k == 1 && pos + 3 < n && kinds[pos + 1] == 68 && kinds[pos + 2] == 1 && kinds[pos + 3] == 60 {
+        // Dot-method call: `recv.len()`, `recv.is_empty()`, `recv.byte_at(idx)`
+        let vname = bs_tok_text(src, starts, ends, pos)
+        let mname = bs_tok_text(src, starts, ends, pos + 2)
+        let vslot = bs_sym_find(src, starts, ends, sym_toks, st[1], vname)
+        if str_eq(mname, "len") {
+            var p = pos + 4
+            if p < n && kinds[p] == 61 {
+                p = p + 1
+            }
+            st[0] = p
+            if vslot >= 0 {
+                let tag = sym_toks[256 + vslot]
+                if tag == -3 {
+                    bs_emit_load_slot(code, vslot + 1)
+                } else {
+                    bs_emit_vec_len(code, vslot)
+                }
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
+        } else if str_eq(mname, "is_empty") {
+            var p = pos + 4
+            if p < n && kinds[p] == 61 {
+                p = p + 1
+            }
+            st[0] = p
+            if vslot >= 0 {
+                let tag = sym_toks[256 + vslot]
+                if tag == -3 {
+                    bs_emit_load_slot(code, vslot + 1)
+                } else {
+                    bs_emit_vec_len(code, vslot)
+                }
+                bs_u8(code, 0x48)
+                bs_u8(code, 0x85)
+                bs_u8(code, 0xC0) // test rax, rax
+                bs_u8(code, 0x0F)
+                bs_u8(code, 0x94)
+                bs_u8(code, 0xC0) // sete al
+                bs_u8(code, 0x48)
+                bs_u8(code, 0x0F)
+                bs_u8(code, 0xB6)
+                bs_u8(code, 0xC0) // movzx rax, al
+            } else {
+                bs_emit_mov_rax_imm64(code, 1)
+            }
+        } else if str_eq(mname, "byte_at") {
+            st[0] = pos + 4
+            bs_emit_expr(src, kinds, starts, ends, sym_toks, st, code, call_patches, call_targets)
+            if st[0] < n && kinds[st[0]] == 61 {
+                st[0] = st[0] + 1
+            }
+            if vslot >= 0 {
+                bs_emit_str_byte_at(code, vslot)
+            } else {
+                bs_emit_mov_rax_imm64(code, 0)
+            }
+        } else {
+            st[0] = pos + 4
+            bs_emit_mov_rax_imm64(code, 0)
+        }
     } else if k == 1 && pos + 2 < n && kinds[pos + 1] == 68 && kinds[pos + 2] == 1 {
         // Struct field read: `var.field`
         let vname = bs_tok_text(src, starts, ends, pos)
@@ -905,7 +967,7 @@ call_targets: mut Vec[i64],
     }
 }
 
-fn bs_emit_expr(
+pub fn bs_emit_expr(
 src: str,
 kinds: ref Vec[i64],
 starts: ref Vec[i64],
@@ -1014,7 +1076,7 @@ call_targets: mut Vec[i64],
 }
 
 // Emit short-circuit `cond` (`||` over `&&` over comparisons).
-fn bs_emit_bool_expr(
+pub fn bs_emit_bool_expr(
 src: str,
 kinds: ref Vec[i64],
 starts: ref Vec[i64],
@@ -1043,7 +1105,7 @@ call_targets: mut Vec[i64],
     }
 }
 
-fn bs_emit_cond_branch_false(
+pub fn bs_emit_cond_branch_false(
 src: str,
 kinds: ref Vec[i64],
 starts: ref Vec[i64],

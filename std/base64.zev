@@ -14,51 +14,51 @@ fn b64_dec_val(ch: i64) -> i64 {
     return -1
 }
 
-fn base64_encode_str(src: str, out: mut StrBuf) {
+pub fn base64_encode_str(src: str, out: mut StrBuf) {
     let tbl = b64_enc_table()
-    let n = str_len(src)
+    let n = src.len()
     var i = 0
     while i < n {
-        let b0 = str_byte_at(src, i) & 255
+        let b0 = src.byte_at(i) & 255
         var b1 = 0
         var b2 = 0
         let has1 = i + 1 < n
         let has2 = i + 2 < n
         if has1 {
-            b1 = str_byte_at(src, i + 1) & 255
+            b1 = src.byte_at(i + 1) & 255
         }
         if has2 {
-            b2 = str_byte_at(src, i + 2) & 255
+            b2 = src.byte_at(i + 2) & 255
         }
         let triple = (b0 << 16) | (b1 << 8) | b2
-        sbuf_push_byte(out, str_byte_at(tbl, (triple >> 18) & 63))
-        sbuf_push_byte(out, str_byte_at(tbl, (triple >> 12) & 63))
+        out.push_byte(tbl.byte_at((triple >> 18) & 63))
+        out.push_byte(tbl.byte_at((triple >> 12) & 63))
         if has1 {
-            sbuf_push_byte(out, str_byte_at(tbl, (triple >> 6) & 63))
+            out.push_byte(tbl.byte_at((triple >> 6) & 63))
         } else {
-            sbuf_push_byte(out, 61)
+            out.push_byte(61)
         }
         if has2 {
-            sbuf_push_byte(out, str_byte_at(tbl, triple & 63))
+            out.push_byte(tbl.byte_at(triple & 63))
         } else {
-            sbuf_push_byte(out, 61)
+            out.push_byte(61)
         }
         i += 3
     }
 }
 
-fn base64_decode_str(src: str, out: mut StrBuf) -> Result[i64, i64] {
-    let n = str_len(src)
+pub fn base64_decode_str(src: str, out: mut StrBuf) -> Result[i64, i64] {
+    let n = src.len()
     if n % 4 != 0 {
         return Err(1)
     }
     var written = 0
     var i = 0
     while i < n {
-        let c0 = str_byte_at(src, i)
-        let c1 = str_byte_at(src, i + 1)
-        let c2 = str_byte_at(src, i + 2)
-        let c3 = str_byte_at(src, i + 3)
+        let c0 = src.byte_at(i)
+        let c1 = src.byte_at(i + 1)
+        let c2 = src.byte_at(i + 2)
+        let c3 = src.byte_at(i + 3)
         let v0 = b64_dec_val(c0)
         let v1 = b64_dec_val(c1)
         if v0 < 0 || v1 < 0 {
@@ -77,14 +77,14 @@ fn base64_decode_str(src: str, out: mut StrBuf) -> Result[i64, i64] {
             if v3 < 0 { return Err(2) }
         }
         let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
-        sbuf_push_byte(out, (triple >> 16) & 255)
+        out.push_byte((triple >> 16) & 255)
         written += 1
         if !pad2 {
-            sbuf_push_byte(out, (triple >> 8) & 255)
+            out.push_byte((triple >> 8) & 255)
             written += 1
         }
         if !pad3 {
-            sbuf_push_byte(out, triple & 255)
+            out.push_byte(triple & 255)
             written += 1
         }
         i += 4

@@ -1,39 +1,39 @@
-fn str_is_empty(s: str) -> bool {
-    return str_len(s) == 0
+pub fn str_is_empty(s: str) -> bool {
+    return s.len() == 0
 }
 
-fn str_starts_with(s: str, prefix: str) -> bool {
-    let slen = str_len(s)
-    let plen = str_len(prefix)
+pub fn str_starts_with(s: str, prefix: str) -> bool {
+    let slen = s.len()
+    let plen = prefix.len()
     if plen > slen {
         return false
     }
     for i in 0..plen {
-        if str_byte_at(s, i) != str_byte_at(prefix, i) {
+        if s.byte_at(i) != prefix.byte_at(i) {
             return false
         }
     }
     return true
 }
 
-fn str_ends_with(s: str, suffix: str) -> bool {
-    let slen = str_len(s)
-    let xlen = str_len(suffix)
+pub fn str_ends_with(s: str, suffix: str) -> bool {
+    let slen = s.len()
+    let xlen = suffix.len()
     if xlen > slen {
         return false
     }
     let off = slen - xlen
     for i in 0..xlen {
-        if str_byte_at(s, off + i) != str_byte_at(suffix, i) {
+        if s.byte_at(off + i) != suffix.byte_at(i) {
             return false
         }
     }
     return true
 }
 
-fn str_contains(hay: str, needle: str) -> bool {
-    let hlen = str_len(hay)
-    let nlen = str_len(needle)
+pub fn str_contains(hay: str, needle: str) -> bool {
+    let hlen = hay.len()
+    let nlen = needle.len()
     if nlen == 0 {
         return true
     }
@@ -45,49 +45,49 @@ fn str_contains(hay: str, needle: str) -> bool {
         var j = 0
         var matched = true
         while j < nlen {
-            if str_byte_at(hay, i + j) != str_byte_at(needle, j) {
+            if hay.byte_at(i + j) != needle.byte_at(j) {
                 matched = false
                 break
             }
-            j = j + 1
+            j += 1
         }
         if matched {
             return true
         }
-        i = i + 1
+        i += 1
     }
     return false
 }
 
-fn sbuf_push_i64(buf: mut StrBuf, val: i64) {
+pub fn sbuf_push_i64(buf: mut StrBuf, val: i64) {
     if val == 0 {
-        sbuf_push_byte(buf, 48)
+        buf.push_byte(48)
         return
     }
     var v = val
     if v < 0 {
-        sbuf_push_byte(buf, 45)
+        buf.push_byte(45)
         v = 0 - v
     }
     region dr {
         var digs = Vec[i64].with_cap(dr, 24)
         while v > 0 {
-            vec_push(mut digs, 48 + (v % 10))
+            digs.push(48 + (v % 10))
             v /= 10
         }
-        var i = vec_len(digs) - 1
+        var i = digs.len() - 1
         while i >= 0 {
-            sbuf_push_byte(buf, digs[i])
+            buf.push_byte(digs[i])
             i -= 1
         }
     }
 }
 
-fn str_find_byte(s: str, target: i64, start: i64) -> Option[i64] {
-    let n = str_len(s)
+pub fn str_find_byte(s: str, target: i64, start: i64) -> Option[i64] {
+    let n = s.len()
     var i = start
     while i < n {
-        if (str_byte_at(s, i) as i64) == target {
+        if s.byte_at(i) == target {
             return Some(i)
         }
         i += 1
@@ -95,28 +95,26 @@ fn str_find_byte(s: str, target: i64, start: i64) -> Option[i64] {
     return None
 }
 
-fn str_line_end(s: str, start: i64) -> i64 {
-    return unwrap_or(str_find_byte(s, 10, start), str_len(s))
+pub fn str_line_end(s: str, start: i64) -> i64 {
+    return unwrap_or(str_find_byte(s, 10, start), s.len())
 }
 
-fn str_line_count(s: str) -> i64 {
-    let n = str_len(s)
+pub fn str_line_count(s: str) -> i64 {
+    let n = s.len()
     if n == 0 {
         return 0
     }
     var count = 1
-    var i = 0
-    while i < n {
-        if (str_byte_at(s, i) as i64) == 10 && i + 1 < n {
-            count = count + 1
+    for i in 0..n {
+        if s.byte_at(i) == 10 && i + 1 < n {
+            count += 1
         }
-        i = i + 1
     }
     return count
 }
 
-fn str_split_lines(s: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
-    let n = str_len(s)
+pub fn str_split_lines(s: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    let n = s.len()
     var pos = 0
     var count = 0
     while pos <= n {
@@ -124,9 +122,9 @@ fn str_split_lines(s: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
             break
         }
         let end = str_line_end(s, pos)
-        vec_push(starts, pos)
-        vec_push(ends, end)
-        count = count + 1
+        starts.push(pos)
+        ends.push(end)
+        count += 1
         if end >= n {
             break
         }

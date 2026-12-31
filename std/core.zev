@@ -3,19 +3,19 @@ import std.str
 
 // Core static monomorphized traits (explicitly imported via `import std.core`).
 
-trait Eq {
+pub trait Eq {
     fn eq(self: Self, other: Self) -> bool
 }
 
-trait Ord {
+pub trait Ord {
     fn cmp(self: Self, other: Self) -> i64
 }
 
-trait Hash {
+pub trait Hash {
     fn hash(self: Self) -> i64
 }
 
-trait Show {
+pub trait Show {
     fn show(self: Self, out: mut StrBuf)
 }
 
@@ -60,9 +60,9 @@ impl Hash for bool {
 impl Show for bool {
     fn show(self: bool, out: mut StrBuf) {
         if self {
-            sbuf_push_str(out, "true")
+            out.push_str("true")
         } else {
-            sbuf_push_str(out, "false")
+            out.push_str("false")
         }
     }
 }
@@ -81,7 +81,7 @@ impl Hash for str {
 
 impl Show for str {
     fn show(self: str, out: mut StrBuf) {
-        sbuf_push_str(out, self)
+        out.push_str(self)
     }
 }
 
@@ -114,9 +114,9 @@ fn test_std_core_traits() -> i64 {
     region r {
         var sb = StrBuf.with_cap(r, 32)
         a.show(mut sb)
-        sbuf_push_str(mut sb, ":")
+        sb.push_str(":")
         t.show(mut sb)
-        sbuf_push_str(mut sb, ":")
+        sb.push_str(":")
         s1.show(mut sb)
         if !str_eq(sbuf_as_str(sb), "42:true:zev") { return 10 }
     }

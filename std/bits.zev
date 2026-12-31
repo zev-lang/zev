@@ -1,20 +1,20 @@
-fn bit_get(x: i64, idx: i64) -> bool {
+pub fn bit_get(x: i64, idx: i64) -> bool {
     return ((x >> idx) & 1) == 1
 }
 
-fn bit_set(x: i64, idx: i64) -> i64 {
+pub fn bit_set(x: i64, idx: i64) -> i64 {
     return x | (1 << idx)
 }
 
-fn bit_clear(x: i64, idx: i64) -> i64 {
+pub fn bit_clear(x: i64, idx: i64) -> i64 {
     return x & (-1 ^ (1 << idx))
 }
 
-fn is_power_of_two(x: i64) -> bool {
+pub fn is_power_of_two(x: i64) -> bool {
     return x > 0 && (x & (x - 1)) == 0
 }
 
-fn popcount(x: i64) -> i64 {
+pub fn popcount(x: i64) -> i64 {
     var n = x
     var count = 0
     while n != 0 {

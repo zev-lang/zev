@@ -3,7 +3,7 @@
 
 fn uuid_push_hex_nibble(n: i64, out: mut StrBuf) {
     let hex = "0123456789abcdef"
-    sbuf_push_byte(out, str_byte_at(hex, n & 15))
+    out.push_byte(hex.byte_at(n & 15))
 }
 
 fn uuid_push_hex_byte(b: i64, out: mut StrBuf) {
@@ -13,24 +13,24 @@ fn uuid_push_hex_byte(b: i64, out: mut StrBuf) {
 
 // Format a canonical 36-char UUIDv7 string into `out`:
 //   48-bit timestamp_ms | 4-bit version (7) | 12-bit rand_a | 2-bit variant (10) | 62-bit rand_b
-fn uuid_v7_format(ts_ms: i64, rand_a: i64, rand_b: i64, out: mut StrBuf) {
+pub fn uuid_v7_format(ts_ms: i64, rand_a: i64, rand_b: i64, out: mut StrBuf) {
     // Bytes 0..5: 48-bit big-endian timestamp
     uuid_push_hex_byte((ts_ms >> 40) & 255, out)
     uuid_push_hex_byte((ts_ms >> 32) & 255, out)
     uuid_push_hex_byte((ts_ms >> 24) & 255, out)
     uuid_push_hex_byte((ts_ms >> 16) & 255, out)
-    sbuf_push_byte(out, 45)
+    out.push_byte(45)
     uuid_push_hex_byte((ts_ms >> 8) & 255, out)
     uuid_push_hex_byte(ts_ms & 255, out)
-    sbuf_push_byte(out, 45)
+    out.push_byte(45)
     // Bytes 6..7: version (0x7) + 12-bit rand_a
     uuid_push_hex_byte(112 | ((rand_a >> 8) & 15), out)
     uuid_push_hex_byte(rand_a & 255, out)
-    sbuf_push_byte(out, 45)
+    out.push_byte(45)
     // Bytes 8..9: variant (0b10) + top 14 bits of rand_b
     uuid_push_hex_byte(128 | ((rand_b >> 56) & 63), out)
     uuid_push_hex_byte((rand_b >> 48) & 255, out)
-    sbuf_push_byte(out, 45)
+    out.push_byte(45)
     // Bytes 10..15: remaining 48 bits of rand_b
     uuid_push_hex_byte((rand_b >> 40) & 255, out)
     uuid_push_hex_byte((rand_b >> 32) & 255, out)
@@ -46,19 +46,19 @@ fn test_uuid_v7_format() -> i64 {
         var u = StrBuf.with_cap(r, 40)
         uuid_v7_format(1645557742000, 3276, 12345678901234567, mut u)
         let s = sbuf_as_str(ref u)
-        if str_len(s) != 36 {
+        if s.len() != 36 {
             return 1
         }
         // Version nibble at index 14 must be '7' (55)
-        if str_byte_at(s, 14) != 55 {
+        if s.byte_at(14) != 55 {
             return 2
         }
         // Dashes at 8, 13, 18, 23
-        if str_byte_at(s, 8) != 45 || str_byte_at(s, 13) != 45 || str_byte_at(s, 18) != 45 || str_byte_at(s, 23) != 45 {
+        if s.byte_at(8) != 45 || s.byte_at(13) != 45 || s.byte_at(18) != 45 || s.byte_at(23) != 45 {
             return 3
         }
         // Variant nibble at index 19 must be one of '8','9','a','b'
-        let v = str_byte_at(s, 19)
+        let v = s.byte_at(19)
         if v != 56 && v != 57 && v != 97 && v != 98 {
             return 4
         }

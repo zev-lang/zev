@@ -5,8 +5,19 @@ use crate::lexer::TokenKind;
 use super::Parser;
 
 impl Parser {
+    pub(super) fn parse_pub(&mut self) -> (bool, Option<Span>) {
+        if matches!(self.peek_kind(), TokenKind::Pub) {
+            let tok = self.advance();
+            (true, Some(tok.span))
+        } else {
+            (false, None)
+        }
+    }
+
     pub(super) fn parse_trait(&mut self) -> Result<TraitDecl, ()> {
+        let (is_pub, pub_span) = self.parse_pub();
         let kw = self.expect(&TokenKind::Trait, "'trait'")?;
+        let start_span = pub_span.unwrap_or(kw.span);
         let (name, _) = self.expect_ident("trait name")?;
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
@@ -45,9 +56,11 @@ impl Parser {
         }
         let close = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(TraitDecl {
+            is_pub,
             name,
             methods,
-            span: kw.span.merge(close.span),
+            span: start_span.merge(close.span),
+            file: None,
         })
     }
 
@@ -140,17 +153,33 @@ impl Parser {
 
     pub(super) fn parse_import(&mut self) -> Result<ImportDecl, ()> {
         let kw = self.expect(&TokenKind::Import, "'import'")?;
+        let mut path = Vec::new();
         let relative = if matches!(self.peek_kind(), TokenKind::Dot) {
             self.advance();
             self.expect(&TokenKind::Slash, "'/'")?;
+            true
+        } else if matches!(self.peek_kind(), TokenKind::DotDot) {
+            while matches!(self.peek_kind(), TokenKind::DotDot) {
+                self.advance();
+                self.expect(&TokenKind::Slash, "'/'")?;
+                path.push("..".to_string());
+            }
             true
         } else {
             false
         };
         let (first, mut end) = self.expect_ident("module path")?;
-        let mut path = vec![first];
-        while matches!(self.peek_kind(), TokenKind::Dot) {
-            self.advance();
+        path.push(first);
+        while matches!(self.peek_kind(), TokenKind::Dot | TokenKind::Slash) {
+            let sep = self.advance();
+            if matches!(sep.kind, TokenKind::Slash) && !relative {
+                self.error(
+                    "Z0101",
+                    "slash-separated imports must be relative (start with './' or '../')",
+                    sep.span,
+                );
+                return Err(());
+            }
             let (seg, seg_span) = self.expect_ident("module segment")?;
             end = seg_span;
             path.push(seg);
@@ -296,7 +325,9 @@ impl Parser {
     }
 
     pub(super) fn parse_extern_func(&mut self) -> Result<ExternFuncDecl, ()> {
-        let start = self.advance().span; // consume `extern`
+        let (is_pub, pub_span) = self.parse_pub();
+        let ext_start = self.advance().span; // consume `extern`
+        let start = pub_span.unwrap_or(ext_start);
         if let TokenKind::Str(abi) = self.peek_kind().clone() {
             if abi != "C" {
                 let sp = self.peek().span;
@@ -336,15 +367,19 @@ impl Parser {
             Type::Unit
         };
         Ok(ExternFuncDecl {
+            is_pub,
             name,
             params,
             ret_ty,
             span: Span::new(start.start as usize, end.end as usize),
+            file: None,
         })
     }
 
     pub(super) fn parse_enum(&mut self) -> Result<EnumDecl, ()> {
+        let (is_pub, pub_span) = self.parse_pub();
         let kw = self.expect(&TokenKind::Enum, "'enum'")?;
+        let start_span = pub_span.unwrap_or(kw.span);
         let (name, _) = self.expect_ident("enum name")?;
         let mut type_params = Vec::new();
         if matches!(self.peek_kind(), TokenKind::LBracket) {
@@ -388,15 +423,19 @@ impl Parser {
         }
         let close = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(EnumDecl {
+            is_pub,
             name,
             type_params,
             variants,
-            span: kw.span.merge(close.span),
+            span: start_span.merge(close.span),
+            file: None,
         })
     }
 
     pub(super) fn parse_struct(&mut self) -> Result<StructDecl, ()> {
+        let (is_pub, pub_span) = self.parse_pub();
         let kw = self.expect(&TokenKind::Struct, "'struct'")?;
+        let start_span = pub_span.unwrap_or(kw.span);
         let (name, _) = self.expect_ident("struct name")?;
         let mut type_params = Vec::new();
         if matches!(self.peek_kind(), TokenKind::LBracket) {
@@ -420,10 +459,12 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let (field_pub, _) = self.parse_pub();
             let (fname, fspan) = self.expect_ident("field name")?;
             self.expect(&TokenKind::Colon, "':'")?;
             let fty = self.parse_type()?;
             fields.push(FieldDecl {
+                is_pub: field_pub,
                 name: fname,
                 ty: fty,
                 span: fspan,
@@ -434,16 +475,24 @@ impl Parser {
         }
         let close = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(StructDecl {
+            is_pub,
             name,
             type_params,
             fields,
-            span: kw.span.merge(close.span),
+            span: start_span.merge(close.span),
+            file: None,
         })
     }
 
     pub(super) fn parse_func(&mut self) -> Result<FuncDecl, ()> {
         let mut is_test = false;
+        let mut is_pub = false;
         let mut attr_start: Option<Span> = None;
+        if matches!(self.peek_kind(), TokenKind::Pub) {
+            let p = self.advance();
+            is_pub = true;
+            attr_start = Some(p.span);
+        }
         while matches!(self.peek_kind(), TokenKind::At) {
             let at = self.advance();
             if attr_start.is_none() {
@@ -460,6 +509,10 @@ impl Parser {
                 );
                 return Err(());
             }
+        }
+        if !is_pub && matches!(self.peek_kind(), TokenKind::Pub) {
+            let _ = self.advance();
+            is_pub = true;
         }
         let fn_tok = self.expect(&TokenKind::Fn, "'fn'")?;
         let start_span = attr_start.unwrap_or(fn_tok.span);
@@ -543,6 +596,7 @@ impl Parser {
         }
         let span = start_span.merge(body.span);
         Ok(FuncDecl {
+            is_pub,
             name,
             type_params,
             type_bounds,

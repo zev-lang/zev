@@ -1,36 +1,36 @@
 // Pure-Zev WebSocket framing helpers (RFC 6455, v0.1.0, zero dependencies).
 
 // Opcodes (RFC 6455 §5.2)
-fn ws_op_cont() -> i64 {
+pub fn ws_op_cont() -> i64 {
     return 0
 }
-fn ws_op_text() -> i64 {
+pub fn ws_op_text() -> i64 {
     return 1
 }
-fn ws_op_binary() -> i64 {
+pub fn ws_op_binary() -> i64 {
     return 2
 }
-fn ws_op_close() -> i64 {
+pub fn ws_op_close() -> i64 {
     return 8
 }
-fn ws_op_ping() -> i64 {
+pub fn ws_op_ping() -> i64 {
     return 9
 }
-fn ws_op_pong() -> i64 {
+pub fn ws_op_pong() -> i64 {
     return 10
 }
 
 // Encode an unmasked server-to-client WebSocket text frame (payload <= 125 bytes).
-fn ws_encode_text_frame(payload: str, out: mut Vec[i64]) -> i64 {
-    let n = str_len(payload)
+pub fn ws_encode_text_frame(payload: str, out: mut Vec[i64]) -> i64 {
+    let n = payload.len()
     if n > 125 {
         return 1
     }
-    vec_push(out, 128 | ws_op_text())
-    vec_push(out, n & 127)
+    out.push(128 | ws_op_text())
+    out.push(n & 127)
     var i = 0
     while i < n {
-        vec_push(out, str_byte_at(payload, i) & 255)
+        out.push(payload.byte_at(i) & 255)
         i = i + 1
     }
     return 0
@@ -38,8 +38,8 @@ fn ws_encode_text_frame(payload: str, out: mut Vec[i64]) -> i64 {
 
 // Decode a short WebSocket frame header (payload <= 125 bytes) at `off`.
 // Writes `[fin, opcode, masked, payload_len, payload_offset]` into `hdr`.
-fn ws_decode_frame_header(buf: ref Vec[i64], off: i64, hdr: mut Vec[i64]) -> i64 {
-    if off + 2 > vec_len(buf) {
+pub fn ws_decode_frame_header(buf: ref Vec[i64], off: i64, hdr: mut Vec[i64]) -> i64 {
+    if off + 2 > buf.len() {
         return 1
     }
     let b0 = buf[off] & 255
@@ -53,26 +53,26 @@ fn ws_decode_frame_header(buf: ref Vec[i64], off: i64, hdr: mut Vec[i64]) -> i64
     }
     var p_off = off + 2
     if masked == 1 {
-        if off + 6 > vec_len(buf) {
+        if off + 6 > buf.len() {
             return 1
         }
         p_off = off + 6
     }
-    vec_push(hdr, fin)
-    vec_push(hdr, opcode)
-    vec_push(hdr, masked)
-    vec_push(hdr, plen)
-    vec_push(hdr, p_off)
+    hdr.push(fin)
+    hdr.push(opcode)
+    hdr.push(masked)
+    hdr.push(plen)
+    hdr.push(p_off)
     return 0
 }
 
 // XOR-unmask a masked WebSocket payload in-place or into `out`.
-fn ws_xor_mask(buf: ref Vec[i64], mask_off: i64, payload_off: i64, plen: i64, out: mut Vec[i64]) {
+pub fn ws_xor_mask(buf: ref Vec[i64], mask_off: i64, payload_off: i64, plen: i64, out: mut Vec[i64]) {
     var i = 0
     while i < plen {
         let mb = buf[mask_off + (i % 4)] & 255
         let pb = buf[payload_off + i] & 255
-        vec_push(out, pb ^ mb)
+        out.push(pb ^ mb)
         i = i + 1
     }
 }
@@ -84,7 +84,7 @@ fn test_pkg_ws_framing() -> i64 {
         if ws_encode_text_frame("hello", mut frame) != 0 {
             return 1
         }
-        if vec_len(ref frame) != 7 {
+        if frame.len() != 7 {
             return 2
         }
         var hdr = Vec[i64].with_cap(r, 8)
@@ -96,16 +96,16 @@ fn test_pkg_ws_framing() -> i64 {
         }
         // Masked payload round-trip check
         var masked = Vec[i64].with_cap(r, 16)
-        vec_push(mut masked, 129)
-        vec_push(mut masked, 128 | 4)
-        vec_push(mut masked, 1)
-        vec_push(mut masked, 2)
-        vec_push(mut masked, 3)
-        vec_push(mut masked, 4)
-        vec_push(mut masked, 112 ^ 1)
-        vec_push(mut masked, 105 ^ 2)
-        vec_push(mut masked, 110 ^ 3)
-        vec_push(mut masked, 103 ^ 4)
+        masked.push(129)
+        masked.push(128 | 4)
+        masked.push(1)
+        masked.push(2)
+        masked.push(3)
+        masked.push(4)
+        masked.push(112 ^ 1)
+        masked.push(105 ^ 2)
+        masked.push(110 ^ 3)
+        masked.push(103 ^ 4)
         var unm = Vec[i64].with_cap(r, 8)
         ws_xor_mask(ref masked, 2, 6, 4, mut unm)
         if unm[0] != 112 || unm[3] != 103 {

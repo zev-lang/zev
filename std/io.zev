@@ -1,6 +1,6 @@
 // Read one line (excluding trailing '\n') from `fd` into `buf`.
 // Returns Ok(bytes_read) (> 0 if data or newline seen), Ok(0) on immediate EOF, or Err(errno).
-fn read_line_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64] {
+pub fn read_line_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64] {
     var count = 0
     while true {
         let rb = sys_read_byte(fd)
@@ -16,13 +16,13 @@ fn read_line_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64] {
             return Ok(count)
         }
         if b != 13 {
-            sbuf_push_byte(buf, b)
+            buf.push_byte(b)
         }
     }
     return Ok(count)
 }
 
-fn read_stdin_line(buf: mut StrBuf) -> Result[i64, i64] {
+pub fn read_stdin_line(buf: mut StrBuf) -> Result[i64, i64] {
     return read_line_fd(0, buf)
 }
 

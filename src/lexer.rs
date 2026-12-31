@@ -3,6 +3,7 @@ use crate::diag::{Diagnostic, Span};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
     // Keywords
+    Pub,
     Fn,
     Struct,
     Enum,
@@ -160,6 +161,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             }
             let text = &source[start..pos];
             let kind = match text {
+                "pub" => TokenKind::Pub,
                 "fn" => TokenKind::Fn,
                 "struct" => TokenKind::Struct,
                 "enum" => TokenKind::Enum,

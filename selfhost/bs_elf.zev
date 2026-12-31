@@ -27,23 +27,23 @@ fn bs_sb_zeros(out: mut StrBuf, count: i64) {
     }
 }
 
-fn bs_u8(out: mut Vec[i64], b: i64) {
+pub fn bs_u8(out: mut Vec[i64], b: i64) {
     vec_push(out, b & 255)
 }
 
-fn bs_u32_le(out: mut Vec[i64], v: i64) {
+pub fn bs_u32_le(out: mut Vec[i64], v: i64) {
     bs_u8(out, v & 255)
     bs_u8(out, (v >> 8) & 255)
     bs_u8(out, (v >> 16) & 255)
     bs_u8(out, (v >> 24) & 255)
 }
 
-fn bs_u64_le(out: mut Vec[i64], v: i64) {
+pub fn bs_u64_le(out: mut Vec[i64], v: i64) {
     bs_u32_le(out, v)
     bs_u32_le(out, v >> 32)
 }
 
-fn bs_patch_u32_le(code: mut Vec[i64], pos: i64, v: i64) {
+pub fn bs_patch_u32_le(code: mut Vec[i64], pos: i64, v: i64) {
     code[pos] = v & 255
     code[pos + 1] = (v >> 8) & 255
     code[pos + 2] = (v >> 16) & 255
@@ -51,13 +51,13 @@ fn bs_patch_u32_le(code: mut Vec[i64], pos: i64, v: i64) {
 }
 
 // Patch a `rel32` jump/call/rip-relative displacement starting at `patch_pos` to target `target_pos`.
-fn bs_patch_rel32(code: mut Vec[i64], patch_pos: i64, target_pos: i64) {
+pub fn bs_patch_rel32(code: mut Vec[i64], patch_pos: i64, target_pos: i64) {
     let rel = target_pos - (patch_pos + 4)
     bs_patch_u32_le(code, patch_pos, rel)
 }
 
 // Write ELF64 header + PT_LOAD + padding + code + .rodata directly into `out` StrBuf.
-fn bs_emit_elf64_into_buf(code: ref Vec[i64], rodata: str, out: mut StrBuf) {
+pub fn bs_emit_elf64_into_buf(code: ref Vec[i64], rodata: str, out: mut StrBuf) {
     let vaddr_base = 0x400000
     let code_offset = 0x1000
     let code_len = vec_len(code)

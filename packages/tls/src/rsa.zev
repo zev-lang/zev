@@ -6,7 +6,7 @@
 import crypto
 
 fn bi_load_be(bytes: ref Vec[i64], out: mut Vec[i64], nlimbs: i64) {
-    let blen = vec_len(bytes)
+    let blen = bytes.len()
     var i = 0
     while i < nlimbs { out[i] = 0; i += 1 }
     var bi = 0
@@ -25,7 +25,7 @@ fn bi_store_be(a: ref Vec[i64], out: mut Vec[i64], out_len: i64) {
     var i = 0
     while i < out_len { out[i] = 0; i += 1 }
     var bi = 0
-    let nlimbs = vec_len(a)
+    let nlimbs = a.len()
     while bi < out_len {
         let limb = bi >> 2
         let shift = (bi & 3) * 8
@@ -173,9 +173,9 @@ fn bi_mod_pow_u64(base: ref Vec[i64], exp: i64, m: ref Vec[i64], out: mut Vec[i6
 // `mod_be`: modulus bytes (big-endian, e.g. 256 bytes for RSA-2048, 512 bytes for RSA-4096).
 // `exp`: public exponent (e.g. 65537).
 // `sig_be`: signature bytes (big-endian, same length as modulus).
-fn rsa_pkcs1_v15_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], msg: ref Vec[i64]) -> bool {
-    let klen = vec_len(mod_be)
-    if klen < 64 || klen > 512 || vec_len(sig_be) != klen {
+pub fn rsa_pkcs1_v15_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], msg: ref Vec[i64]) -> bool {
+    let klen = mod_be.len()
+    if klen < 64 || klen > 512 || sig_be.len() != klen {
         return false
     }
     let nlimbs = (klen + 3) >> 2
@@ -208,11 +208,11 @@ fn rsa_pkcs1_v15_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i
         // DigestInfo prefix for SHA-256 (DER):
         // 30 31 30 0d 06 09 60 86 48 01 65 03 04 02 01 05 00 04 20
         var di = Vec[i64].with_cap(r, 19)
-        vec_push(mut di, 0x30) vec_push(mut di, 0x31) vec_push(mut di, 0x30) vec_push(mut di, 0x0d)
-        vec_push(mut di, 0x06) vec_push(mut di, 0x09) vec_push(mut di, 0x60) vec_push(mut di, 0x86)
-        vec_push(mut di, 0x48) vec_push(mut di, 0x01) vec_push(mut di, 0x65) vec_push(mut di, 0x03)
-        vec_push(mut di, 0x04) vec_push(mut di, 0x02) vec_push(mut di, 0x01) vec_push(mut di, 0x05)
-        vec_push(mut di, 0x00) vec_push(mut di, 0x04) vec_push(mut di, 0x20)
+        di.push(0x30) di.push(0x31) di.push(0x30) di.push(0x0d)
+        di.push(0x06) di.push(0x09) di.push(0x60) di.push(0x86)
+        di.push(0x48) di.push(0x01) di.push(0x65) di.push(0x03)
+        di.push(0x04) di.push(0x02) di.push(0x01) di.push(0x05)
+        di.push(0x00) di.push(0x04) di.push(0x20)
 
         let di_off = ps_end + 1
         var k = 0
@@ -237,11 +237,11 @@ fn rsa_pkcs1_v15_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i
 fn rsa_push_hex(hex: str, out: mut Vec[i64]) {
     var i = 0
     while i + 1 < hex.len() {
-        let hi = str_byte_at(hex, i) & 255
-        let lo = str_byte_at(hex, i + 1) & 255
+        let hi = hex.byte_at(i) & 255
+        let lo = hex.byte_at(i + 1) & 255
         let h = if hi >= 48 && hi <= 57 { hi - 48 } else if hi >= 97 && hi <= 102 { hi - 87 } else { hi - 55 }
         let l = if lo >= 48 && lo <= 57 { lo - 48 } else if lo >= 97 && lo <= 102 { lo - 87 } else { lo - 55 }
-        vec_push(out, (h << 4) | l)
+        out.push((h << 4) | l)
         i += 2
     }
 }
@@ -249,23 +249,23 @@ fn rsa_push_hex(hex: str, out: mut Vec[i64]) {
 // RFC 8017 §B.2.1 MGF1 with SHA-256: fills `out` with `mask_len` bytes.
 fn mgf1_sha256(seed: ref Vec[i64], mask_len: i64, out: mut Vec[i64]) {
     region r {
-        var buf = Vec[i64].with_cap(r, vec_len(seed) + 4)
+        var buf = Vec[i64].with_cap(r, seed.len() + 4)
         var d = Vec[i64].with_cap(r, 32)
         var counter = 0
         var produced = 0
         while produced < mask_len {
             vec_clear(mut buf)
             var i = 0
-            while i < vec_len(seed) { vec_push(mut buf, seed[i] & 255); i += 1 }
-            vec_push(mut buf, (counter >> 24) & 255)
-            vec_push(mut buf, (counter >> 16) & 255)
-            vec_push(mut buf, (counter >> 8) & 255)
-            vec_push(mut buf, counter & 255)
+            while i < seed.len() { buf.push(seed[i] & 255); i += 1 }
+            buf.push((counter >> 24) & 255)
+            buf.push((counter >> 16) & 255)
+            buf.push((counter >> 8) & 255)
+            buf.push(counter & 255)
             vec_clear(mut d)
             sha256_bytes_into(ref buf, mut d)
             var j = 0
             while j < 32 && produced < mask_len {
-                vec_push(out, d[j] & 255)
+                out.push(d[j] & 255)
                 produced += 1
                 j += 1
             }
@@ -276,11 +276,11 @@ fn mgf1_sha256(seed: ref Vec[i64], mask_len: i64, out: mut Vec[i64]) {
 
 // Verify RFC 8017 §8.1.2 / §9.1.2 RSASSA-PSS with SHA-256 and MGF1-SHA256 (salt_len = 32).
 // Used by TLS 1.3 CertificateVerify `rsa_pss_rsae_sha256` (0x0804).
-fn rsa_pss_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], msg: ref Vec[i64]) -> bool {
-    let klen = vec_len(mod_be)
+pub fn rsa_pss_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], msg: ref Vec[i64]) -> bool {
+    let klen = mod_be.len()
     let hlen = 32
     let slen = 32
-    if klen < hlen + slen + 2 || klen > 512 || vec_len(sig_be) != klen {
+    if klen < hlen + slen + 2 || klen > 512 || sig_be.len() != klen {
         return false
     }
     let nlimbs = (klen + 3) >> 2
@@ -303,7 +303,7 @@ fn rsa_pss_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], m
         var h_val = Vec[i64].with_cap(r, hlen)
         var hi = 0
         while hi < hlen {
-            vec_push(mut h_val, em[db_len + hi] & 255)
+            h_val.push(em[db_len + hi] & 255)
             hi += 1
         }
         // Top bit of em[0] must be 0 for byte-aligned modulus (emBits = klen*8 - 1)
@@ -315,7 +315,7 @@ fn rsa_pss_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], m
         var db = Vec[i64].with_cap(r, db_len)
         var di = 0
         while di < db_len {
-            vec_push(mut db, (em[di] ^ mask[di]) & 255)
+            db.push((em[di] ^ mask[di]) & 255)
             di += 1
         }
         db[0] = db[0] & 0x7F
@@ -334,11 +334,11 @@ fn rsa_pss_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], m
         // M' = 00*8 || mHash || salt
         var m_prime = Vec[i64].with_cap(r, 8 + hlen + slen)
         var z = 0
-        while z < 8 { vec_push(mut m_prime, 0); z += 1 }
+        while z < 8 { m_prime.push(0); z += 1 }
         var mi = 0
-        while mi < hlen { vec_push(mut m_prime, m_hash[mi] & 255); mi += 1 }
+        while mi < hlen { m_prime.push(m_hash[mi] & 255); mi += 1 }
         var si = 0
-        while si < slen { vec_push(mut m_prime, db[ps_end + 1 + si] & 255); si += 1 }
+        while si < slen { m_prime.push(db[ps_end + 1 + si] & 255); si += 1 }
 
         var h_prime = Vec[i64].with_cap(r, 32)
         sha256_bytes_into(ref m_prime, mut h_prime)
@@ -364,7 +364,7 @@ fn test_rsa2048_pss_verify() -> i64 {
         var msg = Vec[i64].with_cap(r, 16)
         let s = "zev-pss-test"
         var i = 0
-        while i < s.len() { vec_push(mut msg, str_byte_at(s, i) & 255); i += 1 }
+        while i < s.len() { msg.push(s.byte_at(i) & 255); i += 1 }
 
         if !rsa_pss_verify_sha256(ref mod_be, 65537, ref sig_be, ref msg) {
             return 1
@@ -394,7 +394,7 @@ fn test_rsa2048_pkcs1_v15_verify() -> i64 {
         var msg = Vec[i64].with_cap(r, 16)
         let s = "zev-rsa-test"
         var i = 0
-        while i < s.len() { vec_push(mut msg, str_byte_at(s, i) & 255); i += 1 }
+        while i < s.len() { msg.push(s.byte_at(i) & 255); i += 1 }
 
         if !rsa_pkcs1_v15_verify_sha256(ref mod_be, 65537, ref sig_be, ref msg) {
             return 1

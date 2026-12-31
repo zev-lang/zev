@@ -1,16 +1,16 @@
 // Minimal CLI flag and option helpers over `argc()` and `arg_at(i)`.
 
-fn cli_is_flag(arg: str) -> bool {
-    return str_len(arg) >= 2 && (str_byte_at(arg, 0) as i64) == 45
+pub fn cli_is_flag(arg: str) -> bool {
+    return arg.len() >= 2 && (arg.byte_at(0) as i64) == 45
 }
 
-fn cli_eq_opt_value(arg: str, flag: str, fallback: str) -> str {
-    let flen = str_len(flag)
-    let alen = str_len(arg)
+pub fn cli_eq_opt_value(arg: str, flag: str, fallback: str) -> str {
+    let flen = flag.len()
+    let alen = arg.len()
     if alen <= flen + 1 {
         return fallback
     }
-    if (str_byte_at(arg, flen) as i64) != 61 {
+    if (arg.byte_at(flen) as i64) != 61 {
         return fallback
     }
     let prefix = str_slice(arg, 0, flen)
@@ -20,7 +20,7 @@ fn cli_eq_opt_value(arg: str, flag: str, fallback: str) -> str {
     return str_slice(arg, flen + 1, alen)
 }
 
-fn cli_has_flag(flag: str) -> bool {
+pub fn cli_has_flag(flag: str) -> bool {
     let n = argc()
     var i = 1
     while i < n {
@@ -32,7 +32,7 @@ fn cli_has_flag(flag: str) -> bool {
     return false
 }
 
-fn cli_get_opt(flag: str, fallback: str) -> str {
+pub fn cli_get_opt(flag: str, fallback: str) -> str {
     let n = argc()
     var i = 1
     while i < n {
@@ -41,7 +41,7 @@ fn cli_get_opt(flag: str, fallback: str) -> str {
             return arg_at(i + 1)
         }
         let eq_v = cli_eq_opt_value(a, flag, "")
-        if str_len(eq_v) > 0 {
+        if eq_v.len() > 0 {
             return eq_v
         }
         i = i + 1
@@ -49,7 +49,7 @@ fn cli_get_opt(flag: str, fallback: str) -> str {
     return fallback
 }
 
-fn cli_positional_count() -> i64 {
+pub fn cli_positional_count() -> i64 {
     let n = argc()
     var count = 0
     var i = 1

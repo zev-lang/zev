@@ -35,10 +35,33 @@ impl<'a> FuncLowerer<'a> {
                             "clear" => "sbuf_clear",
                             _ => callee,
                         },
-                        Type::Str if callee == "len" => {
-                            let (_p, l) = self.lower_pair_expr(a0);
-                            return Some(l);
-                        }
+                        Type::Str => match callee {
+                            "len" => {
+                                let (_p, l) = self.lower_pair_expr(a0);
+                                return Some(l);
+                            }
+                            "is_empty" => {
+                                let (_p, l) = self.lower_pair_expr(a0);
+                                let zero = self.new_vreg();
+                                self.emit(Inst::ConstInt { dst: zero, val: 0 });
+                                let dst = self.new_vreg();
+                                self.emit(Inst::Cmp {
+                                    dst,
+                                    op: CmpOp::Eq,
+                                    lhs: l,
+                                    rhs: zero,
+                                });
+                                return Some(dst);
+                            }
+                            "byte_at" => {
+                                let (ptr, len) = self.lower_pair_expr(a0);
+                                let idx = self.lower_expr(&args[1]);
+                                let dst = self.new_vreg();
+                                self.emit(Inst::StrByteAt { dst, ptr, len, idx });
+                                return Some(dst);
+                            }
+                            _ => callee,
+                        },
                         _ => callee,
                     }
                 } else {

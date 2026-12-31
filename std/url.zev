@@ -1,15 +1,15 @@
 // Pure-Zev RFC 3986 URL parser (zero dependencies).
 // Extracts scheme, host, port, path, and query into caller-owned StrBufs.
 
-fn url_parse_u64(s: str) -> Result[i64, i64] {
-    let n = str_len(s)
+pub fn url_parse_u64(s: str) -> Result[i64, i64] {
+    let n = s.len()
     if n == 0 {
         return Err(1)
     }
     var val = 0
     var i = 0
     while i < n {
-        let ch = str_byte_at(s, i)
+        let ch = s.byte_at(i)
         if ch < 48 || ch > 57 {
             return Err(2)
         }
@@ -21,17 +21,17 @@ fn url_parse_u64(s: str) -> Result[i64, i64] {
 
 // Parse `url` into `(scheme_out, host_out, path_out, query_out)` and return numeric port
 // (defaults: http -> 80, https -> 443, other -> 0). Returns -1 if malformed.
-fn url_parse(
+pub fn url_parse(
 url: str,
 scheme_out: mut StrBuf,
 host_out: mut StrBuf,
 path_out: mut StrBuf,
 query_out: mut StrBuf,
 ) -> i64 {
-    let n = str_len(url)
+    let n = url.len()
     var i = 0
     while i + 2 < n {
-        if str_byte_at(url, i) == 58 && str_byte_at(url, i + 1) == 47 && str_byte_at(url, i + 2) == 47 {
+        if url.byte_at(i) == 58 && url.byte_at(i + 1) == 47 && url.byte_at(i + 2) == 47 {
             break
         }
         i += 1
@@ -40,7 +40,7 @@ query_out: mut StrBuf,
         return -1
     }
     let scheme = str_slice(url, 0, i)
-    sbuf_push_str(scheme_out, scheme)
+    scheme_out.push_str(scheme)
     var port = 0
     if str_eq(scheme, "http") {
         port = 80
@@ -50,7 +50,7 @@ query_out: mut StrBuf,
 
     let auth_start = i + 3
     var p = auth_start
-    while p < n && str_byte_at(url, p) != 47 && str_byte_at(url, p) != 63 && str_byte_at(url, p) != 35 {
+    while p < n && url.byte_at(p) != 47 && url.byte_at(p) != 63 && url.byte_at(p) != 35 {
         p += 1
     }
     let auth_end = p
@@ -60,13 +60,13 @@ query_out: mut StrBuf,
     var colon = -1
     var ai = auth_start
     while ai < auth_end {
-        if str_byte_at(url, ai) == 58 {
+        if url.byte_at(ai) == 58 {
             colon = ai
         }
         ai += 1
     }
     if colon >= 0 {
-        sbuf_push_str(host_out, str_slice(url, auth_start, colon))
+        host_out.push_str(str_slice(url, auth_start, colon))
         let parsed_res = url_parse_u64(str_slice(url, colon + 1, auth_end))
         if !is_ok(parsed_res) {
             return -1
@@ -77,27 +77,27 @@ query_out: mut StrBuf,
         }
         port = parsed_port
     } else {
-        sbuf_push_str(host_out, str_slice(url, auth_start, auth_end))
+        host_out.push_str(str_slice(url, auth_start, auth_end))
     }
 
     var path_start = p
-    if p < n && str_byte_at(url, p) == 47 {
-        while p < n && str_byte_at(url, p) != 63 && str_byte_at(url, p) != 35 {
+    if p < n && url.byte_at(p) == 47 {
+        while p < n && url.byte_at(p) != 63 && url.byte_at(p) != 35 {
             p += 1
         }
-        sbuf_push_str(path_out, str_slice(url, path_start, p))
+        path_out.push_str(str_slice(url, path_start, p))
     } else {
-        sbuf_push_str(path_out, "/")
+        path_out.push_str("/")
     }
 
-    if p < n && str_byte_at(url, p) == 63 {
+    if p < n && url.byte_at(p) == 63 {
         let qs = p + 1
         var qe = qs
-        while qe < n && str_byte_at(url, qe) != 35 {
+        while qe < n && url.byte_at(qe) != 35 {
             qe += 1
         }
         if qe > qs {
-            sbuf_push_str(query_out, str_slice(url, qs, qe))
+            query_out.push_str(str_slice(url, qs, qe))
         }
     }
     return port

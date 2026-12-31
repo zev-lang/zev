@@ -2,83 +2,83 @@
 // Zero external dependencies. PRE-ALPHA / UNAUDITED — do not use for
 // production secrets until independently audited.
 
-fn u32_mask(x: i64) -> i64 {
+pub fn u32_mask(x: i64) -> i64 {
     return x & 4294967295
 }
 
-fn u32_rotr(x: i64, n: i64) -> i64 {
+pub fn u32_rotr(x: i64, n: i64) -> i64 {
     let v = u32_mask(x)
     return u32_mask((v >> n) | (v << (32 - n)))
 }
 
-fn sha256_init_k(k: mut Vec[i64]) {
-    vec_push(k, 1116352408)
-    vec_push(k, 1899447441)
-    vec_push(k, 3049323471)
-    vec_push(k, 3921009573)
-    vec_push(k, 961987163)
-    vec_push(k, 1508970993)
-    vec_push(k, 2453635748)
-    vec_push(k, 2870763221)
-    vec_push(k, 3624381080)
-    vec_push(k, 310598401)
-    vec_push(k, 607225278)
-    vec_push(k, 1426881987)
-    vec_push(k, 1925078388)
-    vec_push(k, 2162078206)
-    vec_push(k, 2614888103)
-    vec_push(k, 3248222580)
-    vec_push(k, 3835390401)
-    vec_push(k, 4022224774)
-    vec_push(k, 264347078)
-    vec_push(k, 604807628)
-    vec_push(k, 770255983)
-    vec_push(k, 1249150122)
-    vec_push(k, 1555081692)
-    vec_push(k, 1996064986)
-    vec_push(k, 2554220882)
-    vec_push(k, 2821834349)
-    vec_push(k, 2952996808)
-    vec_push(k, 3210313671)
-    vec_push(k, 3336571891)
-    vec_push(k, 3584528711)
-    vec_push(k, 113926993)
-    vec_push(k, 338241895)
-    vec_push(k, 666307205)
-    vec_push(k, 773529912)
-    vec_push(k, 1294757372)
-    vec_push(k, 1396182291)
-    vec_push(k, 1695183700)
-    vec_push(k, 1986661051)
-    vec_push(k, 2177026350)
-    vec_push(k, 2456956037)
-    vec_push(k, 2730485921)
-    vec_push(k, 2820302411)
-    vec_push(k, 3259730800)
-    vec_push(k, 3345764771)
-    vec_push(k, 3516065817)
-    vec_push(k, 3600352804)
-    vec_push(k, 4094571909)
-    vec_push(k, 275423344)
-    vec_push(k, 430227734)
-    vec_push(k, 506948616)
-    vec_push(k, 659060556)
-    vec_push(k, 883997877)
-    vec_push(k, 958139571)
-    vec_push(k, 1322822218)
-    vec_push(k, 1537002063)
-    vec_push(k, 1747873779)
-    vec_push(k, 1955562222)
-    vec_push(k, 2024104815)
-    vec_push(k, 2227730452)
-    vec_push(k, 2361852424)
-    vec_push(k, 2428436474)
-    vec_push(k, 2756734187)
-    vec_push(k, 3204031479)
-    vec_push(k, 3329325298)
+pub fn sha256_init_k(k: mut Vec[i64]) {
+    k.push(1116352408)
+    k.push(1899447441)
+    k.push(3049323471)
+    k.push(3921009573)
+    k.push(961987163)
+    k.push(1508970993)
+    k.push(2453635748)
+    k.push(2870763221)
+    k.push(3624381080)
+    k.push(310598401)
+    k.push(607225278)
+    k.push(1426881987)
+    k.push(1925078388)
+    k.push(2162078206)
+    k.push(2614888103)
+    k.push(3248222580)
+    k.push(3835390401)
+    k.push(4022224774)
+    k.push(264347078)
+    k.push(604807628)
+    k.push(770255983)
+    k.push(1249150122)
+    k.push(1555081692)
+    k.push(1996064986)
+    k.push(2554220882)
+    k.push(2821834349)
+    k.push(2952996808)
+    k.push(3210313671)
+    k.push(3336571891)
+    k.push(3584528711)
+    k.push(113926993)
+    k.push(338241895)
+    k.push(666307205)
+    k.push(773529912)
+    k.push(1294757372)
+    k.push(1396182291)
+    k.push(1695183700)
+    k.push(1986661051)
+    k.push(2177026350)
+    k.push(2456956037)
+    k.push(2730485921)
+    k.push(2820302411)
+    k.push(3259730800)
+    k.push(3345764771)
+    k.push(3516065817)
+    k.push(3600352804)
+    k.push(4094571909)
+    k.push(275423344)
+    k.push(430227734)
+    k.push(506948616)
+    k.push(659060556)
+    k.push(883997877)
+    k.push(958139571)
+    k.push(1322822218)
+    k.push(1537002063)
+    k.push(1747873779)
+    k.push(1955562222)
+    k.push(2024104815)
+    k.push(2227730452)
+    k.push(2361852424)
+    k.push(2428436474)
+    k.push(2756734187)
+    k.push(3204031479)
+    k.push(3329325298)
 }
 
-fn sha256_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+pub fn sha256_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
     region r {
         var k = Vec[i64].with_cap(r, 64)
         sha256_init_k(mut k)
@@ -92,7 +92,7 @@ fn sha256_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
         var h6 = 528734635
         var h7 = 1541459225
 
-        let dlen = vec_len(data)
+        let dlen = data.len()
         let bit_len = dlen * 8
         var pad_len = dlen + 1 + 8
         let rem = pad_len % 64
@@ -102,23 +102,23 @@ fn sha256_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
         var msg = Vec[i64].with_cap(r, pad_len)
         var i = 0
         while i < dlen {
-            vec_push(mut msg, data[i] & 255)
+            msg.push(data[i] & 255)
             i = i + 1
         }
-        vec_push(mut msg, 128)
-        while vec_len(ref msg) < pad_len - 8 {
-            vec_push(mut msg, 0)
+        msg.push(128)
+        while msg.len() < pad_len - 8 {
+            msg.push(0)
         }
         var bi = 7
         while bi >= 0 {
-            vec_push(mut msg, (bit_len >> (bi * 8)) & 255)
+            msg.push((bit_len >> (bi * 8)) & 255)
             bi = bi - 1
         }
 
         var w = Vec[i64].with_cap(r, 64)
         var wi = 0
         while wi < 64 {
-            vec_push(mut w, 0)
+            w.push(0)
             wi = wi + 1
         }
 
@@ -183,38 +183,38 @@ fn sha256_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
         }
 
         var hw = Vec[i64].with_cap(r, 8)
-        vec_push(mut hw, h0)
-        vec_push(mut hw, h1)
-        vec_push(mut hw, h2)
-        vec_push(mut hw, h3)
-        vec_push(mut hw, h4)
-        vec_push(mut hw, h5)
-        vec_push(mut hw, h6)
-        vec_push(mut hw, h7)
+        hw.push(h0)
+        hw.push(h1)
+        hw.push(h2)
+        hw.push(h3)
+        hw.push(h4)
+        hw.push(h5)
+        hw.push(h6)
+        hw.push(h7)
         var hi = 0
         while hi < 8 {
             let word = hw[hi]
-            vec_push(digest, (word >> 24) & 255)
-            vec_push(digest, (word >> 16) & 255)
-            vec_push(digest, (word >> 8) & 255)
-            vec_push(digest, word & 255)
+            digest.push((word >> 24) & 255)
+            digest.push((word >> 16) & 255)
+            digest.push((word >> 8) & 255)
+            digest.push(word & 255)
             hi = hi + 1
         }
     }
 }
 
-fn push_hex_byte(b: i64, out: mut StrBuf) {
+pub fn push_hex_byte(b: i64, out: mut StrBuf) {
     let hex = "0123456789abcdef"
-    sbuf_push_byte(out, str_byte_at(hex, (b >> 4) & 15))
-    sbuf_push_byte(out, str_byte_at(hex, b & 15))
+    out.push_byte(hex.byte_at((b >> 4) & 15))
+    out.push_byte(hex.byte_at(b & 15))
 }
 
-fn sha256_str_hex(s: str, out: mut StrBuf) {
+pub fn sha256_str_hex(s: str, out: mut StrBuf) {
     region r {
-        var bytes = Vec[i64].with_cap(r, str_len(s) + 1)
+        var bytes = Vec[i64].with_cap(r, s.len() + 1)
         var i = 0
-        while i < str_len(s) {
-            vec_push(mut bytes, str_byte_at(s, i))
+        while i < s.len() {
+            bytes.push(s.byte_at(i))
             i = i + 1
         }
         var digest = Vec[i64].with_cap(r, 32)
@@ -227,31 +227,31 @@ fn sha256_str_hex(s: str, out: mut StrBuf) {
     }
 }
 
-fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
+pub fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
     region r {
         var k_block = Vec[i64].with_cap(r, 64)
-        let klen = vec_len(key)
+        let klen = key.len()
         if klen > 64 {
             sha256_bytes_into(key, mut k_block)
         } else {
             var i = 0
             while i < klen {
-                vec_push(mut k_block, key[i] & 255)
+                k_block.push(key[i] & 255)
                 i = i + 1
             }
         }
-        while vec_len(ref k_block) < 64 {
-            vec_push(mut k_block, 0)
+        while k_block.len() < 64 {
+            k_block.push(0)
         }
-        var inner = Vec[i64].with_cap(r, 64 + vec_len(msg))
+        var inner = Vec[i64].with_cap(r, 64 + msg.len())
         var i = 0
         while i < 64 {
-            vec_push(mut inner, k_block[i] ^ 54)
+            inner.push(k_block[i] ^ 54)
             i = i + 1
         }
         i = 0
-        while i < vec_len(msg) {
-            vec_push(mut inner, msg[i] & 255)
+        while i < msg.len() {
+            inner.push(msg[i] & 255)
             i = i + 1
         }
         var inner_hash = Vec[i64].with_cap(r, 32)
@@ -260,12 +260,12 @@ fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
         var outer = Vec[i64].with_cap(r, 96)
         i = 0
         while i < 64 {
-            vec_push(mut outer, k_block[i] ^ 92)
+            outer.push(k_block[i] ^ 92)
             i = i + 1
         }
         i = 0
         while i < 32 {
-            vec_push(mut outer, inner_hash[i])
+            outer.push(inner_hash[i])
             i = i + 1
         }
         sha256_bytes_into(ref outer, out)
@@ -273,29 +273,29 @@ fn hmac_sha256_into(key: ref Vec[i64], msg: ref Vec[i64], out: mut Vec[i64]) {
 }
 
 // HKDF-Extract (RFC 5869 §2.2): PRK = HMAC-SHA256(salt, IKM)
-fn hkdf_extract_into(salt: ref Vec[i64], ikm: ref Vec[i64], prk_out: mut Vec[i64]) {
+pub fn hkdf_extract_into(salt: ref Vec[i64], ikm: ref Vec[i64], prk_out: mut Vec[i64]) {
     hmac_sha256_into(salt, ikm, prk_out)
 }
 
 // HKDF-Expand (RFC 5869 §2.3): derives `out_len` bytes (<= 255 * 32) into `okm_out`.
-fn hkdf_expand_into(prk: ref Vec[i64], info: ref Vec[i64], out_len: i64, okm_out: mut Vec[i64]) {
+pub fn hkdf_expand_into(prk: ref Vec[i64], info: ref Vec[i64], out_len: i64, okm_out: mut Vec[i64]) {
     region r {
         var t_prev = Vec[i64].with_cap(r, 32)
         var produced = 0
         var counter = 1
         while produced < out_len {
-            var input = Vec[i64].with_cap(r, vec_len(ref t_prev) + vec_len(info) + 1)
+            var input = Vec[i64].with_cap(r, t_prev.len() + info.len() + 1)
             var i = 0
-            while i < vec_len(ref t_prev) {
-                vec_push(mut input, t_prev[i])
+            while i < t_prev.len() {
+                input.push(t_prev[i])
                 i = i + 1
             }
             i = 0
-            while i < vec_len(info) {
-                vec_push(mut input, info[i] & 255)
+            while i < info.len() {
+                input.push(info[i] & 255)
                 i = i + 1
             }
-            vec_push(mut input, counter & 255)
+            input.push(counter & 255)
 
             var t_cur = Vec[i64].with_cap(r, 32)
             hmac_sha256_into(prk, ref input, mut t_cur)
@@ -303,9 +303,9 @@ fn hkdf_expand_into(prk: ref Vec[i64], info: ref Vec[i64], out_len: i64, okm_out
             i = 0
             while i < 32 {
                 let b = t_cur[i]
-                vec_push(mut t_prev, b)
+                t_prev.push(b)
                 if produced < out_len {
-                    vec_push(okm_out, b)
+                    okm_out.push(b)
                     produced = produced + 1
                 }
                 i = i + 1
@@ -315,12 +315,12 @@ fn hkdf_expand_into(prk: ref Vec[i64], info: ref Vec[i64], out_len: i64, okm_out
     }
 }
 
-fn u32_rotl(x: i64, n: i64) -> i64 {
+pub fn u32_rotl(x: i64, n: i64) -> i64 {
     let v = u32_mask(x)
     return u32_mask((v << n) | (v >> (32 - n)))
 }
 
-fn cc_quarter_round(st: mut Vec[i64], a: i64, b: i64, c: i64, d: i64) {
+pub fn cc_quarter_round(st: mut Vec[i64], a: i64, b: i64, c: i64, d: i64) {
     var va = st[a]
     var vb = st[b]
     var vc = st[c]
@@ -339,39 +339,39 @@ fn cc_quarter_round(st: mut Vec[i64], a: i64, b: i64, c: i64, d: i64) {
     st[d] = vd
 }
 
-fn cc_load_le32(b: ref Vec[i64], off: i64) -> i64 {
+pub fn cc_load_le32(b: ref Vec[i64], off: i64) -> i64 {
     return u32_mask((b[off] & 255) | ((b[off + 1] & 255) << 8) | ((b[off + 2] & 255) << 16) | ((b[off + 3] & 255) << 24))
 }
 
-fn cc_store_le32(out: mut Vec[i64], word: i64) {
-    vec_push(out, word & 255)
-    vec_push(out, (word >> 8) & 255)
-    vec_push(out, (word >> 16) & 255)
-    vec_push(out, (word >> 24) & 255)
+pub fn cc_store_le32(out: mut Vec[i64], word: i64) {
+    out.push(word & 255)
+    out.push((word >> 8) & 255)
+    out.push((word >> 16) & 255)
+    out.push((word >> 24) & 255)
 }
 
 // RFC 8439 §2.3 ChaCha20 block function: 32-byte key, 12-byte nonce, u32 counter -> 64-byte block.
-fn chacha20_block_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], out: mut Vec[i64]) {
+pub fn chacha20_block_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], out: mut Vec[i64]) {
     region r {
         var init = Vec[i64].with_cap(r, 16)
-        vec_push(mut init, 1634760805)
-        vec_push(mut init, 857760878)
-        vec_push(mut init, 2036477234)
-        vec_push(mut init, 1797285236)
+        init.push(1634760805)
+        init.push(857760878)
+        init.push(2036477234)
+        init.push(1797285236)
         var i = 0
         while i < 8 {
-            vec_push(mut init, cc_load_le32(key, i * 4))
+            init.push(cc_load_le32(key, i * 4))
             i = i + 1
         }
-        vec_push(mut init, u32_mask(counter))
-        vec_push(mut init, cc_load_le32(nonce, 0))
-        vec_push(mut init, cc_load_le32(nonce, 4))
-        vec_push(mut init, cc_load_le32(nonce, 8))
+        init.push(u32_mask(counter))
+        init.push(cc_load_le32(nonce, 0))
+        init.push(cc_load_le32(nonce, 4))
+        init.push(cc_load_le32(nonce, 8))
 
         var work = Vec[i64].with_cap(r, 16)
         i = 0
         while i < 16 {
-            vec_push(mut work, init[i])
+            work.push(init[i])
             i = i + 1
         }
         var rnd = 0
@@ -395,8 +395,8 @@ fn chacha20_block_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], out
 }
 
 // RFC 8439 §2.4 ChaCha20 XOR stream cipher.
-fn chacha20_xor_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], input: ref Vec[i64], out: mut Vec[i64]) {
-    let n = vec_len(input)
+pub fn chacha20_xor_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], input: ref Vec[i64], out: mut Vec[i64]) {
+    let n = input.len()
     var pos = 0
     var blk_idx = 0
     while pos < n {
@@ -405,7 +405,7 @@ fn chacha20_xor_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], input
             chacha20_block_into(key, counter + blk_idx, nonce, mut ks)
             var j = 0
             while j < 64 && pos + j < n {
-                vec_push(out, (input[pos + j] & 255) ^ ks[j])
+                out.push((input[pos + j] & 255) ^ ks[j])
                 j = j + 1
             }
         }
@@ -416,7 +416,7 @@ fn chacha20_xor_into(key: ref Vec[i64], counter: i64, nonce: ref Vec[i64], input
 
 // RFC 8439 §2.5 Poly1305 one-time authenticator (5x26-bit limb arithmetic, overflow-free in i64).
 // `key`: 32 bytes (r[0..16] || s[16..32]). `tag_out`: 16-byte authentication tag.
-fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]) {
+pub fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]) {
     let m26 = 67108863 // 0x3ffffff
     // Load and clamp r (RFC 8439 §2.5)
     let r0 = cc_load_le32(key, 0) & m26
@@ -436,7 +436,7 @@ fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]
     var h3 = 0
     var h4 = 0
 
-    let mlen = vec_len(msg)
+    let mlen = msg.len()
     var off = 0
     region r {
         var blk = Vec[i64].with_cap(r, 17)
@@ -449,12 +449,12 @@ fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]
             }
             var i = 0
             while i < take {
-                vec_push(mut blk, msg[off + i] & 255)
+                blk.push(msg[off + i] & 255)
                 i = i + 1
             }
-            vec_push(mut blk, 1) // hibit
-            while vec_len(ref blk) < 17 {
-                vec_push(mut blk, 0)
+            blk.push(1) // hibit
+            while blk.len() < 17 {
+                blk.push(0)
             }
 
             h0 = h0 + (cc_load_le32(ref blk, 0) & m26)
@@ -556,37 +556,37 @@ fn poly1305_mac_into(key: ref Vec[i64], msg: ref Vec[i64], tag_out: mut Vec[i64]
     cc_store_le32(tag_out, f3)
 }
 
-fn aead_push_u64_le(out: mut Vec[i64], val: i64) {
+pub fn aead_push_u64_le(out: mut Vec[i64], val: i64) {
     var i = 0
     while i < 8 {
-        vec_push(out, (val >> (i * 8)) & 255)
+        out.push((val >> (i * 8)) & 255)
         i = i + 1
     }
 }
 
-fn aead_pad16(out: mut Vec[i64], len: i64) {
+pub fn aead_pad16(out: mut Vec[i64], len: i64) {
     let rem = len % 16
     if rem != 0 {
         var i = 0
         while i < 16 - rem {
-            vec_push(out, 0)
+            out.push(0)
             i = i + 1
         }
     }
 }
 
-fn aead_build_mac_data(aad: ref Vec[i64], ct: ref Vec[i64], out: mut Vec[i64]) {
-    let alen = vec_len(aad)
-    let clen = vec_len(ct)
+pub fn aead_build_mac_data(aad: ref Vec[i64], ct: ref Vec[i64], out: mut Vec[i64]) {
+    let alen = aad.len()
+    let clen = ct.len()
     var i = 0
     while i < alen {
-        vec_push(out, aad[i] & 255)
+        out.push(aad[i] & 255)
         i = i + 1
     }
     aead_pad16(out, alen)
     i = 0
     while i < clen {
-        vec_push(out, ct[i] & 255)
+        out.push(ct[i] & 255)
         i = i + 1
     }
     aead_pad16(out, clen)
@@ -596,7 +596,7 @@ fn aead_build_mac_data(aad: ref Vec[i64], ct: ref Vec[i64], out: mut Vec[i64]) {
 
 // RFC 8439 §2.8 ChaCha20-Poly1305 AEAD Seal.
 // Outputs ciphertext into `ct_out` and 16-byte authentication tag into `tag_out`.
-fn aead_chacha20poly1305_seal_into(
+pub fn aead_chacha20poly1305_seal_into(
 key: ref Vec[i64],
 nonce: ref Vec[i64],
 aad: ref Vec[i64],
@@ -610,11 +610,11 @@ tag_out: mut Vec[i64],
         var otk = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
-            vec_push(mut otk, blk0[i])
+            otk.push(blk0[i])
             i = i + 1
         }
         chacha20_xor_into(key, 1, nonce, pt, ct_out)
-        var mac_data = Vec[i64].with_cap(r, vec_len(aad) + vec_len(ct_out) + 48)
+        var mac_data = Vec[i64].with_cap(r, aad.len() + ct_out.len() + 48)
         aead_build_mac_data(aad, ref ct_out, mut mac_data)
         poly1305_mac_into(ref otk, ref mac_data, tag_out)
     }
@@ -622,7 +622,7 @@ tag_out: mut Vec[i64],
 
 // RFC 8439 §2.8 ChaCha20-Poly1305 AEAD Open.
 // Returns 0 and writes plaintext into `pt_out` if tag is valid; returns 1 on auth failure.
-fn aead_chacha20poly1305_open_into(
+pub fn aead_chacha20poly1305_open_into(
 key: ref Vec[i64],
 nonce: ref Vec[i64],
 aad: ref Vec[i64],
@@ -630,7 +630,7 @@ ct: ref Vec[i64],
 tag: ref Vec[i64],
 pt_out: mut Vec[i64],
 ) -> i64 {
-    if vec_len(tag) != 16 {
+    if tag.len() != 16 {
         return 1
     }
     var diff = 0
@@ -640,10 +640,10 @@ pt_out: mut Vec[i64],
         var otk = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
-            vec_push(mut otk, blk0[i])
+            otk.push(blk0[i])
             i = i + 1
         }
-        var mac_data = Vec[i64].with_cap(r, vec_len(aad) + vec_len(ct) + 48)
+        var mac_data = Vec[i64].with_cap(r, aad.len() + ct.len() + 48)
         aead_build_mac_data(aad, ct, mut mac_data)
         var expected = Vec[i64].with_cap(r, 16)
         poly1305_mac_into(ref otk, ref mac_data, mut expected)
@@ -667,43 +667,43 @@ fn test_aead_chacha20poly1305_rfc8439() -> i64 {
         var key = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
-            vec_push(mut key, 128 + i)
+            key.push(128 + i)
             i = i + 1
         }
         // Nonce = 07 00 00 00 40 41 42 43 44 45 46 47
         var nonce = Vec[i64].with_cap(r, 12)
-        vec_push(mut nonce, 7)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 64)
-        vec_push(mut nonce, 65)
-        vec_push(mut nonce, 66)
-        vec_push(mut nonce, 67)
-        vec_push(mut nonce, 68)
-        vec_push(mut nonce, 69)
-        vec_push(mut nonce, 70)
-        vec_push(mut nonce, 71)
+        nonce.push(7)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(64)
+        nonce.push(65)
+        nonce.push(66)
+        nonce.push(67)
+        nonce.push(68)
+        nonce.push(69)
+        nonce.push(70)
+        nonce.push(71)
         // AAD = 50 51 52 53 c0 c1 c2 c3 c4 c5 c6 c7
         var aad = Vec[i64].with_cap(r, 12)
-        vec_push(mut aad, 80)
-        vec_push(mut aad, 81)
-        vec_push(mut aad, 82)
-        vec_push(mut aad, 83)
-        vec_push(mut aad, 192)
-        vec_push(mut aad, 193)
-        vec_push(mut aad, 194)
-        vec_push(mut aad, 195)
-        vec_push(mut aad, 196)
-        vec_push(mut aad, 197)
-        vec_push(mut aad, 198)
-        vec_push(mut aad, 199)
+        aad.push(80)
+        aad.push(81)
+        aad.push(82)
+        aad.push(83)
+        aad.push(192)
+        aad.push(193)
+        aad.push(194)
+        aad.push(195)
+        aad.push(196)
+        aad.push(197)
+        aad.push(198)
+        aad.push(199)
 
         let msg = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
         var pt = Vec[i64].with_cap(r, 128)
         i = 0
-        while i < str_len(msg) {
-            vec_push(mut pt, str_byte_at(msg, i))
+        while i < msg.len() {
+            pt.push(msg.byte_at(i))
             i = i + 1
         }
 
@@ -727,11 +727,11 @@ fn test_aead_chacha20poly1305_rfc8439() -> i64 {
         if aead_chacha20poly1305_open_into(ref key, ref nonce, ref aad, ref ct, ref tag, mut pt2) != 0 {
             return 2
         }
-        if vec_len(ref pt2) != vec_len(ref pt) {
+        if pt2.len() != pt.len() {
             return 3
         }
         i = 0
-        while i < vec_len(ref pt) {
+        while i < pt.len() {
             if pt[i] != pt2[i] {
                 return 4
             }
@@ -755,44 +755,44 @@ fn test_poly1305_rfc8439() -> i64 {
         var key = Vec[i64].with_cap(r, 32)
         // 85 d6 be 78 57 55 6d 33 7f 44 52 fe 42 d5 06 a8
         // 01 03 80 8a fb 0d b2 fd 4a bf f6 af 41 49 f5 1b
-        vec_push(mut key, 133)
-        vec_push(mut key, 214)
-        vec_push(mut key, 190)
-        vec_push(mut key, 120)
-        vec_push(mut key, 87)
-        vec_push(mut key, 85)
-        vec_push(mut key, 109)
-        vec_push(mut key, 51)
-        vec_push(mut key, 127)
-        vec_push(mut key, 68)
-        vec_push(mut key, 82)
-        vec_push(mut key, 254)
-        vec_push(mut key, 66)
-        vec_push(mut key, 213)
-        vec_push(mut key, 6)
-        vec_push(mut key, 168)
-        vec_push(mut key, 1)
-        vec_push(mut key, 3)
-        vec_push(mut key, 128)
-        vec_push(mut key, 138)
-        vec_push(mut key, 251)
-        vec_push(mut key, 13)
-        vec_push(mut key, 178)
-        vec_push(mut key, 253)
-        vec_push(mut key, 74)
-        vec_push(mut key, 191)
-        vec_push(mut key, 246)
-        vec_push(mut key, 175)
-        vec_push(mut key, 65)
-        vec_push(mut key, 73)
-        vec_push(mut key, 245)
-        vec_push(mut key, 27)
+        key.push(133)
+        key.push(214)
+        key.push(190)
+        key.push(120)
+        key.push(87)
+        key.push(85)
+        key.push(109)
+        key.push(51)
+        key.push(127)
+        key.push(68)
+        key.push(82)
+        key.push(254)
+        key.push(66)
+        key.push(213)
+        key.push(6)
+        key.push(168)
+        key.push(1)
+        key.push(3)
+        key.push(128)
+        key.push(138)
+        key.push(251)
+        key.push(13)
+        key.push(178)
+        key.push(253)
+        key.push(74)
+        key.push(191)
+        key.push(246)
+        key.push(175)
+        key.push(65)
+        key.push(73)
+        key.push(245)
+        key.push(27)
 
         let m = "Cryptographic Forum Research Group"
         var msg = Vec[i64].with_cap(r, 64)
         var i = 0
-        while i < str_len(m) {
-            vec_push(mut msg, str_byte_at(m, i))
+        while i < m.len() {
+            msg.push(m.byte_at(i))
             i = i + 1
         }
         var tag = Vec[i64].with_cap(r, 16)
@@ -817,28 +817,28 @@ fn test_chacha20_rfc8439() -> i64 {
         var key = Vec[i64].with_cap(r, 32)
         var i = 0
         while i < 32 {
-            vec_push(mut key, i)
+            key.push(i)
             i = i + 1
         }
         // Nonce = 00:00:00:09:00:00:00:4a:00:00:00:00
         var nonce = Vec[i64].with_cap(r, 12)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 9)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 74)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
-        vec_push(mut nonce, 0)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(9)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(74)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(0)
+        nonce.push(0)
 
         // RFC 8439 §2.3.2 block vector (counter = 1): first 4 bytes = 10 f1 e7 e4
         var blk = Vec[i64].with_cap(r, 64)
         chacha20_block_into(ref key, 1, ref nonce, mut blk)
-        if vec_len(ref blk) != 64 {
+        if blk.len() != 64 {
             return 1
         }
         if blk[0] != 16 || blk[1] != 241 || blk[2] != 231 || blk[3] != 228 {
@@ -848,8 +848,8 @@ fn test_chacha20_rfc8439() -> i64 {
         var pt = Vec[i64].with_cap(r, 32)
         let msg = "hello chacha20-rfc8439!"
         i = 0
-        while i < str_len(msg) {
-            vec_push(mut pt, str_byte_at(msg, i))
+        while i < msg.len() {
+            pt.push(msg.byte_at(i))
             i = i + 1
         }
         var ct = Vec[i64].with_cap(r, 32)
@@ -857,7 +857,7 @@ fn test_chacha20_rfc8439() -> i64 {
         var pt2 = Vec[i64].with_cap(r, 32)
         chacha20_xor_into(ref key, 1, ref nonce, ref ct, mut pt2)
         i = 0
-        while i < vec_len(ref pt) {
+        while i < pt.len() {
             if pt[i] != pt2[i] {
                 return 3
             }
@@ -886,15 +886,15 @@ fn test_sha256_and_hmac_vectors() -> i64 {
         var key = Vec[i64].with_cap(r, 4)
         let ks = "Jefe"
         var i = 0
-        while i < str_len(ks) {
-            vec_push(mut key, str_byte_at(ks, i))
+        while i < ks.len() {
+            key.push(ks.byte_at(i))
             i = i + 1
         }
         var data = Vec[i64].with_cap(r, 32)
         let ds = "what do ya want for nothing?"
         i = 0
-        while i < str_len(ds) {
-            vec_push(mut data, str_byte_at(ds, i))
+        while i < ds.len() {
+            data.push(ds.byte_at(i))
             i = i + 1
         }
         var mac = Vec[i64].with_cap(r, 32)
@@ -912,19 +912,19 @@ fn test_sha256_and_hmac_vectors() -> i64 {
         var ikm = Vec[i64].with_cap(r, 22)
         var ii = 0
         while ii < 22 {
-            vec_push(mut ikm, 11)
+            ikm.push(11)
             ii = ii + 1
         }
         var salt = Vec[i64].with_cap(r, 13)
         ii = 0
         while ii < 13 {
-            vec_push(mut salt, ii)
+            salt.push(ii)
             ii = ii + 1
         }
         var info = Vec[i64].with_cap(r, 10)
         ii = 0
         while ii < 10 {
-            vec_push(mut info, 240 + ii)
+            info.push(240 + ii)
             ii = ii + 1
         }
         var prk = Vec[i64].with_cap(r, 32)
@@ -940,7 +940,7 @@ fn test_sha256_and_hmac_vectors() -> i64 {
         }
         var okm = Vec[i64].with_cap(r, 42)
         hkdf_expand_into(ref prk, ref info, 42, mut okm)
-        if vec_len(ref okm) != 42 {
+        if okm.len() != 42 {
             return 5
         }
         var okm_hex = StrBuf.with_cap(r, 84)
@@ -959,15 +959,15 @@ fn test_sha256_and_hmac_vectors() -> i64 {
 // --- SHA-512 (FIPS 180-4 / RFC 6234) ---
 // Used for npm tarball SRI integrity (`sha512-<base64>`).
 
-fn u64_rotr(x: u64, n: u64) -> u64 {
+pub fn u64_rotr(x: u64, n: u64) -> u64 {
     return (x >> n) | (x << ((64 as u64) - n))
 }
 
-fn u64_from_hi_lo(hi: i64, lo: i64) -> u64 {
+pub fn u64_from_hi_lo(hi: i64, lo: i64) -> u64 {
     return ((hi as u64) << (32 as u64)) | ((lo as u64) & (4294967295 as u64))
 }
 
-fn sha512_init_k(k: mut Vec[i64]) {
+pub fn sha512_init_k(k: mut Vec[i64]) {
     // Store each 64-bit constant as `(hi_u32, lo_u32)` pairs in `Vec[i64]`
     // so every literal stays well within signed `i64` range.
     k.push(0x428a2f98) k.push(0xd728ae22)
@@ -1052,7 +1052,7 @@ fn sha512_init_k(k: mut Vec[i64]) {
     k.push(0x6c44198c) k.push(0x4a475817)
 }
 
-fn sha512_core(data: ref Vec[i64], is_384: bool, digest: mut Vec[i64]) {
+pub fn sha512_core(data: ref Vec[i64], is_384: bool, digest: mut Vec[i64]) {
     region wr {
         var k_words = Vec[i64].with_cap(wr, 160)
         sha512_init_k(mut k_words)
@@ -1187,20 +1187,20 @@ fn sha512_core(data: ref Vec[i64], is_384: bool, digest: mut Vec[i64]) {
     }
 }
 
-fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+pub fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
     sha512_core(data, false, digest)
 }
 
-fn sha384_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+pub fn sha384_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
     sha512_core(data, true, digest)
 }
 
-fn sha384_str_hex(s: str, out: mut StrBuf) {
+pub fn sha384_str_hex(s: str, out: mut StrBuf) {
     region r {
-        var bytes = Vec[i64].with_cap(r, str_len(s) + 1)
+        var bytes = Vec[i64].with_cap(r, s.len() + 1)
         var i = 0
-        while i < str_len(s) {
-            bytes.push(str_byte_at(s, i) & 255)
+        while i < s.len() {
+            bytes.push(s.byte_at(i) & 255)
             i = i + 1
         }
         var dig = Vec[i64].with_cap(r, 48)
@@ -1227,12 +1227,12 @@ fn test_sha384_fips180_4_abc() -> i64 {
     return 1
 }
 
-fn sha512_str_hex(s: str, out: mut StrBuf) {
+pub fn sha512_str_hex(s: str, out: mut StrBuf) {
     region r {
-        var bytes = Vec[i64].with_cap(r, str_len(s) + 1)
+        var bytes = Vec[i64].with_cap(r, s.len() + 1)
         var i = 0
-        while i < str_len(s) {
-            bytes.push(str_byte_at(s, i))
+        while i < s.len() {
+            bytes.push(s.byte_at(i))
             i = i + 1
         }
         var dig = Vec[i64].with_cap(r, 64)

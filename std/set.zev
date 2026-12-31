@@ -4,15 +4,15 @@
 
 import std.core
 
-struct Set[T] {
+pub struct Set[T] {
     keys: Vec[T],
     states: Vec[i64],
 }
 
-fn set_insert[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
+pub fn set_insert[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
     var keys = s.keys
     var states = s.states
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = key.hash() & (cap - 1)
     var first_tomb = -1
     for step in 0..cap {
@@ -45,10 +45,10 @@ fn set_insert[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
     return false
 }
 
-fn set_contains[T: Hash + Eq](s: ref Set[T], key: T) -> bool {
+pub fn set_contains[T: Hash + Eq](s: ref Set[T], key: T) -> bool {
     let keys = s.keys
     let states = s.states
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = key.hash() & (cap - 1)
     for step in 0..cap {
         let st = states[idx]
@@ -66,10 +66,10 @@ fn set_contains[T: Hash + Eq](s: ref Set[T], key: T) -> bool {
     return false
 }
 
-fn set_delete[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
+pub fn set_delete[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
     var keys = s.keys
     var states = s.states
-    let cap = vec_len(states)
+    let cap = states.len()
     var idx = key.hash() & (cap - 1)
     for step in 0..cap {
         let st = states[idx]
@@ -88,9 +88,9 @@ fn set_delete[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
     return false
 }
 
-fn set_count[T](s: ref Set[T]) -> i64 {
+pub fn set_count[T](s: ref Set[T]) -> i64 {
     let states = s.states
-    let n = vec_len(states)
+    let n = states.len()
     var count = 0
     for i in 0..n {
         if states[i] == 1 {
@@ -100,10 +100,10 @@ fn set_count[T](s: ref Set[T]) -> i64 {
     return count
 }
 
-fn set_rehash[T: Hash + Eq](src: ref Set[T], dst: mut Set[T]) {
+pub fn set_rehash[T: Hash + Eq](src: ref Set[T], dst: mut Set[T]) {
     let keys = src.keys
     let states = src.states
-    let n = vec_len(states)
+    let n = states.len()
     for i in 0..n {
         if states[i] == 1 {
             set_insert[T](dst, keys[i])

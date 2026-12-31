@@ -2,7 +2,7 @@
 // Stores entries as parallel (key_start, key_end, val_start, val_end, alive)
 // offsets inside a caller-owned StrBuf arena — O(1) bulk free, zero GC.
 
-fn kv_find(
+pub fn kv_find(
 arena: ref StrBuf,
 ks: ref Vec[i64],
 ke: ref Vec[i64],
@@ -10,7 +10,7 @@ alive: ref Vec[i64],
 key: str,
 ) -> i64 {
     let data = sbuf_as_str(arena)
-    var i = vec_len(ks) - 1
+    var i = ks.len() - 1
     while i >= 0 {
         if alive[i] == 1 {
             let k = str_slice(data, ks[i], ke[i])
@@ -23,7 +23,7 @@ key: str,
     return -1
 }
 
-fn kv_set(
+pub fn kv_set(
 arena: mut StrBuf,
 ks: mut Vec[i64],
 ke: mut Vec[i64],
@@ -38,18 +38,18 @@ val: str,
         alive[prev] = 0
     }
     let k_start = str_len(sbuf_as_str(ref arena))
-    sbuf_push_str(arena, key)
+    arena.push_str(key)
     let k_end = str_len(sbuf_as_str(ref arena))
-    sbuf_push_str(arena, val)
+    arena.push_str(val)
     let v_end = str_len(sbuf_as_str(ref arena))
-    vec_push(ks, k_start)
-    vec_push(ke, k_end)
-    vec_push(vs, k_end)
-    vec_push(ve, v_end)
-    vec_push(alive, 1)
+    ks.push(k_start)
+    ke.push(k_end)
+    vs.push(k_end)
+    ve.push(v_end)
+    alive.push(1)
 }
 
-fn kv_get(
+pub fn kv_get(
 arena: ref StrBuf,
 ks: ref Vec[i64],
 ke: ref Vec[i64],
@@ -66,7 +66,7 @@ default_val: str,
     return str_slice(sbuf_as_str(arena), vs[idx], ve[idx])
 }
 
-fn kv_del(
+pub fn kv_del(
 arena: ref StrBuf,
 ks: ref Vec[i64],
 ke: ref Vec[i64],
@@ -81,10 +81,10 @@ key: str,
     return true
 }
 
-fn kv_count(alive: ref Vec[i64]) -> i64 {
+pub fn kv_count(alive: ref Vec[i64]) -> i64 {
     var total = 0
     var i = 0
-    while i < vec_len(alive) {
+    while i < alive.len() {
         if alive[i] == 1 {
             total = total + 1
         }

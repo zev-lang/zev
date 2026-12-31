@@ -12,7 +12,10 @@ pub struct StructLayout {
     #[allow(dead_code)]
     pub name: String,
     pub fields: Vec<(String, Type, usize)>, // (name, ty, byte_offset)
+    pub field_vis: HashMap<String, bool>,
     pub size: usize,
+    pub is_pub: bool,
+    pub file: Option<String>,
 }
 
 impl StructLayout {
@@ -22,6 +25,10 @@ impl StructLayout {
             .find(|(n, _, _)| n == name)
             .map(|(_, ty, off)| (ty, *off))
     }
+
+    pub fn is_field_pub(&self, name: &str) -> bool {
+        self.field_vis.get(name).copied().unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +37,8 @@ pub struct EnumLayout {
     pub name: String,
     /// (variant_name, tag_id, optional payload type)
     pub variants: Vec<(String, i64, Option<Type>)>,
+    pub is_pub: bool,
+    pub file: Option<String>,
 }
 
 impl EnumLayout {
@@ -51,6 +60,8 @@ pub struct SemaResult {
 pub(super) struct FuncSig {
     pub(super) params: Vec<Type>,
     pub(super) ret_ty: Type,
+    pub(super) is_pub: bool,
+    pub(super) file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +236,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         scopes: Vec::new(),
         regions: Vec::new(),
         current_ret: Type::Unit,
+        current_file: None,
         loop_depth: 0,
         diags: Vec::new(),
     };
@@ -257,6 +269,8 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             EnumLayout {
                 name: e.name.clone(),
                 variants,
+                is_pub: e.is_pub,
+                file: e.file.clone(),
             },
         );
     }
@@ -269,6 +283,8 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
                 FuncSig {
                     params: params.iter().map(|p| p.to_ast_type()).collect(),
                     ret_ty: ret.to_ast_type(),
+                    is_pub: true,
+                    file: None,
                 },
             );
         }
@@ -341,12 +357,14 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             return 8;
         }
         let mut fields = Vec::new();
+        let mut field_vis = HashMap::new();
         let mut offset = 0usize;
         let mut seen = HashSet::new();
         for f in &decl.fields {
             if !seen.insert(&f.name) || f.ty.is_borrow() {
                 continue;
             }
+            field_vis.insert(f.name.clone(), f.is_pub);
             let norm_ty = match &f.ty {
                 Type::Struct(n) if enums.contains_key(n) => Type::Enum(n.clone()),
                 other => other.clone(),
@@ -381,7 +399,10 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             StructLayout {
                 name: name.to_string(),
                 fields,
+                field_vis,
                 size,
+                is_pub: decl.is_pub,
+                file: decl.file.clone(),
             },
         );
         size
@@ -415,6 +436,8 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             FuncSig {
                 params: ef.params.iter().map(|p| p.ty.clone()).collect(),
                 ret_ty: ef.ret_ty.clone(),
+                is_pub: ef.is_pub,
+                file: ef.file.clone(),
             },
         );
     }
@@ -447,6 +470,8 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             FuncSig {
                 params: f.params.iter().map(|p| checker.norm_ty(&p.ty)).collect(),
                 ret_ty: checker.norm_ty(&f.ret_ty),
+                is_pub: f.is_pub,
+                file: f.file.clone(),
             },
         );
     }
@@ -510,6 +535,11 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
         };
         for m in &tr.methods {
             let mangled = format!("{}__{}", ti.type_name, m.name);
+            if tr.is_pub {
+                if let Some(sig) = checker.funcs.get_mut(&mangled) {
+                    sig.is_pub = true;
+                }
+            }
             match checker.funcs.get(&mangled) {
                 None => checker.diags.push(
                     Diagnostic::new(

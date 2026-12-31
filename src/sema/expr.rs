@@ -58,8 +58,11 @@ impl Checker {
             }
             ExprKind::Ident(name) => match self.lookup_var(name) {
                 Some(info) => Some(info.ty.clone()),
-                None => match self.funcs.get(name) {
-                    Some(sig) => Some(Type::Fn(sig.params.clone(), Box::new(sig.ret_ty.clone()))),
+                None => match self.funcs.get(name).cloned() {
+                    Some(sig) => {
+                        self.check_visible(sig.is_pub, &sig.file, "function", name, expr.span);
+                        Some(Type::Fn(sig.params, Box::new(sig.ret_ty)))
+                    }
                     None => {
                         self.diags.push(Diagnostic::new(
                             "Z1003",
@@ -127,6 +130,7 @@ impl Checker {
                         return None;
                     }
                 };
+                self.check_visible(layout.is_pub, &layout.file, "struct", name, expr.span);
                 let mut provided = HashSet::new();
                 for (fname, fexpr) in fields {
                     provided.insert(fname.as_str());
@@ -138,6 +142,13 @@ impl Checker {
                             fexpr.span,
                         )),
                         Some((expected, _)) => {
+                            self.check_visible(
+                                layout.is_field_pub(fname),
+                                &layout.file,
+                                "field",
+                                &format!("{}.{}", name, fname),
+                                fexpr.span,
+                            );
                             if let Some(at) = actual
                                 && at != *expected {
                                     self.diags.push(Diagnostic::new(
@@ -193,9 +204,18 @@ impl Checker {
                         return None;
                     }
                 };
-                let layout = self.structs.get(&struct_name)?;
-                match layout.field(field) {
-                    Some((fty, _)) => Some(fty.clone()),
+                let layout = self.structs.get(&struct_name).cloned()?;
+                match layout.field(field).map(|(t, o)| (t.clone(), o)) {
+                    Some((fty, _)) => {
+                        self.check_visible(
+                            layout.is_field_pub(field),
+                            &layout.file,
+                            "field",
+                            &format!("{}.{}", struct_name, field),
+                            expr.span,
+                        );
+                        Some(fty)
+                    }
                     None => {
                         self.diags.push(Diagnostic::new(
                             "Z1003",
@@ -345,6 +365,7 @@ impl Checker {
                         return None;
                     }
                 };
+                self.check_visible(layout.is_pub, &layout.file, "enum", enum_name, expr.span);
                 match layout.variant(variant) {
                     None => {
                         self.diags.push(Diagnostic::new(
@@ -616,7 +637,10 @@ impl Checker {
                 let mut resolved_callee = callee.clone();
                 let mut is_method_call = false;
                 let sig = match self.funcs.get(callee).cloned() {
-                    Some(s) => s,
+                    Some(s) => {
+                        self.check_visible(s.is_pub, &s.file, "function", callee, expr.span);
+                        s
+                    }
                     None => {
                         let method_hit = args.first().and_then(|a0| {
                             let recv_ty = match &a0.kind {
@@ -631,6 +655,7 @@ impl Checker {
                             Some((mangled, s))
                         });
                         if let Some((mangled, s)) = method_hit {
+                            self.check_visible(s.is_pub, &s.file, "method", &mangled, expr.span);
                             resolved_callee = mangled;
                             is_method_call = true;
                             s
@@ -639,6 +664,8 @@ impl Checker {
                                 Some(Type::Fn(params, ret_ty)) => super::FuncSig {
                                     params,
                                     ret_ty: *ret_ty,
+                                    is_pub: true,
+                                    file: None,
                                 },
                                 _ => {
                                     self.diags.push(Diagnostic::new(
