@@ -14,31 +14,31 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     h.finalize_hex()
 }
 
-pub(crate) fn cache_dir() -> Option<PathBuf> {
+pub(crate) fn cache_dir_for(ns: &str) -> Option<PathBuf> {
     if std::env::var("ZEV_NO_CACHE").ok().as_deref() == Some("1") {
         return None;
     }
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
         && !xdg.is_empty()
     {
-        return Some(PathBuf::from(xdg).join("zev").join("check_cache_v1"));
+        return Some(PathBuf::from(xdg).join("zev").join(ns));
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        return Some(
-            PathBuf::from(home)
-                .join(".cache")
-                .join("zev")
-                .join("check_cache_v1"),
-        );
+        return Some(PathBuf::from(home).join(".cache").join("zev").join(ns));
     }
     if let Ok(local) = std::env::var("LOCALAPPDATA")
         && !local.is_empty()
     {
-        return Some(PathBuf::from(local).join("zev").join("check_cache_v1"));
+        return Some(PathBuf::from(local).join("zev").join(ns));
     }
     None
+}
+
+#[allow(dead_code)]
+pub(crate) fn cache_dir() -> Option<PathBuf> {
+    cache_dir_for("check_cache_v1")
 }
 
 fn entry_path(dir: &Path, canonical: &Path, opts: CompileOptions) -> PathBuf {
@@ -56,7 +56,11 @@ fn entry_path(dir: &Path, canonical: &Path, opts: CompileOptions) -> PathBuf {
 /// Returns `true` when `path` and every transitively imported file recorded in
 /// the last clean check still match their stored SHA-256 content hashes.
 pub fn is_check_cached(path: &Path, opts: CompileOptions) -> bool {
-    let Some(dir) = cache_dir() else {
+    is_ns_cached("check_cache_v1", path, opts)
+}
+
+pub fn is_ns_cached(ns: &str, path: &Path, opts: CompileOptions) -> bool {
+    let Some(dir) = cache_dir_for(ns) else {
         return false;
     };
     let Ok(canonical) = fs::canonicalize(path) else {
@@ -92,7 +96,11 @@ pub fn is_check_cached(path: &Path, opts: CompileOptions) -> bool {
 
 /// Persist the SHA-256 content hashes of `deps` for a clean, warning-free check.
 pub fn store_check_cache(path: &Path, opts: CompileOptions, deps: &[PathBuf]) {
-    let Some(dir) = cache_dir() else {
+    store_ns_cache("check_cache_v1", path, opts, deps);
+}
+
+pub fn store_ns_cache(ns: &str, path: &Path, opts: CompileOptions, deps: &[PathBuf]) {
+    let Some(dir) = cache_dir_for(ns) else {
         return;
     };
     let Ok(canonical) = fs::canonicalize(path) else {

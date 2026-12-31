@@ -79,6 +79,12 @@ pub fn check_file(path: &Path) -> Result<IrModule, Vec<Diagnostic>> {
     check_file_with(path, CompileOptions::default())
 }
 
+pub fn test_dep_files(path: &Path) -> Vec<std::path::PathBuf> {
+    loader::load_program_with_deps(path)
+        .map(|(_, deps)| deps)
+        .unwrap_or_default()
+}
+
 fn c_abi_type(ty: &Type, structs: &std::collections::HashMap<String, sema::StructLayout>) -> Option<String> {
     if *ty == Type::Unit {
         return Some("void".to_string());

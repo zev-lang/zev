@@ -318,6 +318,7 @@ fn main() {
     let mut dump_ir = false;
     let mut dump_asm = false;
     let mut release = false;
+    let mut no_cache = false;
     let mut fmt_stdout = false;
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
@@ -352,6 +353,7 @@ fn main() {
             "--dump-ir" => dump_ir = true,
             "--dump-asm" => dump_asm = true,
             "--release" => release = true,
+            "--no-cache" => no_cache = true,
             "--link" => {
                 i += 1;
                 if i >= args.len() {
@@ -805,17 +807,28 @@ fn main() {
             }
             let mut passed = 0usize;
             let mut failed = 0usize;
+            let mut skipped_files = 0usize;
             let mut json_items: Vec<String> = Vec::new();
             let mut seen_tests = std::collections::HashSet::new();
-            let mut all_tests = Vec::new();
+            let mut all_tests: Vec<(usize, zev::CompiledTest)> = Vec::new();
+            let mut file_stats: Vec<(PathBuf, usize, usize)> = Vec::new(); // (path, total, failures)
+            let use_test_cache = !no_cache && run_args.is_empty();
             for tf in &test_files {
+                if use_test_cache && zev::cache::is_ns_cached("test_cache_v1", tf, opts) {
+                    skipped_files += 1;
+                    continue;
+                }
                 match compile_tests_file(tf, opts) {
                     Ok(ts) => {
+                        let fidx = file_stats.len();
+                        let mut count = 0usize;
                         for t in ts {
                             if seen_tests.insert(t.name.clone()) {
-                                all_tests.push(t);
+                                all_tests.push((fidx, t));
+                                count += 1;
                             }
                         }
+                        file_stats.push((tf.clone(), count, 0));
                     }
                     Err(diags) => {
                         let tf_str = tf.display().to_string();
@@ -831,15 +844,25 @@ fn main() {
             if all_tests.is_empty() {
                 if error_format == ErrorFormat::Json {
                     println!("{{\"passed\":0,\"failed\":0,\"tests\":[]}}");
+                } else if skipped_files > 0 {
+                    println!("running 0 tests ({} unchanged file(s) cached)", skipped_files);
                 } else {
                     println!("running 0 tests");
                 }
                 return;
             }
             if error_format == ErrorFormat::Human {
-                println!("running {} test(s)", all_tests.len());
+                if skipped_files > 0 {
+                    println!(
+                        "running {} test(s) ({} unchanged file(s) cached)",
+                        all_tests.len(),
+                        skipped_files
+                    );
+                } else {
+                    println!("running {} test(s)", all_tests.len());
+                }
             }
-            for (idx, t) in all_tests.iter().enumerate() {
+            for (idx, (fidx, t)) in all_tests.iter().enumerate() {
                 let tmp = TempFile::new(
                     env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx)),
                 );
@@ -855,6 +878,7 @@ fn main() {
                     passed += 1;
                 } else {
                     failed += 1;
+                    file_stats[*fidx].2 += 1;
                 }
                 if error_format == ErrorFormat::Json {
                     json_items.push(format!("{{\"name\":\"{}\",\"ok\":{}}}", t.name, ok));
@@ -862,6 +886,14 @@ fn main() {
                     println!("  test {} ... ok", t.name);
                 } else {
                     println!("  test {} ... FAILED", t.name);
+                }
+            }
+            if use_test_cache {
+                for (tf, total, fails) in &file_stats {
+                    if *total > 0 && *fails == 0 {
+                        let deps = zev::test_dep_files(tf);
+                        zev::cache::store_ns_cache("test_cache_v1", tf, opts, &deps);
+                    }
                 }
             }
             if error_format == ErrorFormat::Json {
@@ -1171,7 +1203,7 @@ fn print_usage() {
     eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--dump-ir] [--dump-asm] [--json]");
     eprintln!("  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]");
     eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");
-    eprintln!("  zev test      [file.zev|dir] [--target <triple>] [--release] [--json]");
+    eprintln!("  zev test      [file.zev|dir] [--target <triple>] [--release] [--no-cache] [--json]");
     eprintln!("  zev fmt       [file.zev] [--check] [--stdout]");
     eprintln!("  zev explain   <Zxxxx> [--json]");
     eprintln!("  zev lock      (resolve local deps, check semver, write zev.lock with sha256)");
