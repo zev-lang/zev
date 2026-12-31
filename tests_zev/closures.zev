@@ -1,0 +1,68 @@
+fn apply(x: i64, f: fn(i64) -> i64) -> i64 {
+    return f(x)
+}
+
+fn apply_twice(x: i64, f: fn(i64) -> i64) -> i64 {
+    return apply(apply(x, f), f)
+}
+
+fn run_thunk(f: fn() -> i64) -> i64 {
+    return f()
+}
+
+@test
+fn test_non_capturing_closure() -> i64 {
+    let inc = |x: i64| x + 1
+    if inc(41) != 42 {
+        return 1
+    }
+    if apply(10, |x: i64| x * 3) != 30 {
+        return 2
+    }
+    let z = || 7
+    if z() != 7 || run_thunk(z) != 7 {
+        return 3
+    }
+    return 0
+}
+
+@test
+fn test_capturing_closure_local_and_higher_order() -> i64 {
+    let k: i64 = 10
+    let scale: i64 = 2
+    let f = |x: i64| x * scale + k
+    if f(5) != 20 {
+        return 1
+    }
+    if apply(6, f) != 22 {
+        return 2
+    }
+    if apply(7, |x: i64| x + k) != 17 {
+        return 3
+    }
+    if apply_twice(3, |x: i64| x + k) != 23 {
+        return 4
+    }
+    let thunk = || k + scale
+    if run_thunk(thunk) != 12 {
+        return 5
+    }
+    return 0
+}
+
+@test
+fn test_capturing_closure_block_body_and_shadowing() -> i64 {
+    let x: i64 = 100
+    let k: i64 = 5
+    let g = |x: i64| -> i64 {
+        let t = x + k
+        return t * 2
+    }
+    if g(4) != 18 {
+        return 1
+    }
+    if x != 100 {
+        return 2
+    }
+    return 0
+}

@@ -148,6 +148,7 @@ fn warn_walk_expr(expr: &Expr, used: &mut HashSet<String>) {
             warn_walk_expr(then_expr, used);
             warn_walk_expr(else_expr, used);
         }
+        ExprKind::Closure { .. } => {}
         ExprKind::Call { args, .. } => {
             for a in args {
                 warn_walk_expr(a, used);

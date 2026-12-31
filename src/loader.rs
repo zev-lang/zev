@@ -352,6 +352,9 @@ fn expand_include_str_expr(
             expand_include_str_expr(then_expr, base_dir, file_label)?;
             expand_include_str_expr(else_expr, base_dir, file_label)?;
         }
+        ExprKind::Closure { body, .. } => {
+            expand_include_str_block(body, base_dir, file_label)?;
+        }
         ExprKind::Int(_)
         | ExprKind::FloatBits(_)
         | ExprKind::Bool(_)

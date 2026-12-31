@@ -461,6 +461,19 @@ fn subst_expr(expr: &mut Expr, map: &HashMap<String, Type>) {
             subst_expr(then_expr, map);
             subst_expr(else_expr, map);
         }
+        ExprKind::Closure {
+            params,
+            ret_ty,
+            body,
+        } => {
+            for p in params {
+                p.ty = subst_type(&p.ty, map);
+            }
+            if let Some(rt) = ret_ty {
+                *rt = subst_type(rt, map);
+            }
+            subst_block(body, map);
+        }
         ExprKind::StrInterp(parts) => {
             for p in parts {
                 if let StrPart::Expr(e) = p {
@@ -607,6 +620,19 @@ fn rewrite_expr(ctx: &mut MonoCtx, expr: &mut Expr) {
             rewrite_expr(ctx, cond);
             rewrite_expr(ctx, then_expr);
             rewrite_expr(ctx, else_expr);
+        }
+        ExprKind::Closure {
+            params,
+            ret_ty,
+            body,
+        } => {
+            for p in params {
+                ensure_type_instantiated(ctx, &p.ty, p.span);
+            }
+            if let Some(rt) = ret_ty {
+                ensure_type_instantiated(ctx, rt, span);
+            }
+            rewrite_block(ctx, body);
         }
         ExprKind::StrInterp(parts) => {
             for p in parts {

@@ -16,7 +16,24 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Ident(name) if name == "None" => {
                 Type::Option(Box::new(Type::TypeParam("_".to_string())))
             }
-            ExprKind::Ident(name) => self.lookup_var(name).1,
+            ExprKind::Ident(name) => self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|s| s.get(name))
+                .map(|b| b.ty.clone())
+                .unwrap_or_else(|| {
+                    if let Some(ptys) = self.func_param_tys.get(name) {
+                        let rty = self
+                            .func_ast_ret_tys
+                            .get(name)
+                            .cloned()
+                            .unwrap_or(Type::Unit);
+                        Type::Fn(ptys.clone(), Box::new(rty))
+                    } else {
+                        Type::I64
+                    }
+                }),
             ExprKind::Call { callee, args, .. }
                 if callee == "as_str"
                     && !self.func_param_tys.contains_key("as_str")

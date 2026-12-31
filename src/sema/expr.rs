@@ -952,6 +952,9 @@ impl Checker {
                     }
                 }
             }
+            ExprKind::Closure { .. } => {
+                unreachable!("closures are expanded before sema")
+            }
             ExprKind::Cast {
                 expr: inner,
                 target,

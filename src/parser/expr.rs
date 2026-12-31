@@ -307,6 +307,8 @@ impl Parser {
                 })
             }
             TokenKind::If => self.parse_if_expr(tok.span),
+            TokenKind::Pipe => self.parse_closure_expr(tok.span, false),
+            TokenKind::OrOr => self.parse_closure_expr(tok.span, true),
             TokenKind::LParen => {
                 let expr = self.parse_expr(0)?;
                 let close = self.expect(&TokenKind::RParen, "')'")?;
@@ -663,6 +665,62 @@ impl Parser {
                 else_expr: Box::new(else_expr),
             },
             span: if_span.merge(end_span),
+        })
+    }
+
+    fn parse_closure_expr(
+        &mut self,
+        start_span: crate::diag::Span,
+        empty: bool,
+    ) -> Result<Expr, ()> {
+        let mut params = Vec::new();
+        if !empty {
+            while !matches!(self.peek_kind(), TokenKind::Pipe | TokenKind::Eof) {
+                let (pname, pspan) = self.expect_ident("closure parameter name")?;
+                self.expect(&TokenKind::Colon, "':' in closure parameter")?;
+                let pty = self.parse_type()?;
+                params.push(Param {
+                    name: pname,
+                    ty: pty,
+                    span: pspan,
+                });
+                if matches!(self.peek_kind(), TokenKind::Comma) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::Pipe, "'|'")?;
+        }
+        let ret_ty = if matches!(self.peek_kind(), TokenKind::Arrow) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let (body, end_span) = if matches!(self.peek_kind(), TokenKind::LBrace) {
+            let b = self.parse_block()?;
+            let e = b.span;
+            (b, e)
+        } else {
+            let expr = self.parse_expr(0)?;
+            let e = expr.span;
+            let b = Block {
+                stmts: vec![Stmt::Return {
+                    value: Some(expr),
+                    span: e,
+                }],
+                span: e,
+            };
+            (b, e)
+        };
+        Ok(Expr {
+            kind: ExprKind::Closure {
+                params,
+                ret_ty,
+                body,
+            },
+            span: start_span.merge(end_span),
         })
     }
 }

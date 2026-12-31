@@ -963,6 +963,7 @@ impl<'a> FuncLowerer<'a> {
                     dst
                 }
             }
+            ExprKind::Closure { .. } => unreachable!("closures are expanded before IR lowering"),
             ExprKind::Try(inner) => {
                 let (tag, val) = self.lower_pair_expr(inner);
                 let ok_bb = self.new_block();

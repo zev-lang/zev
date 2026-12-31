@@ -78,6 +78,7 @@ impl<'a> FuncLowerer<'a> {
                 _ => Type::Bool,
             },
             ExprKind::If { then_expr, .. } => self.infer_expr_type(then_expr),
+            ExprKind::Closure { .. } => unreachable!("closures are expanded before IR lowering"),
             ExprKind::Call { callee, .. } if crate::builtins::return_type(callee).is_some() => {
                 crate::builtins::return_type(callee).unwrap()
             }

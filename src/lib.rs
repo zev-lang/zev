@@ -2,6 +2,7 @@ pub(crate) mod ast;
 pub(crate) mod backend;
 pub(crate) mod builtins;
 pub mod cache;
+pub(crate) mod closures;
 pub(crate) mod consts;
 pub(crate) mod derive;
 pub mod diag;
@@ -70,6 +71,7 @@ pub fn check_source_with(source: &str, opts: CompileOptions) -> Result<IrModule,
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
+    closures::expand_closures(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     Ok(ir)
@@ -112,6 +114,7 @@ pub fn emit_c_header_file(path: &Path) -> Result<String, Vec<Diagnostic>> {
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
+    closures::expand_closures(&mut ast)?;
     let has_main = ast.functions.iter().any(|f| f.name == "main");
     let sema_res = if is_library_path(path) || !has_main {
         sema::check_lib(&ast)?
@@ -204,6 +207,7 @@ pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Ve
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
+    closures::expand_closures(&mut ast)?;
     let has_main = ast.functions.iter().any(|f| f.name == "main");
     let has_tests = ast.functions.iter().any(|f| f.is_test);
     let sema_res = if is_library_path(path) || (!has_main && has_tests) {
@@ -225,6 +229,7 @@ pub fn check_file_cached(path: &Path, opts: CompileOptions) -> Result<bool, Vec<
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
+    closures::expand_closures(&mut ast)?;
     let has_main = ast.functions.iter().any(|f| f.name == "main");
     let has_tests = ast.functions.iter().any(|f| f.is_test);
     let _sema_res = if is_library_path(path) || (!has_main && has_tests) {
@@ -246,6 +251,7 @@ pub(crate) fn compile_program_owned(
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
+    closures::expand_closures(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     if opts.optimize {

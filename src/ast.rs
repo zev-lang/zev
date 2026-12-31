@@ -504,6 +504,11 @@ pub enum ExprKind {
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
     },
+    Closure {
+        params: Vec<Param>,
+        ret_ty: Option<Type>,
+        body: Block,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
