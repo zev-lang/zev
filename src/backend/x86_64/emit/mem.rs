@@ -3,7 +3,7 @@ use crate::format::pe;
 use crate::ir::*;
 
 use super::super::encoder::Reg;
-use super::super::{FixupTarget, REGION_BYTES};
+use super::super::{FREESTANDING_REGION_BYTES, FixupTarget, REGION_BYTES};
 use super::{EmitCtx, ValLoc};
 
 impl<'a> EmitCtx<'a> {
@@ -17,10 +17,21 @@ impl<'a> EmitCtx<'a> {
         match inst {
             Inst::RegionEnter { state_slot } => {
                 let base_disp = self.slot_disp(*state_slot);
-                if self.abi.target == Target::WindowsX86_64 {
+                let chunk_bytes = if self.freestanding {
+                    FREESTANDING_REGION_BYTES
+                } else {
+                    REGION_BYTES
+                };
+                if self.freestanding {
+                    self.enc.emit_mov_edi_imm32(chunk_bytes as u32);
+                    self.enc
+                        .emit_call_fixup(FixupTarget::Func("__zev_alloc_pages".to_string()));
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit_je_fixup(FixupTarget::Trap);
+                } else if self.abi.target == Target::WindowsX86_64 {
                     self.enc.emit_sub_rsp_imm32(0x28);
                     self.enc.emit(&[0x31, 0xC9]); // lpAddress = NULL
-                    self.enc.emit_mov_edx_imm32(REGION_BYTES as u32);
+                    self.enc.emit_mov_edx_imm32(chunk_bytes as u32);
                     self.enc.emit(&[0x41, 0xB8]); // MEM_COMMIT | MEM_RESERVE
                     self.enc.code.extend_from_slice(&0x3000u32.to_le_bytes());
                     self.enc.emit(&[0x41, 0xB9]); // PAGE_READWRITE
@@ -28,6 +39,8 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_mov_rax_iat_fixup(pe::IAT_VIRTUAL_ALLOC);
                     self.enc.emit(&[0xFF, 0x10]);
                     self.enc.emit_add_reg_imm32(Reg::Rsp, 0x28);
+                    self.enc.emit_test_rax_rax();
+                    self.enc.emit_jle_fixup(FixupTarget::Trap);
                 } else {
                     let mut jnz_cached: Vec<usize> = Vec::new();
                     if self.use_region_cache && self.abi.target == Target::LinuxX86_64 {
@@ -49,7 +62,7 @@ impl<'a> EmitCtx<'a> {
                     }
                     self.enc.emit_mov_eax_imm32(self.abi.sys_mmap);
                     self.enc.emit_xor_edi_edi();
-                    self.enc.emit_mov_esi_imm32(REGION_BYTES as u32);
+                    self.enc.emit_mov_esi_imm32(chunk_bytes as u32);
                     self.enc.emit_mov_edx_imm32(3); // PROT_READ | PROT_WRITE
                     self.enc.emit_mov_r10d_imm32(self.abi.mmap_flags);
                     self.enc.emit_mov_r8_imm64(-1);
@@ -64,14 +77,10 @@ impl<'a> EmitCtx<'a> {
                         }
                     }
                 }
-                if !(self.use_region_cache && self.abi.target == Target::LinuxX86_64) {
-                    self.enc.emit_test_rax_rax();
-                    self.enc.emit_jle_fixup(FixupTarget::Trap);
-                }
                 // Init linked-chunk header: [rax+0] = prev (0), [rax+8] = chunk_size
                 self.enc.emit(&[0x48, 0xC7, 0x00, 0, 0, 0, 0]);
                 self.enc.emit(&[0x48, 0xC7, 0x40, 0x08]);
-                self.enc.emit_i32(REGION_BYTES);
+                self.enc.emit_i32(chunk_bytes);
                 self.enc.emit_store_rbp_rax(base_disp);
                 self.enc.emit(&[0x48, 0x83, 0xC0, 16]); // cursor = base + 16
                 self.enc.emit_store_rbp_rax(base_disp + 8);

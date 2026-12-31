@@ -80,17 +80,22 @@ pub fn emit_elf64_object(input: &ObjInput) -> Vec<u8> {
 }
 
 pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
+    let has_data = !input.data.is_empty();
     let mut shstrtab = vec![0u8];
     let sh_text_name = push_str(&mut shstrtab, ".text");
     let sh_rodata_name = push_str(&mut shstrtab, ".rodata");
     let sh_bss_name = push_str(&mut shstrtab, ".bss");
+    let sh_data_name = if has_data {
+        Some(push_str(&mut shstrtab, ".data"))
+    } else {
+        None
+    };
     let sh_rela_text_name = push_str(&mut shstrtab, ".rela.text");
     let sh_symtab_name = push_str(&mut shstrtab, ".symtab");
     let sh_strtab_name = push_str(&mut shstrtab, ".strtab");
     let sh_shstrtab_name = push_str(&mut shstrtab, ".shstrtab");
 
     let mut strtab = vec![0u8];
-    let main_name_off = push_str(&mut strtab, "main");
 
     let mut symtab = Vec::new();
     // 0: STN_UNDEF
@@ -103,20 +108,23 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     emit_sym(&mut symtab, 0, (STB_LOCAL << 4) | STT_SECTION, 7, 0, 0);
 
     let first_global: u32 = 4;
-    // 4: global `main`
-    emit_sym(
-        &mut symtab,
-        main_name_off,
-        (STB_GLOBAL << 4) | STT_FUNC,
-        1,
-        input.main_offset,
-        0,
-    );
+    let mut next_sym = first_global;
+    if input.has_main {
+        let main_name_off = push_str(&mut strtab, "main");
+        emit_sym(
+            &mut symtab,
+            main_name_off,
+            (STB_GLOBAL << 4) | STT_FUNC,
+            1,
+            input.main_offset,
+            0,
+        );
+        next_sym += 1;
+    }
 
     let mut sym_indices: HashMap<&str, u32> = HashMap::new();
-    let mut next_sym = 5u32;
     for (exp_name, exp_off) in &input.export_syms {
-        if exp_name == "main" {
+        if input.has_main && exp_name == "main" {
             continue;
         }
         let off = push_str(&mut strtab, exp_name);
@@ -166,6 +174,15 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     let rodata_off = align_up(out.len(), 8);
     out.resize(rodata_off, 0);
     out.extend_from_slice(&input.rodata);
+
+    let data_off = if has_data {
+        let off = align_up(out.len(), 8);
+        out.resize(off, 0);
+        out.extend_from_slice(&input.data);
+        off
+    } else {
+        0
+    };
 
     let rela_off = align_up(out.len(), 8);
     out.resize(rela_off, 0);
@@ -264,14 +281,29 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
         SHT_NOBITS,
         SHF_WRITE | SHF_ALLOC,
         0,
-        128, // argc (8) + argv (8) + envp (8) + region caches (64) + spare
+        input.bss_size,
         0,
         0,
         16,
         0,
     ); // 7: .bss
+    if let Some(dname) = sh_data_name {
+        emit_shdr(
+            &mut out,
+            dname,
+            SHT_PROGBITS,
+            SHF_WRITE | SHF_ALLOC,
+            data_off as u64,
+            input.data.len() as u64,
+            0,
+            0,
+            8,
+            0,
+        ); // 8: .data
+    }
 
     // Write ELF64 header
+    let shnum: u16 = if has_data { 9 } else { 8 };
     let mut hdr = [0u8; 64];
     hdr[0..4].copy_from_slice(b"\x7FELF");
     hdr[4] = 2; // EI_CLASS: 64-bit
@@ -283,9 +315,41 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
     hdr[40..48].copy_from_slice(&(shoff as u64).to_le_bytes()); // e_shoff
     hdr[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
     hdr[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
-    hdr[60..62].copy_from_slice(&8u16.to_le_bytes()); // e_shnum
+    hdr[60..62].copy_from_slice(&shnum.to_le_bytes()); // e_shnum
     hdr[62..64].copy_from_slice(&6u16.to_le_bytes()); // e_shstrndx
     out[0..64].copy_from_slice(&hdr);
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emits_data_section_custom_bss_and_optional_main() {
+        let obj = emit_elf64_object_for_arch(
+            &ObjInput {
+                text: vec![0xC3],
+                rodata: Vec::new(),
+                data: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                bss_size: 4096,
+                has_main: false,
+                main_offset: 0,
+                export_syms: vec![("kentry".to_string(), 0)],
+                extern_syms: Vec::new(),
+                relocs: Vec::new(),
+            },
+            EM_X86_64,
+        );
+        assert_eq!(&obj[0..4], b"\x7FELF");
+        assert_eq!(u16::from_le_bytes([obj[60], obj[61]]), 9);
+        let shoff = u64::from_le_bytes(obj[40..48].try_into().unwrap()) as usize;
+        // Section 7 is .bss (offset 7 * 64), sh_size is at +32.
+        let bss_sz = u64::from_le_bytes(obj[shoff + 7 * 64 + 32..shoff + 7 * 64 + 40].try_into().unwrap());
+        assert_eq!(bss_sz, 4096);
+        // Section 8 is .data, sh_size is at +32.
+        let data_sz = u64::from_le_bytes(obj[shoff + 8 * 64 + 32..shoff + 8 * 64 + 40].try_into().unwrap());
+        assert_eq!(data_sz, 8);
+    }
 }

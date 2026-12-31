@@ -280,9 +280,14 @@ pub(super) fn emit_path_syscall_helper(enc: &mut Encoder, abi: SysAbi, sysno: u6
 }
 
 /// Emit `__zev_region_grow(x0: state_ptr, x1: need_bytes) -> x0: alloc_ptr`.
-/// Allocates a new anonymous mmap chunk of size `max(REGION_BYTES, align_4k(need_bytes + 16))`,
+/// Allocates a new chunk of size `max(min_chunk, align_4k(need_bytes + 16))`,
 /// links `[new+0] = old_base`, `[new+8] = chunk_size`, updates `[state_ptr+0]` and `[state_ptr+8]`.
-pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
+pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi, freestanding: bool) {
+    let min_chunk = if freestanding {
+        FREESTANDING_REGION_BYTES
+    } else {
+        REGION_BYTES
+    };
     enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
     enc.emit_u32(0x9100_03FD); // mov x29, sp
     enc.emit_sub_sp(32);
@@ -290,27 +295,34 @@ pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_store_fp(X0, -8); // state_ptr
     enc.emit_store_fp(X1, -16); // need_bytes
 
-    // chunk_size = max(REGION_BYTES, (need_bytes + 16 + 4095) & !4095)
+    // chunk_size = max(min_chunk, (need_bytes + 16 + 4095) & !4095)
     enc.emit_mov_imm64(X9, 16 + 4095);
     enc.emit_add(X1, X1, X9);
     enc.emit_mov_imm64(X9, -4096);
     enc.emit_and(X1, X1, X9);
-    enc.emit_mov_imm64(X9, REGION_BYTES);
+    enc.emit_mov_imm64(X9, min_chunk);
     enc.emit_cmp_rr(X1, X9);
-    enc.emit_bcond_imm(COND_CS, 2); // if x1 >= REGION_BYTES skip next insn
+    enc.emit_bcond_imm(COND_CS, 2); // if x1 >= min_chunk skip next insn
     enc.emit_mov_rr(X1, X9);
     enc.emit_store_fp(X1, -24); // chunk_size
 
-    // mmap(0, chunk_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
-    enc.emit_mov_imm64(X0, 0);
-    enc.emit_mov_imm64(X2, 3);
-    enc.emit_mov_imm64(X3, abi.mmap_flags as i64);
-    enc.emit_mov_imm64(X4, -1);
-    enc.emit_mov_imm64(X5, 0);
-    enc.emit_mov_imm64(abi.sys_reg, abi.sys_mmap as i64);
-    enc.emit_svc(abi.svc_imm);
-    enc.emit_cmp_reg_imm0(X0);
-    enc.emit_bcond_fixup(COND_LE, FixupTarget::Trap);
+    if freestanding {
+        enc.emit_mov_rr(X0, X1); // size = chunk_size
+        enc.emit_bl_fixup(FixupTarget::Func("__zev_alloc_pages".to_string()));
+        enc.emit_cmp_reg_imm0(X0);
+        enc.emit_bcond_fixup(COND_EQ, FixupTarget::Trap);
+    } else {
+        // mmap(0, chunk_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0)
+        enc.emit_mov_imm64(X0, 0);
+        enc.emit_mov_imm64(X2, 3);
+        enc.emit_mov_imm64(X3, abi.mmap_flags as i64);
+        enc.emit_mov_imm64(X4, -1);
+        enc.emit_mov_imm64(X5, 0);
+        enc.emit_mov_imm64(abi.sys_reg, abi.sys_mmap as i64);
+        enc.emit_svc(abi.svc_imm);
+        enc.emit_cmp_reg_imm0(X0);
+        enc.emit_bcond_fixup(COND_LE, FixupTarget::Trap);
+    }
 
     // Link header: [new + 0] = old_base, [new + 8] = chunk_size
     enc.emit_load_fp(X9, -8); // state_ptr
@@ -332,8 +344,8 @@ pub(super) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_u32(0xD65F_03C0); // ret
 }
 
-/// Emit `__zev_region_free(x0: head_chunk)` — walks linked chunks and unmaps each via SYS_munmap.
-pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
+/// Emit `__zev_region_free(x0: head_chunk)` — walks linked chunks and releases each via `__zev_free_pages` or SYS_munmap.
+pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi, freestanding: bool) {
     enc.emit_u32(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
     enc.emit_u32(0x9100_03FD); // mov x29, sp
     enc.emit_sub_sp(16);
@@ -345,8 +357,12 @@ pub(super) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_ldr_uimm(X9, X0, 0); // prev
     enc.emit_store_fp(X9, -8);
     enc.emit_ldr_uimm(X1, X0, 1); // size
-    enc.emit_mov_imm64(abi.sys_reg, abi.sys_munmap as i64);
-    enc.emit_svc(abi.svc_imm);
+    if freestanding {
+        enc.emit_bl_fixup(FixupTarget::Func("__zev_free_pages".to_string()));
+    } else {
+        enc.emit_mov_imm64(abi.sys_reg, abi.sys_munmap as i64);
+        enc.emit_svc(abi.svc_imm);
+    }
     enc.emit_load_fp(X0, -8); // prev
     let rel_back = (loop_top as i32) - (enc.word_len() as i32);
     enc.emit_b_imm(rel_back);

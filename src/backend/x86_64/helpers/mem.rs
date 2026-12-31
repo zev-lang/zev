@@ -2,7 +2,9 @@ use crate::Target;
 use crate::format::pe;
 
 use super::super::encoder::{Encoder, Reg};
-use super::super::{BSS_VADDR, FixupTarget, REGION_BYTES, SysAbi};
+use super::super::{
+    BSS_VADDR, FREESTANDING_REGION_BYTES, FixupTarget, REGION_BYTES, SysAbi,
+};
 
 pub(in crate::backend::x86_64) const REGION_CACHE_SLOTS: usize = 4;
 pub(in crate::backend::x86_64) const REGION_CACHE_STD: u64 = BSS_VADDR + 0x18; // 4 * 8 = 32 bytes
@@ -98,7 +100,13 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
     enc: &mut Encoder,
     abi: SysAbi,
     use_cache: bool,
+    freestanding: bool,
 ) {
+    let min_chunk = if freestanding {
+        FREESTANDING_REGION_BYTES
+    } else {
+        REGION_BYTES
+    };
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
@@ -110,13 +118,13 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
     enc.emit_add_reg_imm32(Reg::Rax, 16 + 4095);
     enc.emit(&[0x48, 0x25]); // and rax, -4096
     enc.code.extend_from_slice(&(-4096i32).to_le_bytes());
-    enc.emit_cmp_reg_imm32(Reg::Rax, REGION_BYTES);
+    enc.emit_cmp_reg_imm32(Reg::Rax, min_chunk);
     enc.emit(&[0x73, 0x05]); // jae +5
-    enc.emit_mov_eax_imm32(REGION_BYTES as u32);
+    enc.emit_mov_eax_imm32(min_chunk as u32);
     enc.emit(&[0x48, 0x89, 0x45, 0xE8]); // [rbp - 24] = chunk_size
 
     let mut have_jumps: Vec<usize> = Vec::new();
-    if use_cache && abi.target == Target::LinuxX86_64 {
+    if use_cache && !freestanding && abi.target == Target::LinuxX86_64 {
         // Choose lock-free 4-slot cache: REGION_CACHE_STD for 1 MiB, REGION_CACHE_LARGE otherwise.
         enc.emit_cmp_reg_imm32(Reg::Rax, REGION_BYTES);
         enc.emit(&[0x75, 0x00]); // jne .large_slot
@@ -167,8 +175,13 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
         enc.emit(&[0x48, 0x8B, 0x45, 0xE8]); // mov rax, [rbp - 24] (chunk_size)
     }
 
-    // Allocate new chunk (VirtualAlloc on Windows, mmap on POSIX)
-    if abi.target == Target::WindowsX86_64 {
+    // Allocate new chunk (freestanding hook, VirtualAlloc on Windows, or mmap on POSIX)
+    if freestanding {
+        enc.emit_mov_rr(Reg::Rdi, Reg::Rax); // size = chunk_size
+        enc.emit_call_fixup(FixupTarget::Func("__zev_alloc_pages".to_string()));
+        enc.emit_test_rax_rax();
+        enc.emit_je_fixup(FixupTarget::Trap);
+    } else if abi.target == Target::WindowsX86_64 {
         enc.emit_sub_rsp_imm32(0x28);
         enc.emit_mov_rr(Reg::Rdx, Reg::Rax); // dwSize = chunk_size
         enc.emit(&[0x31, 0xC9]); // lpAddress = NULL
@@ -179,6 +192,8 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
         enc.emit_mov_rax_iat_fixup(pe::IAT_VIRTUAL_ALLOC);
         enc.emit(&[0xFF, 0x10]); // call [rax]
         enc.emit_add_reg_imm32(Reg::Rsp, 0x28);
+        enc.emit_test_rax_rax();
+        enc.emit_jle_fixup(FixupTarget::Trap);
     } else {
         enc.emit_mov_rr(Reg::Rsi, Reg::Rax);
         enc.emit_xor_edi_edi();
@@ -188,9 +203,9 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
         enc.emit_xor_r9d_r9d();
         enc.emit_mov_eax_imm32(abi.sys_mmap);
         enc.emit_syscall();
+        enc.emit_test_rax_rax();
+        enc.emit_jle_fixup(FixupTarget::Trap);
     }
-    enc.emit_test_rax_rax();
-    enc.emit_jle_fixup(FixupTarget::Trap);
 
     if !have_jumps.is_empty() {
         let have_chunk = enc.len();
@@ -220,12 +235,30 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
     enc.emit_ret();
 }
 
-/// Emit `__zev_region_free(rdi: head_chunk)` — releases every linked chunk (`VirtualFree` / `SYS_munmap`).
+/// Emit `__zev_region_free(rdi: head_chunk)` — releases every linked chunk (`__zev_free_pages`, `VirtualFree`, or `SYS_munmap`).
 pub(in crate::backend::x86_64) fn emit_region_free_helper(
     enc: &mut Encoder,
     abi: SysAbi,
     use_cache: bool,
+    freestanding: bool,
 ) {
+    if freestanding {
+        let loop_top = enc.len();
+        enc.emit(&[0x48, 0x85, 0xFF]); // test rdi, rdi
+        enc.emit(&[0x74, 0x00]); // jz done
+        let jz_done = enc.len() - 1;
+        enc.emit(&[0x48, 0x8B, 0x07]); // mov rax, [rdi + 0] (prev)
+        enc.emit(&[0x48, 0x8B, 0x77, 0x08]); // mov rsi, [rdi + 8] (size)
+        enc.emit(&[0x50]); // push rax (saves prev & aligns rsp to 16 bytes for C call)
+        enc.emit_call_fixup(FixupTarget::Func("__zev_free_pages".to_string()));
+        enc.emit(&[0x5F]); // pop rdi (prev)
+        let rel = (loop_top as isize) - ((enc.len() + 2) as isize);
+        enc.emit(&[0xEB, rel as i8 as u8]); // jmp loop_top
+        let done = enc.len();
+        enc.code[jz_done] = ((done as isize) - ((jz_done + 1) as isize)) as i8 as u8;
+        enc.emit_ret();
+        return;
+    }
     if abi.target == Target::WindowsX86_64 {
         enc.emit_push_rbp();
         enc.emit_mov_rbp_rsp();

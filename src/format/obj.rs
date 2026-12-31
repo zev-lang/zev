@@ -12,6 +12,9 @@ pub struct ObjReloc {
 pub struct ObjInput {
     pub text: Vec<u8>,
     pub rodata: Vec<u8>,
+    pub data: Vec<u8>,
+    pub bss_size: u64,
+    pub has_main: bool,
     pub main_offset: u64,
     pub export_syms: Vec<(String, u64)>,
     pub extern_syms: Vec<String>,

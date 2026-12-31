@@ -8,20 +8,33 @@ impl<'a> EmitCtx<'a> {
         match inst {
             Inst::RegionEnter { state_slot } => {
                 let base_disp = self.slot_disp(*state_slot);
-                self.enc.emit_mov_imm64(X0, 0);
-                self.enc.emit_mov_imm64(X1, REGION_BYTES);
-                self.enc.emit_mov_imm64(X2, 3); // PROT_READ | PROT_WRITE
-                self.enc.emit_mov_imm64(X3, self.abi.mmap_flags as i64);
-                self.enc.emit_mov_imm64(X4, -1);
-                self.enc.emit_mov_imm64(X5, 0);
-                self.enc
-                    .emit_mov_imm64(self.abi.sys_reg, self.abi.sys_mmap as i64);
-                self.enc.emit_svc(self.abi.svc_imm);
-                self.enc.emit_cmp_reg_imm0(X0);
-                self.enc.emit_bcond_fixup(COND_LE, FixupTarget::Trap);
-                // Init chunk header: [x0 + 0] = prev (0), [x0 + 8] = REGION_BYTES
+                let chunk_bytes = if self.freestanding {
+                    FREESTANDING_REGION_BYTES
+                } else {
+                    REGION_BYTES
+                };
+                if self.freestanding {
+                    self.enc.emit_mov_imm64(X0, chunk_bytes);
+                    self.enc
+                        .emit_bl_fixup(FixupTarget::Func("__zev_alloc_pages".to_string()));
+                    self.enc.emit_cmp_reg_imm0(X0);
+                    self.enc.emit_bcond_fixup(COND_EQ, FixupTarget::Trap);
+                } else {
+                    self.enc.emit_mov_imm64(X0, 0);
+                    self.enc.emit_mov_imm64(X1, chunk_bytes);
+                    self.enc.emit_mov_imm64(X2, 3); // PROT_READ | PROT_WRITE
+                    self.enc.emit_mov_imm64(X3, self.abi.mmap_flags as i64);
+                    self.enc.emit_mov_imm64(X4, -1);
+                    self.enc.emit_mov_imm64(X5, 0);
+                    self.enc
+                        .emit_mov_imm64(self.abi.sys_reg, self.abi.sys_mmap as i64);
+                    self.enc.emit_svc(self.abi.svc_imm);
+                    self.enc.emit_cmp_reg_imm0(X0);
+                    self.enc.emit_bcond_fixup(COND_LE, FixupTarget::Trap);
+                }
+                // Init chunk header: [x0 + 0] = prev (0), [x0 + 8] = chunk_bytes
                 self.enc.emit_str_uimm(XZR, X0, 0);
-                self.enc.emit_mov_imm64(X9, REGION_BYTES);
+                self.enc.emit_mov_imm64(X9, chunk_bytes);
                 self.enc.emit_str_uimm(X9, X0, 1);
                 self.enc.emit_store_fp(X0, base_disp);
                 self.enc.emit_add_imm12(X9, X0, 16);

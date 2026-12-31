@@ -26,6 +26,7 @@ use helpers::{
 
 /// Hardware AArch64 general-purpose registers (0..=31).
 pub(super) const REGION_BYTES: i64 = 1024 * 1024; // 1 MiB lexical bump arena
+pub(super) const FREESTANDING_REGION_BYTES: i64 = 64 * 1024; // 64 KiB page-matched freestanding arena
 
 pub(super) const X0: u32 = 0;
 pub(super) const X1: u32 = 1;
@@ -185,8 +186,8 @@ pub fn compile_module_for_target_with_opts(
     target: Target,
     trace: bool,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
-    let (code, entry_offset, _relocs, _exports, func_syms, func_locs) =
-        compile_module_inner(module, target, false, trace)?;
+    let (code, entry_offset, _relocs, _exports, func_syms, func_locs, _has_main, _ext) =
+        compile_module_inner(module, target, false, false, trace)?;
     Ok(AsmOutput {
         code,
         entry_offset,
@@ -199,14 +200,32 @@ pub fn compile_module_object(
     module: &IrModule,
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
-    let (text, main_offset, relocs, export_syms, _syms, _locs) =
-        compile_module_inner(module, target, true, false)?;
+    compile_module_object_inner(module, target, false)
+}
+
+pub fn compile_module_freestanding_object(
+    module: &IrModule,
+    target: Target,
+) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
+    compile_module_object_inner(module, target, true)
+}
+
+fn compile_module_object_inner(
+    module: &IrModule,
+    target: Target,
+    freestanding: bool,
+) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
+    let (text, main_offset, relocs, export_syms, _syms, _locs, has_main, extern_syms) =
+        compile_module_inner(module, target, true, freestanding, false)?;
     Ok(crate::format::obj::ObjInput {
         text,
         rodata: Vec::new(),
+        data: Vec::new(),
+        bss_size: 0,
+        has_main,
         main_offset: main_offset as u64,
         export_syms,
-        extern_syms: module.externs.clone(),
+        extern_syms,
         relocs,
     })
 }
@@ -218,12 +237,15 @@ type CompiledModule = (
     Vec<(String, u64)>,
     Vec<(String, u64, u64)>,
     Vec<(u64, u64, String, u32)>,
+    bool,
+    Vec<String>,
 );
 
 fn compile_module_inner(
     module: &IrModule,
     target: Target,
     is_object: bool,
+    freestanding: bool,
     trace: bool,
 ) -> Result<CompiledModule, Vec<Diagnostic>> {
     let abi = SysAbi::for_target(target);
@@ -264,6 +286,7 @@ fn compile_module_inner(
             func,
             abi,
             &mut block_offsets,
+            freestanding,
             enable_trace,
             &mut trap_msgs,
             &mut stmt_locs,
@@ -358,9 +381,9 @@ fn compile_module_inner(
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.byte_len());
-        emit_region_grow_helper(&mut enc, abi);
+        emit_region_grow_helper(&mut enc, abi, freestanding);
         func_offsets.insert("__zev_region_free".to_string(), enc.byte_len());
-        emit_region_free_helper(&mut enc, abi);
+        emit_region_free_helper(&mut enc, abi, freestanding);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.byte_len());
         emit_vec_grow_helper(&mut enc);
         func_offsets.insert("__zev_sbuf_grow".to_string(), enc.byte_len());
@@ -400,8 +423,17 @@ fn compile_module_inner(
     }
 
     // Patch all PC-relative fixups (recording R_AARCH64_CALL26 relocs for externs in object mode)
+    let mut extern_syms: Vec<String> = module.externs.clone();
+    if freestanding && needs_region {
+        for hook in ["__zev_alloc_pages", "__zev_free_pages"] {
+            if !extern_syms.iter().any(|s| s == hook) {
+                extern_syms.push(hook.to_string());
+            }
+        }
+    }
     let extern_set: std::collections::HashSet<&str> =
-        module.externs.iter().map(|s| s.as_str()).collect();
+        extern_syms.iter().map(|s| s.as_str()).collect();
+    let has_main = func_offsets.contains_key("main");
     let mut relocs: Vec<crate::format::obj::ObjReloc> = Vec::new();
     let mut diags: Vec<Diagnostic> = Vec::new();
     for fx in enc.fixups {
@@ -507,6 +539,8 @@ fn compile_module_inner(
             export_syms,
             func_syms,
             final_locs,
+            has_main,
+            extern_syms,
         ))
     } else {
         Err(diags)

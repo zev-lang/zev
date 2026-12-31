@@ -26,6 +26,7 @@ const VADDR_BASE: u64 = 0x0040_0000;
 pub(super) const BSS_VADDR: u64 = 0x0060_0000;
 const CODE_OFFSET: u64 = 0xC0;
 const REGION_BYTES: i32 = 1024 * 1024; // 1 MiB lexical bump arena
+pub(super) const FREESTANDING_REGION_BYTES: i32 = 64 * 1024; // 64 KiB page-matched freestanding arena
 
 const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
 const CALLEE_SAVED: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
@@ -260,6 +261,7 @@ pub fn compile_module_for_target_with_opts(
             &mut block_offsets,
             &mut diags,
             true,
+            false,
             enable_trace,
             &mut trap_msgs,
             &mut stmt_locs,
@@ -431,9 +433,9 @@ pub fn compile_module_for_target_with_opts(
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());
-        emit_region_grow_helper(&mut enc, abi, true);
+        emit_region_grow_helper(&mut enc, abi, true, false);
         func_offsets.insert("__zev_region_free".to_string(), enc.len());
-        emit_region_free_helper(&mut enc, abi, true);
+        emit_region_free_helper(&mut enc, abi, true, false);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.len());
         emit_vec_grow_helper(&mut enc);
         func_offsets.insert("__zev_sbuf_grow".to_string(), enc.len());
@@ -574,6 +576,21 @@ pub fn compile_module_object_for_target(
     module: &IrModule,
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
+    compile_module_object_inner(module, target, false)
+}
+
+pub fn compile_module_freestanding_object(
+    module: &IrModule,
+    target: Target,
+) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
+    compile_module_object_inner(module, target, true)
+}
+
+fn compile_module_object_inner(
+    module: &IrModule,
+    target: Target,
+    freestanding: bool,
+) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
     use crate::format::elf_obj::{
         ObjInput, ObjReloc, R_X86_64_64, R_X86_64_GOTPCREL, R_X86_64_PLT32,
     };
@@ -584,8 +601,17 @@ pub fn compile_module_object_for_target(
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
 
-    let extern_syms_set: std::collections::HashSet<String> =
+    let needs_region_early = module.funcs.iter().any(|f| {
+        f.blocks
+            .iter()
+            .any(|bb| bb.insts.iter().any(|i| matches!(i, Inst::RegionEnter { .. })))
+    });
+    let mut extern_syms_set: std::collections::HashSet<String> =
         module.externs.iter().cloned().collect();
+    if freestanding && needs_region_early {
+        extern_syms_set.insert("__zev_alloc_pages".to_string());
+        extern_syms_set.insert("__zev_free_pages".to_string());
+    }
     let mut obj_trap_msgs: Vec<Vec<u8>> = Vec::new();
     let mut obj_stmt_locs: Vec<(u64, u64, String, u32)> = Vec::new();
     for (func_idx, func) in module.funcs.iter().enumerate() {
@@ -599,6 +625,7 @@ pub fn compile_module_object_for_target(
             &mut block_offsets,
             &mut diags,
             false,
+            freestanding,
             false,
             &mut obj_trap_msgs,
             &mut obj_stmt_locs,
@@ -751,13 +778,20 @@ pub fn compile_module_object_for_target(
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());
-        emit_region_grow_helper(&mut enc, abi, false);
+        emit_region_grow_helper(&mut enc, abi, false, freestanding);
         func_offsets.insert("__zev_region_free".to_string(), enc.len());
-        emit_region_free_helper(&mut enc, abi, false);
+        emit_region_free_helper(&mut enc, abi, false, freestanding);
         func_offsets.insert("__zev_vec_grow".to_string(), enc.len());
         emit_vec_grow_helper(&mut enc);
         func_offsets.insert("__zev_sbuf_grow".to_string(), enc.len());
         emit_sbuf_grow_helper(&mut enc);
+        if freestanding {
+            for hook in ["__zev_alloc_pages", "__zev_free_pages"] {
+                if !module.externs.iter().any(|s| s == hook) {
+                    extra_extern_syms.push(hook.to_string());
+                }
+            }
+        }
     }
 
     let mut rodata = Vec::new();
@@ -767,10 +801,15 @@ pub fn compile_module_object_for_target(
         rodata.extend_from_slice(s);
     }
 
-    let extern_set: std::collections::HashSet<&str> =
+    let mut extern_set: std::collections::HashSet<&str> =
         module.externs.iter().map(|s| s.as_str()).collect();
+    if freestanding && needs_region {
+        extern_set.insert("__zev_alloc_pages");
+        extern_set.insert("__zev_free_pages");
+    }
+    let has_main = func_offsets.contains_key("main");
     let mut relocs = Vec::new();
-    let main_offset = if target == Target::LinuxX86_64 && func_offsets.contains_key("main") {
+    let main_offset = if !freestanding && target == Target::LinuxX86_64 && has_main {
         let wrap_off = enc.len();
         // SysV C main(argc: rdi, argv: rsi, envp: rdx) -> save to __zev_bss, jmp zev main
         enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
@@ -893,6 +932,9 @@ pub fn compile_module_object_for_target(
         Ok(ObjInput {
             text: enc.code,
             rodata,
+            data: Vec::new(),
+            bss_size: if freestanding { 0 } else { 128 },
+            has_main,
             main_offset,
             export_syms,
             extern_syms,

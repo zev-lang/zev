@@ -5,8 +5,8 @@ use std::process::{self, Command};
 
 use zev::diag::{ErrorFormat, render_diagnostics};
 use zev::{
-    CompileOptions, Target, check_file_with, compile_file_with_flags, compile_tests_file,
-    write_executable,
+    CompileOptions, ObjectOptions, Target, check_file_with, check_file_with_mode,
+    compile_file_with_flags_and_mode, compile_tests_file, write_executable,
 };
 
 struct TempFile(PathBuf);
@@ -363,6 +363,8 @@ fn main() {
     let mut no_cache = false;
     let mut trace = false;
     let mut symbols = false;
+    let mut emit_obj = false;
+    let mut freestanding = false;
     let mut fmt_stdout = false;
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
@@ -400,6 +402,11 @@ fn main() {
             "--no-cache" => no_cache = true,
             "--trace" => trace = true,
             "--symbols" => symbols = true,
+            "--emit-obj" => emit_obj = true,
+            "--freestanding" => {
+                freestanding = true;
+                emit_obj = true;
+            }
             "--link" => {
                 i += 1;
                 if i >= args.len() {
@@ -675,7 +682,7 @@ fn main() {
 
     match cmd {
         "check" => {
-            if !dump_ir && emit_header.is_none() {
+            if !freestanding && !dump_ir && emit_header.is_none() {
                 match zev::check_file_cached(path, opts) {
                     Ok(hit) => {
                         if !hit {
@@ -702,7 +709,7 @@ fn main() {
                 }
                 return;
             }
-            match check_file_with(path, opts) {
+            match check_file_with_mode(path, opts, freestanding) {
                 Ok(ir) => {
                     if let Some(ref hpath) = emit_header {
                         match zev::emit_c_header_file(path) {
@@ -752,69 +759,98 @@ fn main() {
                 }
             }
         }
-        "build" => match compile_file_with_flags(path, opts, trace, symbols) {
-            Ok(bin) => {
-                maybe_update_lockfile(path);
-                if let Some(ref hpath) = emit_header {
-                    match zev::emit_c_header_file(path) {
-                        Ok(hdr) => {
-                            if let Some(parent) = hpath.parent()
-                                && !parent.as_os_str().is_empty()
-                            {
-                                let _ = fs::create_dir_all(parent);
+        "build" => {
+            let mode = ObjectOptions {
+                emit_obj,
+                freestanding,
+            };
+            match compile_file_with_flags_and_mode(path, opts, trace, symbols, mode) {
+                Ok(bin) => {
+                    maybe_update_lockfile(path);
+                    if let Some(ref hpath) = emit_header {
+                        match zev::emit_c_header_file(path) {
+                            Ok(hdr) => {
+                                if let Some(parent) = hpath.parent()
+                                    && !parent.as_os_str().is_empty()
+                                {
+                                    let _ = fs::create_dir_all(parent);
+                                }
+                                if let Err(e) = fs::write(hpath, hdr) {
+                                    eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                                    process::exit(1);
+                                }
                             }
-                            if let Err(e) = fs::write(hpath, hdr) {
-                                eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                            Err(diags) => {
+                                eprintln!(
+                                    "{}",
+                                    render_diagnostics(&diags, &file_path, &source, error_format)
+                                );
                                 process::exit(1);
                             }
                         }
-                        Err(diags) => {
-                            eprintln!(
-                                "{}",
-                                render_diagnostics(&diags, &file_path, &source, error_format)
-                            );
+                    }
+                    if dump_ir {
+                        print!("{}", bin.ir);
+                    }
+                    if dump_asm {
+                        print_asm_dump(&bin.code, bin.entry_offset);
+                    }
+                    let out_path = output.unwrap_or_else(|| {
+                        let base = default_out_path(&file_path);
+                        if bin.is_object && (mode.emit_obj || mode.freestanding) {
+                            let ext = if target == Target::WindowsX86_64 {
+                                "obj"
+                            } else {
+                                "o"
+                            };
+                            base.with_extension(ext)
+                        } else {
+                            base
+                        }
+                    });
+                    if let Some(parent) = out_path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if bin.is_object && (mode.emit_obj || mode.freestanding) {
+                        if let Err(e) = fs::write(&out_path, &bin.bytes) {
+                            eprintln!("error: failed to write '{}': {}", out_path.display(), e);
                             process::exit(1);
                         }
-                    }
-                }
-                if dump_ir {
-                    print!("{}", bin.ir);
-                }
-                if dump_asm {
-                    print_asm_dump(&bin.code, bin.entry_offset);
-                }
-                let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
-                if let Some(parent) = out_path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if bin.is_object {
-                    if let Err(e) = link_with_native(
-                        path,
-                        &bin.bytes,
-                        &out_path,
-                        &link_libs,
-                        linker.as_deref(),
-                        release,
-                    ) {
-                        eprintln!("error: {}", e);
+                    } else if bin.is_object {
+                        if let Err(e) = link_with_native(
+                            path,
+                            &bin.bytes,
+                            &out_path,
+                            &link_libs,
+                            linker.as_deref(),
+                            release,
+                        ) {
+                            eprintln!("error: {}", e);
+                            process::exit(1);
+                        }
+                    } else if let Err(e) = write_executable(&out_path, &bin.bytes) {
+                        eprintln!("error: failed to write '{}': {}", out_path.display(), e);
                         process::exit(1);
                     }
-                } else if let Err(e) = write_executable(&out_path, &bin.bytes) {
-                    eprintln!("error: failed to write '{}': {}", out_path.display(), e);
+                }
+                Err(diags) => {
+                    eprintln!(
+                        "{}",
+                        render_diagnostics(&diags, &file_path, &source, error_format)
+                    );
                     process::exit(1);
                 }
             }
-            Err(diags) => {
-                eprintln!(
-                    "{}",
-                    render_diagnostics(&diags, &file_path, &source, error_format)
-                );
-                process::exit(1);
-            }
-        },
-        "run" => match compile_file_with_flags(path, opts, trace, symbols) {
+        }
+        "run" => match compile_file_with_flags_and_mode(
+            path,
+            opts,
+            trace,
+            symbols,
+            ObjectOptions::default(),
+        ) {
             Ok(bin) => {
                 if dump_ir {
                     print!("{}", bin.ir);
@@ -1391,7 +1427,7 @@ fn print_usage() {
         "  zev show      [--sig|--callers] [--json] <sym> [path]  (inspect definitions & call sites)"
     );
     eprintln!(
-        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--trace] [--symbols] [--dump-ir] [--dump-asm] [--json]"
+        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--emit-obj] [--freestanding] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--trace] [--symbols] [--dump-ir] [--dump-asm] [--json]"
     );
     eprintln!(
         "  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--trace] [--symbols] [--dump-ir] [--dump-asm] [--json] [-- <args...>]"

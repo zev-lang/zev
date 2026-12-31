@@ -48,6 +48,12 @@ impl Default for CompileOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObjectOptions {
+    pub emit_obj: bool,
+    pub freestanding: bool,
+}
+
 pub struct CompiledBinary {
     pub ir: IrModule,
     pub code: Vec<u8>,
@@ -202,7 +208,83 @@ pub fn is_library_path(path: &Path) -> bool {
         || s.ends_with("lex_core.zev")
 }
 
+fn check_freestanding_ir(module: &IrModule) -> Result<(), Vec<Diagnostic>> {
+    use ir::Inst;
+    let mut diags = Vec::new();
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                let forbidden = match inst {
+                    Inst::WriteStr { .. } => Some("WriteStr (print/println)"),
+                    Inst::PrintI64 { .. } => Some("PrintI64 (print_i64)"),
+                    Inst::Exit { .. } => Some("Exit (exit)"),
+                    Inst::Argc { .. } | Inst::ArgAt { .. } => Some("argc/arg_at"),
+                    Inst::SysOpenRead { .. }
+                    | Inst::SysOpenWrite { .. }
+                    | Inst::SysWriteFd { .. }
+                    | Inst::SysClose { .. }
+                    | Inst::SysReadEcho { .. }
+                    | Inst::SysReadFd { .. }
+                    | Inst::SysReadByte { .. }
+                    | Inst::SysTcpListen { .. }
+                    | Inst::SysTcpAccept { .. }
+                    | Inst::SysTcpConnect { .. }
+                    | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysUdpExchange { .. }
+                    | Inst::SysSetNonblock { .. }
+                    | Inst::SysPollRead { .. }
+                    | Inst::SysEpollCreate { .. }
+                    | Inst::SysEpollCtl { .. }
+                    | Inst::SysEpollWaitOne { .. }
+                    | Inst::SysEpollWait { .. }
+                    | Inst::SysThreadSpawn { .. }
+                    | Inst::SysThreadJoin { .. }
+                    | Inst::SysAtomicNew { .. }
+                    | Inst::SysAtomicLoad { .. }
+                    | Inst::SysAtomicAdd { .. }
+                    | Inst::SysAtomicCas { .. }
+                    | Inst::SysAtomicFree { .. }
+                    | Inst::SysUnlink { .. }
+                    | Inst::SysLink { .. }
+                    | Inst::SysSymlink { .. }
+                    | Inst::SysRename { .. }
+                    | Inst::SysChmod { .. }
+                    | Inst::SysMkdir { .. }
+                    | Inst::SysStat { .. }
+                    | Inst::SysReaddir { .. }
+                    | Inst::SysSpawn { .. }
+                    | Inst::SysEnvGet { .. }
+                    | Inst::SysTimeNs { .. }
+                    | Inst::SysTimeWallMs { .. }
+                    | Inst::SysGetRandom { .. }
+                    | Inst::SysSleepMs { .. } => Some("OS syscall builtin"),
+                    _ => None,
+                };
+                if let Some(what) = forbidden {
+                    diags.push(Diagnostic::new(
+                        "Z3003",
+                        format!(
+                            "freestanding mode forbids {} in function '{}'",
+                            what, func.name
+                        ),
+                        Span::new(0, 0),
+                    ));
+                }
+            }
+        }
+    }
+    if diags.is_empty() { Ok(()) } else { Err(diags) }
+}
+
 pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
+    check_file_with_mode(path, opts, false)
+}
+
+pub fn check_file_with_mode(
+    path: &Path,
+    opts: CompileOptions,
+    freestanding: bool,
+) -> Result<IrModule, Vec<Diagnostic>> {
     let mut ast = loader::load_program(path)?;
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
@@ -210,12 +292,15 @@ pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Ve
     closures::expand_closures(&mut ast)?;
     let has_main = ast.functions.iter().any(|f| f.name == "main");
     let has_tests = ast.functions.iter().any(|f| f.is_test);
-    let sema_res = if is_library_path(path) || (!has_main && has_tests) {
+    let sema_res = if freestanding || is_library_path(path) || (!has_main && has_tests) {
         sema::check_lib(&ast)?
     } else {
         sema::check(&ast)?
     };
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
+    if freestanding {
+        check_freestanding_ir(&ir)?;
+    }
     Ok(ir)
 }
 
@@ -266,20 +351,37 @@ pub(crate) fn compile_program_owned(
 }
 
 pub(crate) fn compile_program_owned_ext(
+    ast: Program,
+    opts: CompileOptions,
+    trace: bool,
+    symbols: bool,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    compile_program_owned_mode(ast, opts, trace, symbols, ObjectOptions::default())
+}
+
+pub(crate) fn compile_program_owned_mode(
     mut ast: Program,
     opts: CompileOptions,
     trace: bool,
     symbols: bool,
+    mode: ObjectOptions,
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
     derive::expand_derives(&mut ast);
     consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
     closures::expand_closures(&mut ast)?;
-    let sema_res = sema::check(&ast)?;
+    let sema_res = if mode.freestanding {
+        sema::check_lib(&ast)?
+    } else {
+        sema::check(&ast)?
+    };
     let record_lines = symbols && opts.check_overflow;
     let mut ir = ir_lower::lower_with_lines(&ast, &sema_res, opts.check_overflow, record_lines);
     if opts.optimize && !record_lines {
         ir_opt::optimize(&mut ir);
+    }
+    if mode.freestanding {
+        check_freestanding_ir(&ir)?;
     }
     if opts.target == Target::Wasm32 {
         let bytes = backend::wasm::compile_module_wasm(&ir)?;
@@ -291,30 +393,54 @@ pub(crate) fn compile_program_owned_ext(
             is_object: false,
         });
     }
-    if !ir.externs.is_empty() || ir.funcs.iter().any(|f| f.export_name.is_some()) {
+    if mode.emit_obj
+        || mode.freestanding
+        || !ir.externs.is_empty()
+        || ir.funcs.iter().any(|f| f.export_name.is_some())
+    {
         let (obj, bytes) = match opts.target {
             Target::LinuxX86_64 => {
-                let o = backend::x86_64::compile_module_object(&ir)?;
+                let o = if mode.freestanding {
+                    backend::x86_64::compile_module_freestanding_object(&ir, opts.target)?
+                } else {
+                    backend::x86_64::compile_module_object(&ir)?
+                };
                 let b = elf_obj::emit_elf64_object(&o);
                 (o, b)
             }
             Target::LinuxAarch64 => {
-                let o = backend::aarch64::compile_module_object(&ir, opts.target)?;
+                let o = if mode.freestanding {
+                    backend::aarch64::compile_module_freestanding_object(&ir, opts.target)?
+                } else {
+                    backend::aarch64::compile_module_object(&ir, opts.target)?
+                };
                 let b = elf_obj::emit_elf64_object_for_arch(&o, elf_obj::EM_AARCH64);
                 (o, b)
             }
             Target::MacosX86_64 => {
-                let o = backend::x86_64::compile_module_object_for_target(&ir, opts.target)?;
+                let o = if mode.freestanding {
+                    backend::x86_64::compile_module_freestanding_object(&ir, opts.target)?
+                } else {
+                    backend::x86_64::compile_module_object_for_target(&ir, opts.target)?
+                };
                 let b = macho_obj::emit_macho64_object(&o, false);
                 (o, b)
             }
             Target::MacosAarch64 => {
-                let o = backend::aarch64::compile_module_object(&ir, opts.target)?;
+                let o = if mode.freestanding {
+                    backend::aarch64::compile_module_freestanding_object(&ir, opts.target)?
+                } else {
+                    backend::aarch64::compile_module_object(&ir, opts.target)?
+                };
                 let b = macho_obj::emit_macho64_object(&o, true);
                 (o, b)
             }
             Target::WindowsX86_64 => {
-                let o = backend::x86_64::compile_module_object_for_target(&ir, opts.target)?;
+                let o = if mode.freestanding {
+                    backend::x86_64::compile_module_freestanding_object(&ir, opts.target)?
+                } else {
+                    backend::x86_64::compile_module_object_for_target(&ir, opts.target)?
+                };
                 let b = coff_obj::emit_coff_x86_64_object(&o);
                 (o, b)
             }
@@ -394,6 +520,16 @@ pub fn compile_source(
     compile_program_owned(ast, opts)
 }
 
+pub fn compile_source_with_mode(
+    source: &str,
+    opts: CompileOptions,
+    mode: ObjectOptions,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    let tokens = lexer::lex(source)?;
+    let ast = parser::parse(tokens)?;
+    compile_program_owned_mode(ast, opts, false, false, mode)
+}
+
 pub fn compile_file(path: &Path, opts: CompileOptions) -> Result<CompiledBinary, Vec<Diagnostic>> {
     let ast = loader::load_program(path)?;
     compile_program_owned(ast, opts)
@@ -407,6 +543,17 @@ pub fn compile_file_with_flags(
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
     let ast = loader::load_program(path)?;
     compile_program_owned_ext(ast, opts, trace, symbols)
+}
+
+pub fn compile_file_with_flags_and_mode(
+    path: &Path,
+    opts: CompileOptions,
+    trace: bool,
+    symbols: bool,
+    mode: ObjectOptions,
+) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    let ast = loader::load_program(path)?;
+    compile_program_owned_mode(ast, opts, trace, symbols, mode)
 }
 
 /// Compile every `@test` function in `path` (and its imports) into its own standalone ELF64 binary.
