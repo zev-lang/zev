@@ -495,16 +495,104 @@ fn x509_verify_ed25519_cert_against_ca(leaf_der: ref Vec[i64], ca_der: ref Vec[i
     }
 }
 
-// Verify an Ed25519-signed leaf certificate against any Ed25519 root cert in a PEM bundle.
-fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) -> bool {
+// Extract tbsCertificate bytes and raw 64-byte r||s signature from an ecdsa-with-SHA256 DER cert.
+fn x509_extract_tbs_and_ecdsa_sig(cert_der: ref Vec[i64], tbs_out: mut Vec[i64], sig_rs_out: mut Vec[i64]) -> bool {
     region r {
-        var tbs = Vec[i64].with_cap(r, 1024)
-        var sig = Vec[i64].with_cap(r, 64)
-        if !x509_extract_tbs_and_ed25519_sig(leaf_der, mut tbs, mut sig) {
+        var tlv = Vec[i64].with_cap(r, 4)
+        if der_read_tlv(cert_der, 0, mut tlv) != 0 || tlv[0] != 0x30 {
             return false
         }
-        var ca_der = Vec[i64].with_cap(r, 2048)
-        var pk = Vec[i64].with_cap(r, 32)
+        let cert_body = tlv[1]
+        let cert_end = tlv[1] + tlv[2]
+        // 1. tbsCertificate (capture raw DER including tag+length)
+        vec_clear(mut tlv)
+        if der_read_tlv(cert_der, cert_body, mut tlv) != 0 || tlv[0] != 0x30 {
+            return false
+        }
+        let tbs_end = tlv[1] + tlv[2]
+        // 2. signatureAlgorithm: check ecdsa-with-SHA256 OID 1.2.840.10045.4.3.2
+        vec_clear(mut tlv)
+        if der_read_tlv(cert_der, tbs_end, mut tlv) != 0 || tlv[0] != 0x30 {
+            return false
+        }
+        let alg_off = tlv[1]
+        let alg_len = tlv[2]
+        let alg_end = alg_off + alg_len
+        if alg_len < 10
+            || (cert_der[alg_off] & 255) != 0x06
+            || (cert_der[alg_off + 1] & 255) != 0x08
+            || (cert_der[alg_off + 2] & 255) != 0x2A
+            || (cert_der[alg_off + 3] & 255) != 0x86
+            || (cert_der[alg_off + 4] & 255) != 0x48
+            || (cert_der[alg_off + 5] & 255) != 0xCE
+            || (cert_der[alg_off + 6] & 255) != 0x3D
+            || (cert_der[alg_off + 7] & 255) != 0x04
+            || (cert_der[alg_off + 8] & 255) != 0x03
+            || (cert_der[alg_off + 9] & 255) != 0x02
+        {
+            return false
+        }
+        // 3. signatureValue BIT STRING containing 0x00 || DER SEQUENCE { r, s }
+        vec_clear(mut tlv)
+        if der_read_tlv(cert_der, alg_end, mut tlv) != 0 || tlv[0] != 0x03 || tlv[1] + tlv[2] > cert_end {
+            return false
+        }
+        let sig_off = tlv[1]
+        let sig_len = tlv[2]
+        if sig_len < 9 || (cert_der[sig_off] & 255) != 0 {
+            return false
+        }
+        var rs_buf = Vec[i64].filled(r, 64, 0)
+        if !p256_der_sig_to_rs(cert_der, sig_off + 1, sig_len - 1, mut rs_buf) {
+            return false
+        }
+        var i = cert_body
+        while i < tbs_end {
+            vec_push(tbs_out, cert_der[i] & 255)
+            i = i + 1
+        }
+        var k = 0
+        while k < 64 {
+            vec_push(sig_rs_out, rs_buf[k] & 255)
+            k = k + 1
+        }
+        return true
+    }
+}
+
+// Verify an ECDSA-P256-signed leaf certificate against a single P-256 CA certificate (both DER).
+fn x509_verify_p256_cert_against_ca(leaf_der: ref Vec[i64], ca_der: ref Vec[i64]) -> bool {
+    region r {
+        var tbs = Vec[i64].with_cap(r, 2048)
+        var sig_rs = Vec[i64].with_cap(r, 64)
+        if !x509_extract_tbs_and_ecdsa_sig(leaf_der, mut tbs, mut sig_rs) {
+            return false
+        }
+        var pk = Vec[i64].with_cap(r, 64)
+        if !x509_extract_p256_pubkey(ca_der, mut pk) {
+            return false
+        }
+        return p256_ecdsa_verify_sha256(ref pk, ref sig_rs, ref tbs)
+    }
+}
+
+// Verify an Ed25519 or ECDSA-P256 leaf certificate against any matching root cert in a PEM bundle.
+fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) -> bool {
+    region r {
+        var tbs = Vec[i64].with_cap(r, 2048)
+        var sig = Vec[i64].with_cap(r, 64)
+        let is_ed25519 = x509_extract_tbs_and_ed25519_sig(leaf_der, mut tbs, mut sig)
+        var is_p256 = false
+        if !is_ed25519 {
+            vec_clear(mut tbs)
+            vec_clear(mut sig)
+            is_p256 = x509_extract_tbs_and_ecdsa_sig(leaf_der, mut tbs, mut sig)
+        }
+        if !is_ed25519 && !is_p256 {
+            return false
+        }
+        var ca_der = Vec[i64].with_cap(r, 4096)
+        var pk = Vec[i64].with_cap(r, 64)
         var pos = 0
         while pos >= 0 {
             vec_clear(mut ca_der)
@@ -513,8 +601,12 @@ fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) 
                 break
             }
             vec_clear(mut pk)
-            if x509_extract_ed25519_pubkey(ref ca_der, mut pk) {
+            if is_ed25519 && x509_extract_ed25519_pubkey(ref ca_der, mut pk) {
                 if ed25519_verify(ref pk, ref sig, ref tbs) {
+                    return true
+                }
+            } else if is_p256 && x509_extract_p256_pubkey(ref ca_der, mut pk) {
+                if p256_ecdsa_verify_sha256(ref pk, ref sig, ref tbs) {
                     return true
                 }
             }
@@ -522,6 +614,37 @@ fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) 
         }
     }
     return false
+}
+
+@test
+fn test_x509_p256_ca_verify() -> i64 {
+    let test_p256_pem = "-----BEGIN CERTIFICATE-----\nMIIBijCCATGgAwIBAgIUGFfq9VKaGQAGfNNKrUqhv7kfTOowCgYIKoZIzj0EAwIw\nGzEZMBcGA1UEAwwQemV2LXAyNTYtdGVzdC1jYTAeFw0yNjEyMzEwMjU3NDdaFw0z\nNjEyMjgwMjU3NDdaMBsxGTAXBgNVBAMMEHpldi1wMjU2LXRlc3QtY2EwWTATBgcq\nhkjOPQIBBggqhkjOPQMBBwNCAAQAE2dg5pvjwWlRJ1pfXIHMRe4y3vEry9bE0cRo\nfeUs2G2LhkGcwNgdKoGhykeprXxDTUkE6PZys6tA8O7ZuSXWo1MwUTAdBgNVHQ4E\nFgQUYjFhR0JzONsowDYj6LXjHpG3P9swHwYDVR0jBBgwFoAUYjFhR0JzONsowDYj\n6LXjHpG3P9swDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiAagyWN\na2YG+paPvHxgTsj3pwGYblCXp8DfBnEO7BmkLgIgBVg2pxVV2QVmB2qF5FklvOC0\nx5XjnfrP/4i0kcvBR8M=\n-----END CERTIFICATE-----\n"
+    region r {
+        var cert_der = Vec[i64].with_cap(r, 1024)
+        let next = pem_decode_block(test_p256_pem, 0, mut cert_der)
+        if next < 0 || vec_len(ref cert_der) == 0 {
+            return 1
+        }
+        if !x509_verify_p256_cert_against_ca(ref cert_der, ref cert_der) {
+            return 2
+        }
+        if !x509_verify_leaf_against_pem_bundle(ref cert_der, test_p256_pem) {
+            return 3
+        }
+        // Flip one byte in tbsCertificate -> must reject!
+        var tampered = Vec[i64].with_cap(r, vec_len(ref cert_der))
+        var i = 0
+        while i < vec_len(ref cert_der) {
+            vec_push(mut tampered, cert_der[i])
+            i = i + 1
+        }
+        let orig = tampered[20]
+        tampered[20] = orig ^ 1
+        if x509_verify_p256_cert_against_ca(ref tampered, ref cert_der) {
+            return 4
+        }
+    }
+    return 0
 }
 
 // Load a PEM CA bundle from disk (e.g. `/etc/ssl/certs/ca-certificates.crt`) and verify `leaf_der`.
