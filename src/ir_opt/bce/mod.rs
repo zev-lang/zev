@@ -177,6 +177,54 @@ pub(super) fn eliminate_bounds_checks(func: &mut IrFunc) {
         return;
     }
 
+    // Step 1b: recognize entry-block early-return length guards:
+    //   `if other_vec.len() < bound_slot { return }`
+    // Any unresized `other_vec` checked this way satisfies `other_vec.len() >= bound_slot`
+    // everywhere reachable after `bb0`'s else branch.
+    let mut proven_extra: HashMap<SlotId, Vec<SlotId>> = HashMap::new();
+    if let Some(entry) = func.blocks.first()
+        && let Terminator::CondBr {
+            cond, then_bb, ..
+        } = entry.term
+        && let Some(&then_pos) = bb_pos.get(&then_bb)
+        && matches!(func.blocks[then_pos].term, Terminator::Ret(_))
+        && let Some(Inst::Cmp {
+            op: CmpOp::Lt,
+            lhs,
+            rhs,
+            ..
+        }) = entry
+            .insts
+            .iter()
+            .rev()
+            .find(|i| matches!(i, Inst::Cmp { dst, .. } if *dst == cond))
+        && let Some(bound_slot) = vec_origin.get(rhs).copied().or_else(|| {
+            entry.insts.iter().rev().find_map(|i| match *i {
+                Inst::StoreSlot { slot, src } if src == *rhs => Some(slot),
+                _ => None,
+            })
+        })
+        && proven_bound.contains_key(&bound_slot)
+        && let Some(Inst::VecLen { vec_ptr, .. }) = entry
+            .insts
+            .iter()
+            .rev()
+            .find(|i| matches!(i, Inst::VecLen { dst, .. } if *dst == *lhs))
+        && let Some(&other_vslot) = vec_origin.get(vec_ptr)
+    {
+        let is_param = func.params.iter().any(|&(_, ps)| ps == other_vslot);
+        let max_stores = if is_param { 0 } else { 1 };
+        if !pinned.contains(&other_vslot)
+            && !vec_resized.contains(&other_vslot)
+            && vec_stores.get(&other_vslot).copied().unwrap_or(0) <= max_stores
+        {
+            proven_extra
+                .entry(bound_slot)
+                .or_default()
+                .push(other_vslot);
+        }
+    }
+
     // Step 2: collect index slots whose every store is either a non-negative const or `idx + k (k > 0)`.
     let slot_is_nonneg_monotonic = |idx_slot: SlotId| -> bool {
         if pinned.contains(&idx_slot) {
@@ -276,6 +324,11 @@ pub(super) fn eliminate_bounds_checks(func: &mut IrFunc) {
         }
         if found_back {
             proven_ranges.push((tpos, max_back, idx_slot, vslot));
+            if let Some(extras) = proven_extra.get(&bound_slot) {
+                for &ev in extras {
+                    proven_ranges.push((tpos, max_back, idx_slot, ev));
+                }
+            }
         }
     }
 
