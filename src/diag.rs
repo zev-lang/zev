@@ -455,58 +455,69 @@ fn explain_static_code(code: &str) -> Option<&'static str> {
     })
 }
 
-pub fn zev_llms_doc(full: bool) -> &'static str {
-    if !full {
-        return r#"# Zev Quick Reference (AI Agent Cheat-Sheet)
+pub fn zev_llms_doc(full: bool) -> String {
+    let base = r#"# Zev Quick Reference (AI Agent Cheat-Sheet)
 Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C compiler, no libc, no GC).
 
-## Syntax Basics
-- Immutable: `let x = 1` | Mutable: `var y = 2` (no implicit numeric casts; use `as`)
-- Functions: `fn add(a: i64, b: i64) -> i64 { return a + b }`
-- Types: `i64 i32 u64 u8 f64 bool str Vec[T] StrBuf Option[T] Result[T, E]`
-- Borrows (no 'a lifetimes): `ref x` (read), `mut x` (exclusive write); never store refs in structs or return local refs
-- Arenas (O(1) bulk free): `region r { var v = vec_new[i64](r, 8); vec_push(mut v, 42); return vec_get(ref v, 0) }`
-- Errors: `Some(v)/None`, `Ok(v)/Err(e)`, `?` propagation, `match` (enum variants use dot: `Color.Red`)
+## Write This | Not That
+| Write (Zev) | Not (Rust/Go/TS) |
+|---|---|
+| `let x = 1` / `var y = 2` | `let mut y = 2` |
+| `pub fn f()` (private by default) | bare exported fn |
+| `Vec[i64].with_cap(r, 8)` / `v.push(42)` | `vec![]` / `Vec::new()` |
+| `ref T` / `mut T` (no `'a` lifetimes) | `&'a T` / `&mut T` |
+| `region r { ... }` (O(1) bulk free) | heap `Box`/`Arc`/GC |
+| `Color.Red` / `Option.Some` | `Color::Red` / `Option::Some` |
+| `(-1) as u16` (`as` binds tighter than `-`) | `-1 as u16` |
+| `println("$x")` / `println("${a + b}")` | `println!("{x}")` |
+| `impl Point { fn len(ref self) -> f64 }` | `fn len(&self)` |
+| `@derive(Eq, Hash, Show)` | `#[derive(...)]` |
+| `//` comments only | `/* ... */` (rejected) |
+
+## Types & Syntax
+- Scalars: `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str` (no implicit casts; use `as`)
+- Containers: `Vec[T]` (all scalars + `str`/`Option`/`Result`/`enum`), `StrBuf`, `Option[T]`, `Result[T, E]`, `fn(A) -> B`
+- Borrows (second-class): `ref x` (implicit on read calls), `mut x` (explicit on regular calls; auto-borrowed on `var`/`mut` method receivers). Never store refs in structs (`Z2002`) or return local refs (`Z2003`).
+- Arenas: `region r { var v = Vec[i64].with_cap(r, 8); v.push(42); return v[0] }` (escape is `Z2006`)
+- Errors: `Some(v)`/`None`, `Ok(v)`/`Err(e)`, `?` propagation, exhaustive `match`
 - Tests: `@test fn test_name() -> i64 { return 0 }` (0 = pass, non-zero = fail)
 
 ## CLI (Zero-Arg Defaults Inside Project Dirs)
 - `zev new <dir> [--lib]` — scaffold project (`zev.toml`, `.gitignore`, `README.md`, `src/main.zev|lib.zev`; `--lib` adds `CHANGELOG.md`, `LICENSE`)
 - `zev run [--release]` — runs `src/main.zev`
 - `zev build [--release] [-o <out>] [--target <triple>]` — builds standalone binary
-- `zev check [--json]` — checks all `.zev` files (clean `--json` outputs `[]`)
-- `zev test [--release] [--json]` — runs all `@test` functions in project
-- `zev fmt [--check] [--stdout]` — formats all `.zev` files in place by default
+- `zev check [file.zev] [--json]` — checks project or single file (libs & test-only files work without `main`; clean `--json` prints `[]`)
+- `zev test [file.zev|dir] [--release] [--json]` — runs `@test` functions
+- `zev doc [file.zev|std.<mod>|pkg] [--compact|--json]` — extracts API docs without reading whole files
+- `zev fmt [--check] [--stdout]` — formats `.zev` files in place by default
 - `zev explain <Zxxxx> [--json]` — explains any diagnostic code with before/after fix
-- `zev llms --full` — prints std/packages & diagnostic code index
+- `zev llms --full` — prints full reference + live builtin signatures
 
 ## Project Layout (`zev.toml`)
 `[package]` (name, version, description, license) + `[environment]` (`sdk = ">=0.2.0"`). Entry auto-detected: `src/main.zev` or `src/lib.zev`.
 "#;
+    if !full {
+        return base.to_string();
     }
-    r#"# Zev Full Agent Reference
-Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C compiler, no libc, no GC).
 
-## Core Rules
-- `let` is immutable; `var` is mutable. Assign with `=`.
-- Explicit casts only: `x as i64`, `b as u8`, `n as f64`.
-- Borrows are second-class (`ref T`, `mut T`) — no `'a` lifetimes, cannot be stored in structs or returned for locals, no overlapping `mut`+`ref`/`mut` on the same binding.
-- Dynamic collections require an explicit lexical `region`:
-  `region r { var v = vec_new[i64](r, cap); var sb = sbuf_new(r, cap); ... }`
-- `Vec`: `vec_new[T](r, cap)`, `vec_push(mut v, val)`, `vec_get(ref v, i)`, `vec_set(mut v, i, val)`, `vec_len(ref v)`, `vec_cap(ref v)`, `vec_pop(mut v)`, `vec_clear(mut v)`.
-- `StrBuf`: `sbuf_new(r, cap)`, `sbuf_push_str(mut sb, s)`, `sbuf_push_byte(mut sb, b)`, `sbuf_as_str(ref sb)`, `sbuf_clear(mut sb)`.
-- `str`: `str_len(s)`, `str_eq(a, b)`, `str_byte_at(s, i)`, `str_slice(s, start, end)`.
-- Control flow: `if cond { ... } else { ... }`, `if c { a } else { b }`, `while cond { ... }`, `for i in 0..n { ... }`, `match x { ... }` (dot notation `Enum.Variant`).
-- Errors: `Option[T]` (`Some`/`None`), `Result[T, E]` (`Ok`/`Err`), `?`, `is_ok`, `is_some`, `unwrap_or`.
+    let mut out = String::from(base);
+    out.push_str(r#"
+## Method & Container Quick Reference
+- `Vec[T]`: `Vec[T].with_cap(r, cap)`, `Vec[T].filled(r, count, val)`, `Vec[T].from(r, [...])`, `v.push(val)`, `v.pop()`, `v.len()`, `v.cap()`, `v.clear()`, `v[i]`, `v[i] = val`
+- `StrBuf`: `StrBuf.with_cap(r, cap)`, `sb.push_str(s)`, `sb.push_byte(b)`, `sb.as_str()`, `sb.len()`, `sb.clear()`
+- `str`: `s.len()`, `s.byte_at(i)`, `s.slice(start, end)`, `str_eq(a, b)`
+- Control flow: `if cond { ... } else { ... }`, `if c { a } else { b }`, `while cond { ... }`, `for i in 0..n { ... }`, `match x { ... }`
+- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*` and `sys_thread_*` are low-level builtins (prefer `std/` safe APIs); no capturing closures or module-level `const` yet.
 
 ## Import Resolution Order
 1. Local project (`./<name>.zev`)
-2. Built-in SDK (`std/<name>.zev`): `algo`, `base64`, `bits`, `char`, `cli`, `env`, `fs`, `hash`, `io`, `json`, `map`, `math`, `net`, `path`, `process`, `set`, `sort`, `str`, `time`, `toml`, `url`, `uuid`
-3. First-party packages (`packages/<name>/src/main.zev`): `http`, `crypto`, `regex`, `csv`, `tls`, `kv`, `ws`, `redis` (planned scaffolds: `gzip`, `tar`, `sqlite`)
+2. Built-in SDK (`std/<name>.zev`): `algo`, `base64`, `bits`, `char`, `cli`, `core`, `env`, `fs`, `hash`, `io`, `json`, `map`, `math`, `net`, `path`, `process`, `set`, `sort`, `str`, `time`, `toml`, `url`, `uuid`
+3. First-party packages (`packages/<name>/src/main.zev`): `crypto`, `csv`, `http`, `kv`, `redis`, `regex`, `tls`, `ws` (scaffolds/design: `gzip`, `sqlite`, `tar`, `zevui`)
 
 ## Diagnostic Codes (`zev explain <Zxxxx> [--json]`)
 - `Z0001..Z0005`: Lexer (char, string, int literal, escape, block comment)
 - `Z0101..Z0106`: Parser (token, decl, param, expr, pattern, extern)
-- `Z1001..Z1012`: Type/Name/Module (dup, main, return, undef, type, arity, flow, contract, cycle, import)
+- `Z1001..Z1013`: Type/Name/Module (dup, main, return, undef, type, arity, flow, contract, cycle, import, private visibility)
 - `Z2001..Z2006`: Safety (immutable assign, ref-in-struct, return local ref, alias, mut-of-let, region escape)
 - `Z3003`: Target backend unsupported feature
 
@@ -519,7 +530,15 @@ Clean `zev check --json` prints `[]` and exits `0`.
 
 ## Exit Codes
 `0` = ok | `1` = compile/test/fmt error | `2` = CLI usage error
-"#
+
+## Builtins (auto-generated from `src/builtins.rs`)
+"#);
+    for b in crate::builtins::ALL {
+        out.push_str("- `");
+        out.push_str(b.signature);
+        out.push_str("`\n");
+    }
+    out
 }
 
 #[cfg(test)]
