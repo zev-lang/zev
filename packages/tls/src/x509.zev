@@ -576,23 +576,174 @@ fn x509_verify_p256_cert_against_ca(leaf_der: ref Vec[i64], ca_der: ref Vec[i64]
     }
 }
 
-// Verify an Ed25519 or ECDSA-P256 leaf certificate against any matching root cert in a PEM bundle.
+// Extract RSA public key (modulus big-endian bytes into `out_mod`, returns exponent `e` or 0 on error).
+// Matches rsaEncryption OID 1.2.840.113549.1.1.1 (`06 09 2A 86 48 86 F7 0D 01 01 01`).
+fn x509_extract_rsa_pubkey(cert_der: ref Vec[i64], out_mod: mut Vec[i64]) -> i64 {
+    let n = vec_len(cert_der)
+    var i = 0
+    region r {
+        var tlv = Vec[i64].with_cap(r, 4)
+        while i + 15 < n {
+            if (cert_der[i] & 255) == 0x06
+                && (cert_der[i + 1] & 255) == 0x09
+                && (cert_der[i + 2] & 255) == 0x2A
+                && (cert_der[i + 3] & 255) == 0x86
+                && (cert_der[i + 4] & 255) == 0x48
+                && (cert_der[i + 5] & 255) == 0x86
+                && (cert_der[i + 6] & 255) == 0xF7
+                && (cert_der[i + 7] & 255) == 0x0D
+                && (cert_der[i + 8] & 255) == 0x01
+                && (cert_der[i + 9] & 255) == 0x01
+                && (cert_der[i + 10] & 255) == 0x01
+            {
+                var p = i + 11
+                if p + 2 <= n && (cert_der[p] & 255) == 0x05 && (cert_der[p + 1] & 255) == 0x00 {
+                    p += 2
+                }
+                vec_clear(mut tlv)
+                if der_read_tlv(cert_der, p, mut tlv) == 0 && tlv[0] == 0x03 && tlv[2] > 16 {
+                    let bs_off = tlv[1]
+                    if (cert_der[bs_off] & 255) != 0 {
+                        i += 1
+                        continue
+                    }
+                    vec_clear(mut tlv)
+                    if der_read_tlv(cert_der, bs_off + 1, mut tlv) == 0 && tlv[0] == 0x30 {
+                        let seq_off = tlv[1]
+                        vec_clear(mut tlv)
+                        if der_read_tlv(cert_der, seq_off, mut tlv) == 0 && tlv[0] == 0x02 {
+                            var m_off = tlv[1]
+                            var m_len = tlv[2]
+                            let e_pos = m_off + m_len
+                            if m_len > 0 && (cert_der[m_off] & 255) == 0 {
+                                m_off += 1
+                                m_len -= 1
+                            }
+                            vec_clear(mut tlv)
+                            if der_read_tlv(cert_der, e_pos, mut tlv) == 0 && tlv[0] == 0x02 && tlv[2] > 0 && tlv[2] <= 8 {
+                                var exp = 0
+                                var ei = 0
+                                while ei < tlv[2] {
+                                    exp = (exp << 8) | (cert_der[tlv[1] + ei] & 255)
+                                    ei += 1
+                                }
+                                var mi = 0
+                                while mi < m_len {
+                                    vec_push(out_mod, cert_der[m_off + mi] & 255)
+                                    mi += 1
+                                }
+                                return exp
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    return 0
+}
+
+// Extract tbsCertificate bytes and raw signature bytes from a sha256WithRSAEncryption DER cert.
+fn x509_extract_tbs_and_rsa_sig(cert_der: ref Vec[i64], tbs_out: mut Vec[i64], sig_out: mut Vec[i64]) -> bool {
+    region r {
+        var tlv = Vec[i64].with_cap(r, 4)
+        if der_read_tlv(cert_der, 0, mut tlv) != 0 || tlv[0] != 0x30 {
+            return false
+        }
+        let cert_body = tlv[1]
+        let cert_end = tlv[1] + tlv[2]
+        vec_clear(mut tlv)
+        if der_read_tlv(cert_der, cert_body, mut tlv) != 0 || tlv[0] != 0x30 {
+            return false
+        }
+        let tbs_end = tlv[1] + tlv[2]
+        vec_clear(mut tlv)
+        if der_read_tlv(cert_der, tbs_end, mut tlv) != 0 || tlv[0] != 0x30 {
+            return false
+        }
+        let alg_off = tlv[1]
+        let alg_len = tlv[2]
+        let alg_end = alg_off + alg_len
+        // sha256WithRSAEncryption OID 1.2.840.113549.1.1.11
+        if alg_len < 11
+            || (cert_der[alg_off] & 255) != 0x06
+            || (cert_der[alg_off + 1] & 255) != 0x09
+            || (cert_der[alg_off + 2] & 255) != 0x2A
+            || (cert_der[alg_off + 3] & 255) != 0x86
+            || (cert_der[alg_off + 4] & 255) != 0x48
+            || (cert_der[alg_off + 5] & 255) != 0x86
+            || (cert_der[alg_off + 6] & 255) != 0xF7
+            || (cert_der[alg_off + 7] & 255) != 0x0D
+            || (cert_der[alg_off + 8] & 255) != 0x01
+            || (cert_der[alg_off + 9] & 255) != 0x01
+            || (cert_der[alg_off + 10] & 255) != 0x0B
+        {
+            return false
+        }
+        vec_clear(mut tlv)
+        if der_read_tlv(cert_der, alg_end, mut tlv) != 0 || tlv[0] != 0x03 || tlv[1] + tlv[2] > cert_end {
+            return false
+        }
+        let sig_off = tlv[1]
+        let sig_len = tlv[2]
+        if sig_len < 65 || (cert_der[sig_off] & 255) != 0 {
+            return false
+        }
+        var i = cert_body
+        while i < tbs_end {
+            vec_push(tbs_out, cert_der[i] & 255)
+            i += 1
+        }
+        var k = 0
+        while k < sig_len - 1 {
+            vec_push(sig_out, cert_der[sig_off + 1 + k] & 255)
+            k += 1
+        }
+        return true
+    }
+}
+
+// Verify an RSA-SHA256 leaf certificate against a single RSA CA certificate (both DER).
+fn x509_verify_rsa_cert_against_ca(leaf_der: ref Vec[i64], ca_der: ref Vec[i64]) -> bool {
+    region r {
+        var tbs = Vec[i64].with_cap(r, 4096)
+        var sig = Vec[i64].with_cap(r, 512)
+        if !x509_extract_tbs_and_rsa_sig(leaf_der, mut tbs, mut sig) {
+            return false
+        }
+        var mod_be = Vec[i64].with_cap(r, 512)
+        let exp = x509_extract_rsa_pubkey(ca_der, mut mod_be)
+        if exp <= 0 {
+            return false
+        }
+        return rsa_pkcs1_v15_verify_sha256(ref mod_be, exp, ref sig, ref tbs)
+    }
+}
+
+// Verify an Ed25519, ECDSA-P256, or RSA-SHA256 leaf certificate against any matching root cert in a PEM bundle.
 fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) -> bool {
     region r {
-        var tbs = Vec[i64].with_cap(r, 2048)
-        var sig = Vec[i64].with_cap(r, 64)
+        var tbs = Vec[i64].with_cap(r, 4096)
+        var sig = Vec[i64].with_cap(r, 512)
         let is_ed25519 = x509_extract_tbs_and_ed25519_sig(leaf_der, mut tbs, mut sig)
         var is_p256 = false
+        var is_rsa = false
         if !is_ed25519 {
             vec_clear(mut tbs)
             vec_clear(mut sig)
             is_p256 = x509_extract_tbs_and_ecdsa_sig(leaf_der, mut tbs, mut sig)
         }
         if !is_ed25519 && !is_p256 {
+            vec_clear(mut tbs)
+            vec_clear(mut sig)
+            is_rsa = x509_extract_tbs_and_rsa_sig(leaf_der, mut tbs, mut sig)
+        }
+        if !is_ed25519 && !is_p256 && !is_rsa {
             return false
         }
         var ca_der = Vec[i64].with_cap(r, 4096)
-        var pk = Vec[i64].with_cap(r, 64)
+        var pk = Vec[i64].with_cap(r, 512)
         var pos = 0
         while pos >= 0 {
             vec_clear(mut ca_der)
@@ -609,6 +760,13 @@ fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) 
                 if p256_ecdsa_verify_sha256(ref pk, ref sig, ref tbs) {
                     return true
                 }
+            } else if is_rsa {
+                let exp = x509_extract_rsa_pubkey(ref ca_der, mut pk)
+                if exp > 0 && vec_len(ref pk) == vec_len(ref sig) {
+                    if rsa_pkcs1_v15_verify_sha256(ref pk, exp, ref sig, ref tbs) {
+                        return true
+                    }
+                }
             }
             pos = next
         }
@@ -616,12 +774,36 @@ fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) 
     return false
 }
 
-// Verify `cert_der` against `issuer_der` using Ed25519 or ECDSA P-256.
+// Verify `cert_der` against `issuer_der` using Ed25519, ECDSA P-256, or RSA-SHA256.
 fn x509_verify_cert_against_issuer(cert_der: ref Vec[i64], issuer_der: ref Vec[i64]) -> bool {
     if x509_verify_ed25519_cert_against_ca(cert_der, issuer_der) {
         return true
     }
-    return x509_verify_p256_cert_against_ca(cert_der, issuer_der)
+    if x509_verify_p256_cert_against_ca(cert_der, issuer_der) {
+        return true
+    }
+    return x509_verify_rsa_cert_against_ca(cert_der, issuer_der)
+}
+
+@test
+fn test_x509_rsa2048_ca_verify() -> i64 {
+    let rsa_pem = "-----BEGIN CERTIFICATE-----\nMIIDFTCCAf2gAwIBAgIUSGMvBvK4SQHXGA+TYBKznMofBDEwDQYJKoZIhvcNAQEL\nBQAwGjEYMBYGA1UEAwwPemV2LXJzYS10ZXN0LWNhMB4XDTI2MTIzMTAzMDExNFoX\nDTM2MTIyODAzMDExNFowGjEYMBYGA1UEAwwPemV2LXJzYS10ZXN0LWNhMIIBIjAN\nBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjriAc2kv0iJ3OocfdZNgY8nUbkhm\nbju10h5+mcaQOWhWIqzowUEOMbCPGqMVHrFzH+ThXR2Arbi3gSsfMSGmPSsXjcjY\nUKK8WWtVzqeAAMciqLM11+jtVfQo+fWmIWRTJna8JPV228eT10uhgkteNDrqb7H/\nNR+92Jg3Nnl/Nm3DFyhZdpPwtOoxghDkDTHDC481/rKGypvongKf4E3ihK5UIHFF\nt1RRaRSvr31q2j/W7y5qcuBuVFxI2/kSpI7iiriCJVMtpsuplQGpKswjIv5OuR83\nY7WHaCpRa0dvtwWRUUY2iXI6/JipBDhpAW9qn4qsuYr3J5jzKaHa5+11qQIDAQAB\no1MwUTAdBgNVHQ4EFgQUN/41UjUd/7QrdGisaNAIjQXVe3MwHwYDVR0jBBgwFoAU\nN/41UjUd/7QrdGisaNAIjQXVe3MwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0B\nAQsFAAOCAQEAJxFrtT7dIsAteVS5T6ssmpE7km93tjmotk5KxiX7yFKBuomBqHx9\nY0cu8uLRKowgCbN/l+ujXWJyY62eFxRAXh3repQhfHqDQCIPjZDWkEgmfzKNKd83\nKNq+T1oxyzvTFGenLDTAaZORA+z4Sb+EHCK3n1vTl9LzUL52r3N30N8TTd5L2q2S\n+0p+7VS0SS6xTV+wx0Qs/EbWVWVcSwFz3fF3cttb5Wbcbe7RurJZjptmIILbt2dM\nvePYm4fnErRvuH7ALkBo4YYY0ClCbdBjBUVvdWKElOM+QtniHCorOs6PMZppR6so\n6wpIP+u8eUhII2Q96cLaKQtqhUROwwgQoQ==\n-----END CERTIFICATE-----\n"
+    region r {
+        var cert_der = Vec[i64].with_cap(r, 2048)
+        if pem_decode_block(rsa_pem, 0, mut cert_der) < 0 { return 1 }
+        if !x509_verify_rsa_cert_against_ca(ref cert_der, ref cert_der) {
+            return 2
+        }
+        if !x509_verify_leaf_against_pem_bundle(ref cert_der, rsa_pem) {
+            return 3
+        }
+        // Tamper byte in tbsCertificate -> must reject
+        cert_der[25] = cert_der[25] ^ 1
+        if x509_verify_rsa_cert_against_ca(ref cert_der, ref cert_der) {
+            return 4
+        }
+    }
+    return 0
 }
 
 // Walk a full TLS 1.3 Certificate message (RFC 8446 §4.4.2):
