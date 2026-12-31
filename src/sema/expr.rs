@@ -31,10 +31,12 @@ impl Checker {
                                 Type::Str
                                     | Type::Bool
                                     | Type::I64
+                                    | Type::Isize
                                     | Type::I32
                                     | Type::I16
                                     | Type::I8
                                     | Type::U64
+                                    | Type::Usize
                                     | Type::U32
                                     | Type::U16
                                     | Type::U8
@@ -592,10 +594,12 @@ impl Checker {
                                         Type::Str
                                             | Type::Bool
                                             | Type::I64
+                                            | Type::Isize
                                             | Type::I32
                                             | Type::I16
                                             | Type::I8
                                             | Type::U64
+                                            | Type::Usize
                                             | Type::U32
                                             | Type::U16
                                             | Type::U8
@@ -624,10 +628,12 @@ impl Checker {
                             Type::Str
                                 | Type::Bool
                                 | Type::I64
+                                | Type::Isize
                                 | Type::I32
                                 | Type::I16
                                 | Type::I8
                                 | Type::U64
+                                | Type::Usize
                                 | Type::U32
                                 | Type::U16
                                 | Type::U8

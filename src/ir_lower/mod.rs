@@ -231,10 +231,12 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
 pub(super) fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64
+        | Type::Isize
         | Type::I32
         | Type::I16
         | Type::I8
         | Type::U64
+        | Type::Usize
         | Type::U32
         | Type::U16
         | Type::U8

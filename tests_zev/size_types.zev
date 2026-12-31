@@ -1,0 +1,21 @@
+@test
+fn test_usize_and_isize() -> i64 {
+    let a = 42 as usize
+    let b = (-7) as isize
+    if (a as i64) != 42 || (b as i64) != -7 {
+        return 1
+    }
+    let big = (-1) as usize
+    if (big >> (63 as usize)) != (1 as usize) {
+        return 2
+    }
+    region r {
+        var v = Vec[usize].with_cap(r, 2)
+        v.push(10 as usize)
+        v.push(20 as usize)
+        if ((v[0] + v[1]) as i64) != 30 {
+            return 3
+        }
+    }
+    return 0
+}

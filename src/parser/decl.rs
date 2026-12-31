@@ -157,10 +157,12 @@ impl Parser {
         } else {
             match type_name.as_str() {
                 "i64" => Type::I64,
+                "isize" => Type::Isize,
                 "i32" => Type::I32,
                 "i16" => Type::I16,
                 "i8" => Type::I8,
                 "u64" => Type::U64,
+                "usize" => Type::Usize,
                 "u32" => Type::U32,
                 "u16" => Type::U16,
                 "u8" => Type::U8,
@@ -287,10 +289,12 @@ impl Parser {
                 self.advance();
                 match name.as_str() {
                     "i64" => Ok(Type::I64),
+                    "isize" => Ok(Type::Isize),
                     "i32" => Ok(Type::I32),
                     "i16" => Ok(Type::I16),
                     "i8" => Ok(Type::I8),
                     "u64" => Ok(Type::U64),
+                    "usize" => Ok(Type::Usize),
                     "u32" => Ok(Type::U32),
                     "u16" => Ok(Type::U16),
                     "u8" => Ok(Type::U8),

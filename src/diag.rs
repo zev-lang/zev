@@ -476,7 +476,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 | `//` comments only | `/* ... */` (rejected) |
 
 ## Types & Syntax
-- Scalars: `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool str` (no implicit casts; use `as`)
+- Scalars: `i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 bool str` (no implicit casts; use `as`)
 - Containers: `Vec[T]` (all scalars + `str`/`Option`/`Result`/`enum`), `StrBuf`, `Option[T]`, `Result[T, E]`, `fn(A) -> B`
 - Borrows (second-class): `ref x` (implicit on read calls), `mut x` (explicit on regular calls; auto-borrowed on `var`/`mut` method receivers). Never store refs in structs (`Z2002`) or return local refs (`Z2003`).
 - Arenas: `region r { var v = Vec[i64].with_cap(r, 8); v.push(42); return v[0] }` (escape is `Z2006`)

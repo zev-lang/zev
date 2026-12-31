@@ -4,10 +4,12 @@ use crate::diag::Span;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
+    Isize,
     I32,
     I16,
     I8,
     U64,
+    Usize,
     U32,
     U16,
     U8,
@@ -32,10 +34,12 @@ impl Type {
     pub fn name(&self) -> String {
         match self {
             Type::I64 => "i64".to_string(),
+            Type::Isize => "isize".to_string(),
             Type::I32 => "i32".to_string(),
             Type::I16 => "i16".to_string(),
             Type::I8 => "i8".to_string(),
             Type::U64 => "u64".to_string(),
+            Type::Usize => "usize".to_string(),
             Type::U32 => "u32".to_string(),
             Type::U16 => "u16".to_string(),
             Type::U8 => "u8".to_string(),
@@ -69,10 +73,12 @@ impl Type {
         match base {
             Type::Struct(s) | Type::Enum(s) => Some(s.clone()),
             Type::I64 => Some("i64".to_string()),
+            Type::Isize => Some("isize".to_string()),
             Type::I32 => Some("i32".to_string()),
             Type::I16 => Some("i16".to_string()),
             Type::I8 => Some("i8".to_string()),
             Type::U64 => Some("u64".to_string()),
+            Type::Usize => Some("usize".to_string()),
             Type::U32 => Some("u32".to_string()),
             Type::U16 => Some("u16".to_string()),
             Type::U8 => Some("u8".to_string()),
@@ -88,10 +94,12 @@ impl Type {
         matches!(
             self,
             Type::I64
+                | Type::Isize
                 | Type::I32
                 | Type::I16
                 | Type::I8
                 | Type::U64
+                | Type::Usize
                 | Type::U32
                 | Type::U16
                 | Type::U8
@@ -99,7 +107,10 @@ impl Type {
     }
 
     pub fn is_unsigned_int(&self) -> bool {
-        matches!(self, Type::U64 | Type::U32 | Type::U16 | Type::U8)
+        matches!(
+            self,
+            Type::U64 | Type::Usize | Type::U32 | Type::U16 | Type::U8
+        )
     }
 
     pub fn is_float(&self) -> bool {
@@ -110,10 +121,12 @@ impl Type {
         matches!(
             self,
             Type::I64
+                | Type::Isize
                 | Type::I32
                 | Type::I16
                 | Type::I8
                 | Type::U64
+                | Type::Usize
                 | Type::U32
                 | Type::U16
                 | Type::U8

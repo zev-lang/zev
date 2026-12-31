@@ -383,10 +383,12 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
             };
             let fsize = match &norm_ty {
                 Type::I64
+                | Type::Isize
                 | Type::I32
                 | Type::I16
                 | Type::I8
                 | Type::U64
+                | Type::Usize
                 | Type::U32
                 | Type::U16
                 | Type::U8
@@ -523,10 +525,12 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         };
         let self_ty = match ti.type_name.as_str() {
             "i64" => Type::I64,
+            "isize" => Type::Isize,
             "i32" => Type::I32,
             "i16" => Type::I16,
             "i8" => Type::I8,
             "u64" => Type::U64,
+            "usize" => Type::Usize,
             "u32" => Type::U32,
             "u16" => Type::U16,
             "u8" => Type::U8,
