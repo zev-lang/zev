@@ -890,6 +890,9 @@ impl<'a> FuncLowerer<'a> {
                 }
                 self.cur_bb = merge_bb;
             }
+            Stmt::Unsafe { body, .. } => {
+                self.lower_block(body);
+            }
             Stmt::Region { name, body, .. } => {
                 let state_slot = self.new_slot(2); // [base_ptr, cursor_ptr]
                 self.emit(Inst::RegionEnter { state_slot });

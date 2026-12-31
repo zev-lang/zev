@@ -1,0 +1,13 @@
+@test
+fn test_unsafe_block_str_raw_ptr() -> i64 {
+    let s = "Zev"
+    var first: i64 = 0
+    unsafe {
+        let p = str_raw_ptr(s)
+        first = ptr_read_u8(p)
+    }
+    if first != 90 {
+        return 1
+    }
+    return 0
+}

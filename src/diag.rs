@@ -431,6 +431,7 @@ pub fn explain_code(code: &str) -> Option<DiagExplain> {
         "Z2004" => ("Conflicting borrow (aliasing)", "A 'mut' borrow cannot overlap with another 'ref' or 'mut' borrow of the same variable.", "f(mut x, ref x)", "let copy = x; f(mut x, ref copy)"),
         "Z2005" => ("Cannot mut-borrow immutable binding", "A 'let' binding cannot be passed as 'mut'. Declare it with 'var'.", "let v = vec_new(r, 4); vec_push(mut v, 1)", "var v = vec_new(r, 4); vec_push(mut v, 1)"),
         "Z2006" => ("Region escape", "A value allocated in a 'region r' cannot escape 'r' via return or outer assignment.", "region r { var v = vec_new[i64](r, 4); return v }", "region r { var v = vec_new[i64](r, 4); return vec_len(ref v) }"),
+        "Z2007" => ("Unsafe operation outside unsafe block", "Raw-pointer builtins (str_raw_ptr, ptr_read_u8, ptr_read_i64, ptr_write_i64) require an explicit 'unsafe { ... }' block.", "let p = str_raw_ptr(s)", "var p = 0\nunsafe { p = str_raw_ptr(s) }"),
         "Z3003" => ("Unsupported backend feature", "This construct is not yet lowered by the selected target backend.", "compile with --target linux-aarch64", "compile with --target linux-x86_64"),
         _ => return None,
     };
@@ -449,7 +450,7 @@ fn explain_static_code(code: &str) -> Option<&'static str> {
         "Z0101" => "Z0101", "Z0102" => "Z0102", "Z0103" => "Z0103", "Z0104" => "Z0104", "Z0105" => "Z0105", "Z0106" => "Z0106",
         "Z1001" => "Z1001", "Z1002" => "Z1002", "Z1003" => "Z1003", "Z1004" => "Z1004", "Z1005" => "Z1005", "Z1006" => "Z1006",
         "Z1007" => "Z1007", "Z1008" => "Z1008", "Z1009" => "Z1009", "Z1010" => "Z1010", "Z1011" => "Z1011", "Z1012" => "Z1012", "Z1013" => "Z1013",
-        "Z2001" => "Z2001", "Z2002" => "Z2002", "Z2003" => "Z2003", "Z2004" => "Z2004", "Z2005" => "Z2005", "Z2006" => "Z2006",
+        "Z2001" => "Z2001", "Z2002" => "Z2002", "Z2003" => "Z2003", "Z2004" => "Z2004", "Z2005" => "Z2005", "Z2006" => "Z2006", "Z2007" => "Z2007",
         "Z3003" => "Z3003",
         _ => return None,
     })
@@ -508,7 +509,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - `StrBuf`: `StrBuf.with_cap(r, cap)`, `sb.push_str(s)`, `sb.push_byte(b)`, `sb.as_str()`, `sb.len()`, `sb.clear()`
 - `str`: `s.len()`, `s.byte_at(i)`, `s.slice(start, end)`, `str_eq(a, b)`
 - Control flow: `if cond { ... } else { ... }`, `if c { a } else { b }`, `while cond { ... }`, `for i in 0..n { ... }`, `match x { ... }`
-- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*` and `sys_thread_*` are low-level builtins (prefer `std/` safe APIs); no capturing closures or module-level `const` yet.
+- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*`/`str_raw_ptr` require `unsafe { ... }` (`Z2007`); `sys_thread_*` is low-level (no data-race checker yet); no capturing closures or module-level `const` yet.
 
 ## Import Resolution Order
 1. Local project (`./<name>.zev`)
@@ -519,7 +520,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - `Z0001..Z0005`: Lexer (char, string, int literal, escape, block comment)
 - `Z0101..Z0106`: Parser (token, decl, param, expr, pattern, extern)
 - `Z1001..Z1013`: Type/Name/Module (dup, main, return, undef, type, arity, flow, contract, cycle, import, private visibility)
-- `Z2001..Z2006`: Safety (immutable assign, ref-in-struct, return local ref, alias, mut-of-let, region escape)
+- `Z2001..Z2007`: Safety (immutable assign, ref-in-struct, return local ref, alias, mut-of-let, region escape, unsafe required)
 - `Z3003`: Target backend unsupported feature
 
 ## JSON Diagnostic Schema (`--json`)

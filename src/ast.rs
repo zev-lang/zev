@@ -350,6 +350,10 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    Unsafe {
+        body: Block,
+        span: Span,
+    },
     Return {
         value: Option<Expr>,
         span: Span,

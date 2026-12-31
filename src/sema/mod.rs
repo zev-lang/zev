@@ -163,6 +163,7 @@ fn warn_walk_block(
                 | Stmt::ForRange { span, .. }
                 | Stmt::Match { span, .. }
                 | Stmt::Region { span, .. }
+                | Stmt::Unsafe { span, .. }
                 | Stmt::Return { span, .. }
                 | Stmt::Break { span }
                 | Stmt::Continue { span }
@@ -213,7 +214,9 @@ fn warn_walk_block(
                     warn_walk_block(&arm.body, declared, used, warnings);
                 }
             }
-            Stmt::Region { body, .. } => warn_walk_block(body, declared, used, warnings),
+            Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } => {
+                warn_walk_block(body, declared, used, warnings)
+            }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
                     warn_walk_expr(v, used);
@@ -246,6 +249,7 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         current_ret: Type::Unit,
         current_file: None,
         loop_depth: 0,
+        unsafe_depth: 0,
         diags: Vec::new(),
     };
 

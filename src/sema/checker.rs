@@ -15,6 +15,7 @@ pub(super) struct Checker {
     pub(super) current_ret: Type,
     pub(super) current_file: Option<String>,
     pub(super) loop_depth: usize,
+    pub(super) unsafe_depth: usize,
     pub(super) diags: Vec<Diagnostic>,
 }
 
@@ -128,6 +129,7 @@ impl Checker {
         self.current_ret = self.norm_ty(&f.ret_ty);
         self.current_file = f.file.clone();
         self.loop_depth = 0;
+        self.unsafe_depth = 0;
         self.regions.clear();
         self.push_scope();
         for p in &f.params {
@@ -727,6 +729,12 @@ impl Checker {
                 self.regions.push(name.clone());
                 let returns = self.check_block(body);
                 self.regions.pop();
+                returns
+            }
+            Stmt::Unsafe { body, .. } => {
+                self.unsafe_depth += 1;
+                let returns = self.check_block(body);
+                self.unsafe_depth -= 1;
                 returns
             }
             Stmt::Return { value, span } => {

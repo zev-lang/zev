@@ -12,6 +12,22 @@ impl Checker {
         type_args: &[Type],
         args: &[Expr],
     ) -> Option<Option<Type>> {
+                if matches!(
+                    callee,
+                    "str_raw_ptr" | "ptr_read_u8" | "ptr_read_i64" | "ptr_write_i64"
+                ) && self.unsafe_depth == 0
+                {
+                    self.diags.push(
+                        Diagnostic::new(
+                            "Z2007",
+                            format!("call to '{}' requires an 'unsafe {{ ... }}' block", callee),
+                            expr.span,
+                        )
+                        .with_help(format!(
+                            "wrap the call in `unsafe {{ ... }}` and document the memory-safety invariant"
+                        )),
+                    );
+                }
                 // Dot-method sugar for Vec[T], StrBuf, and str
                 let (callee, dot_vec_sugar) = if !self.funcs.contains_key(callee)
                     && let Some(a0) = args.first()
