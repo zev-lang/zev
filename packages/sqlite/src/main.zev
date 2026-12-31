@@ -1,4 +1,0 @@
-// Planned first-party SQLite binding / query builder package.
-fn main() -> i64 {
-    return 0
-}

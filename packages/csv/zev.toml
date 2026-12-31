@@ -1,9 +1,0 @@
-[package]
-name = "csv"
-version = "0.1.0"
-description = "CSV reader and writer"
-license = "MIT"
-repository = "https://github.com/zev-lang/zev"
-
-[environment]
-sdk = ">=0.2.0"
