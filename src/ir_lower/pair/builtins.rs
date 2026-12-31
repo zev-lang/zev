@@ -6,6 +6,92 @@ use super::FuncLowerer;
 impl<'a> FuncLowerer<'a> {
     pub(super) fn lower_pair_builtin(&mut self, expr: &Expr) -> Option<(VReg, VReg)> {
         let pair = match &expr.kind {
+            ExprKind::Call { callee, args, .. }
+                if callee == "slice"
+                    && !self.func_param_tys.contains_key("slice")
+                    && args.len() == 3 =>
+            {
+                let a0_ty = self.infer_expr_type(&args[0]);
+                let base_ty = match &a0_ty {
+                    Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
+                    other => other,
+                };
+                let (base_ptr, base_len, is_u8) = match base_ty {
+                    Type::Vec(elem) => {
+                        let is_u8 = matches!(elem.as_ref(), Type::U8);
+                        let vec_ptr = self.lower_expr(&args[0]);
+                        let data_ptr = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: data_ptr,
+                            ptr: vec_ptr,
+                            offset: 0,
+                        });
+                        let len = self.new_vreg();
+                        self.emit(Inst::VecLen { dst: len, vec_ptr });
+                        (data_ptr, len, is_u8)
+                    }
+                    Type::Slice(elem) => {
+                        let is_u8 = matches!(elem.as_ref(), Type::U8);
+                        let (ptr, len) = self.lower_pair_expr(&args[0]);
+                        (ptr, len, is_u8)
+                    }
+                    other => panic!("unexpected slice receiver type: {:?}", other),
+                };
+                let start = self.lower_expr(&args[1]);
+                let end = self.lower_expr(&args[2]);
+                let one = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: one, val: 1 });
+                let len_p1 = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: len_p1,
+                    lhs: base_len,
+                    rhs: one,
+                    check_overflow: false,
+                });
+                self.emit(Inst::BoundsCheck {
+                    idx: end,
+                    len: len_p1,
+                });
+                let end_p1 = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: end_p1,
+                    lhs: end,
+                    rhs: one,
+                    check_overflow: false,
+                });
+                self.emit(Inst::BoundsCheck {
+                    idx: start,
+                    len: end_p1,
+                });
+                let byte_off = if is_u8 {
+                    start
+                } else {
+                    let three = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: three, val: 3 });
+                    let off = self.new_vreg();
+                    self.emit(Inst::Shl {
+                        dst: off,
+                        lhs: start,
+                        rhs: three,
+                    });
+                    off
+                };
+                let dst_ptr = self.new_vreg();
+                self.emit(Inst::Add {
+                    dst: dst_ptr,
+                    lhs: base_ptr,
+                    rhs: byte_off,
+                    check_overflow: false,
+                });
+                let dst_len = self.new_vreg();
+                self.emit(Inst::Sub {
+                    dst: dst_len,
+                    lhs: end,
+                    rhs: start,
+                    check_overflow: false,
+                });
+                (dst_ptr, dst_len)
+            }
             ExprKind::Call { callee, args, .. } if callee == "str_slice" => {
                 let (ptr, len) = self.lower_pair_expr(&args[0]);
                 let start = self.lower_expr(&args[1]);

@@ -429,7 +429,11 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
                 | Type::F32
                 | Type::Bool
                 | Type::Fn(_, _) => 8,
-                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_) => 16,
+                Type::Str
+                | Type::Slice(_)
+                | Type::Option(_)
+                | Type::Result(_, _)
+                | Type::Enum(_) => 16,
                 Type::Vec(_) | Type::StrBuf => 24,
                 Type::Unit => 0,
                 Type::Struct(sub) => {
@@ -650,6 +654,7 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
                     Type::Ref(inner) => Type::Ref(Box::new(go(inner, s))),
                     Type::Mut(inner) => Type::Mut(Box::new(go(inner, s))),
                     Type::Vec(inner) => Type::Vec(Box::new(go(inner, s))),
+                    Type::Slice(inner) => Type::Slice(Box::new(go(inner, s))),
                     Type::Option(inner) => Type::Option(Box::new(go(inner, s))),
                     Type::Result(ok, err) => {
                         Type::Result(Box::new(go(ok, s)), Box::new(go(err, s)))

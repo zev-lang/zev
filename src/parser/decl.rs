@@ -329,6 +329,12 @@ impl Parser {
                         self.expect(&TokenKind::RBracket, "']'")?;
                         Ok(Type::Vec(Box::new(elem)))
                     }
+                    "Slice" => {
+                        self.expect(&TokenKind::LBracket, "'['")?;
+                        let elem = self.parse_type()?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        Ok(Type::Slice(Box::new(elem)))
+                    }
                     "Option" => {
                         self.expect(&TokenKind::LBracket, "'['")?;
                         let inner = self.parse_type()?;
@@ -818,6 +824,7 @@ fn subst_self_type(ty: &Type, self_ty: &Type) -> Type {
         Type::Ref(inner) => Type::Ref(Box::new(subst_self_type(inner, self_ty))),
         Type::Mut(inner) => Type::Mut(Box::new(subst_self_type(inner, self_ty))),
         Type::Vec(inner) => Type::Vec(Box::new(subst_self_type(inner, self_ty))),
+        Type::Slice(inner) => Type::Slice(Box::new(subst_self_type(inner, self_ty))),
         Type::Option(inner) => Type::Option(Box::new(subst_self_type(inner, self_ty))),
         Type::Result(ok, err) => Type::Result(
             Box::new(subst_self_type(ok, self_ty)),

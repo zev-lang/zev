@@ -24,7 +24,7 @@ impl<'a> FuncLowerer<'a> {
                 self.lower_struct_fields_into(ptr, total_off, sub_name, sub_fields);
             } else if matches!(
                 fty,
-                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                Type::Str | Type::Slice(_) | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
             ) {
                 let (w0, w1) = self.lower_pair_expr(fexpr);
                 self.emit(Inst::StoreMem {

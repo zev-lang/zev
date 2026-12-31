@@ -133,12 +133,37 @@ impl<'a> FuncLowerer<'a> {
             {
                 match self.infer_expr_type(&args[0]) {
                     Type::Ref(inner) | Type::Mut(inner) => match *inner {
-                        Type::Vec(elem) => *elem,
+                        Type::Vec(elem) | Type::Slice(elem) => *elem,
                         _ => Type::I64,
                     },
-                    Type::Vec(elem) => *elem,
+                    Type::Vec(elem) | Type::Slice(elem) => *elem,
                     _ => Type::I64,
                 }
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "slice"
+                    && !self.func_param_tys.contains_key("slice")
+                    && args.len() == 3 =>
+            {
+                match self.infer_expr_type(&args[0]) {
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem),
+                        _ => Type::I64,
+                    },
+                    Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem),
+                    _ => Type::I64,
+                }
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "is_empty"
+                    && !self.func_param_tys.contains_key("is_empty")
+                    && args.len() == 1
+                    && matches!(
+                        self.infer_expr_type(&args[0]),
+                        Type::Vec(_) | Type::Str | Type::Slice(_) | Type::Ref(_) | Type::Mut(_)
+                    ) =>
+            {
+                Type::Bool
             }
             ExprKind::Call { callee, args, .. }
                 if callee == "vec_push"
@@ -159,7 +184,12 @@ impl<'a> FuncLowerer<'a> {
                     && !args.is_empty()
                     && matches!(
                         self.infer_expr_type(&args[0]),
-                        Type::Vec(_) | Type::StrBuf | Type::Str | Type::Ref(_) | Type::Mut(_)
+                        Type::Vec(_)
+                            | Type::StrBuf
+                            | Type::Str
+                            | Type::Slice(_)
+                            | Type::Ref(_)
+                            | Type::Mut(_)
                     ) =>
             {
                 Type::I64
@@ -255,7 +285,11 @@ impl<'a> FuncLowerer<'a> {
                         Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),
                         other => other,
                     },
-                    Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str
+                    Type::Option(_)
+                        | Type::Result(_, _)
+                        | Type::Enum(_)
+                        | Type::Str
+                        | Type::Slice(_)
                 ) {
                     let pty = match ty.clone().unwrap_or_else(|| self.infer_pair_type(init)) {
                         Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),
@@ -383,7 +417,11 @@ impl<'a> FuncLowerer<'a> {
                         });
                     } else if matches!(
                         vty,
-                        Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                        Type::Str
+                            | Type::Slice(_)
+                            | Type::Option(_)
+                            | Type::Result(_, _)
+                            | Type::Enum(_)
                     ) {
                         let (a, b) = self.lower_pair_expr(value);
                         let ptr = self.new_vreg();
@@ -979,7 +1017,11 @@ impl<'a> FuncLowerer<'a> {
                 }
                 if matches!(
                     self.ret_ty,
-                    Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str
+                    Type::Option(_)
+                        | Type::Result(_, _)
+                        | Type::Enum(_)
+                        | Type::Str
+                        | Type::Slice(_)
                 ) {
                     let expr = value.as_ref().expect("sema checked return value");
                     let (tag, val) = self.lower_pair_expr(expr);
@@ -1090,7 +1132,11 @@ impl<'a> FuncLowerer<'a> {
                     let _ = self.lower_triple_expr(expr);
                 } else if matches!(
                     ety,
-                    Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str
+                    Type::Option(_)
+                        | Type::Result(_, _)
+                        | Type::Enum(_)
+                        | Type::Str
+                        | Type::Slice(_)
                 ) {
                     let _ = self.lower_pair_expr(expr);
                 } else {

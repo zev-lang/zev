@@ -142,7 +142,11 @@ impl<'a> FuncLowerer<'a> {
                             arg_regs.push(w2);
                         } else if matches!(
                             pt,
-                            Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+                            Type::Enum(_)
+                                | Type::Option(_)
+                                | Type::Result(_, _)
+                                | Type::Str
+                                | Type::Slice(_)
                         ) {
                             let (t, v) = self.lower_pair_expr(a);
                             arg_regs.push(t);
@@ -256,7 +260,11 @@ impl<'a> FuncLowerer<'a> {
                             arg_regs.push(w2);
                         } else if matches!(
                             pt,
-                            Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+                            Type::Enum(_)
+                                | Type::Option(_)
+                                | Type::Result(_, _)
+                                | Type::Str
+                                | Type::Slice(_)
                         ) {
                             let (t, v) = self.lower_pair_expr(a);
                             arg_regs.push(t);

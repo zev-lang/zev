@@ -120,6 +120,7 @@ fn mangle_ty(ty: &Type) -> String {
         Type::Str => "str".to_string(),
         Type::Unit => "unit".to_string(),
         Type::Vec(elem) => format!("Vec_{}", mangle_ty(elem)),
+        Type::Slice(elem) => format!("Slice_{}", mangle_ty(elem)),
         Type::StrBuf => "StrBuf".to_string(),
         Type::Option(t) => format!("Option_{}", mangle_ty(t)),
         Type::Result(ok, err) => format!("Result_{}_{}", mangle_ty(ok), mangle_ty(err)),
@@ -161,6 +162,7 @@ fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Ref(inner) => Type::Ref(Box::new(subst_type(inner, map))),
         Type::Mut(inner) => Type::Mut(Box::new(subst_type(inner, map))),
         Type::Vec(inner) => Type::Vec(Box::new(subst_type(inner, map))),
+        Type::Slice(inner) => Type::Slice(Box::new(subst_type(inner, map))),
         Type::Option(inner) => Type::Option(Box::new(subst_type(inner, map))),
         Type::Result(ok, err) => Type::Result(
             Box::new(subst_type(ok, map)),

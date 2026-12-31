@@ -154,7 +154,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                 lb.define_var(p.name.clone(), triple_slot, pty);
             } else if matches!(
                 pty,
-                Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str
+                Type::Enum(_) | Type::Option(_) | Type::Result(_, _) | Type::Str | Type::Slice(_)
             ) {
                 let tag_slot = lb.new_slot(1);
                 let val_slot = lb.new_slot(1);
@@ -247,7 +247,9 @@ pub(super) fn lower_type(ty: &Type) -> IrType {
         Type::Bool => IrType::Bool,
         t if t.is_sret_ty() => IrType::Void,
         t if t.is_triple_ty() => IrType::Triple,
-        Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str => IrType::Pair,
+        Type::Option(_) | Type::Result(_, _) | Type::Enum(_) | Type::Str | Type::Slice(_) => {
+            IrType::Pair
+        }
         Type::Struct(_)
         | Type::Vec(_)
         | Type::StrBuf

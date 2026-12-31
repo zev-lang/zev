@@ -70,12 +70,42 @@ impl Checker {
                         | "first"
                         | "last"
                         | "get"
+                        | "slice"
                 )
             {
                 match callee {
                     "is_empty" if args.len() == 1 => {
                         self.check_expr(&args[0]);
                         return Some(Some(Type::Bool));
+                    }
+                    "slice" if args.len() == 3 => {
+                        self.check_expr(&args[0]);
+                        if !elem.is_word_scalar() {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!(
+                                    "Slice[T] currently supports scalar element types, found '{}'",
+                                    elem.name()
+                                ),
+                                expr.span,
+                            ));
+                        }
+                        for (idx, a) in args[1..3].iter().enumerate() {
+                            if let Some(t) = self.check_expr(a)
+                                && t != Type::I64
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "'slice' bound {} must be 'i64', found '{}'",
+                                        idx + 1,
+                                        t.name()
+                                    ),
+                                    a.span,
+                                ));
+                            }
+                        }
+                        return Some(Some(Type::Slice(elem.clone())));
                     }
                     "first" | "last" if args.len() == 1 => {
                         self.check_expr(&args[0]);
@@ -94,7 +124,7 @@ impl Checker {
                         }
                         return Some(Some(Type::Option(elem.clone())));
                     }
-                    "is_empty" | "first" | "last" | "get" => {
+                    "is_empty" | "first" | "last" | "get" | "slice" => {
                         self.diags.push(Diagnostic::new(
                             "Z1006",
                             format!("wrong argument count for Vec method '{}'", callee),
@@ -112,6 +142,40 @@ impl Checker {
                             _ => unreachable!(),
                         };
                         (mapped, true)
+                    }
+                }
+            } else if let Some(Type::Slice(ref elem)) = recv_ty
+                && matches!(callee, "len" | "is_empty" | "slice")
+            {
+                self.check_expr(&args[0]);
+                match callee {
+                    "len" if args.len() == 1 => return Some(Some(Type::I64)),
+                    "is_empty" if args.len() == 1 => return Some(Some(Type::Bool)),
+                    "slice" if args.len() == 3 => {
+                        for (idx, a) in args[1..3].iter().enumerate() {
+                            if let Some(t) = self.check_expr(a)
+                                && t != Type::I64
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "'slice' bound {} must be 'i64', found '{}'",
+                                        idx + 1,
+                                        t.name()
+                                    ),
+                                    a.span,
+                                ));
+                            }
+                        }
+                        return Some(Some(Type::Slice(elem.clone())));
+                    }
+                    _ => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("wrong argument count for Slice method '{}'", callee),
+                            expr.span,
+                        ));
+                        return Some(None);
                     }
                 }
             } else if let Some(Type::Str) = recv_ty
@@ -422,16 +486,16 @@ impl Checker {
             let vt = self.check_expr(&args[0]);
             let elem_ty = match vt {
                 Some(Type::Ref(ref inner)) | Some(Type::Mut(ref inner)) => match inner.as_ref() {
-                    Type::Vec(e) => Some(e.as_ref().clone()),
+                    Type::Vec(e) | Type::Slice(e) => Some(e.as_ref().clone()),
                     _ => None,
                 },
-                Some(Type::Vec(ref e)) => Some(e.as_ref().clone()),
+                Some(Type::Vec(ref e)) | Some(Type::Slice(ref e)) => Some(e.as_ref().clone()),
                 _ => None,
             };
             if elem_ty.is_none() {
                 self.diags.push(Diagnostic::new(
                     "Z1005",
-                    "'vec_get' requires first arg 'ref Vec[T]' or 'mut Vec[T]'",
+                    "'vec_get' requires first arg 'ref Vec[T]', 'mut Vec[T]', or 'Slice[T]'",
                     args[0].span,
                 ));
             }

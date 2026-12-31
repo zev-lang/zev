@@ -67,6 +67,26 @@ impl<'a> FuncLowerer<'a> {
                     "clear" => "sbuf_clear",
                     _ => callee,
                 },
+                Type::Slice(_) => match callee {
+                    "len" => {
+                        let (_p, l) = self.lower_pair_expr(a0);
+                        return Some(l);
+                    }
+                    "is_empty" => {
+                        let (_p, l) = self.lower_pair_expr(a0);
+                        let zero = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: zero, val: 0 });
+                        let dst = self.new_vreg();
+                        self.emit(Inst::Cmp {
+                            dst,
+                            op: CmpOp::Eq,
+                            lhs: l,
+                            rhs: zero,
+                        });
+                        return Some(dst);
+                    }
+                    _ => callee,
+                },
                 Type::Str => match callee {
                     "len" => {
                         let (_p, l) = self.lower_pair_expr(a0);
@@ -415,7 +435,46 @@ impl<'a> FuncLowerer<'a> {
             return Some(dummy);
         }
         if callee == "vec_get" {
-            let is_u8 = is_u8_vec_ty(&self.infer_expr_type(&args[0]));
+            let a0_ty = self.infer_expr_type(&args[0]);
+            let base_ty = match &a0_ty {
+                Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
+                other => other,
+            };
+            if let Type::Slice(elem) = base_ty {
+                let is_u8 = matches!(elem.as_ref(), Type::U8);
+                let (ptr, len) = match &args[0].kind {
+                    ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
+                        let (slot, _) = self.lookup_var(name);
+                        let sp = self.new_vreg();
+                        let p = self.new_vreg();
+                        let l = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: sp, slot });
+                        self.emit(Inst::LoadMem {
+                            dst: p,
+                            ptr: sp,
+                            offset: 0,
+                        });
+                        self.emit(Inst::LoadMem {
+                            dst: l,
+                            ptr: sp,
+                            offset: 8,
+                        });
+                        (p, l)
+                    }
+                    _ => self.lower_pair_expr(&args[0]),
+                };
+                let idx = self.lower_expr(&args[1]);
+                self.emit(Inst::BoundsCheck { idx, len });
+                let dst = self.new_vreg();
+                self.emit(Inst::LoadIdx {
+                    dst,
+                    base: ptr,
+                    idx,
+                    is_u8,
+                });
+                return Some(dst);
+            }
+            let is_u8 = is_u8_vec_ty(&a0_ty);
             let vec_ptr = self.lower_expr(&args[0]);
             let idx = self.lower_expr(&args[1]);
             let dst = self.new_vreg();

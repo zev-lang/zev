@@ -58,9 +58,23 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::Call { callee, args, .. } if callee == "vec_get" || callee == "vec_pop" => {
                 match self.infer_expr_type(&args[0]) {
                     Type::Ref(inner) | Type::Mut(inner) => match *inner {
-                        Type::Vec(elem) => *elem,
+                        Type::Vec(elem) | Type::Slice(elem) => *elem,
                         other => other,
                     },
+                    other => other,
+                }
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "slice"
+                    && !self.func_param_tys.contains_key("slice")
+                    && args.len() == 3 =>
+            {
+                match self.infer_expr_type(&args[0]) {
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem),
+                        other => other,
+                    },
+                    Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem),
                     other => other,
                 }
             }
@@ -598,6 +612,24 @@ impl<'a> FuncLowerer<'a> {
                 let val = self.new_vreg();
                 self.emit(Inst::ConstInt { dst: tag, val: 0 });
                 self.emit(Inst::ConstInt { dst: val, val: 0 });
+                (tag, val)
+            }
+            ExprKind::Borrow { name, .. } => {
+                let (slot, _) = self.lookup_var(name);
+                let ptr = self.new_vreg();
+                let tag = self.new_vreg();
+                let val = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                self.emit(Inst::LoadMem {
+                    dst: tag,
+                    ptr,
+                    offset: 0,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: val,
+                    ptr,
+                    offset: 8,
+                });
                 (tag, val)
             }
             ExprKind::Ident(name) => {
