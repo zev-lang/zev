@@ -1,10 +1,149 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use crate::ast::Program;
 use crate::diag::{Diagnostic, Span};
 use crate::{lexer, parser};
+
+struct CachedParsedModule {
+    len: u64,
+    modified: Option<SystemTime>,
+    sha256: String,
+    prog: Program,
+}
+
+fn parsed_cache() -> &'static Mutex<HashMap<PathBuf, CachedParsedModule>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedParsedModule>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_disabled() -> bool {
+    std::env::var("ZEV_NO_CACHE").ok().as_deref() == Some("1")
+}
+
+/// Load a single file's parsed AST (with `file` and `line` already populated),
+/// reusing the process-wide content-validated cache when unchanged.
+/// Returns `(prog, cache_hit)`.
+fn load_parsed_single(
+    canonical: &Path,
+    display_path: &Path,
+    import_span: Span,
+) -> Result<(Program, bool), Vec<Diagnostic>> {
+    let use_cache = !cache_disabled();
+    let meta = fs::metadata(canonical).ok();
+    let meta_len = meta.as_ref().map(|m| m.len());
+    let meta_mod = meta.as_ref().and_then(|m| m.modified().ok());
+
+    if use_cache
+        && let Some(len) = meta_len
+        && meta_mod.is_some()
+        && let Ok(guard) = parsed_cache().lock()
+        && let Some(entry) = guard.get(canonical)
+        && entry.len == len
+        && entry.modified == meta_mod
+    {
+        return Ok((entry.prog.clone(), true));
+    }
+
+    let source = fs::read_to_string(canonical).map_err(|e| {
+        vec![Diagnostic::new(
+            "Z1011",
+            format!("failed to read module '{}': {}", canonical.display(), e),
+            import_span,
+        )]
+    })?;
+    let sha256 = crate::cache::hash_bytes(source.as_bytes());
+    if use_cache
+        && let Ok(mut guard) = parsed_cache().lock()
+        && let Some(entry) = guard.get_mut(canonical)
+        && entry.sha256 == sha256
+    {
+        if let Some(len) = meta_len {
+            entry.len = len;
+        }
+        entry.modified = meta_mod;
+        return Ok((entry.prog.clone(), true));
+    }
+
+    let file_label = display_path.display().to_string();
+    let tokens = lexer::lex(&source).map_err(|ds| {
+        ds.into_iter()
+            .map(|d| d.with_file(file_label.clone()))
+            .collect::<Vec<_>>()
+    })?;
+    let mut prog = parser::parse(tokens).map_err(|ds| {
+        ds.into_iter()
+            .map(|d| d.with_file(file_label.clone()))
+            .collect::<Vec<_>>()
+    })?;
+
+    let has_include_str = source.contains("include_str");
+    let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
+    expand_include_str_program(&mut prog, base_dir, &file_label)?;
+
+    let canonical_label = canonical.display().to_string();
+    for s in &mut prog.structs {
+        if s.file.is_none() {
+            s.file = Some(canonical_label.clone());
+        }
+    }
+    for e in &mut prog.enums {
+        if e.file.is_none() {
+            e.file = Some(canonical_label.clone());
+        }
+    }
+    for c in &mut prog.consts {
+        if c.file.is_none() {
+            c.file = Some(canonical_label.clone());
+        }
+    }
+    for t in &mut prog.traits {
+        if t.file.is_none() {
+            t.file = Some(canonical_label.clone());
+        }
+    }
+    for ef in &mut prog.externs {
+        if ef.file.is_none() {
+            ef.file = Some(canonical_label.clone());
+        }
+    }
+    let mut line_starts = vec![0usize];
+    for (idx, b) in source.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+    for f in &mut prog.functions {
+        if f.line == 0 {
+            let off = (f.span.start as usize).min(source.len());
+            f.line = line_starts.partition_point(|&s| s <= off).max(1) as u32;
+        }
+        if f.file.is_none() {
+            f.file = Some(canonical_label.clone());
+        }
+    }
+
+    if use_cache
+        && !has_include_str
+        && let Some(len) = meta_len
+        && let Ok(mut guard) = parsed_cache().lock()
+    {
+        guard.insert(
+            canonical.to_path_buf(),
+            CachedParsedModule {
+                len,
+                modified: meta_mod,
+                sha256,
+                prog: prog.clone(),
+            },
+        );
+    }
+
+    Ok((prog, false))
+}
 
 /// Load a root `.zev` file and recursively resolve all `import foo.bar` dependencies
 /// in topological DAG order, rejecting circular imports with `Z1010`.
@@ -103,28 +242,12 @@ impl Loader {
         self.visiting.insert(canonical.clone());
         self.visiting_stack.push(canonical.clone());
 
-        let source = fs::read_to_string(&canonical).map_err(|e| {
-            vec![Diagnostic::new(
-                "Z1011",
-                format!("failed to read module '{}': {}", canonical.display(), e),
-                import_span,
-            )]
+        let (prog, _hit) = load_parsed_single(&canonical, path, import_span).inspect_err(|_| {
+            self.visiting_stack.pop();
+            self.visiting.remove(&canonical);
         })?;
-
         let file_label = path.display().to_string();
-        let tokens = lexer::lex(&source).map_err(|ds| {
-            ds.into_iter()
-                .map(|d| d.with_file(file_label.clone()))
-                .collect::<Vec<_>>()
-        })?;
-        let mut prog = parser::parse(tokens).map_err(|ds| {
-            ds.into_iter()
-                .map(|d| d.with_file(file_label.clone()))
-                .collect::<Vec<_>>()
-        })?;
-
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
-        expand_include_str_program(&mut prog, base_dir, &file_label)?;
         for imp in &prog.imports {
             let dep = match resolve_import_path_ex(base_dir, &imp.path, imp.relative) {
                 Some(p) => p,
@@ -157,52 +280,13 @@ impl Loader {
             self.load_file(&dep, imp.span)?;
         }
 
-        let canonical_label = canonical.display().to_string();
-        for mut s in prog.structs {
-            if s.file.is_none() {
-                s.file = Some(canonical_label.clone());
-            }
-            self.structs.push(s);
-        }
-        for mut e in prog.enums {
-            if e.file.is_none() {
-                e.file = Some(canonical_label.clone());
-            }
-            self.enums.push(e);
-        }
-        for mut c in prog.consts {
-            if c.file.is_none() {
-                c.file = Some(canonical_label.clone());
-            }
-            self.consts.push(c);
-        }
-        for mut t in prog.traits {
-            if t.file.is_none() {
-                t.file = Some(canonical_label.clone());
-            }
-            self.traits.push(t);
-        }
+        self.structs.extend(prog.structs);
+        self.enums.extend(prog.enums);
+        self.consts.extend(prog.consts);
+        self.traits.extend(prog.traits);
         self.trait_impls.extend(prog.trait_impls);
-        for mut ef in prog.externs {
-            if ef.file.is_none() {
-                ef.file = Some(canonical_label.clone());
-            }
-            self.externs.push(ef);
-        }
-        for mut f in prog.functions {
-            if f.line == 0 {
-                let off = (f.span.start as usize).min(source.len());
-                f.line = source.as_bytes()[..off]
-                    .iter()
-                    .filter(|&&b| b == b'\n')
-                    .count() as u32
-                    + 1;
-            }
-            if f.file.is_none() {
-                f.file = Some(canonical_label.clone());
-            }
-            self.functions.push(f);
-        }
+        self.externs.extend(prog.externs);
+        self.functions.extend(prog.functions);
 
         self.visiting_stack.pop();
         self.visiting.remove(&canonical);
@@ -564,4 +648,38 @@ fn parse_dependency_path(manifest: &str, dep_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsed_module_cache_hits_and_invalidates_on_edit() {
+        let base = std::env::temp_dir().join(format!("zev_ast_cache_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let dep = base.join("dep.zev");
+        fs::write(&dep, "pub fn answer() -> i64 { return 42 }\n").unwrap();
+        let canon = fs::canonicalize(&dep).unwrap();
+
+        let (p1, hit1) = load_parsed_single(&canon, &dep, Span::new(0, 0)).unwrap();
+        assert!(!hit1);
+        assert_eq!(p1.functions[0].name, "answer");
+        assert_eq!(p1.functions[0].line, 1);
+
+        let (_p2, hit2) = load_parsed_single(&canon, &dep, Span::new(0, 0)).unwrap();
+        assert!(hit2);
+
+        fs::write(&dep, "\npub fn answer2() -> i64 { return 99 }\n").unwrap();
+        let (p3, hit3) = load_parsed_single(&canon, &dep, Span::new(0, 0)).unwrap();
+        assert!(!hit3);
+        assert_eq!(p3.functions[0].name, "answer2");
+        assert_eq!(p3.functions[0].line, 2);
+
+        if let Ok(mut guard) = parsed_cache().lock() {
+            guard.remove(&canon);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }
