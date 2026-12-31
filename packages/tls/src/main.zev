@@ -5,6 +5,7 @@
 import ./x25519
 import ./ed25519
 import ./p256
+import ./rsa
 import ./keyschedule
 import ./handshake
 import ./x509
