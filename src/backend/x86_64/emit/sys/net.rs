@@ -1,8 +1,8 @@
-use crate::ir::*;
 use crate::Target;
+use crate::ir::*;
 
-use super::super::super::encoder::{Encoder, Reg};
 use super::super::super::FixupTarget;
+use super::super::super::encoder::{Encoder, Reg};
 use super::super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {
@@ -404,8 +404,7 @@ impl<'a> EmitCtx<'a> {
                 max_events,
                 timeout_ms,
             } => {
-                if self.abi.target != Target::LinuxX86_64
-                    && self.abi.target != Target::MacosX86_64
+                if self.abi.target != Target::LinuxX86_64 && self.abi.target != Target::MacosX86_64
                 {
                     self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
                     self.enc.emit(&[0xBA, 38, 0, 0, 0]); // ENOSYS = 38
@@ -476,8 +475,8 @@ impl<'a> EmitCtx<'a> {
                 store_rsp_rax(self.enc, save_base);
 
                 // Invoke OS wait syscall
-                let j_err: usize;
-                if is_macos {
+
+                let j_err: usize = if is_macos {
                     self.load_into(Reg::Rax, t_loc);
                     self.enc.emit_mov_r_imm64(Reg::Rcx, 1000);
                     self.enc.emit_cqo();
@@ -497,7 +496,7 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_i32(buf_bytes);
                     self.enc.emit_mov_eax_imm32(0x200_016B); // SYS_kevent (363)
                     self.enc.emit_syscall();
-                    j_err = emit_jcc32(self.enc, 0x82); // jc .err_macos
+                    emit_jcc32(self.enc, 0x82) // jc .err_macos
                 } else {
                     self.load_into(Reg::Rax, t_loc);
                     self.enc.emit(&[0x49, 0x89, 0xC2]); // mov r10, rax (timeout_ms)
@@ -508,8 +507,8 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_mov_eax_imm32(232); // SYS_epoll_wait
                     self.enc.emit_syscall();
                     self.enc.emit_test_rax_rax();
-                    j_err = emit_jcc32(self.enc, 0x88); // js .err_linux
-                }
+                    emit_jcc32(self.enc, 0x88) // js .err_linux
+                };
 
                 // If rax == 0 -> Ok(0)
                 self.enc.emit_test_rax_rax();

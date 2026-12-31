@@ -26,8 +26,14 @@ fn exhaustive_magic_div_rem_2_to_64() {
     let dividends: [i64; 8] = [-1000003, -129, -65, -1, 0, 1, 65, 1000003];
     for d in 2i64..=64 {
         for &n in &dividends {
-            body.push_str(&format!("    print_i64(id({}) / {})\n    write_str(\",\")\n", n, d));
-            body.push_str(&format!("    print_i64(id({}) % {})\n    write_str(\"\\n\")\n", n, d));
+            body.push_str(&format!(
+                "    print_i64(id({}) / {})\n    write_str(\",\")\n",
+                n, d
+            ));
+            body.push_str(&format!(
+                "    print_i64(id({}) % {})\n    write_str(\"\\n\")\n",
+                n, d
+            ));
             expected_lines.push(format!("{},{}", n / d, n % d));
         }
     }
@@ -45,29 +51,45 @@ fn exhaustive_magic_div_rem_2_to_64() {
 /// and arbitrary constants across positive, zero, and negative inputs.
 #[test]
 fn exhaustive_mul_strength_reduction_and_bitwise() {
-    let mut src = String::from(
-        "fn id(x: i64) -> i64 { return x }\nfn main() -> i64 {\n",
-    );
+    let mut src = String::from("fn id(x: i64) -> i64 { return x }\nfn main() -> i64 {\n");
     let mut expected = Vec::new();
     let xs: [i64; 7] = [-10000, -17, -1, 0, 1, 17, 10000];
     let mults: [i64; 10] = [0, 1, -1, 2, 3, 4, 5, 8, 9, 13];
     for &x in &xs {
         for &m in &mults {
-            src.push_str(&format!("    print_i64(id({}) * {})\n    write_str(\"\\n\")\n", x, m));
+            src.push_str(&format!(
+                "    print_i64(id({}) * {})\n    write_str(\"\\n\")\n",
+                x, m
+            ));
             expected.push((x * m).to_string());
         }
         for &k in &[0i64, 1, 2, 3, 7, 15, 31] {
-            src.push_str(&format!("    print_i64(id({}) << {})\n    write_str(\"\\n\")\n", x, k));
+            src.push_str(&format!(
+                "    print_i64(id({}) << {})\n    write_str(\"\\n\")\n",
+                x, k
+            ));
             expected.push((x.wrapping_shl(k as u32)).to_string());
-            src.push_str(&format!("    print_i64(id({}) >> {})\n    write_str(\"\\n\")\n", x, k));
+            src.push_str(&format!(
+                "    print_i64(id({}) >> {})\n    write_str(\"\\n\")\n",
+                x, k
+            ));
             expected.push((x.wrapping_shr(k as u32)).to_string());
         }
         for &mask in &[0i64, 1, 7, 127, 255, 65535, -1] {
-            src.push_str(&format!("    print_i64(id({}) & {})\n    write_str(\"\\n\")\n", x, mask));
+            src.push_str(&format!(
+                "    print_i64(id({}) & {})\n    write_str(\"\\n\")\n",
+                x, mask
+            ));
             expected.push((x & mask).to_string());
-            src.push_str(&format!("    print_i64(id({}) | {})\n    write_str(\"\\n\")\n", x, mask));
+            src.push_str(&format!(
+                "    print_i64(id({}) | {})\n    write_str(\"\\n\")\n",
+                x, mask
+            ));
             expected.push((x | mask).to_string());
-            src.push_str(&format!("    print_i64(id({}) ^ {})\n    write_str(\"\\n\")\n", x, mask));
+            src.push_str(&format!(
+                "    print_i64(id({}) ^ {})\n    write_str(\"\\n\")\n",
+                x, mask
+            ));
             expected.push((x ^ mask).to_string());
         }
     }
@@ -126,7 +148,11 @@ fn all_std_modules_check_cleanly() {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("zev"))
         .collect();
     entries.sort();
-    assert!(entries.len() >= 15, "expected std modules, got {}", entries.len());
+    assert!(
+        entries.len() >= 15,
+        "expected std modules, got {}",
+        entries.len()
+    );
     for path in entries {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         if let Err(diags) = check_file(&path) {
@@ -202,16 +228,114 @@ fn cross_target_compile_matrix_all_5_targets() {
 #[test]
 fn fuzz_frontend_no_panics_1500_inputs() {
     let tokens = [
-        "fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "region",
-        "struct", "enum", "trait", "impl", "import", "extern", "\"C\"", "ref", "mut", "move",
-        "true", "false", "main", "x", "y", "i64", "i32", "u64", "bool", "str", "u8", "f64",
-        "Vec", "StrBuf", "Option", "Result", "filled", "from", "with_cap", "new", "print",
-        "println", "eprintln", "(", ")", "{", "}", "[", "]", ":", ";", ",", ".", "..", "..=",
-        "->", "=>", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "+=", "-=",
-        "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "==", "!=", "<", "<=", ">", ">=",
-        "&&", "||", "!", "=", "?", "0", "1", "42", "0xFF", "0b1010", "3.14", "\"hi\"",
-        "\"\\n\"", "\"a=$x\"", "\"${1+2}\"", "\"${\"", "//c\n", "/*b*/", "@test", "as",
-        "break", "continue", "unsafe",
+        "fn",
+        "let",
+        "var",
+        "if",
+        "else",
+        "while",
+        "for",
+        "in",
+        "return",
+        "match",
+        "region",
+        "struct",
+        "enum",
+        "trait",
+        "impl",
+        "import",
+        "extern",
+        "\"C\"",
+        "ref",
+        "mut",
+        "move",
+        "true",
+        "false",
+        "main",
+        "x",
+        "y",
+        "i64",
+        "i32",
+        "u64",
+        "bool",
+        "str",
+        "u8",
+        "f64",
+        "Vec",
+        "StrBuf",
+        "Option",
+        "Result",
+        "filled",
+        "from",
+        "with_cap",
+        "new",
+        "print",
+        "println",
+        "eprintln",
+        "(",
+        ")",
+        "{",
+        "}",
+        "[",
+        "]",
+        ":",
+        ";",
+        ",",
+        ".",
+        "..",
+        "..=",
+        "->",
+        "=>",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "&",
+        "|",
+        "^",
+        "~",
+        "<<",
+        ">>",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "%=",
+        "&=",
+        "|=",
+        "^=",
+        "<<=",
+        ">>=",
+        "==",
+        "!=",
+        "<",
+        "<=",
+        ">",
+        ">=",
+        "&&",
+        "||",
+        "!",
+        "=",
+        "?",
+        "0",
+        "1",
+        "42",
+        "0xFF",
+        "0b1010",
+        "3.14",
+        "\"hi\"",
+        "\"\\n\"",
+        "\"a=$x\"",
+        "\"${1+2}\"",
+        "\"${\"",
+        "//c\n",
+        "/*b*/",
+        "@test",
+        "as",
+        "break",
+        "continue",
+        "unsafe",
     ];
     let mut rng = 0xDEAD_BEEF_CAFE_BABEu64;
     for case in 0..5000usize {
@@ -267,7 +391,8 @@ fn fuzz_frontend_no_panics_1500_inputs() {
                     chars.splice(idx..idx, ins);
                 }
                 _ => {
-                    let repl = b"()[]{}\"\\$;:~+=<>!&|.,0a_"[(lcg_next(&mut rng) as usize) % 24] as char;
+                    let repl =
+                        b"()[]{}\"\\$;:~+=<>!&|.,0a_"[(lcg_next(&mut rng) as usize) % 24] as char;
                     chars[idx] = repl;
                 }
             }
@@ -281,9 +406,10 @@ fn fuzz_frontend_no_panics_1500_inputs() {
     }
 
     // Raw arbitrary byte-derived strings (unterminated quotes, comments, control chars).
-    let alphabet: Vec<char> = "fn let var {}[](),.:;=+-*/%&|^~<>!?\"'$\\@# \t\n\r01239aAzZ_\u{00e9}\u{1f600}"
-        .chars()
-        .collect();
+    let alphabet: Vec<char> =
+        "fn let var {}[](),.:;=+-*/%&|^~<>!?\"'$\\@# \t\n\r01239aAzZ_\u{00e9}\u{1f600}"
+            .chars()
+            .collect();
     for case in 0..500usize {
         let len = (lcg_next(&mut rng) % 80) as usize;
         let mut src = String::new();

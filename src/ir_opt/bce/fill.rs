@@ -17,9 +17,9 @@ fn cap_matches(
 ) -> bool {
     match cap {
         CapSource::Const(c) => const_ints.get(&v) == Some(&c),
-        CapSource::Slot(cs) => slot_origin.get(&v).is_some_and(|&s| {
-            s == cs || slot_copies.get(&s).copied() == Some(cs)
-        }),
+        CapSource::Slot(cs) => slot_origin
+            .get(&v)
+            .is_some_and(|&s| s == cs || slot_copies.get(&s).copied() == Some(cs)),
     }
 }
 
@@ -68,7 +68,9 @@ pub(in crate::ir_opt) fn optimize_counted_vec_fill(func: &mut IrFunc) {
                 Inst::AddrOfSlot { slot, .. } => {
                     pinned.insert(slot);
                 }
-                Inst::VecNew { dst, cap, is_u8, .. } => {
+                Inst::VecNew {
+                    dst, cap, is_u8, ..
+                } => {
                     if let Some(&cap_slot) = slot_origin.get(&cap) {
                         vec_new_defs.insert(dst, (CapSource::Slot(cap_slot), is_u8));
                     } else if let Some(&c) = const_ints.get(&cap)

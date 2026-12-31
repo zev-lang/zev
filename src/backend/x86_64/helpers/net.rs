@@ -1,6 +1,6 @@
-use crate::Target;
-use super::super::encoder::{Encoder, Reg};
 use super::super::SysAbi;
+use super::super::encoder::{Encoder, Reg};
+use crate::Target;
 
 /// Emit `__zev_tcp_listen(rdi: port) -> (rax: tag, rdx: fd_or_errno)`.
 /// Creates AF_INET/SOCK_STREAM socket, sets SO_REUSEADDR, binds 0.0.0.0:port, listens(128).

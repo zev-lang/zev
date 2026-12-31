@@ -1,7 +1,7 @@
 use crate::ir::*;
 
-use super::super::super::encoder::Reg;
 use super::super::super::FixupTarget;
+use super::super::super::encoder::Reg;
 use super::super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {

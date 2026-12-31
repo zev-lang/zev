@@ -367,7 +367,8 @@ impl Parser {
                         if matches!(self.peek_kind(), TokenKind::LBracket) {
                             self.advance();
                             let mut type_args = Vec::new();
-                            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                            while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof)
+                            {
                                 type_args.push(self.parse_type()?);
                                 if matches!(self.peek_kind(), TokenKind::Comma) {
                                     self.advance();
@@ -376,9 +377,15 @@ impl Parser {
                                 }
                             }
                             self.expect(&TokenKind::RBracket, "']'")?;
-                            let mangled_args: Vec<String> =
-                                type_args.iter().map(|t| t.name().replace(' ', "_")).collect();
-                            Ok(Type::Struct(format!("{}__{}", other, mangled_args.join("_"))))
+                            let mangled_args: Vec<String> = type_args
+                                .iter()
+                                .map(|t| t.name().replace(' ', "_"))
+                                .collect();
+                            Ok(Type::Struct(format!(
+                                "{}__{}",
+                                other,
+                                mangled_args.join("_")
+                            )))
                         } else {
                             Ok(Type::Struct(other.to_string()))
                         }
@@ -553,7 +560,10 @@ impl Parser {
                     _ => {
                         self.error(
                             "Z0106",
-                            format!("unsupported @repr mode '{}'; expected 'C' or 'packed'", mode),
+                            format!(
+                                "unsupported @repr mode '{}'; expected 'C' or 'packed'",
+                                mode
+                            ),
                             mspan,
                         );
                         return Err(());
@@ -651,7 +661,11 @@ impl Parser {
                     self.advance();
                     export_name = Some(sym);
                 } else {
-                    self.error("Z0106", "expected string symbol name in @export(\"...\")", tok.span);
+                    self.error(
+                        "Z0106",
+                        "expected string symbol name in @export(\"...\")",
+                        tok.span,
+                    );
                     return Err(());
                 }
                 self.expect(&TokenKind::RParen, "')'")?;
@@ -770,15 +784,14 @@ impl Parser {
             }
         }
         let mut body = self.parse_block()?;
-        if ret_ty != Type::Unit {
-            if let Some(Stmt::Expr { expr, span }) = body.stmts.last().cloned() {
-                if let Some(last) = body.stmts.last_mut() {
-                    *last = Stmt::Return {
-                        value: Some(expr),
-                        span,
-                    };
-                }
-            }
+        if ret_ty != Type::Unit
+            && let Some(Stmt::Expr { expr, span }) = body.stmts.last().cloned()
+            && let Some(last) = body.stmts.last_mut()
+        {
+            *last = Stmt::Return {
+                value: Some(expr),
+                span,
+            };
         }
         let span = start_span.merge(body.span);
         Ok(FuncDecl {
@@ -797,7 +810,6 @@ impl Parser {
             file: None,
         })
     }
-
 }
 
 fn subst_self_type(ty: &Type, self_ty: &Type) -> Type {

@@ -71,8 +71,8 @@ pub(super) fn hoist_loop_invariants(func: &mut IrFunc) {
         // Collect all slots written in [hpos..=max_back] and reject loops with calls/resizes.
         let mut written_slots: HashSet<SlotId> = HashSet::new();
         let mut may_resize = false;
-        for bpos in hpos..=max_back {
-            for inst in &func.blocks[bpos].insts {
+        for bb in func.blocks.iter().take(max_back + 1).skip(hpos) {
+            for inst in &bb.insts {
                 match inst {
                     Inst::StoreSlot { slot, .. } => {
                         written_slots.insert(*slot);

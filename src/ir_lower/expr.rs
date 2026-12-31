@@ -252,16 +252,62 @@ impl<'a> FuncLowerer<'a> {
                         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
                     );
                     match op {
-                        BinaryOp::Add => self.emit(Inst::FAdd { dst, lhs: l, rhs: r }),
-                        BinaryOp::Sub => self.emit(Inst::FSub { dst, lhs: l, rhs: r }),
-                        BinaryOp::Mul => self.emit(Inst::FMul { dst, lhs: l, rhs: r }),
-                        BinaryOp::Div => self.emit(Inst::FDiv { dst, lhs: l, rhs: r }),
-                        BinaryOp::Eq => self.emit(Inst::FCmp { dst, op: CmpOp::Eq, lhs: l, rhs: r }),
-                        BinaryOp::NotEq => self.emit(Inst::FCmp { dst, op: CmpOp::NotEq, lhs: l, rhs: r }),
-                        BinaryOp::Lt => self.emit(Inst::FCmp { dst, op: CmpOp::Lt, lhs: l, rhs: r }),
-                        BinaryOp::LtEq => self.emit(Inst::FCmp { dst, op: CmpOp::LtEq, lhs: l, rhs: r }),
-                        BinaryOp::Gt => self.emit(Inst::FCmp { dst, op: CmpOp::Gt, lhs: l, rhs: r }),
-                        BinaryOp::GtEq => self.emit(Inst::FCmp { dst, op: CmpOp::GtEq, lhs: l, rhs: r }),
+                        BinaryOp::Add => self.emit(Inst::FAdd {
+                            dst,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::Sub => self.emit(Inst::FSub {
+                            dst,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::Mul => self.emit(Inst::FMul {
+                            dst,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::Div => self.emit(Inst::FDiv {
+                            dst,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::Eq => self.emit(Inst::FCmp {
+                            dst,
+                            op: CmpOp::Eq,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::NotEq => self.emit(Inst::FCmp {
+                            dst,
+                            op: CmpOp::NotEq,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::Lt => self.emit(Inst::FCmp {
+                            dst,
+                            op: CmpOp::Lt,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::LtEq => self.emit(Inst::FCmp {
+                            dst,
+                            op: CmpOp::LtEq,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::Gt => self.emit(Inst::FCmp {
+                            dst,
+                            op: CmpOp::Gt,
+                            lhs: l,
+                            rhs: r,
+                        }),
+                        BinaryOp::GtEq => self.emit(Inst::FCmp {
+                            dst,
+                            op: CmpOp::GtEq,
+                            lhs: l,
+                            rhs: r,
+                        }),
                         _ => unreachable!(),
                     }
                     if is_f32 && is_arith {
@@ -384,7 +430,11 @@ impl<'a> FuncLowerer<'a> {
                 let (t, _) = self.lower_pair_expr(expr);
                 t
             }
-            ExprKind::Call { callee, type_args, args } => {
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } => {
                 // Built-in direct sys_write stdout (1) / stderr (2) (zero libc!)
                 if matches!(
                     callee.as_str(),
@@ -410,7 +460,12 @@ impl<'a> FuncLowerer<'a> {
                                 val: slen,
                             });
                             let d = this.new_vreg();
-                            this.emit(Inst::WriteStr { dst: d, fd, ptr, len });
+                            this.emit(Inst::WriteStr {
+                                dst: d,
+                                fd,
+                                ptr,
+                                len,
+                            });
                             d
                         };
                         let emit_bool = |this: &mut Self, e: &Expr| -> VReg {
@@ -474,7 +529,12 @@ impl<'a> FuncLowerer<'a> {
                                         Type::Str => {
                                             let (ptr, len) = self.lower_pair_expr(e);
                                             let d = self.new_vreg();
-                                            self.emit(Inst::WriteStr { dst: d, fd, ptr, len });
+                                            self.emit(Inst::WriteStr {
+                                                dst: d,
+                                                fd,
+                                                ptr,
+                                                len,
+                                            });
                                             add_acc(self, d);
                                         }
                                         Type::Bool => {
@@ -774,7 +834,12 @@ impl<'a> FuncLowerer<'a> {
                     return ptr;
                 }
 
-                if let Some(binding) = self.scopes.iter().rev().find_map(|s| s.get(callee)).cloned()
+                if let Some(binding) = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find_map(|s| s.get(callee))
+                    .cloned()
                     && let Type::Fn(params, ret_ast) = binding.ty
                 {
                     let callee_ptr = self.new_vreg();
@@ -848,8 +913,7 @@ impl<'a> FuncLowerer<'a> {
                     else_bb: err_bb,
                 });
                 self.cur_bb = err_bb;
-                let active: Vec<SlotId> =
-                    self.regions.iter().rev().map(|r| r.state_slot).collect();
+                let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
                 for state_slot in active {
                     self.emit(Inst::RegionExit { state_slot });
                 }
@@ -857,7 +921,10 @@ impl<'a> FuncLowerer<'a> {
                 self.cur_bb = ok_bb;
                 val
             }
-            ExprKind::Cast { expr: inner, target } => {
+            ExprKind::Cast {
+                expr: inner,
+                target,
+            } => {
                 let src_ty = self.infer_expr_type(inner);
                 let src = self.lower_expr(inner);
                 let dst = self.new_vreg();

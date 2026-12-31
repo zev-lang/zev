@@ -30,17 +30,22 @@ impl Target {
     /// Parse a target name or common triple alias.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "linux-x86_64" | "x86_64-linux" | "x86_64-unknown-linux-gnu"
+            "linux-x86_64"
+            | "x86_64-linux"
+            | "x86_64-unknown-linux-gnu"
             | "x86_64-unknown-linux-musl" => Some(Self::LinuxX86_64),
-            "linux-aarch64" | "linux-arm64" | "aarch64-linux"
-            | "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl" => {
-                Some(Self::LinuxAarch64)
-            }
+            "linux-aarch64"
+            | "linux-arm64"
+            | "aarch64-linux"
+            | "aarch64-unknown-linux-gnu"
+            | "aarch64-unknown-linux-musl" => Some(Self::LinuxAarch64),
             "macos-x86_64" | "x86_64-macos" | "x86_64-apple-darwin" => Some(Self::MacosX86_64),
             "macos-aarch64" | "macos-arm64" | "aarch64-macos" | "aarch64-apple-darwin" => {
                 Some(Self::MacosAarch64)
             }
-            "windows-x86_64" | "x86_64-windows" | "x86_64-pc-windows-msvc"
+            "windows-x86_64"
+            | "x86_64-windows"
+            | "x86_64-pc-windows-msvc"
             | "x86_64-pc-windows-gnu" => Some(Self::WindowsX86_64),
             _ => None,
         }
@@ -61,10 +66,7 @@ impl Target {
     pub fn exe_ext(self) -> &'static str {
         match self {
             Self::WindowsX86_64 => ".exe",
-            Self::LinuxX86_64
-            | Self::LinuxAarch64
-            | Self::MacosX86_64
-            | Self::MacosAarch64 => "",
+            Self::LinuxX86_64 | Self::LinuxAarch64 | Self::MacosX86_64 | Self::MacosAarch64 => "",
         }
     }
 

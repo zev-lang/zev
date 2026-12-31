@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 
+pub type CStructLayout = (Vec<(String, Type, usize)>, usize, usize);
+
 #[derive(Debug, Clone)]
 pub struct StructLayout {
     #[allow(dead_code)]
@@ -18,7 +20,7 @@ pub struct StructLayout {
     pub repr: StructRepr,
     /// Exact C ABI layout `(field_offsets, total_size, align)` when `repr` is `C` or `Packed`.
     #[allow(dead_code)]
-    pub c_layout: Option<(Vec<(String, Type, usize)>, usize, usize)>,
+    pub c_layout: Option<CStructLayout>,
     pub is_pub: bool,
     pub file: Option<String>,
 }
@@ -30,7 +32,10 @@ impl StructLayout {
         let (c_fields, _, _) = self.c_layout.as_ref()?;
         let mut out = String::new();
         if self.repr == StructRepr::Packed {
-            out.push_str(&format!("typedef struct __attribute__((packed)) {} {{\n", self.name));
+            out.push_str(&format!(
+                "typedef struct __attribute__((packed)) {} {{\n",
+                self.name
+            ));
         } else {
             out.push_str(&format!("typedef struct {} {{\n", self.name));
         }
@@ -99,7 +104,6 @@ pub(super) struct VarInfo {
     pub(super) is_let: bool,
 }
 
-
 use checker::Checker;
 
 /// Collect non-fatal warnings (`W0001` unused local variable, `W0002` unreachable code).
@@ -112,12 +116,8 @@ pub fn collect_warnings(program: &Program) -> Vec<Diagnostic> {
         for (name, span) in declared {
             if !name.starts_with('_') && !used.contains(&name) {
                 warnings.push(
-                    Diagnostic::warning(
-                        "W0001",
-                        format!("unused variable '{}'", name),
-                        span,
-                    )
-                    .with_help(format!("prefix with '_' (`_{}`) if intentional", name)),
+                    Diagnostic::warning("W0001", format!("unused variable '{}'", name), span)
+                        .with_help(format!("prefix with '_' (`_{}`) if intentional", name)),
                 );
             }
         }
@@ -166,7 +166,9 @@ fn warn_walk_expr(expr: &Expr, used: &mut HashSet<String>) {
                 warn_walk_expr(v, used);
             }
         }
-        ExprKind::VariantInit { payload: Some(p), .. } => warn_walk_expr(p, used),
+        ExprKind::VariantInit {
+            payload: Some(p), ..
+        } => warn_walk_expr(p, used),
         _ => {}
     }
 }
@@ -199,7 +201,9 @@ fn warn_walk_block(
             continue;
         }
         match stmt {
-            Stmt::Let { name, init, span, .. } => {
+            Stmt::Let {
+                name, init, span, ..
+            } => {
                 warn_walk_expr(init, used);
                 declared.push((name.clone(), *span));
             }
@@ -391,7 +395,9 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
                     format!("recursive struct '{}' has infinite size", name),
                     decl.span,
                 )
-                .with_help("use a region-allocated handle instead of embedding a struct inside itself"),
+                .with_help(
+                    "use a region-allocated handle instead of embedding a struct inside itself",
+                ),
             );
             return 8;
         }
@@ -576,7 +582,9 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
                     ),
                     f.span,
                 )
-                .with_help("references cannot escape functions in Zev; return an owned value instead"),
+                .with_help(
+                    "references cannot escape functions in Zev; return an owned value instead",
+                ),
             );
         }
         checker.funcs.insert(
@@ -656,10 +664,10 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         };
         for m in &tr.methods {
             let mangled = format!("{}__{}", ti.type_name, m.name);
-            if tr.is_pub {
-                if let Some(sig) = checker.funcs.get_mut(&mangled) {
-                    sig.is_pub = true;
-                }
+            if tr.is_pub
+                && let Some(sig) = checker.funcs.get_mut(&mangled)
+            {
+                sig.is_pub = true;
             }
             match checker.funcs.get(&mangled) {
                 None => checker.diags.push(
@@ -676,18 +684,20 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
                         m.name, ti.trait_name, ti.type_name
                     )),
                 ),
-                Some(sig) if sig.params.len() != m.params.len() => checker.diags.push(Diagnostic::new(
-                    "Z1006",
-                    format!(
-                        "method '{}' in impl '{}' for '{}' expects {} parameter(s), found {}",
-                        m.name,
-                        ti.trait_name,
-                        ti.type_name,
-                        m.params.len(),
-                        sig.params.len()
-                    ),
-                    ti.span,
-                )),
+                Some(sig) if sig.params.len() != m.params.len() => {
+                    checker.diags.push(Diagnostic::new(
+                        "Z1006",
+                        format!(
+                            "method '{}' in impl '{}' for '{}' expects {} parameter(s), found {}",
+                            m.name,
+                            ti.trait_name,
+                            ti.type_name,
+                            m.params.len(),
+                            sig.params.len()
+                        ),
+                        ti.span,
+                    ))
+                }
                 Some(sig) => {
                     for (idx, expected_raw) in m.params.iter().enumerate() {
                         let expected = subst_self(expected_raw, &self_ty);
@@ -839,7 +849,11 @@ fn main() -> i64 { return 0 }
         assert_eq!(pfields[0].2, 0);
         assert_eq!(pfields[1].2, 1);
         assert_eq!(pfields[2].2, 5);
-        assert!(pp.emit_c_decl().unwrap().contains("__attribute__((packed))"));
+        assert!(
+            pp.emit_c_decl()
+                .unwrap()
+                .contains("__attribute__((packed))")
+        );
     }
 
     #[test]

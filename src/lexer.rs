@@ -50,19 +50,19 @@ pub enum TokenKind {
     Colon,
     Comma,
     Dot,
-    DotDot,   // ..
+    DotDot, // ..
     Semicolon,
     Arrow,    // ->
     FatArrow, // =>
     Question, // ?
     At,       // @
     Eq,       // =
-    EqEq,  // ==
-    NotEq, // !=
-    Lt,    // <
-    LtEq,  // <=
-    Gt,    // >
-    GtEq,  // >=
+    EqEq,     // ==
+    NotEq,    // !=
+    Lt,       // <
+    LtEq,     // <=
+    Gt,       // >
+    GtEq,     // >=
     Plus,
     Minus,
     Star,
@@ -205,7 +205,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
         // Integer or float literal (don't consume `..` range operator!)
         if b.is_ascii_digit() {
             let mut end = start;
-            if bytes[end] == b'0' && end + 1 < bytes.len() && matches!(bytes[end + 1], b'x' | b'X' | b'b' | b'B') {
+            if bytes[end] == b'0'
+                && end + 1 < bytes.len()
+                && matches!(bytes[end + 1], b'x' | b'X' | b'b' | b'B')
+            {
                 let (value, new_end) = lex_int(source, start, &mut diags);
                 pos = new_end;
                 tokens.push(Token {

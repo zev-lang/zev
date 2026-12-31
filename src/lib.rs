@@ -85,7 +85,10 @@ pub fn test_dep_files(path: &Path) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
-fn c_abi_type(ty: &Type, structs: &std::collections::HashMap<String, sema::StructLayout>) -> Option<String> {
+fn c_abi_type(
+    ty: &Type,
+    structs: &std::collections::HashMap<String, sema::StructLayout>,
+) -> Option<String> {
     if *ty == Type::Unit {
         return Some("void".to_string());
     }

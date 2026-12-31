@@ -10,11 +10,13 @@ pub(super) fn thread_empty_blocks(func: &mut IrFunc) {
     let entry_id = func.blocks[0].id;
     let mut forward: HashMap<BlockId, BlockId> = HashMap::new();
     for bb in &func.blocks {
-        if bb.id != entry_id && bb.insts.is_empty()
+        if bb.id != entry_id
+            && bb.insts.is_empty()
             && let Terminator::Br(target) = bb.term
-                && target != bb.id {
-                    forward.insert(bb.id, target);
-                }
+            && target != bb.id
+        {
+            forward.insert(bb.id, target);
+        }
     }
     if forward.is_empty() {
         return;
@@ -45,7 +47,6 @@ pub(super) fn thread_empty_blocks(func: &mut IrFunc) {
         }
     }
 }
-
 
 /// Shrinks emitted machine code and eliminates dead edges for register allocation.
 pub(super) fn prune_unreachable_blocks(func: &mut IrFunc) {

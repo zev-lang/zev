@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::*;
 
-use super::super::encoder::{Encoder, Reg};
 use super::super::ARG_REGS;
+use super::super::encoder::{Encoder, Reg};
 use super::{fits_i32, invert_cmp};
 
 enum ShrinkRet {
@@ -388,4 +388,3 @@ fn detect_shrink_wrap(
     }
     Some((cmp_param_idx, cmp_op, imm32, ret_val, then_bb, else_bb))
 }
-

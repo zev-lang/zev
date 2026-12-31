@@ -1,9 +1,9 @@
+use crate::Target;
 use crate::format::pe;
 use crate::ir::*;
-use crate::Target;
 
-use super::super::super::encoder::Reg;
 use super::super::super::FixupTarget;
+use super::super::super::encoder::Reg;
 use super::super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {
@@ -32,8 +32,7 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0x48, 0x8B, 0x54, 0x24, 0x30]); // rdx = ptr
                     self.enc.emit(&[0x44, 0x8B, 0x44, 0x24, 0x38]); // r8d = len
                     self.enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // r9 = &written
-                    self.enc
-                        .emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
                     self.enc.emit_mov_rax_iat_fixup(pe::IAT_WRITE_FILE);
                     self.enc.emit(&[0xFF, 0x10]);
                     self.enc.emit(&[0x8B, 0x44, 0x24, 0x28]); // eax = written
@@ -130,8 +129,7 @@ impl<'a> EmitCtx<'a> {
                     self.load_into(Reg::Rdx, ptr_loc);
                     self.load_into(Reg::R8, len_loc);
                     self.enc.emit(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // lea r9, [rsp+0x28]
-                    self.enc
-                        .emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
                     self.enc.emit_mov_rax_iat_fixup(pe::IAT_WRITE_FILE);
                     self.enc.emit(&[0xFF, 0x10]);
                     self.enc.emit_test_rax_rax();

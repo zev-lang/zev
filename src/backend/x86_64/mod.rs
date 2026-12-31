@@ -14,10 +14,10 @@ use emit::compile_func;
 use encoder::{Encoder, Reg};
 use helpers::{
     emit_chmod_syscall_helper, emit_env_get_helper, emit_env_get_helper_object, emit_open_helper,
-    emit_path2_syscall_helper, emit_path_syscall_helper,
-    emit_print_i64_helper, emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper,
-    emit_region_grow_helper, emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper,
-    emit_str_eq_helper, emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
+    emit_path_syscall_helper, emit_path2_syscall_helper, emit_print_i64_helper,
+    emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
+    emit_sbuf_grow_helper, emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
+    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
     emit_thread_join_helper, emit_thread_spawn_helper, emit_udp_exchange_helper,
     emit_vec_grow_helper, emit_win_init_args_helper,
 };

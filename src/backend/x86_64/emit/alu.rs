@@ -609,8 +609,7 @@ impl<'a> EmitCtx<'a> {
                 } else {
                     self.emit_call_args(args)
                 };
-                self.enc
-                    .emit_call_fixup(FixupTarget::Func(callee.clone()));
+                self.enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
                 if cleanup > 0 {
                     self.enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
                 }
@@ -651,8 +650,7 @@ impl<'a> EmitCtx<'a> {
                 args,
             } => {
                 let cleanup = self.emit_call_args(args);
-                self.enc
-                    .emit_call_fixup(FixupTarget::Func(callee.clone()));
+                self.enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
                 if cleanup > 0 {
                     self.enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
                 }
@@ -666,8 +664,7 @@ impl<'a> EmitCtx<'a> {
                 args,
             } => {
                 let cleanup = self.emit_call_args(args);
-                self.enc
-                    .emit_call_fixup(FixupTarget::Func(callee.clone()));
+                self.enc.emit_call_fixup(FixupTarget::Func(callee.clone()));
                 if cleanup > 0 {
                     self.enc.emit_add_reg_imm32(Reg::Rsp, cleanup as i32);
                 }
@@ -771,7 +768,11 @@ impl<'a> EmitCtx<'a> {
         if rr_op == 0x21
             && (matches!(rl, ValLoc::Imm(0xFFFF_FFFF)) || matches!(ll, ValLoc::Imm(0xFFFF_FFFF)))
         {
-            let src_loc = if matches!(rl, ValLoc::Imm(0xFFFF_FFFF)) { ll } else { rl };
+            let src_loc = if matches!(rl, ValLoc::Imm(0xFFFF_FFFF)) {
+                ll
+            } else {
+                rl
+            };
             match src_loc {
                 ValLoc::Reg(r) => self.enc.emit_mov_r32_r32(Reg::Rax, r),
                 other => {

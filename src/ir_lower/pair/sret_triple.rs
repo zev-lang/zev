@@ -283,5 +283,4 @@ impl<'a> FuncLowerer<'a> {
             other => panic!("unexpected triple expression: {:?}", other),
         }
     }
-
 }

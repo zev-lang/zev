@@ -439,7 +439,11 @@ impl Parser {
             TokenKind::Minus => match self.advance().kind {
                 TokenKind::Int(v) => Pattern::Int(-v),
                 other => {
-                    self.error("Z0105", format!("expected integer after '-', found {:?}", other), ptok.span);
+                    self.error(
+                        "Z0105",
+                        format!("expected integer after '-', found {:?}", other),
+                        ptok.span,
+                    );
                     return Err(());
                 }
             },
@@ -488,7 +492,11 @@ impl Parser {
                 }
             }
             other => {
-                self.error("Z0105", format!("expected match pattern, found {:?}", other), ptok.span);
+                self.error(
+                    "Z0105",
+                    format!("expected match pattern, found {:?}", other),
+                    ptok.span,
+                );
                 return Err(());
             }
         };
@@ -502,7 +510,10 @@ impl Parser {
         let mut arms = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
             let (pattern, pspan) = self.parse_pattern()?;
-            let ptok = crate::lexer::Token { kind: TokenKind::Eof, span: pspan };
+            let ptok = crate::lexer::Token {
+                kind: TokenKind::Eof,
+                span: pspan,
+            };
             self.expect(&TokenKind::FatArrow, "'=>'")?;
             let body = if matches!(self.peek_kind(), TokenKind::LBrace) {
                 self.parse_block()?
@@ -593,5 +604,4 @@ impl Parser {
             span,
         })
     }
-
 }

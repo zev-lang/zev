@@ -1,5 +1,5 @@
-use crate::format::pe;
 use crate::Target;
+use crate::format::pe;
 
 use super::super::encoder::{Encoder, Reg};
 use super::super::{BSS_VADDR, FixupTarget, REGION_BYTES, SysAbi};
@@ -94,7 +94,11 @@ pub(in crate::backend::x86_64) fn emit_str_eq_helper(enc: &mut Encoder) {
 /// Emit `__zev_region_grow(rdi: state_ptr, rsi: need_bytes) -> rax: alloc_ptr`.
 /// Allocates a new anonymous mmap chunk of size `max(REGION_BYTES, align_4k(need_bytes + 16))`,
 /// links `[new+0] = old_base`, `[new+8] = chunk_size`, updates `[state_ptr+0]` and `[state_ptr+8]`.
-pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi: SysAbi, use_cache: bool) {
+pub(in crate::backend::x86_64) fn emit_region_grow_helper(
+    enc: &mut Encoder,
+    abi: SysAbi,
+    use_cache: bool,
+) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit(&[0x48, 0x83, 0xEC, 32]); // sub rsp, 32
@@ -217,7 +221,11 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(enc: &mut Encoder, abi
 }
 
 /// Emit `__zev_region_free(rdi: head_chunk)` — releases every linked chunk (`VirtualFree` / `SYS_munmap`).
-pub(in crate::backend::x86_64) fn emit_region_free_helper(enc: &mut Encoder, abi: SysAbi, use_cache: bool) {
+pub(in crate::backend::x86_64) fn emit_region_free_helper(
+    enc: &mut Encoder,
+    abi: SysAbi,
+    use_cache: bool,
+) {
     if abi.target == Target::WindowsX86_64 {
         enc.emit_push_rbp();
         enc.emit_mov_rbp_rsp();

@@ -12,7 +12,9 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
     load_program_with_deps(root_path).map(|(p, _)| p)
 }
 
-pub fn load_program_with_deps(root_path: &Path) -> Result<(Program, Vec<PathBuf>), Vec<Diagnostic>> {
+pub fn load_program_with_deps(
+    root_path: &Path,
+) -> Result<(Program, Vec<PathBuf>), Vec<Diagnostic>> {
     let mut loader = Loader {
         visiting: HashSet::new(),
         visiting_stack: Vec::new(),
@@ -88,12 +90,14 @@ impl Loader {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
             chain.push(self_name);
-            return Err(vec![Diagnostic::new(
-                "Z1010",
-                format!("circular import detected: {}", chain.join(" -> ")),
-                import_span,
-            )
-            .with_help("break the module cycle so imports form a DAG")]);
+            return Err(vec![
+                Diagnostic::new(
+                    "Z1010",
+                    format!("circular import detected: {}", chain.join(" -> ")),
+                    import_span,
+                )
+                .with_help("break the module cycle so imports form a DAG"),
+            ]);
         }
 
         self.visiting.insert(canonical.clone());
@@ -139,13 +143,15 @@ impl Loader {
                     };
                     self.visiting_stack.pop();
                     self.visiting.remove(&canonical);
-                    return Err(vec![Diagnostic::new(
-                        "Z1011",
-                        format!("module '{}' not found", mod_name),
-                        imp.span,
-                    )
-                    .with_file(file_label)
-                    .with_help(hint)]);
+                    return Err(vec![
+                        Diagnostic::new(
+                            "Z1011",
+                            format!("module '{}' not found", mod_name),
+                            imp.span,
+                        )
+                        .with_file(file_label)
+                        .with_help(hint),
+                    ]);
                 }
             };
             self.load_file(&dep, imp.span)?;
@@ -278,32 +284,38 @@ fn expand_include_str_expr(
     match &mut expr.kind {
         ExprKind::Call { callee, args, .. } if callee == "include_str" => {
             if args.len() != 1 {
-                return Err(vec![Diagnostic::new(
-                    "Z1012",
-                    "include_str() expects exactly 1 string literal path argument",
-                    expr.span,
-                )
-                .with_file(file_label.to_string())]);
+                return Err(vec![
+                    Diagnostic::new(
+                        "Z1012",
+                        "include_str() expects exactly 1 string literal path argument",
+                        expr.span,
+                    )
+                    .with_file(file_label.to_string()),
+                ]);
             }
             let rel = match &args[0].kind {
                 ExprKind::Str(s) => s.clone(),
                 _ => {
-                    return Err(vec![Diagnostic::new(
-                        "Z1012",
-                        "include_str() argument must be a string literal",
-                        args[0].span,
-                    )
-                    .with_file(file_label.to_string())]);
+                    return Err(vec![
+                        Diagnostic::new(
+                            "Z1012",
+                            "include_str() argument must be a string literal",
+                            args[0].span,
+                        )
+                        .with_file(file_label.to_string()),
+                    ]);
                 }
             };
             let full = base_dir.join(&rel);
             let content = fs::read_to_string(&full).map_err(|e| {
-                vec![Diagnostic::new(
-                    "Z1012",
-                    format!("include_str failed to read '{}': {}", full.display(), e),
-                    expr.span,
-                )
-                .with_file(file_label.to_string())]
+                vec![
+                    Diagnostic::new(
+                        "Z1012",
+                        format!("include_str failed to read '{}': {}", full.display(), e),
+                        expr.span,
+                    )
+                    .with_file(file_label.to_string()),
+                ]
             })?;
             replacement = Some(content);
         }
@@ -432,7 +444,10 @@ pub fn resolve_import_path_ex(base_dir: &Path, segs: &[String], relative: bool) 
 
     if segs.len() == 1 {
         let name = &segs[0];
-        let pkg_rel = PathBuf::from("packages").join(name).join("src").join("main.zev");
+        let pkg_rel = PathBuf::from("packages")
+            .join(name)
+            .join("src")
+            .join("main.zev");
         if let Some(found) = try_roots(&pkg_rel) {
             return Some(found);
         }
@@ -521,12 +536,12 @@ fn parse_dependency_path(manifest: &str, dep_name: &str) -> Option<String> {
         let val = val.trim();
         if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             for part in inner.split(',') {
-                if let Some((pk, pv)) = part.split_once('=') {
-                    if pk.trim() == "path" {
-                        let p = pv.trim().trim_matches('"').trim_matches('\'');
-                        if !p.is_empty() {
-                            return Some(p.to_string());
-                        }
+                if let Some((pk, pv)) = part.split_once('=')
+                    && pk.trim() == "path"
+                {
+                    let p = pv.trim().trim_matches('"').trim_matches('\'');
+                    if !p.is_empty() {
+                        return Some(p.to_string());
                     }
                 }
             }

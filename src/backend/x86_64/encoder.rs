@@ -71,7 +71,8 @@ impl Encoder {
         if rex != 0x40 {
             self.code.push(rex);
         }
-        self.code.extend_from_slice(&[0x0F, 0x10, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
+        self.code
+            .extend_from_slice(&[0x0F, 0x10, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
     }
 
     /// `{add,sub,mul,div}sd xmm_dst, xmm_src` (`sse_op`: 0x58 add, 0x5C sub, 0x59 mul, 0x5E div).
@@ -81,7 +82,8 @@ impl Encoder {
         if rex != 0x40 {
             self.code.push(rex);
         }
-        self.code.extend_from_slice(&[0x0F, sse_op, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
+        self.code
+            .extend_from_slice(&[0x0F, sse_op, 0xC0 | ((dst & 7) << 3) | (src & 7)]);
     }
 
     /// `ucomisd xmm_lhs, xmm_rhs`
@@ -91,7 +93,8 @@ impl Encoder {
         if rex != 0x40 {
             self.code.push(rex);
         }
-        self.code.extend_from_slice(&[0x0F, 0x2E, 0xC0 | ((lhs & 7) << 3) | (rhs & 7)]);
+        self.code
+            .extend_from_slice(&[0x0F, 0x2E, 0xC0 | ((lhs & 7) << 3) | (rhs & 7)]);
     }
 
     /// `mov r32_dst, r32_src` (zero-extends 32-bit value to 64-bit, equivalent to `and 0xFFFFFFFF`).
@@ -100,7 +103,8 @@ impl Encoder {
         if rex != 0x40 {
             self.code.push(rex);
         }
-        self.code.extend_from_slice(&[0x89, 0xC0 | (src.low() << 3) | dst.low()]);
+        self.code
+            .extend_from_slice(&[0x89, 0xC0 | (src.low() << 3) | dst.low()]);
     }
 
     /// `cmovcc dst, src` (64-bit conditional move).
@@ -114,7 +118,8 @@ impl Encoder {
             CmpOp::GtEq => 0x4D,
         };
         self.rex_w(dst, src);
-        self.code.extend_from_slice(&[0x0F, cc, 0xC0 | (dst.low() << 3) | src.low()]);
+        self.code
+            .extend_from_slice(&[0x0F, cc, 0xC0 | (dst.low() << 3) | src.low()]);
     }
 
     /// `movq xmm_dst, gpr_src`
@@ -122,7 +127,8 @@ impl Encoder {
         self.code.push(0x66);
         let rex = 0x48 | (if xmm >= 8 { 4 } else { 0 }) | (if gpr.hi() { 1 } else { 0 });
         self.code.push(rex);
-        self.code.extend_from_slice(&[0x0F, 0x6E, 0xC0 | ((xmm & 7) << 3) | gpr.low()]);
+        self.code
+            .extend_from_slice(&[0x0F, 0x6E, 0xC0 | ((xmm & 7) << 3) | gpr.low()]);
     }
 
     /// `movq gpr_dst, xmm_src`
@@ -130,7 +136,8 @@ impl Encoder {
         self.code.push(0x66);
         let rex = 0x48 | (if xmm >= 8 { 4 } else { 0 }) | (if gpr.hi() { 1 } else { 0 });
         self.code.push(rex);
-        self.code.extend_from_slice(&[0x0F, 0x7E, 0xC0 | ((xmm & 7) << 3) | gpr.low()]);
+        self.code
+            .extend_from_slice(&[0x0F, 0x7E, 0xC0 | ((xmm & 7) << 3) | gpr.low()]);
     }
 
     pub(super) fn rex_w(&mut self, reg: Reg, rm: Reg) {
@@ -573,9 +580,7 @@ impl Encoder {
         if src.low() == 4 {
             return false;
         }
-        let rex = 0x48
-            | if dst.hi() { 0x04 } else { 0 }
-            | if src.hi() { 0x03 } else { 0 }; // REX.X | REX.B
+        let rex = 0x48 | if dst.hi() { 0x04 } else { 0 } | if src.hi() { 0x03 } else { 0 }; // REX.X | REX.B
         let sib = (scale_bits << 6) | (src.low() << 3) | src.low();
         if src.low() == 5 {
             self.emit(&[rex, 0x8D, 0x44 | (dst.low() << 3), sib, 0x00]);
@@ -784,12 +789,12 @@ mod tests {
             vec![
                 0xC4, 0xE2, 0xF1, 0xF7, 0xC0, // shlx rax, rax, rcx
                 0xC4, 0xE2, 0xF2, 0xF7, 0xC0, // sarx rax, rax, rcx
-                0x48, 0xC1, 0xE0, 0x03,       // shl rax, 3
-                0x48, 0xC1, 0xF8, 0x02,       // sar rax, 2
-                0xC5, 0xFE, 0x6F, 0x07,       // vmovdqu ymm0, [rdi]
-                0xC5, 0xFD, 0x74, 0x06,       // vpcmpeqb ymm0, ymm0, [rsi]
-                0xC5, 0xFD, 0xD7, 0xC0,       // vpmovmskb eax, ymm0
-                0xC5, 0xF8, 0x77,             // vzeroupper
+                0x48, 0xC1, 0xE0, 0x03, // shl rax, 3
+                0x48, 0xC1, 0xF8, 0x02, // sar rax, 2
+                0xC5, 0xFE, 0x6F, 0x07, // vmovdqu ymm0, [rdi]
+                0xC5, 0xFD, 0x74, 0x06, // vpcmpeqb ymm0, ymm0, [rsi]
+                0xC5, 0xFD, 0xD7, 0xC0, // vpmovmskb eax, ymm0
+                0xC5, 0xF8, 0x77, // vzeroupper
             ]
         );
     }
@@ -804,10 +809,10 @@ mod tests {
         assert_eq!(
             enc.code,
             vec![
-                0x48, 0x8D, 0x7B, 0xFF,       // lea rdi, [rbx - 1]
+                0x48, 0x8D, 0x7B, 0xFF, // lea rdi, [rbx - 1]
                 0x49, 0x8D, 0x7C, 0x24, 0xFE, // lea rdi, [r12 - 2]
-                0x48, 0x8B, 0x45, 0xF8,       // mov rax, [rbp - 8]
-                0x48, 0x89, 0x45, 0xF0,       // mov [rbp - 16], rax
+                0x48, 0x8B, 0x45, 0xF8, // mov rax, [rbp - 8]
+                0x48, 0x89, 0x45, 0xF0, // mov [rbp - 16], rax
             ]
         );
     }
@@ -824,11 +829,11 @@ mod tests {
         assert_eq!(
             enc.code,
             vec![
-                0x48, 0x6B, 0xDB, 0x03,             // imul rbx, rbx, 3
-                0x49, 0x83, 0xE4, 0x7F,             // and r12, 0x7f
-                0x49, 0xD1, 0xE5,                   // shl r13, 1
-                0x48, 0x8D, 0x04, 0x5B,             // lea rax, [rbx + rbx*2]
-                0x4B, 0x8D, 0x44, 0xAD, 0x00,       // lea rax, [r13 + r13*4 + 0]
+                0x48, 0x6B, 0xDB, 0x03, // imul rbx, rbx, 3
+                0x49, 0x83, 0xE4, 0x7F, // and r12, 0x7f
+                0x49, 0xD1, 0xE5, // shl r13, 1
+                0x48, 0x8D, 0x04, 0x5B, // lea rax, [rbx + rbx*2]
+                0x4B, 0x8D, 0x44, 0xAD, 0x00, // lea rax, [r13 + r13*4 + 0]
                 0xC4, 0xE3, 0x7B, 0xF0, 0xC3, 0x07, // rorx eax, ebx, 7
             ]
         );

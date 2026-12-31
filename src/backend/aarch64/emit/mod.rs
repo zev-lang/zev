@@ -158,12 +158,12 @@ pub(super) fn compile_func(
                         ctx.enc.emit_add_sp(cleanup as i64);
                     }
                     if let Some(d) = dst {
-                        ctx.store_vreg( X0, *d);
+                        ctx.store_vreg(X0, *d);
                     }
                 }
                 Inst::FuncAddr { dst, name } => {
                     ctx.enc.emit_adr_fixup(X9, FixupTarget::Func(name.clone()));
-                    ctx.store_vreg( X9, *dst);
+                    ctx.store_vreg(X9, *dst);
                 }
                 Inst::CallIndirect {
                     dst,
@@ -171,7 +171,7 @@ pub(super) fn compile_func(
                     args,
                 } => {
                     ctx.emit_call_args(args);
-                    ctx.load_vreg( X9, *callee_ptr);
+                    ctx.load_vreg(X9, *callee_ptr);
                     ctx.enc.emit_u32(0xD63F_0120); // blr x9
                     let extra = args.len().saturating_sub(ARG_REGS.len());
                     if extra > 0 {
@@ -179,7 +179,7 @@ pub(super) fn compile_func(
                         ctx.enc.emit_add_sp(cleanup as i64);
                     }
                     if let Some(d) = dst {
-                        ctx.store_vreg( X0, *d);
+                        ctx.store_vreg(X0, *d);
                     }
                 }
                 Inst::Call2 {
@@ -195,8 +195,8 @@ pub(super) fn compile_func(
                         let cleanup = ((extra * 8) + 15) & !15;
                         ctx.enc.emit_add_sp(cleanup as i64);
                     }
-                    ctx.store_vreg( X0, *dst_tag);
-                    ctx.store_vreg( X1, *dst_val);
+                    ctx.store_vreg(X0, *dst_tag);
+                    ctx.store_vreg(X1, *dst_val);
                 }
                 Inst::Call3 {
                     dst_tag,
@@ -212,9 +212,9 @@ pub(super) fn compile_func(
                         let cleanup = ((extra * 8) + 15) & !15;
                         ctx.enc.emit_add_sp(cleanup as i64);
                     }
-                    ctx.store_vreg( X0, *dst_tag);
-                    ctx.store_vreg( X1, *dst_ptr);
-                    ctx.store_vreg( X2, *dst_len);
+                    ctx.store_vreg(X0, *dst_tag);
+                    ctx.store_vreg(X1, *dst_ptr);
+                    ctx.store_vreg(X2, *dst_len);
                 }
                 _ => {}
             }
@@ -223,7 +223,7 @@ pub(super) fn compile_func(
         match &bb.term {
             Terminator::Ret(val) => {
                 if let Some(v) = val {
-                    ctx.load_vreg( X0, *v);
+                    ctx.load_vreg(X0, *v);
                 }
                 for (k, &reg) in used_callee_regs.iter().enumerate() {
                     ctx.enc.emit_load_fp(reg, -((k as i32 + 1) * 8));
@@ -233,8 +233,8 @@ pub(super) fn compile_func(
                 ctx.enc.emit_u32(0xD65F_03C0);
             }
             Terminator::Ret2(t, v) => {
-                ctx.load_vreg( X0, *t);
-                ctx.load_vreg( X1, *v);
+                ctx.load_vreg(X0, *t);
+                ctx.load_vreg(X1, *v);
                 for (k, &reg) in used_callee_regs.iter().enumerate() {
                     ctx.enc.emit_load_fp(reg, -((k as i32 + 1) * 8));
                 }
@@ -243,9 +243,9 @@ pub(super) fn compile_func(
                 ctx.enc.emit_u32(0xD65F_03C0);
             }
             Terminator::Ret3(t, p, l) => {
-                ctx.load_vreg( X0, *t);
-                ctx.load_vreg( X1, *p);
-                ctx.load_vreg( X2, *l);
+                ctx.load_vreg(X0, *t);
+                ctx.load_vreg(X1, *p);
+                ctx.load_vreg(X2, *l);
                 for (k, &reg) in used_callee_regs.iter().enumerate() {
                     ctx.enc.emit_load_fp(reg, -((k as i32 + 1) * 8));
                 }
@@ -263,14 +263,17 @@ pub(super) fn compile_func(
                 then_bb,
                 else_bb,
             } => {
-                ctx.load_vreg( X9, *cond);
+                ctx.load_vreg(X9, *cond);
                 ctx.enc.emit_cmp_reg_imm0(X9);
                 if next_bb_id == Some(*then_bb) {
-                    ctx.enc.emit_bcond_fixup(COND_EQ, FixupTarget::Block(func_idx, *else_bb));
+                    ctx.enc
+                        .emit_bcond_fixup(COND_EQ, FixupTarget::Block(func_idx, *else_bb));
                 } else if next_bb_id == Some(*else_bb) {
-                    ctx.enc.emit_bcond_fixup(COND_NE, FixupTarget::Block(func_idx, *then_bb));
+                    ctx.enc
+                        .emit_bcond_fixup(COND_NE, FixupTarget::Block(func_idx, *then_bb));
                 } else {
-                    ctx.enc.emit_bcond_fixup(COND_NE, FixupTarget::Block(func_idx, *then_bb));
+                    ctx.enc
+                        .emit_bcond_fixup(COND_NE, FixupTarget::Block(func_idx, *then_bb));
                     ctx.enc.emit_b_fixup(FixupTarget::Block(func_idx, *else_bb));
                 }
             }

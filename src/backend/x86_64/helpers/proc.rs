@@ -1,5 +1,5 @@
-use crate::format::pe;
 use crate::Target;
+use crate::format::pe;
 
 use super::super::encoder::{Encoder, Reg};
 use super::super::{BSS_VADDR, Fixup, FixupTarget, SysAbi};
@@ -334,7 +334,10 @@ fn emit_env_get_helper_inner(enc: &mut Encoder, abi: SysAbi, use_environ_got: bo
     let jne_next2 = enc.len();
     enc.emit(&[0x75, 0x00]); // jne .entry_loop
     enc.emit(&[0x49, 0xFF, 0xC2]); // inc r10
-    enc.emit(&[0xEB, ((cmp_lbl as isize) - ((enc.len() + 2) as isize)) as u8]);
+    enc.emit(&[
+        0xEB,
+        ((cmp_lbl as isize) - ((enc.len() + 2) as isize)) as u8,
+    ]);
 
     // .eq_check: r9[rsi] must be '=' (0x3D)
     let eq_lbl = enc.len();
@@ -350,7 +353,10 @@ fn emit_env_get_helper_inner(enc: &mut Encoder, abi: SysAbi, use_environ_got: bo
     let je_found = enc.len();
     enc.emit(&[0x74, 0x00]); // je .found
     enc.emit(&[0x48, 0xFF, 0xC1]); // inc rcx
-    enc.emit(&[0xEB, ((slen_lbl as isize) - ((enc.len() + 2) as isize)) as u8]);
+    enc.emit(&[
+        0xEB,
+        ((slen_lbl as isize) - ((enc.len() + 2) as isize)) as u8,
+    ]);
 
     // .found: rax = 1, rdx = val_ptr, rcx = val_len
     let found_lbl = enc.len();
@@ -516,11 +522,20 @@ pub(in crate::backend::x86_64) fn emit_thread_join_helper(enc: &mut Encoder, abi
     enc.emit_syscall();
     // Retry on 0, -EAGAIN (-11), -EINTR (-4)
     enc.emit_test_rax_rax();
-    enc.emit(&[0x74, ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8]); // je .wait_loop
+    enc.emit(&[
+        0x74,
+        ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8,
+    ]); // je .wait_loop
     enc.emit(&[0x48, 0x83, 0xF8, 0xF5]); // cmp rax, -11 (EAGAIN)
-    enc.emit(&[0x74, ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8]); // je .wait_loop
+    enc.emit(&[
+        0x74,
+        ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8,
+    ]); // je .wait_loop
     enc.emit(&[0x48, 0x83, 0xF8, 0xFC]); // cmp rax, -4 (EINTR)
-    enc.emit(&[0x74, ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8]); // je .wait_loop
+    enc.emit(&[
+        0x74,
+        ((wait_loop as isize) - ((enc.len() + 2) as isize)) as i8 as u8,
+    ]); // je .wait_loop
     // Unexpected futex error -> Err(-rax)
     enc.emit_neg_rax();
     enc.emit_mov_rr(Reg::Rdx, Reg::Rax);

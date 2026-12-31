@@ -52,7 +52,11 @@ fn main() -> i64 {
     );
     let mut expected = Vec::new();
     for (li, &len) in lengths.iter().enumerate() {
-        src.push_str(&format!("        var v{} = vec_new[i64](r, {})\n", li, len.max(1)));
+        src.push_str(&format!(
+            "        var v{} = vec_new[i64](r, {})\n",
+            li,
+            len.max(1)
+        ));
         let mut s = 0i64;
         for j in 0..len {
             let val = if j % 3 == 0 { -(j * 7 + 1) } else { j * 13 + 5 };
@@ -237,7 +241,7 @@ fn negative_safety_and_diagnostic_matrix() {
 
 #[test]
 fn call_site_trait_bounds_and_duplicate_trait_rejected() {
-    use zev::{compile_source, CompileOptions};
+    use zev::{CompileOptions, compile_source};
     let opts = CompileOptions::default();
 
     // Unsatisfied trait bound at call site must fail with Z1005.
@@ -283,7 +287,7 @@ fn main() -> i64 { return 0 }
 
 #[test]
 fn trait_impl_typed_signature_checking() {
-    use zev::{compile_source, CompileOptions};
+    use zev::{CompileOptions, compile_source};
     let opts = CompileOptions::default();
 
     // Matching typed signature (with `Self` substituted to `Foo`) must pass.
@@ -325,7 +329,8 @@ fn main() -> i64 { return 0 }
         Ok(_) => panic!("expected Z1005 for param type mismatch"),
     };
     assert!(
-        errs.iter().any(|d| d.code == "Z1005" && d.message.contains("parameter 2")),
+        errs.iter()
+            .any(|d| d.code == "Z1005" && d.message.contains("parameter 2")),
         "expected Z1005 parameter mismatch, got {:?}",
         errs
     );
@@ -348,7 +353,9 @@ fn main() -> i64 { return 0 }
         Ok(_) => panic!("expected Z1005 for return type mismatch"),
     };
     assert!(
-        errs2.iter().any(|d| d.code == "Z1005" && d.message.contains("return type")),
+        errs2
+            .iter()
+            .any(|d| d.code == "Z1005" && d.message.contains("return type")),
         "expected Z1005 return type mismatch, got {:?}",
         errs2
     );

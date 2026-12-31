@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::FuncDecl;
-use crate::diag::{escape_json, Diagnostic};
+use crate::diag::{Diagnostic, escape_json};
 use crate::lexer::TokenKind;
 use crate::{fmt, lexer};
 
@@ -17,7 +17,6 @@ const KEYWORDS: &[&str] = &[
 const TYPES: &[&str] = &[
     "i64", "i32", "u64", "u8", "f64", "bool", "str", "StrBuf", "Vec", "Option", "Result",
 ];
-
 
 fn extract_uri_pos(params: Option<&Json>) -> Option<(&str, usize, usize)> {
     let p = params?;
@@ -50,7 +49,10 @@ fn word_at(source: &str, line: usize, ch: usize) -> Option<&str> {
     Some(&line_str[start..end])
 }
 
-pub(super) fn handle_hover(docs: &HashMap<String, String>, params: Option<&Json>) -> Option<String> {
+pub(super) fn handle_hover(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> Option<String> {
     let (uri, line, ch) = extract_uri_pos(params)?;
     let src = docs.get(uri)?;
     let word = word_at(src, line, ch)?;
@@ -112,22 +114,22 @@ fn format_func_sig(f: &FuncDecl) -> String {
         .iter()
         .map(|p| format!("{}: {}", p.name, p.ty.name()))
         .collect();
-    format!("fn {}{}({}) -> {}", f.name, tp, ps.join(", "), f.ret_ty.name())
+    format!(
+        "fn {}{}({}) -> {}",
+        f.name,
+        tp,
+        ps.join(", "),
+        f.ret_ty.name()
+    )
 }
 
 pub(super) fn handle_completion(docs: &HashMap<String, String>, params: Option<&Json>) -> String {
     let mut items: Vec<String> = Vec::new();
     for kw in KEYWORDS {
-        items.push(format!(
-            "{{\"label\":\"{}\",\"kind\":14}}",
-            escape_json(kw)
-        ));
+        items.push(format!("{{\"label\":\"{}\",\"kind\":14}}", escape_json(kw)));
     }
     for ty in TYPES {
-        items.push(format!(
-            "{{\"label\":\"{}\",\"kind\":25}}",
-            escape_json(ty)
-        ));
+        items.push(format!("{{\"label\":\"{}\",\"kind\":25}}", escape_json(ty)));
     }
     for b in crate::builtins::ALL {
         items.push(format!(
@@ -169,7 +171,10 @@ pub(super) fn handle_completion(docs: &HashMap<String, String>, params: Option<&
     format!("[{}]", items.join(","))
 }
 
-pub(super) fn handle_definition(docs: &HashMap<String, String>, params: Option<&Json>) -> Option<String> {
+pub(super) fn handle_definition(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> Option<String> {
     let (uri, line, ch) = extract_uri_pos(params)?;
     let src = docs.get(uri)?;
     let word = word_at(src, line, ch)?;
@@ -240,7 +245,10 @@ fn find_call_context(source: &str, line: usize, ch: usize) -> Option<(String, us
     None
 }
 
-pub(super) fn handle_signature_help(docs: &HashMap<String, String>, params: Option<&Json>) -> Option<String> {
+pub(super) fn handle_signature_help(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> Option<String> {
     let (uri, line, ch) = extract_uri_pos(params)?;
     let src = docs.get(uri)?;
     let (callee, active_param) = find_call_context(src, line, ch)?;
@@ -279,7 +287,10 @@ pub(super) fn handle_signature_help(docs: &HashMap<String, String>, params: Opti
 
 /// Emit LSP delta-encoded semantic tokens matching legend:
 ///   0 = keyword, 1 = type, 2 = function, 3 = number, 4 = string, 5 = comment
-pub(super) fn handle_semantic_tokens(docs: &HashMap<String, String>, params: Option<&Json>) -> String {
+pub(super) fn handle_semantic_tokens(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> String {
     let Some(uri) = params
         .and_then(|p| p.get("textDocument"))
         .and_then(|t| t.get("uri"))
@@ -497,10 +508,7 @@ pub(super) fn handle_document_symbol(
 }
 
 /// Returns LSP `CodeAction[]` quick-fixes derived from `Diagnostic::fix`.
-pub(super) fn handle_code_action(
-    docs: &HashMap<String, String>,
-    params: Option<&Json>,
-) -> String {
+pub(super) fn handle_code_action(docs: &HashMap<String, String>, params: Option<&Json>) -> String {
     let Some(uri) = params
         .and_then(|p| p.get("textDocument"))
         .and_then(|t| t.get("uri"))
@@ -565,7 +573,9 @@ fn ident_at_position(src: &str, params: Option<&Json>) -> Option<String> {
     let off = line_col_to_byte(src, line, ch)?;
     let tokens = crate::lexer::lex(src).ok()?;
     tokens.into_iter().find_map(|t| match t.kind {
-        TokenKind::Ident(name) if (t.span.start as usize) <= off && off <= (t.span.end as usize) => {
+        TokenKind::Ident(name)
+            if (t.span.start as usize) <= off && off <= (t.span.end as usize) =>
+        {
             Some(name)
         }
         _ => None,
@@ -597,10 +607,7 @@ fn line_col_to_byte(src: &str, target_line: usize, target_col: usize) -> Option<
 }
 
 /// Returns LSP `Location[]` for all identifier occurrences in the current document.
-pub(super) fn handle_references(
-    docs: &HashMap<String, String>,
-    params: Option<&Json>,
-) -> String {
+pub(super) fn handle_references(docs: &HashMap<String, String>, params: Option<&Json>) -> String {
     let Some(uri) = params
         .and_then(|p| p.get("textDocument"))
         .and_then(|t| t.get("uri"))
@@ -636,7 +643,9 @@ pub(super) fn handle_rename(
         .and_then(|p| p.get("textDocument"))
         .and_then(|t| t.get("uri"))
         .and_then(Json::as_str)?;
-    let new_name = params.and_then(|p| p.get("newName")).and_then(Json::as_str)?;
+    let new_name = params
+        .and_then(|p| p.get("newName"))
+        .and_then(Json::as_str)?;
     let src = docs.get(uri)?;
     let old_name = ident_at_position(src, params)?;
     let edits: Vec<String> = find_ident_spans(src, &old_name)

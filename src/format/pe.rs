@@ -273,7 +273,13 @@ mod tests {
             0x020B
         );
         // Contains kernel32.dll import name
-        assert!(pe.windows(b"kernel32.dll".len()).any(|w| w == b"kernel32.dll"));
-        assert!(pe.windows(b"ExitProcess".len()).any(|w| w == b"ExitProcess"));
+        assert!(
+            pe.windows(b"kernel32.dll".len())
+                .any(|w| w == b"kernel32.dll")
+        );
+        assert!(
+            pe.windows(b"ExitProcess".len())
+                .any(|w| w == b"ExitProcess")
+        );
     }
 }

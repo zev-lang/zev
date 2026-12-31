@@ -48,7 +48,6 @@ pub(super) fn func_has_call(func: &IrFunc) -> bool {
     })
 }
 
-
 /// Promote up to 14 non-address-taken 1-word float-only slots into `xmm2..xmm15`.
 /// In non-leaf functions (`restrict_call_free = true`), only slots whose CFG live
 /// range never crosses a call/syscall/helper block are eligible.
@@ -159,7 +158,10 @@ pub(super) fn func_has_div_rem(func: &IrFunc) -> bool {
 
 /// Promote up to 2 unallocated 1-word non-address-taken slots in non-leaf functions
 /// into `r10`/`r11` if every block between their first and last use is call/syscall-free.
-pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut HashMap<SlotId, Reg>) {
+pub(super) fn promote_call_free_slots_to_r10_r11(
+    func: &IrFunc,
+    slot_regs: &mut HashMap<SlotId, Reg>,
+) {
     let mut pinned: HashSet<SlotId> = HashSet::new();
     // Function parameters are implicitly written at block 0 (entry) before any LoadSlot.
     for &(_, pslot) in &func.params {
@@ -365,7 +367,7 @@ pub(super) fn promote_call_free_slots_to_r10_r11(func: &IrFunc, slot_regs: &mut 
     cands.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     // Build CFG-safe set of non-pinned 1-word slots whose live range never crosses a clobber.
-    for (reg, (sid, _)) in [Reg::R10, Reg::R11].into_iter().zip(cands.into_iter()) {
+    for (reg, (sid, _)) in [Reg::R10, Reg::R11].into_iter().zip(cands) {
         slot_regs.insert(sid, reg);
     }
 }

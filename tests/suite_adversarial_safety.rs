@@ -7,7 +7,10 @@ use zev::check_source;
 
 fn assert_rejected(name: &str, src: &str, expected_code: &str) {
     match check_source(src) {
-        Ok(_) => panic!("[{}] expected rejection ({}), but check_source succeeded!", name, expected_code),
+        Ok(_) => panic!(
+            "[{}] expected rejection ({}), but check_source succeeded!",
+            name, expected_code
+        ),
         Err(diags) => {
             assert!(
                 diags.iter().any(|d| d.code == expected_code),

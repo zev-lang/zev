@@ -508,7 +508,12 @@ pub(super) fn emit_tcp_listen_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_mov_imm64(X0, 0);
 
     let epilogue = enc.word_len();
-    patch_bcond(enc, err_no_close_jumps.0, err_no_close_jumps.1, err_no_close);
+    patch_bcond(
+        enc,
+        err_no_close_jumps.0,
+        err_no_close_jumps.1,
+        err_no_close,
+    );
     patch_bcond(enc, err_close_1.0, err_close_1.1, err_close);
     patch_bcond(enc, err_close_2.0, err_close_2.1, err_close);
     patch_b(enc, ok_done, epilogue);
@@ -585,7 +590,12 @@ pub(super) fn emit_tcp_connect_helper(enc: &mut Encoder, abi: SysAbi) {
     enc.emit_mov_imm64(X0, 0);
 
     let epilogue = enc.word_len();
-    patch_bcond(enc, err_no_close_jumps.0, err_no_close_jumps.1, err_no_close);
+    patch_bcond(
+        enc,
+        err_no_close_jumps.0,
+        err_no_close_jumps.1,
+        err_no_close,
+    );
     patch_bcond(enc, err_close_1.0, err_close_1.1, err_close);
     patch_b(enc, ok_done, epilogue);
     patch_b(enc, err_close_done, epilogue);

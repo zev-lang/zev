@@ -5,8 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::Sha256;
 use crate::CompileOptions;
+use crate::manifest::Sha256;
 
 pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -121,13 +121,21 @@ pub fn store_ns_cache(ns: &str, path: &Path, opts: CompileOptions, deps: &[PathB
         let Ok(bytes) = fs::read(&canon_dep) else {
             return;
         };
-        out.push_str(&format!("{}\t{}\n", canon_dep.display(), hash_bytes(&bytes)));
+        out.push_str(&format!(
+            "{}\t{}\n",
+            canon_dep.display(),
+            hash_bytes(&bytes)
+        ));
     }
     if !saw_root {
         let Ok(bytes) = fs::read(&canonical) else {
             return;
         };
-        out.push_str(&format!("{}\t{}\n", canonical.display(), hash_bytes(&bytes)));
+        out.push_str(&format!(
+            "{}\t{}\n",
+            canonical.display(),
+            hash_bytes(&bytes)
+        ));
     }
     let target = entry_path(&dir, &canonical, opts);
     let tmp = target.with_extension(format!("tmp.{}", std::process::id()));

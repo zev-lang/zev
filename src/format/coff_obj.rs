@@ -93,13 +93,29 @@ pub fn emit_coff_x86_64_object(input: &ObjInput) -> Vec<u8> {
     let mut next_sym: u32 = 0;
 
     // Section symbol: .text (section 1)
-    emit_coff_sym(&mut symtab, &mut strtab, ".text", 0, 1, 0, IMAGE_SYM_CLASS_STATIC);
+    emit_coff_sym(
+        &mut symtab,
+        &mut strtab,
+        ".text",
+        0,
+        1,
+        0,
+        IMAGE_SYM_CLASS_STATIC,
+    );
     next_sym += 1;
 
     // Optional section symbol: .rdata (section 2)
     let rdata_sym_idx = if has_rodata {
         let idx = next_sym;
-        emit_coff_sym(&mut symtab, &mut strtab, ".rdata", 0, 2, 0, IMAGE_SYM_CLASS_STATIC);
+        emit_coff_sym(
+            &mut symtab,
+            &mut strtab,
+            ".rdata",
+            0,
+            2,
+            0,
+            IMAGE_SYM_CLASS_STATIC,
+        );
         next_sym += 1;
         Some(idx)
     } else {

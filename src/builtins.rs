@@ -78,7 +78,8 @@ const P_I64_MUT_VEC_I64_I64_I64: &[BuiltinParam] = &[
     BuiltinParam::I64,
 ];
 const P_FN_I64_I64_I64: &[BuiltinParam] = &[BuiltinParam::FnI64I64, BuiltinParam::I64];
-const P_I64_I64_I64_ATOMIC: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64, BuiltinParam::I64];
+const P_I64_I64_I64_ATOMIC: &[BuiltinParam] =
+    &[BuiltinParam::I64, BuiltinParam::I64, BuiltinParam::I64];
 const P_UDP_EXCHANGE: &[BuiltinParam] = &[
     BuiltinParam::I64,
     BuiltinParam::I64,

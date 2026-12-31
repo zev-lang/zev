@@ -93,12 +93,7 @@ impl Diagnostic {
     }
 
     #[allow(dead_code)]
-    pub fn with_note(
-        mut self,
-        file: Option<String>,
-        span: Span,
-        label: impl Into<String>,
-    ) -> Self {
+    pub fn with_note(mut self, file: Option<String>, span: Span, label: impl Into<String>) -> Self {
         self.notes.push(DiagNote {
             file,
             span,
@@ -140,8 +135,6 @@ impl Diagnostic {
         self.format_json_cached(file, source, &mut cache)
     }
 
-
-
     fn format_human_cached(
         &self,
         file: &str,
@@ -168,13 +161,28 @@ impl Diagnostic {
         let pad = " ".repeat(gutter_w);
         let mut out = format!(
             "{}{}[{}]{}: {}\n{}{} ╭─[ {}:{}:{} ]{}\n{}{} │{}\n",
-            c_sev, kind, self.code, c_rst, self.message,
-            pad, c_dim, eff_file, line, col, c_rst,
-            pad, c_dim, c_rst,
+            c_sev,
+            kind,
+            self.code,
+            c_rst,
+            self.message,
+            pad,
+            c_dim,
+            eff_file,
+            line,
+            col,
+            c_rst,
+            pad,
+            c_dim,
+            c_rst,
         );
         out.push_str(&format!(
             "{}{:>w$} │{} {}\n",
-            c_dim, line, c_rst, line_text, w = gutter_w
+            c_dim,
+            line,
+            c_rst,
+            line_text,
+            w = gutter_w
         ));
         let caret_pos = col.saturating_sub(1);
         let span_len = (self.span.end.saturating_sub(self.span.start) as usize).max(1);
@@ -182,17 +190,25 @@ impl Diagnostic {
         let underline = "─".repeat(caret_len);
         out.push_str(&format!(
             "{}{} │{} {}{}{}{}\n",
-            pad, c_dim, c_rst,
+            pad,
+            c_dim,
+            c_rst,
             " ".repeat(caret_pos),
-            c_sev, underline, c_rst
+            c_sev,
+            underline,
+            c_rst
         ));
         if let Some(help) = &self.help {
             let mid = caret_pos + caret_len / 2;
             out.push_str(&format!(
                 "{}{} │{} {}{}╰─ {}{}\n",
-                pad, c_dim, c_rst,
+                pad,
+                c_dim,
+                c_rst,
                 " ".repeat(mid),
-                c_help, help, c_rst
+                c_help,
+                help,
+                c_rst
             ));
         }
         for note in &self.notes {
@@ -203,10 +219,7 @@ impl Diagnostic {
                 pad, c_dim, c_rst, c_dim, c_rst, note.label, nf, nl, nc
             ));
         }
-        out.push_str(&format!(
-            "{}{}─╯{}\n",
-            c_dim, "─".repeat(gutter_w), c_rst
-        ));
+        out.push_str(&format!("{}{}─╯{}\n", c_dim, "─".repeat(gutter_w), c_rst));
         out
     }
 
@@ -382,7 +395,10 @@ impl DiagExplain {
     pub fn format_human(&self) -> String {
         let mut out = format!("{} — {}\n\n{}\n", self.code, self.title, self.summary);
         if !self.before.is_empty() || !self.after.is_empty() {
-            out.push_str(&format!("\nBefore:\n  {}\n\nAfter:\n  {}\n", self.before, self.after));
+            out.push_str(&format!(
+                "\nBefore:\n  {}\n\nAfter:\n  {}\n",
+                self.before, self.after
+            ));
         }
         out
     }
@@ -401,38 +417,198 @@ impl DiagExplain {
 
 pub fn explain_code(code: &str) -> Option<DiagExplain> {
     let (title, summary, before, after) = match code {
-        "Z0001" => ("Unexpected character", "The lexer encountered a byte or character that is not valid Zev syntax.", "let x = @", "let x = 1"),
-        "Z0002" => ("Unterminated string literal", "A string literal started with '\"' was not closed before the end of line or file.", "let s = \"hello", "let s = \"hello\""),
-        "Z0003" => ("Invalid integer literal", "An integer literal is malformed or overflows signed 64-bit i64 range.", "let x: u64 = 18446744073709551615 as u64", "let x: u64 = (-1) as u64"),
-        "Z0004" => ("Invalid escape sequence", "An unknown escape sequence was used inside a string literal.", "let s = \"\\q\"", "let s = \"\\n\""),
-        "Z0005" => ("Unterminated block comment", "A '/*' comment was never closed with '*/'.", "/* comment", "/* comment */"),
-        "Z0101" => ("Unexpected token", "The parser expected a different token at this position.", "fn main( -> i64 { return 0 }", "fn main() -> i64 { return 0 }"),
-        "Z0102" => ("Invalid declaration", "Top-level item must be fn, struct, enum, extern, or import.", "let x = 1", "fn main() -> i64 { let x = 1; return x }"),
-        "Z0103" => ("Invalid parameter syntax", "Function parameters must have the form 'name: Type' or 'name: ref/mut Type'.", "fn f(a) -> i64 { return a }", "fn f(a: i64) -> i64 { return a }"),
-        "Z0104" => ("Expected expression", "A value expression was expected here.", "return 1 +", "return 1 + 2"),
-        "Z0105" => ("Invalid match pattern", "Match arms require literals, enum variants (Enum.Variant), Some/None, Ok/Err, or '_'.", "match x { -a => 0, _ => 1 }", "match x { -1 => 0, _ => 1 }"),
-        "Z0106" => ("Invalid extern declaration", "Extern C declarations must specify a valid function signature.", "extern fn foo()", "extern \"C\" fn foo() -> i64"),
-        "Z1001" => ("Duplicate definition", "A function, struct, or enum with this name is already defined in scope.", "fn f() {} fn f() {}", "fn f() {} fn g() {}"),
-        "Z1002" => ("Missing entry point", "Executable programs must define 'fn main() -> i64'. Libraries use src/lib.zev and 'zev test'.", "fn helper() -> i64 { return 0 }", "fn main() -> i64 { return 0 }"),
-        "Z1003" => ("Missing return on path", "A non-void function can exit without returning a value.", "fn f(x: i64) -> i64 { if x > 0 { return 1 } }", "fn f(x: i64) -> i64 { if x > 0 { return 1 } return 0 }"),
-        "Z1004" => ("Undefined name or function", "The referenced variable, type, or function was not found in scope.", "return missing_var", "let x = 0; return x"),
-        "Z1005" => ("Type mismatch", "Expression type does not match the expected type. Zev performs no implicit numeric conversions.", "let x: i64 = \"hi\"", "let x: str = \"hi\""),
-        "Z1006" => ("Argument count mismatch", "The function or builtin was called with the wrong number of arguments.", "vec_len()", "vec_len(ref v)"),
-        "Z1007" => ("Invalid control flow", "'break' or 'continue' can only be used inside a loop, or match is non-exhaustive.", "fn main() -> i64 { break; return 0 }", "fn main() -> i64 { while true { break } return 0 }"),
-        "Z1008" => ("Invalid contract expression", "'requires' and 'ensures' contracts must evaluate to bool.", "fn f(x: i64) -> i64 requires x { return x }", "fn f(x: i64) -> i64 requires x >= 0 { return x }"),
-        "Z1009" => ("Recursive struct cycle", "A struct contains itself by value, creating an infinite size.", "struct Node { next: Node }", "region r { /* allocate nodes in region */ }"),
-        "Z1010" => ("Import not found", "Could not resolve the imported module in local project, std/, or packages/.", "import does_not_exist", "import std.json"),
-        "Z1011" => ("Circular import", "Module imports must form a DAG with no cycles.", "a imports b, b imports a", "extract shared code into c.zev"),
-        "Z1012" => ("Invalid module path", "Malformed import declaration or unreadable module file.", "import ...", "import http"),
-        "Z1013" => ("Private item accessed outside module", "Items and struct fields are private by default. Mark them with 'pub' to export them across modules.", "fn helper() -> i64 { return 1 }", "pub fn helper() -> i64 { return 1 }"),
-        "Z2001" => ("Cannot assign to immutable binding", "'let' bindings are immutable. Use 'var' if the binding must be reassigned.", "let x = 1; x = 2", "var x = 1; x = 2"),
-        "Z2002" => ("Reference stored in struct/enum", "Second-class borrows (ref/mut) cannot be stored inside structs or enums.", "struct S { r: ref i64 }", "struct S { v: i64 }"),
-        "Z2003" => ("Cannot return local reference", "Functions cannot return a borrow pointing to a local variable.", "fn f() -> ref i64 { let x = 1; return ref x }", "fn f() -> i64 { let x = 1; return x }"),
-        "Z2004" => ("Conflicting borrow (aliasing)", "A 'mut' borrow cannot overlap with another 'ref' or 'mut' borrow of the same variable.", "f(mut x, ref x)", "let copy = x; f(mut x, ref copy)"),
-        "Z2005" => ("Cannot mut-borrow immutable binding", "A 'let' binding cannot be passed as 'mut'. Declare it with 'var'.", "let v = vec_new(r, 4); vec_push(mut v, 1)", "var v = vec_new(r, 4); vec_push(mut v, 1)"),
-        "Z2006" => ("Region escape", "A value allocated in a 'region r' cannot escape 'r' via return or outer assignment.", "region r { var v = vec_new[i64](r, 4); return v }", "region r { var v = vec_new[i64](r, 4); return vec_len(ref v) }"),
-        "Z2007" => ("Unsafe operation outside unsafe block", "Raw-pointer builtins (str_raw_ptr, ptr_read_u8, ptr_read_i64, ptr_write_i64) require an explicit 'unsafe { ... }' block.", "let p = str_raw_ptr(s)", "var p = 0\nunsafe { p = str_raw_ptr(s) }"),
-        "Z3003" => ("Unsupported backend feature", "This construct is not yet lowered by the selected target backend.", "compile with --target linux-aarch64", "compile with --target linux-x86_64"),
+        "Z0001" => (
+            "Unexpected character",
+            "The lexer encountered a byte or character that is not valid Zev syntax.",
+            "let x = @",
+            "let x = 1",
+        ),
+        "Z0002" => (
+            "Unterminated string literal",
+            "A string literal started with '\"' was not closed before the end of line or file.",
+            "let s = \"hello",
+            "let s = \"hello\"",
+        ),
+        "Z0003" => (
+            "Invalid integer literal",
+            "An integer literal is malformed or overflows signed 64-bit i64 range.",
+            "let x: u64 = 18446744073709551615 as u64",
+            "let x: u64 = (-1) as u64",
+        ),
+        "Z0004" => (
+            "Invalid escape sequence",
+            "An unknown escape sequence was used inside a string literal.",
+            "let s = \"\\q\"",
+            "let s = \"\\n\"",
+        ),
+        "Z0005" => (
+            "Unterminated block comment",
+            "A '/*' comment was never closed with '*/'.",
+            "/* comment",
+            "/* comment */",
+        ),
+        "Z0101" => (
+            "Unexpected token",
+            "The parser expected a different token at this position.",
+            "fn main( -> i64 { return 0 }",
+            "fn main() -> i64 { return 0 }",
+        ),
+        "Z0102" => (
+            "Invalid declaration",
+            "Top-level item must be fn, struct, enum, extern, or import.",
+            "let x = 1",
+            "fn main() -> i64 { let x = 1; return x }",
+        ),
+        "Z0103" => (
+            "Invalid parameter syntax",
+            "Function parameters must have the form 'name: Type' or 'name: ref/mut Type'.",
+            "fn f(a) -> i64 { return a }",
+            "fn f(a: i64) -> i64 { return a }",
+        ),
+        "Z0104" => (
+            "Expected expression",
+            "A value expression was expected here.",
+            "return 1 +",
+            "return 1 + 2",
+        ),
+        "Z0105" => (
+            "Invalid match pattern",
+            "Match arms require literals, enum variants (Enum.Variant), Some/None, Ok/Err, or '_'.",
+            "match x { -a => 0, _ => 1 }",
+            "match x { -1 => 0, _ => 1 }",
+        ),
+        "Z0106" => (
+            "Invalid extern declaration",
+            "Extern C declarations must specify a valid function signature.",
+            "extern fn foo()",
+            "extern \"C\" fn foo() -> i64",
+        ),
+        "Z1001" => (
+            "Duplicate definition",
+            "A function, struct, or enum with this name is already defined in scope.",
+            "fn f() {} fn f() {}",
+            "fn f() {} fn g() {}",
+        ),
+        "Z1002" => (
+            "Missing entry point",
+            "Executable programs must define 'fn main() -> i64'. Libraries use src/lib.zev and 'zev test'.",
+            "fn helper() -> i64 { return 0 }",
+            "fn main() -> i64 { return 0 }",
+        ),
+        "Z1003" => (
+            "Missing return on path",
+            "A non-void function can exit without returning a value.",
+            "fn f(x: i64) -> i64 { if x > 0 { return 1 } }",
+            "fn f(x: i64) -> i64 { if x > 0 { return 1 } return 0 }",
+        ),
+        "Z1004" => (
+            "Undefined name or function",
+            "The referenced variable, type, or function was not found in scope.",
+            "return missing_var",
+            "let x = 0; return x",
+        ),
+        "Z1005" => (
+            "Type mismatch",
+            "Expression type does not match the expected type. Zev performs no implicit numeric conversions.",
+            "let x: i64 = \"hi\"",
+            "let x: str = \"hi\"",
+        ),
+        "Z1006" => (
+            "Argument count mismatch",
+            "The function or builtin was called with the wrong number of arguments.",
+            "vec_len()",
+            "vec_len(ref v)",
+        ),
+        "Z1007" => (
+            "Invalid control flow",
+            "'break' or 'continue' can only be used inside a loop, or match is non-exhaustive.",
+            "fn main() -> i64 { break; return 0 }",
+            "fn main() -> i64 { while true { break } return 0 }",
+        ),
+        "Z1008" => (
+            "Invalid contract expression",
+            "'requires' and 'ensures' contracts must evaluate to bool.",
+            "fn f(x: i64) -> i64 requires x { return x }",
+            "fn f(x: i64) -> i64 requires x >= 0 { return x }",
+        ),
+        "Z1009" => (
+            "Recursive struct cycle",
+            "A struct contains itself by value, creating an infinite size.",
+            "struct Node { next: Node }",
+            "region r { /* allocate nodes in region */ }",
+        ),
+        "Z1010" => (
+            "Import not found",
+            "Could not resolve the imported module in local project, std/, or packages/.",
+            "import does_not_exist",
+            "import std.json",
+        ),
+        "Z1011" => (
+            "Circular import",
+            "Module imports must form a DAG with no cycles.",
+            "a imports b, b imports a",
+            "extract shared code into c.zev",
+        ),
+        "Z1012" => (
+            "Invalid module path",
+            "Malformed import declaration or unreadable module file.",
+            "import ...",
+            "import http",
+        ),
+        "Z1013" => (
+            "Private item accessed outside module",
+            "Items and struct fields are private by default. Mark them with 'pub' to export them across modules.",
+            "fn helper() -> i64 { return 1 }",
+            "pub fn helper() -> i64 { return 1 }",
+        ),
+        "Z2001" => (
+            "Cannot assign to immutable binding",
+            "'let' bindings are immutable. Use 'var' if the binding must be reassigned.",
+            "let x = 1; x = 2",
+            "var x = 1; x = 2",
+        ),
+        "Z2002" => (
+            "Reference stored in struct/enum",
+            "Second-class borrows (ref/mut) cannot be stored inside structs or enums.",
+            "struct S { r: ref i64 }",
+            "struct S { v: i64 }",
+        ),
+        "Z2003" => (
+            "Cannot return local reference",
+            "Functions cannot return a borrow pointing to a local variable.",
+            "fn f() -> ref i64 { let x = 1; return ref x }",
+            "fn f() -> i64 { let x = 1; return x }",
+        ),
+        "Z2004" => (
+            "Conflicting borrow (aliasing)",
+            "A 'mut' borrow cannot overlap with another 'ref' or 'mut' borrow of the same variable.",
+            "f(mut x, ref x)",
+            "let copy = x; f(mut x, ref copy)",
+        ),
+        "Z2005" => (
+            "Cannot mut-borrow immutable binding",
+            "A 'let' binding cannot be passed as 'mut'. Declare it with 'var'.",
+            "let v = vec_new(r, 4); vec_push(mut v, 1)",
+            "var v = vec_new(r, 4); vec_push(mut v, 1)",
+        ),
+        "Z2006" => (
+            "Region escape",
+            "A value allocated in a 'region r' cannot escape 'r' via return or outer assignment.",
+            "region r { var v = vec_new[i64](r, 4); return v }",
+            "region r { var v = vec_new[i64](r, 4); return vec_len(ref v) }",
+        ),
+        "Z2007" => (
+            "Unsafe operation outside unsafe block",
+            "Raw-pointer builtins (str_raw_ptr, ptr_read_u8, ptr_read_i64, ptr_write_i64) require an explicit 'unsafe { ... }' block.",
+            "let p = str_raw_ptr(s)",
+            "var p = 0\nunsafe { p = str_raw_ptr(s) }",
+        ),
+        "Z3003" => (
+            "Unsupported backend feature",
+            "This construct is not yet lowered by the selected target backend.",
+            "compile with --target linux-aarch64",
+            "compile with --target linux-x86_64",
+        ),
         _ => return None,
     };
     Some(DiagExplain {
@@ -446,11 +622,37 @@ pub fn explain_code(code: &str) -> Option<DiagExplain> {
 
 fn explain_static_code(code: &str) -> Option<&'static str> {
     Some(match code {
-        "Z0001" => "Z0001", "Z0002" => "Z0002", "Z0003" => "Z0003", "Z0004" => "Z0004", "Z0005" => "Z0005",
-        "Z0101" => "Z0101", "Z0102" => "Z0102", "Z0103" => "Z0103", "Z0104" => "Z0104", "Z0105" => "Z0105", "Z0106" => "Z0106",
-        "Z1001" => "Z1001", "Z1002" => "Z1002", "Z1003" => "Z1003", "Z1004" => "Z1004", "Z1005" => "Z1005", "Z1006" => "Z1006",
-        "Z1007" => "Z1007", "Z1008" => "Z1008", "Z1009" => "Z1009", "Z1010" => "Z1010", "Z1011" => "Z1011", "Z1012" => "Z1012", "Z1013" => "Z1013",
-        "Z2001" => "Z2001", "Z2002" => "Z2002", "Z2003" => "Z2003", "Z2004" => "Z2004", "Z2005" => "Z2005", "Z2006" => "Z2006", "Z2007" => "Z2007",
+        "Z0001" => "Z0001",
+        "Z0002" => "Z0002",
+        "Z0003" => "Z0003",
+        "Z0004" => "Z0004",
+        "Z0005" => "Z0005",
+        "Z0101" => "Z0101",
+        "Z0102" => "Z0102",
+        "Z0103" => "Z0103",
+        "Z0104" => "Z0104",
+        "Z0105" => "Z0105",
+        "Z0106" => "Z0106",
+        "Z1001" => "Z1001",
+        "Z1002" => "Z1002",
+        "Z1003" => "Z1003",
+        "Z1004" => "Z1004",
+        "Z1005" => "Z1005",
+        "Z1006" => "Z1006",
+        "Z1007" => "Z1007",
+        "Z1008" => "Z1008",
+        "Z1009" => "Z1009",
+        "Z1010" => "Z1010",
+        "Z1011" => "Z1011",
+        "Z1012" => "Z1012",
+        "Z1013" => "Z1013",
+        "Z2001" => "Z2001",
+        "Z2002" => "Z2002",
+        "Z2003" => "Z2003",
+        "Z2004" => "Z2004",
+        "Z2005" => "Z2005",
+        "Z2006" => "Z2006",
+        "Z2007" => "Z2007",
         "Z3003" => "Z3003",
         _ => return None,
     })
@@ -552,10 +754,18 @@ mod tests {
         let src = "fn main() -> i64 {\n    let x = 1\n    x = 2\n    return x\n}\n";
         let start = src.find("x = 2").unwrap();
         let let_pos = src.find("let x").unwrap();
-        let d = Diagnostic::new("Z2001", "cannot assign to immutable 'x'", Span::new(start, start + 5))
-            .with_help("declare 'x' with 'var'")
-            .with_note(None, Span::new(let_pos, let_pos + 5), "immutable binding declared here")
-            .with_fix(None, Span::new(let_pos, let_pos + 3), "var");
+        let d = Diagnostic::new(
+            "Z2001",
+            "cannot assign to immutable 'x'",
+            Span::new(start, start + 5),
+        )
+        .with_help("declare 'x' with 'var'")
+        .with_note(
+            None,
+            Span::new(let_pos, let_pos + 5),
+            "immutable binding declared here",
+        )
+        .with_fix(None, Span::new(let_pos, let_pos + 3), "var");
         let j = d.format_json("main.zev", src);
         assert!(j.contains("\"severity\":\"error\""));
         assert!(j.contains("\"code\":\"Z2001\""));
@@ -563,7 +773,11 @@ mod tests {
         assert!(j.contains("\"notes\":[{\"file\":\"main.zev\""));
         assert!(j.contains("\"replacement\":\"var\""));
         let h = d.format_human("main.zev", src);
-        assert!(h.contains("error[") && h.contains("Z2001") && h.contains("cannot assign to immutable 'x'"));
+        assert!(
+            h.contains("error[")
+                && h.contains("Z2001")
+                && h.contains("cannot assign to immutable 'x'")
+        );
         assert!(h.contains("immutable binding declared here (main.zev:2:5)"));
         assert!(h.contains("╰─ declare 'x' with 'var'"));
     }

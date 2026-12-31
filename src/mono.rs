@@ -184,10 +184,11 @@ fn ensure_type_instantiated(ctx: &mut MonoCtx, ty: &Type, span: Span) {
                         instantiate_enum(ctx, &etpl, &args, n.clone(), span);
                     }
                 } else if let Some(stpl) = ctx.struct_templates.get(base).cloned()
-                    && !ctx.inst_structs.contains(n) {
-                        let args: Vec<Type> = rest.split('_').map(parse_mangled_scalar).collect();
-                        instantiate_struct(ctx, &stpl, &args, n.clone(), span);
-                    }
+                    && !ctx.inst_structs.contains(n)
+                {
+                    let args: Vec<Type> = rest.split('_').map(parse_mangled_scalar).collect();
+                    instantiate_struct(ctx, &stpl, &args, n.clone(), span);
+                }
             }
         }
         Type::Ref(inner) | Type::Mut(inner) | Type::Vec(inner) => {
@@ -568,7 +569,11 @@ fn rewrite_expr(ctx: &mut MonoCtx, expr: &mut Expr) {
             for a in args.iter_mut() {
                 rewrite_expr(ctx, a);
             }
-            if !type_args.is_empty() && callee != "vec_new" && callee != "vec_filled" && callee != "vec_from" {
+            if !type_args.is_empty()
+                && callee != "vec_new"
+                && callee != "vec_filled"
+                && callee != "vec_from"
+            {
                 if let Some(tpl) = ctx.func_templates.get(callee.as_str()).cloned() {
                     let mangled = mangle(callee, type_args);
                     if ctx.inst_funcs.insert(mangled.clone()) {

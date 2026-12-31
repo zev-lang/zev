@@ -21,11 +21,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
     let mut externs = Vec::new();
     let mut functions = Vec::new();
     while !p.is_eof() {
-        let is_pub = if matches!(p.peek_kind(), TokenKind::Pub) {
-            true
-        } else {
-            false
-        };
+        let is_pub = matches!(p.peek_kind(), TokenKind::Pub);
         let next_kind = if is_pub {
             p.peek_at(1).cloned()
         } else {
@@ -200,7 +196,6 @@ impl Parser {
             self.advance();
         }
     }
-
 }
 
 #[cfg(test)]

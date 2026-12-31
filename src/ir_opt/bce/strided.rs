@@ -249,4 +249,3 @@ pub(super) fn eliminate_block_strided_bounds_checks(func: &mut IrFunc) {
         }
     }
 }
-

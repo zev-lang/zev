@@ -12,7 +12,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::{Inst, IrModule};
 
-use bce::{eliminate_bounds_checks, hoist_loop_range_guards, hoist_vec_data_ptrs, optimize_counted_vec_fill};
+use bce::{
+    eliminate_bounds_checks, hoist_loop_range_guards, hoist_vec_data_ptrs,
+    optimize_counted_vec_fill,
+};
 
 use cfg::{merge_blocks, prune_unreachable_blocks, thread_empty_blocks};
 use cse::local_cse;
@@ -137,10 +140,10 @@ fn prune_dead_strings(module: &mut IrModule) {
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
-                if let Inst::ConstStrPtr { str_id, .. } = *inst {
-                    if let Some(flag) = used.get_mut(str_id.0 as usize) {
-                        *flag = true;
-                    }
+                if let Inst::ConstStrPtr { str_id, .. } = *inst
+                    && let Some(flag) = used.get_mut(str_id.0 as usize)
+                {
+                    *flag = true;
                 }
             }
         }
@@ -157,13 +160,12 @@ fn prune_dead_strings(module: &mut IrModule) {
     for func in &mut module.funcs {
         for bb in &mut func.blocks {
             for inst in &mut bb.insts {
-                if let Inst::ConstStrPtr { str_id, .. } = inst {
-                    if let Some(Some(new_id)) = remap.get(str_id.0 as usize) {
-                        *str_id = *new_id;
-                    }
+                if let Inst::ConstStrPtr { str_id, .. } = inst
+                    && let Some(Some(new_id)) = remap.get(str_id.0 as usize)
+                {
+                    *str_id = *new_id;
                 }
             }
         }
     }
 }
-

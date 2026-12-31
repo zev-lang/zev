@@ -126,7 +126,11 @@ fn emit_macho64_arch(
     write_u32(&mut buf, 12, MH_EXECUTE);
     write_u32(&mut buf, 16, 8); // ncmds
     write_u32(&mut buf, 20, sizeofcmds);
-    write_u32(&mut buf, 24, MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE);
+    write_u32(
+        &mut buf,
+        24,
+        MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE,
+    );
     write_u32(&mut buf, 28, 0); // reserved
 
     let mut off = 32usize;
@@ -290,10 +294,7 @@ mod tests {
     #[test]
     fn emits_valid_macho64_header() {
         let m = emit_macho64(&[0xC3], 0);
-        assert_eq!(
-            u32::from_le_bytes(m[0..4].try_into().unwrap()),
-            MH_MAGIC_64
-        );
+        assert_eq!(u32::from_le_bytes(m[0..4].try_into().unwrap()), MH_MAGIC_64);
         assert_eq!(
             u32::from_le_bytes(m[4..8].try_into().unwrap()),
             CPU_TYPE_X86_64

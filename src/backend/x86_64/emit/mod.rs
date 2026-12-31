@@ -172,13 +172,10 @@ fn is_used_only_next(
         }
     }
     if ni == inst_count {
-        if let Some(last) = bb.insts.get(inst_count) {
-            match last {
-                Inst::Cmp { lhs, rhs, .. } | Inst::FCmp { lhs, rhs, .. } => {
-                    return *lhs == d && *rhs != d;
-                }
-                _ => {}
-            }
+        if let Some(Inst::Cmp { lhs, rhs, .. } | Inst::FCmp { lhs, rhs, .. }) =
+            bb.insts.get(inst_count)
+        {
+            return *lhs == d && *rhs != d;
         }
         return matches!(&bb.term, Terminator::Ret(Some(v)) if *v == d)
             || matches!(&bb.term, Terminator::CondBr { cond, .. } if *cond == d);
@@ -220,6 +217,7 @@ pub(super) fn fits_i32(v: i64) -> Option<i32> {
     i32::try_from(v).ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compile_func(
     enc: &mut Encoder,
     func_idx: usize,
@@ -781,6 +779,7 @@ impl<'a> EmitCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_term(
         &mut self,
         func: &IrFunc,
@@ -822,7 +821,7 @@ impl<'a> EmitCtx<'a> {
             }
             Terminator::Br(target) => {
                 if let Some((op, lhs_reg, rhs_imm_or_reg, exit_bb)) =
-                    match_invertible_loop_header(func, &self.slot_regs, *target, bb_id)
+                    match_invertible_loop_header(func, self.slot_regs, *target, bb_id)
                 {
                     match rhs_imm_or_reg {
                         Ok(imm) => self.enc.emit_cmp_reg_imm32(lhs_reg, imm),
@@ -1228,7 +1227,6 @@ fn compute_vreg_spills(
     (vreg_disps, needs_vreg_spills)
 }
 
-
 fn invert_cmp(op: CmpOp) -> CmpOp {
     match op {
         CmpOp::Eq => CmpOp::NotEq,
@@ -1298,4 +1296,3 @@ fn is_loop_body_block(func: &IrFunc, slot_regs: &HashMap<SlotId, Reg>, bb_id: Bl
     };
     matches!(bb.term, Terminator::Br(target) if match_invertible_loop_header(func, slot_regs, target, bb_id).is_some())
 }
-

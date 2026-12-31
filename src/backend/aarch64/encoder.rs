@@ -233,7 +233,7 @@ impl Encoder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Encoder, super::X0};
+    use super::{super::X0, Encoder};
 
     #[test]
     fn encoder_matches_arm64_instructions() {

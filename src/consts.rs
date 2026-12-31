@@ -56,16 +56,12 @@ pub(crate) fn expand_consts(program: &mut Program) -> Result<(), Vec<Diagnostic>
     let meta: HashMap<String, (bool, Option<String>, Expr)> = program
         .consts
         .iter()
-        .map(|c| {
-            (
-                c.name.clone(),
-                (c.is_pub, c.file.clone(), c.value.clone()),
-            )
-        })
+        .map(|c| (c.name.clone(), (c.is_pub, c.file.clone(), c.value.clone())))
         .collect();
 
     for f in &mut program.functions {
-        let mut scopes: Vec<HashSet<String>> = vec![f.params.iter().map(|p| p.name.clone()).collect()];
+        let mut scopes: Vec<HashSet<String>> =
+            vec![f.params.iter().map(|p| p.name.clone()).collect()];
         let f_file = f.file.clone();
         for req in &mut f.requires {
             subst_expr(req, &scopes, &meta, &f_file, &mut diags);
@@ -77,11 +73,7 @@ pub(crate) fn expand_consts(program: &mut Program) -> Result<(), Vec<Diagnostic>
         }
     }
 
-    if diags.is_empty() {
-        Ok(())
-    } else {
-        Err(diags)
-    }
+    if diags.is_empty() { Ok(()) } else { Err(diags) }
 }
 
 fn is_visible(item_pub: bool, item_file: &Option<String>, cur_file: &Option<String>) -> bool {
@@ -117,7 +109,9 @@ fn resolve_one(
         return None;
     }
     let mut val = decl.value.clone();
-    resolve_const_expr(&mut val, &decl.file, all, by_name, visiting, resolved, diags);
+    resolve_const_expr(
+        &mut val, &decl.file, all, by_name, visiting, resolved, diags,
+    );
     visiting.remove(name);
     resolved.insert(name.to_string(), val.clone());
     Some(val)

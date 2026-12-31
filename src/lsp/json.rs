@@ -133,11 +133,13 @@ impl<'a> JsonParser<'a> {
                     b't' => out.push('\t'),
                     b'u' => {
                         if self.pos + 4 <= self.bytes.len() {
-                            if let Ok(hex) = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+                            if let Ok(hex) =
+                                std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
                                 && let Ok(cp) = u32::from_str_radix(hex, 16)
-                                    && let Some(ch) = char::from_u32(cp) {
-                                        out.push(ch);
-                                    }
+                                && let Some(ch) = char::from_u32(cp)
+                            {
+                                out.push(ch);
+                            }
                             self.pos += 4;
                         }
                     }
@@ -219,8 +221,8 @@ impl<'a> JsonParser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_json, Json};
     use super::super::handlers::{handle_definition, handle_hover};
+    use super::{Json, parse_json};
     use std::collections::HashMap;
 
     #[test]
@@ -229,7 +231,9 @@ mod tests {
         assert_eq!(j.get("id").and_then(Json::as_u64), Some(1));
         assert_eq!(j.get("method").and_then(Json::as_str), Some("initialize"));
         assert_eq!(
-            j.get("params").and_then(|p| p.get("text")).and_then(Json::as_str),
+            j.get("params")
+                .and_then(|p| p.get("text"))
+                .and_then(Json::as_str),
             Some("a\nb")
         );
     }
@@ -237,7 +241,8 @@ mod tests {
     #[test]
     fn hover_and_definition_resolve_function() {
         let mut docs = HashMap::new();
-        let src = "fn add(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 { return add(1, 2) }";
+        let src =
+            "fn add(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 { return add(1, 2) }";
         docs.insert("file:///t.zev".to_string(), src.to_string());
         let params = parse_json(
             r#"{"textDocument":{"uri":"file:///t.zev"},"position":{"line":1,"character":27}}"#,

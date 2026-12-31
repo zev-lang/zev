@@ -80,10 +80,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     )
                 })
                 .count();
-            if bb.insts.len() <= 28
-                && real_ops <= 12
-                && matches!(bb.term, Terminator::Ret(_))
-            {
+            if bb.insts.len() <= 28 && real_ops <= 12 && matches!(bb.term, Terminator::Ret(_)) {
                 single_candidates.insert(f.name.clone());
                 continue;
             }
@@ -157,9 +154,9 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
 
                         let mut ro_param_args: HashMap<SlotId, VReg> = HashMap::new();
                         for ((_, pslot), &arg_v) in leaf.params.iter().zip(args.iter()) {
-                            let mutated = leaf.blocks[0].insts.iter().any(|i| {
-                                matches!(i, Inst::StoreSlot { slot, .. } if slot == pslot)
-                            });
+                            let mutated = leaf.blocks[0].insts.iter().any(
+                                |i| matches!(i, Inst::StoreSlot { slot, .. } if slot == pslot),
+                            );
                             if !mutated {
                                 ro_param_args.insert(*pslot, arg_v);
                             } else {
@@ -238,17 +235,21 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             let mut inlined_count = 0usize;
             let mut bi = 0usize;
             while bi < func.blocks.len() && inlined_count < 16 {
-                let hit = func.blocks[bi].insts.iter().enumerate().find_map(|(idx, inst)| {
-                    if let Inst::Call { dst, callee, args } = inst
-                        && callee != &caller_name
-                        && let Some(leaf) = multi_leaves.get(callee)
-                        && args.len() == leaf.params.len()
-                    {
-                        Some((idx, *dst, callee.clone(), args.clone()))
-                    } else {
-                        None
-                    }
-                });
+                let hit = func.blocks[bi]
+                    .insts
+                    .iter()
+                    .enumerate()
+                    .find_map(|(idx, inst)| {
+                        if let Inst::Call { dst, callee, args } = inst
+                            && callee != &caller_name
+                            && let Some(leaf) = multi_leaves.get(callee)
+                            && args.len() == leaf.params.len()
+                        {
+                            Some((idx, *dst, callee.clone(), args.clone()))
+                        } else {
+                            None
+                        }
+                    });
                 let Some((call_idx, call_dst, callee, args)) = hit else {
                     bi += 1;
                     continue;
@@ -303,7 +304,8 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                 // Split caller block at `call_idx`.
                 let mut tail_insts = func.blocks[bi].insts.split_off(call_idx + 1);
                 func.blocks[bi].insts.pop(); // remove Inst::Call
-                let orig_term = std::mem::replace(&mut func.blocks[bi].term, Terminator::Unreachable);
+                let orig_term =
+                    std::mem::replace(&mut func.blocks[bi].term, Terminator::Unreachable);
 
                 let mut next_bb_id = func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
                 let cont_id = BlockId(next_bb_id);

@@ -153,39 +153,42 @@ impl Checker {
         }
         for req in &f.requires {
             if let Some(rt) = self.check_expr(req)
-                && rt != Type::Bool {
-                    self.diags.push(Diagnostic::new(
-                        "Z1005",
-                        format!("'requires' contract must be 'bool', found '{}'", rt.name()),
-                        req.span,
-                    ));
-                }
+                && rt != Type::Bool
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    format!("'requires' contract must be 'bool', found '{}'", rt.name()),
+                    req.span,
+                ));
+            }
         }
         if !f.ensures.is_empty() {
             self.push_scope();
             if f.ret_ty != Type::Unit
-                && let Some(scope) = self.scopes.last_mut() {
-                    scope.insert(
-                        "result".to_string(),
-                        VarInfo {
-                            ty: f.ret_ty.clone(),
-                            mutable: false,
-                            region_depth: None,
-                            decl_region_depth: 0,
-                            decl_span: None,
-                            is_let: false,
-                        },
-                    );
-                }
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.insert(
+                    "result".to_string(),
+                    VarInfo {
+                        ty: f.ret_ty.clone(),
+                        mutable: false,
+                        region_depth: None,
+                        decl_region_depth: 0,
+                        decl_span: None,
+                        is_let: false,
+                    },
+                );
+            }
             for ens in &f.ensures {
                 if let Some(et) = self.check_expr(ens)
-                    && et != Type::Bool {
-                        self.diags.push(Diagnostic::new(
-                            "Z1005",
-                            format!("'ensures' contract must be 'bool', found '{}'", et.name()),
-                            ens.span,
-                        ));
-                    }
+                    && et != Type::Bool
+                {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("'ensures' contract must be 'bool', found '{}'", et.name()),
+                        ens.span,
+                    ));
+                }
             }
             self.pop_scope();
         }
@@ -295,8 +298,9 @@ impl Checker {
                         )),
                         Some(info) => {
                             if let Some(val_region) = self.expr_region_origin(value)
-                                && val_region > info.decl_region_depth {
-                                    self.diags.push(
+                                && val_region > info.decl_region_depth
+                            {
+                                self.diags.push(
                                         Diagnostic::new(
                                             "Z2006",
                                             format!(
@@ -307,7 +311,7 @@ impl Checker {
                                         )
                                         .with_help("keep the variable inside the same `region` block or copy scalar fields out"),
                                     );
-                                }
+                            }
                             if !info.mutable {
                                 let mut d = Diagnostic::new(
                                     "Z2001",
@@ -335,18 +339,19 @@ impl Checker {
                                 self.diags.push(d);
                             }
                             if let Some(vt) = val_ty
-                                && !types_match(&info.ty, &vt) {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1005",
-                                        format!(
-                                            "cannot assign '{}' to variable '{}' of type '{}'",
-                                            vt.name(),
-                                            name,
-                                            info.ty.name()
-                                        ),
-                                        *span,
-                                    ));
-                                }
+                                && !types_match(&info.ty, &vt)
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "cannot assign '{}' to variable '{}' of type '{}'",
+                                        vt.name(),
+                                        name,
+                                        info.ty.name()
+                                    ),
+                                    *span,
+                                ));
+                            }
                         }
                     },
                     AssignTarget::Field { base, field } => match self.lookup_var(base).cloned() {
@@ -386,29 +391,39 @@ impl Checker {
                             let Some(sname) = struct_name else {
                                 self.diags.push(Diagnostic::new(
                                     "Z1005",
-                                    format!("cannot access field '{}' on type '{}'", field, info.ty.name()),
+                                    format!(
+                                        "cannot access field '{}' on type '{}'",
+                                        field,
+                                        info.ty.name()
+                                    ),
                                     *span,
                                 ));
                                 return false;
                             };
-                            if let Some(layout) = self.structs.get(&sname).cloned() {
-                                if layout.field(field).is_some() {
-                                    self.check_visible(
-                                        layout.is_field_pub(field),
-                                        &layout.file,
-                                        "field",
-                                        &format!("{}.{}", sname, field),
-                                        *span,
-                                    );
-                                }
+                            if let Some(layout) = self.structs.get(&sname).cloned()
+                                && layout.field(field).is_some()
+                            {
+                                self.check_visible(
+                                    layout.is_field_pub(field),
+                                    &layout.file,
+                                    "field",
+                                    &format!("{}.{}", sname, field),
+                                    *span,
+                                );
                             }
                             if !can_mutate {
                                 let mut d = Diagnostic::new(
                                     "Z2005",
-                                    format!("cannot mutate field '{}.{}' through immutable binding", base, field),
+                                    format!(
+                                        "cannot mutate field '{}.{}' through immutable binding",
+                                        base, field
+                                    ),
                                     *span,
                                 )
-                                .with_help(format!("use `var {}` or parameter type `mut {}`", base, sname));
+                                .with_help(format!(
+                                    "use `var {}` or parameter type `mut {}`",
+                                    base, sname
+                                ));
                                 if let Some(ds) = info.decl_span {
                                     d = d.with_note(
                                         None,
@@ -434,19 +449,20 @@ impl Checker {
                                     )),
                                     Some((fty, _)) => {
                                         if let Some(vt) = val_ty
-                                            && vt != *fty {
-                                                self.diags.push(Diagnostic::new(
-                                                    "Z1005",
-                                                    format!(
-                                                        "field '{}.{}' expects '{}', found '{}'",
-                                                        sname,
-                                                        field,
-                                                        fty.name(),
-                                                        vt.name()
-                                                    ),
-                                                    *span,
-                                                ));
-                                            }
+                                            && vt != *fty
+                                        {
+                                            self.diags.push(Diagnostic::new(
+                                                "Z1005",
+                                                format!(
+                                                    "field '{}.{}' expects '{}', found '{}'",
+                                                    sname,
+                                                    field,
+                                                    fty.name(),
+                                                    vt.name()
+                                                ),
+                                                *span,
+                                            ));
+                                        }
                                     }
                                 }
                             }
@@ -462,13 +478,14 @@ impl Checker {
                 ..
             } => {
                 if let Some(ct) = self.check_expr(cond)
-                    && ct != Type::Bool {
-                        self.diags.push(Diagnostic::new(
-                            "Z1005",
-                            format!("if condition must be 'bool', found '{}'", ct.name()),
-                            cond.span,
-                        ));
-                    }
+                    && ct != Type::Bool
+                {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("if condition must be 'bool', found '{}'", ct.name()),
+                        cond.span,
+                    ));
+                }
                 let then_ret = self.check_block(then_bb);
                 let else_ret = match else_bb {
                     Some(b) => self.check_block(b),
@@ -478,13 +495,14 @@ impl Checker {
             }
             Stmt::While { cond, body, .. } => {
                 if let Some(ct) = self.check_expr(cond)
-                    && ct != Type::Bool {
-                        self.diags.push(Diagnostic::new(
-                            "Z1005",
-                            format!("while condition must be 'bool', found '{}'", ct.name()),
-                            cond.span,
-                        ));
-                    }
+                    && ct != Type::Bool
+                {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("while condition must be 'bool', found '{}'", ct.name()),
+                        cond.span,
+                    ));
+                }
                 self.loop_depth += 1;
                 self.check_block(body);
                 self.loop_depth -= 1;
@@ -499,21 +517,23 @@ impl Checker {
                 ..
             } => {
                 if let Some(st) = self.check_expr(start)
-                    && st != Type::I64 {
-                        self.diags.push(Diagnostic::new(
-                            "Z1005",
-                            format!("for range start must be 'i64', found '{}'", st.name()),
-                            start.span,
-                        ));
-                    }
+                    && st != Type::I64
+                {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("for range start must be 'i64', found '{}'", st.name()),
+                        start.span,
+                    ));
+                }
                 if let Some(et) = self.check_expr(end)
-                    && et != Type::I64 {
-                        self.diags.push(Diagnostic::new(
-                            "Z1005",
-                            format!("for range end must be 'i64', found '{}'", et.name()),
-                            end.span,
-                        ));
-                    }
+                    && et != Type::I64
+                {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!("for range end must be 'i64', found '{}'", et.name()),
+                        end.span,
+                    ));
+                }
                 let decl_depth = self.regions.len();
                 self.push_scope();
                 if let Some(scope) = self.scopes.last_mut() {
@@ -572,7 +592,10 @@ impl Checker {
                                 match layout.variant(variant) {
                                     None => self.diags.push(Diagnostic::new(
                                         "Z1003",
-                                        format!("enum '{}' has no variant '{}'", enum_name, variant),
+                                        format!(
+                                            "enum '{}' has no variant '{}'",
+                                            enum_name, variant
+                                        ),
                                         arm.span,
                                     )),
                                     Some((_, payload_ty)) => {
@@ -583,12 +606,18 @@ impl Checker {
                                             }
                                             (Some(_), None) => self.diags.push(Diagnostic::new(
                                                 "Z1005",
-                                                format!("variant '{}.{}' carries no payload", enum_name, variant),
+                                                format!(
+                                                    "variant '{}.{}' carries no payload",
+                                                    enum_name, variant
+                                                ),
                                                 arm.span,
                                             )),
                                             (None, Some(_)) => self.diags.push(Diagnostic::new(
                                                 "Z1005",
-                                                format!("variant '{}.{}' requires a payload binding", enum_name, variant),
+                                                format!(
+                                                    "variant '{}.{}' requires a payload binding",
+                                                    enum_name, variant
+                                                ),
                                                 arm.span,
                                             )),
                                             (None, None) => {}
@@ -754,8 +783,9 @@ impl Checker {
                     ));
                 }
                 if let Some(expr) = value
-                    && self.expr_region_origin(expr).is_some() {
-                        self.diags.push(
+                    && self.expr_region_origin(expr).is_some()
+                {
+                    self.diags.push(
                             Diagnostic::new(
                                 "Z2006",
                                 "cannot return a region-allocated handle from function",
@@ -763,7 +793,7 @@ impl Checker {
                             )
                             .with_help("return a scalar/Copy field value instead (the region is freed on exit)"),
                         );
-                    }
+                }
                 match (value, self.current_ret.clone()) {
                     (None, Type::Unit) => {}
                     (None, expected) => self.diags.push(Diagnostic::new(
@@ -773,17 +803,18 @@ impl Checker {
                     )),
                     (Some(expr), expected) => {
                         if let Some(actual) = self.check_expr(expr)
-                            && !types_match(&expected, &actual) {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1005",
-                                    format!(
-                                        "return type mismatch: expected '{}', found '{}'",
-                                        expected.name(),
-                                        actual.name()
-                                    ),
-                                    expr.span,
-                                ));
-                            }
+                            && !types_match(&expected, &actual)
+                        {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                format!(
+                                    "return type mismatch: expected '{}', found '{}'",
+                                    expected.name(),
+                                    actual.name()
+                                ),
+                                expr.span,
+                            ));
+                        }
                     }
                 }
                 true
@@ -826,5 +857,4 @@ impl Checker {
             }
         }
     }
-
 }

@@ -21,7 +21,7 @@ use handlers::{
     handle_formatting, handle_hover, handle_references, handle_rename, handle_semantic_tokens,
     handle_signature_help,
 };
-use json::{parse_json, Json};
+use json::{Json, parse_json};
 use workspace::publish_diagnostics;
 
 pub fn run_stdio() -> io::Result<()> {
@@ -85,10 +85,11 @@ pub fn run_stdio() -> io::Result<()> {
                     && let (Some(uri), Some(text)) = (
                         td.get("uri").and_then(Json::as_str),
                         td.get("text").and_then(Json::as_str),
-                    ) {
-                        docs.insert(uri.to_string(), text.to_string());
-                        publish_diagnostics(&mut writer, &docs, uri, text)?;
-                    }
+                    )
+                {
+                    docs.insert(uri.to_string(), text.to_string());
+                    publish_diagnostics(&mut writer, &docs, uri, text)?;
+                }
             }
             "textDocument/didChange" => {
                 if let Some(p) = params {
@@ -136,7 +137,8 @@ pub fn run_stdio() -> io::Result<()> {
             }
             "textDocument/definition" => {
                 if let Some(id) = id {
-                    let res = handle_definition(&docs, params).unwrap_or_else(|| "null".to_string());
+                    let res =
+                        handle_definition(&docs, params).unwrap_or_else(|| "null".to_string());
                     write_response(&mut writer, id, &res)?;
                 }
             }
@@ -231,4 +233,3 @@ fn write_response(writer: &mut impl Write, id: &Json, result_json: &str) -> io::
     );
     write_message(writer, &resp)
 }
-

@@ -98,7 +98,9 @@ impl Inst {
             | Inst::FNeg { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::Cast { dst, .. } => f(*dst),
-            Inst::Call { dst: Some(dst), .. } | Inst::CallIndirect { dst: Some(dst), .. } | Inst::FuncAddr { dst, .. } => f(*dst),
+            Inst::Call { dst: Some(dst), .. }
+            | Inst::CallIndirect { dst: Some(dst), .. }
+            | Inst::FuncAddr { dst, .. } => f(*dst),
             Inst::SysOpenRead {
                 dst_tag, dst_val, ..
             }
@@ -296,7 +298,9 @@ impl Inst {
             | Inst::FNeg { dst, .. }
             | Inst::FCmp { dst, .. }
             | Inst::Cast { dst, .. } => f(dst),
-            Inst::Call { dst: Some(dst), .. } | Inst::CallIndirect { dst: Some(dst), .. } | Inst::FuncAddr { dst, .. } => f(dst),
+            Inst::Call { dst: Some(dst), .. }
+            | Inst::CallIndirect { dst: Some(dst), .. }
+            | Inst::FuncAddr { dst, .. } => f(dst),
             Inst::SysOpenRead {
                 dst_tag, dst_val, ..
             }
@@ -1173,4 +1177,3 @@ impl Terminator {
         }
     }
 }
-

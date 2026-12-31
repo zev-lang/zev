@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ast::Program;
-use crate::diag::{escape_json, Diagnostic};
+use crate::diag::{Diagnostic, escape_json};
 use crate::{lexer, parser};
 
 use super::write_message;
@@ -17,13 +17,13 @@ fn find_project_entry_uri(file_uri: &str) -> Option<String> {
         if let Ok(text) = fs::read_to_string(&toml_path) {
             for raw in text.lines() {
                 let line = raw.trim();
-                if line.starts_with("entry") {
-                    if let Some((_, val)) = line.split_once('=') {
-                        let entry = val.trim().trim_matches('"').trim_matches('\'');
-                        let entry_path = d.join(entry);
-                        if entry_path.exists() {
-                            return Some(path_to_uri(&entry_path));
-                        }
+                if line.starts_with("entry")
+                    && let Some((_, val)) = line.split_once('=')
+                {
+                    let entry = val.trim().trim_matches('"').trim_matches('\'');
+                    let entry_path = d.join(entry);
+                    if entry_path.exists() {
+                        return Some(path_to_uri(&entry_path));
                     }
                 }
             }
@@ -251,7 +251,10 @@ fn resolve_import_path(base_uri: &str, segs: &[String]) -> Option<PathBuf> {
 }
 
 /// Collect `(uri, source, Program)` for `root_uri` and all transitively imported modules.
-pub(super) fn collect_module_scope(docs: &HashMap<String, String>, root_uri: &str) -> Vec<(String, String, Program)> {
+pub(super) fn collect_module_scope(
+    docs: &HashMap<String, String>,
+    root_uri: &str,
+) -> Vec<(String, String, Program)> {
     let mut out = Vec::new();
     let mut visited = HashSet::new();
     let mut stack = vec![root_uri.to_string()];
@@ -282,4 +285,3 @@ pub(super) fn collect_module_scope(docs: &HashMap<String, String>, root_uri: &st
     }
     out
 }
-

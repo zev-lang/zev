@@ -22,7 +22,11 @@ impl<'a> FuncLowerer<'a> {
                 .map(|b| b.ty.clone())
                 .unwrap_or_else(|| {
                     if let Some(ptys) = self.func_param_tys.get(name) {
-                        let rty = self.func_ast_ret_tys.get(name).cloned().unwrap_or(Type::Unit);
+                        let rty = self
+                            .func_ast_ret_tys
+                            .get(name)
+                            .cloned()
+                            .unwrap_or(Type::Unit);
                         Type::Fn(ptys.clone(), Box::new(rty))
                     } else {
                         Type::I64
@@ -74,9 +78,7 @@ impl<'a> FuncLowerer<'a> {
                 _ => Type::Bool,
             },
             ExprKind::If { then_expr, .. } => self.infer_expr_type(then_expr),
-            ExprKind::Call { callee, .. }
-                if crate::builtins::return_type(callee).is_some() =>
-            {
+            ExprKind::Call { callee, .. } if crate::builtins::return_type(callee).is_some() => {
                 crate::builtins::return_type(callee).unwrap()
             }
             ExprKind::Call { callee, args, .. } if callee == "Some" => {
@@ -319,7 +321,8 @@ impl<'a> FuncLowerer<'a> {
                         let slot = self.new_slot(1);
                         self.define_var_ext(name.clone(), slot, Type::StrBuf, true);
                         self.emit(Inst::StoreSlot { slot, src: ptr });
-                    } else if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" {
+                    } else if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from"
+                    {
                         let ptr = self.lower_expr(init);
                         let elem = self.infer_expr_type(init);
                         let slot = self.new_slot(1);
@@ -589,9 +592,7 @@ impl<'a> FuncLowerer<'a> {
                 let is_variant_match = arms
                     .iter()
                     .any(|a| matches!(a.pattern, Pattern::Variant { .. }));
-                let is_str_match = arms
-                    .iter()
-                    .any(|a| matches!(a.pattern, Pattern::Str(_)));
+                let is_str_match = arms.iter().any(|a| matches!(a.pattern, Pattern::Str(_)));
                 let match_ty = self.infer_pair_type(expr);
                 let is_sret_match = is_variant_match && match_ty.is_sret_ty();
                 let is_triple_match = is_variant_match && match_ty.is_triple_ty();
@@ -637,38 +638,37 @@ impl<'a> FuncLowerer<'a> {
                             variant,
                             binding,
                         } => {
-                            let (tag_val, payload_ty) = if matches!(match_ty, Type::Option(_))
-                                && enum_name == "Option"
-                            {
-                                match variant.as_str() {
-                                    "Some" => (1i64, Type::I64),
-                                    "None" => (0i64, Type::I64),
-                                    _ => panic!("sema validated Option variant"),
-                                }
-                            } else if matches!(match_ty, Type::Result(_, _))
-                                && enum_name == "Result"
-                            {
-                                match variant.as_str() {
-                                    "Ok" => (1i64, Type::I64),
-                                    "Err" => (0i64, Type::I64),
-                                    _ => panic!("sema validated Result variant"),
-                                }
-                            } else {
-                                let resolved_enum = if self.enums.contains_key(enum_name) {
-                                    enum_name.clone()
-                                } else {
-                                    match self.infer_pair_type(expr) {
-                                        Type::Enum(en) => en,
-                                        _ => enum_name.clone(),
+                            let (tag_val, payload_ty) =
+                                if matches!(match_ty, Type::Option(_)) && enum_name == "Option" {
+                                    match variant.as_str() {
+                                        "Some" => (1i64, Type::I64),
+                                        "None" => (0i64, Type::I64),
+                                        _ => panic!("sema validated Option variant"),
                                     }
+                                } else if matches!(match_ty, Type::Result(_, _))
+                                    && enum_name == "Result"
+                                {
+                                    match variant.as_str() {
+                                        "Ok" => (1i64, Type::I64),
+                                        "Err" => (0i64, Type::I64),
+                                        _ => panic!("sema validated Result variant"),
+                                    }
+                                } else {
+                                    let resolved_enum = if self.enums.contains_key(enum_name) {
+                                        enum_name.clone()
+                                    } else {
+                                        match self.infer_pair_type(expr) {
+                                            Type::Enum(en) => en,
+                                            _ => enum_name.clone(),
+                                        }
+                                    };
+                                    let (t, pt) = self
+                                        .enums
+                                        .get(&resolved_enum)
+                                        .and_then(|l| l.variant(variant))
+                                        .expect("sema validated variant");
+                                    (t, pt.cloned().unwrap_or(Type::I64))
                                 };
-                                let (t, pt) = self
-                                    .enums
-                                    .get(&resolved_enum)
-                                    .and_then(|l| l.variant(variant))
-                                    .expect("sema validated variant");
-                                (t, pt.cloned().unwrap_or(Type::I64))
-                            };
                             let pat_v = self.new_vreg();
                             self.emit(Inst::ConstInt {
                                 dst: pat_v,
@@ -777,7 +777,9 @@ impl<'a> FuncLowerer<'a> {
                                         }
                                     }
                                 } else if let Some(pv) = scrut_payload {
-                                    if effective_pty == Type::Str && let Some(lv) = scrut_len {
+                                    if effective_pty == Type::Str
+                                        && let Some(lv) = scrut_len
+                                    {
                                         let bslot = self.new_slot(2);
                                         let ptr = self.new_vreg();
                                         self.emit(Inst::AddrOfSlot {
@@ -817,7 +819,10 @@ impl<'a> FuncLowerer<'a> {
                             let b_ptr = self.new_vreg();
                             self.emit(Inst::ConstStrPtr { dst: b_ptr, str_id });
                             let b_len = self.new_vreg();
-                            self.emit(Inst::ConstInt { dst: b_len, val: len_val });
+                            self.emit(Inst::ConstInt {
+                                dst: b_len,
+                                val: len_val,
+                            });
                             let cmp_v = self.new_vreg();
                             self.emit(Inst::StrEq {
                                 dst: cmp_v,
@@ -842,7 +847,10 @@ impl<'a> FuncLowerer<'a> {
                         }
                         Pattern::Int(val) => {
                             let pat_v = self.new_vreg();
-                            self.emit(Inst::ConstInt { dst: pat_v, val: *val });
+                            self.emit(Inst::ConstInt {
+                                dst: pat_v,
+                                val: *val,
+                            });
                             let cmp_v = self.new_vreg();
                             self.emit(Inst::Cmp {
                                 dst: cmp_v,
@@ -866,7 +874,10 @@ impl<'a> FuncLowerer<'a> {
                         }
                         Pattern::Bool(val) => {
                             let pat_v = self.new_vreg();
-                            self.emit(Inst::ConstBool { dst: pat_v, val: *val });
+                            self.emit(Inst::ConstBool {
+                                dst: pat_v,
+                                val: *val,
+                            });
                             let cmp_v = self.new_vreg();
                             self.emit(Inst::Cmp {
                                 dst: cmp_v,
@@ -1088,5 +1099,4 @@ impl<'a> FuncLowerer<'a> {
             }
         }
     }
-
 }

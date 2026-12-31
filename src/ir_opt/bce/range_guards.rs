@@ -329,7 +329,10 @@ pub(in crate::ir_opt) fn hoist_loop_range_guards(func: &mut IrFunc) {
     // Group constant guards by `pred_pos`.
     let mut guards_by_pred: HashMap<usize, Vec<(SlotId, i64)>> = HashMap::new();
     for ((pred_pos, vslot), bound_c) in const_guards {
-        guards_by_pred.entry(pred_pos).or_default().push((vslot, bound_c));
+        guards_by_pred
+            .entry(pred_pos)
+            .or_default()
+            .push((vslot, bound_c));
     }
     let mut next_bb_id = func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
     let mut new_blocks: Vec<(usize, BasicBlock)> = Vec::new();
@@ -555,8 +558,7 @@ pub(in crate::ir_opt) fn hoist_loop_range_guards(func: &mut IrFunc) {
     // Insert one `if n > 0 { let nn = n*n; BoundsCheck(nn - 1, vec_len(v)) }` at function entry.
     for ((vslot, n_slot), _) in matrix_guards {
         let orig_entry_insts = std::mem::take(&mut func.blocks[0].insts);
-        let orig_entry_term =
-            std::mem::replace(&mut func.blocks[0].term, Terminator::Unreachable);
+        let orig_entry_term = std::mem::replace(&mut func.blocks[0].term, Terminator::Unreachable);
 
         let check_id = BlockId(next_bb_id);
         let cont_id = BlockId(next_bb_id + 1);

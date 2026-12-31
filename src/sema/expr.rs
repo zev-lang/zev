@@ -24,36 +24,35 @@ impl Checker {
                     );
                 }
                 for p in parts {
-                    if let StrPart::Expr(e) = p {
-                        if let Some(ty) = self.check_expr(e) {
-                            let ok = matches!(
-                                ty,
-                                Type::Str
-                                    | Type::Bool
-                                    | Type::I64
-                                    | Type::Isize
-                                    | Type::I32
-                                    | Type::I16
-                                    | Type::I8
-                                    | Type::U64
-                                    | Type::Usize
-                                    | Type::U32
-                                    | Type::U16
-                                    | Type::U8
+                    if let StrPart::Expr(e) = p
+                        && let Some(ty) = self.check_expr(e)
+                    {
+                        let ok = matches!(
+                            ty,
+                            Type::Str
+                                | Type::Bool
+                                | Type::I64
+                                | Type::Isize
+                                | Type::I32
+                                | Type::I16
+                                | Type::I8
+                                | Type::U64
+                                | Type::Usize
+                                | Type::U32
+                                | Type::U16
+                                | Type::U8
+                        );
+                        if !ok {
+                            self.diags.push(
+                                Diagnostic::new(
+                                    "Z1005",
+                                    format!("cannot interpolate value of type '{}'", ty.name()),
+                                    e.span,
+                                )
+                                .with_help(
+                                    "supported interpolation types: str, bool, i64, i32, u64, u8",
+                                ),
                             );
-                            if !ok {
-                                self.diags.push(
-                                    Diagnostic::new(
-                                        "Z1005",
-                                        format!(
-                                            "cannot interpolate value of type '{}'",
-                                            ty.name()
-                                        ),
-                                        e.span,
-                                    )
-                                    .with_help("supported interpolation types: str, bool, i64, i32, u64, u8"),
-                                );
-                            }
                         }
                     }
                 }
@@ -156,19 +155,20 @@ impl Checker {
                                 fexpr.span,
                             );
                             if let Some(at) = actual
-                                && at != *expected {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1005",
-                                        format!(
-                                            "field '{}.{}' expects '{}', found '{}'",
-                                            name,
-                                            fname,
-                                            expected.name(),
-                                            at.name()
-                                        ),
-                                        fexpr.span,
-                                    ));
-                                }
+                                && at != *expected
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "field '{}.{}' expects '{}', found '{}'",
+                                        name,
+                                        fname,
+                                        expected.name(),
+                                        at.name()
+                                    ),
+                                    fexpr.span,
+                                ));
+                            }
                         }
                     }
                 }
@@ -241,10 +241,7 @@ impl Checker {
                 if cond_ty != Type::Bool {
                     self.diags.push(Diagnostic::new(
                         "Z1005",
-                        format!(
-                            "if condition must be 'bool', got '{}'",
-                            cond_ty.name()
-                        ),
+                        format!("if condition must be 'bool', got '{}'", cond_ty.name()),
                         cond.span,
                     ));
                     return None;
@@ -296,10 +293,7 @@ impl Checker {
                     return None;
                 }
                 match op {
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div => {
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
                         if !lt.is_int() && !lt.is_float() {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
@@ -319,7 +313,10 @@ impl Checker {
                         if !lt.is_int() {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("bitwise/remainder operator requires integer type, found '{}'", lt.name()),
+                                format!(
+                                    "bitwise/remainder operator requires integer type, found '{}'",
+                                    lt.name()
+                                ),
                                 expr.span,
                             ));
                             return None;
@@ -385,19 +382,20 @@ impl Checker {
                         match (payload, expected_payload) {
                             (Some(pexpr), Some(expected_ty)) => {
                                 if let Some(at) = self.check_expr(pexpr)
-                                    && at != *expected_ty {
-                                        self.diags.push(Diagnostic::new(
-                                            "Z1005",
-                                            format!(
-                                                "variant '{}.{}' expects payload '{}', found '{}'",
-                                                enum_name,
-                                                variant,
-                                                expected_ty.name(),
-                                                at.name()
-                                            ),
-                                            pexpr.span,
-                                        ));
-                                    }
+                                    && at != *expected_ty
+                                {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        format!(
+                                            "variant '{}.{}' expects payload '{}', found '{}'",
+                                            enum_name,
+                                            variant,
+                                            expected_ty.name(),
+                                            at.name()
+                                        ),
+                                        pexpr.span,
+                                    ));
+                                }
                             }
                             (Some(_), None) => self.diags.push(Diagnostic::new(
                                 "Z1005",
@@ -423,7 +421,11 @@ impl Checker {
                 // Option/Result constructors & helpers
                 if callee == "Some" {
                     let inner = if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'Some' expects 1 argument", expr.span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            "'Some' expects 1 argument",
+                            expr.span,
+                        ));
                         Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
                         if !t.is_option_result_payload() {
@@ -441,7 +443,11 @@ impl Checker {
                 }
                 if callee == "Ok" {
                     let ok_t = if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'Ok' expects 1 argument", expr.span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            "'Ok' expects 1 argument",
+                            expr.span,
+                        ));
                         Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
                         if !t.is_option_result_payload() {
@@ -462,7 +468,11 @@ impl Checker {
                 }
                 if callee == "Err" {
                     let err_t = if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'Err' expects 1 argument", expr.span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            "'Err' expects 1 argument",
+                            expr.span,
+                        ));
                         Type::I64
                     } else if let Some(t) = self.check_expr(&args[0]) {
                         if !t.is_option_result_payload() {
@@ -483,7 +493,11 @@ impl Checker {
                 }
                 if callee == "unwrap_or" {
                     if args.len() != 2 {
-                        self.diags.push(Diagnostic::new("Z1006", "'unwrap_or' expects 2 arguments (opt/res, default)", expr.span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            "'unwrap_or' expects 2 arguments (opt/res, default)",
+                            expr.span,
+                        ));
                         return Some(Type::I64);
                     }
                     let ot = self.check_expr(&args[0]);
@@ -491,7 +505,11 @@ impl Checker {
                         Some(Type::Option(t)) => (**t).clone(),
                         Some(Type::Result(t, _)) => (**t).clone(),
                         _ => {
-                            self.diags.push(Diagnostic::new("Z1005", "'unwrap_or' requires Option[T] or Result[T, E]", args[0].span));
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                "'unwrap_or' requires Option[T] or Result[T, E]",
+                                args[0].span,
+                            ));
                             Type::I64
                         }
                     };
@@ -500,7 +518,11 @@ impl Checker {
                         if !types_match(&inner_ty, &d) {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("'unwrap_or' default must be '{}', found '{}'", inner_ty.name(), d.name()),
+                                format!(
+                                    "'unwrap_or' default must be '{}', found '{}'",
+                                    inner_ty.name(),
+                                    d.name()
+                                ),
                                 args[1].span,
                             ));
                         }
@@ -512,23 +534,39 @@ impl Checker {
                 }
                 if callee == "is_some" {
                     if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'is_some' expects 1 argument", expr.span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            "'is_some' expects 1 argument",
+                            expr.span,
+                        ));
                         return Some(Type::Bool);
                     }
                     let ot = self.check_expr(&args[0]);
                     if !matches!(ot, Some(Type::Option(_))) {
-                        self.diags.push(Diagnostic::new("Z1005", "'is_some' expects 'Option[T]'", args[0].span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            "'is_some' expects 'Option[T]'",
+                            args[0].span,
+                        ));
                     }
                     return Some(Type::Bool);
                 }
                 if callee == "is_ok" {
                     if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'is_ok' expects 1 argument", expr.span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            "'is_ok' expects 1 argument",
+                            expr.span,
+                        ));
                         return Some(Type::Bool);
                     }
                     let ot = self.check_expr(&args[0]);
                     if !matches!(ot, Some(Type::Result(_, _))) {
-                        self.diags.push(Diagnostic::new("Z1005", "'is_ok' expects 'Result[T, E]'", args[0].span));
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            "'is_ok' expects 'Result[T, E]'",
+                            args[0].span,
+                        ));
                     }
                     return Some(Type::Bool);
                 }
@@ -542,7 +580,10 @@ impl Checker {
                     if args.len() != 2 {
                         self.diags.push(Diagnostic::new(
                             "Z1006",
-                            format!("'arena_new' expects 2 arguments (region, struct_init), found {}", args.len()),
+                            format!(
+                                "'arena_new' expects 2 arguments (region, struct_init), found {}",
+                                args.len()
+                            ),
                             expr.span,
                         ));
                         return None;
@@ -587,25 +628,26 @@ impl Checker {
                     }
                     if let ExprKind::StrInterp(parts) = &args[0].kind {
                         for p in parts {
-                            if let StrPart::Expr(e) = p {
-                                if let Some(ty) = self.check_expr(e) {
-                                    let ok = matches!(
-                                        ty,
-                                        Type::Str
-                                            | Type::Bool
-                                            | Type::I64
-                                            | Type::Isize
-                                            | Type::I32
-                                            | Type::I16
-                                            | Type::I8
-                                            | Type::U64
-                                            | Type::Usize
-                                            | Type::U32
-                                            | Type::U16
-                                            | Type::U8
-                                    );
-                                    if !ok {
-                                        self.diags.push(
+                            if let StrPart::Expr(e) = p
+                                && let Some(ty) = self.check_expr(e)
+                            {
+                                let ok = matches!(
+                                    ty,
+                                    Type::Str
+                                        | Type::Bool
+                                        | Type::I64
+                                        | Type::Isize
+                                        | Type::I32
+                                        | Type::I16
+                                        | Type::I8
+                                        | Type::U64
+                                        | Type::Usize
+                                        | Type::U32
+                                        | Type::U16
+                                        | Type::U8
+                                );
+                                if !ok {
+                                    self.diags.push(
                                             Diagnostic::new(
                                                 "Z1005",
                                                 format!(
@@ -616,7 +658,6 @@ impl Checker {
                                             )
                                             .with_help("supported interpolation types: str, bool, i64, i32, i16, i8, u64, u32, u16, u8"),
                                         );
-                                    }
                                 }
                             }
                         }
@@ -764,17 +805,14 @@ impl Checker {
                     } else if is_method_call
                         && i == 0
                         && let ExprKind::Ident(name) = &arg.kind
-                        && matches!(sig.params.get(0), Some(Type::Mut(_)))
+                        && matches!(sig.params.first(), Some(Type::Mut(_)))
                     {
                         if mut_borrows.contains(name.as_str())
                             || ref_borrows.contains(name.as_str())
                         {
                             self.diags.push(Diagnostic::new(
                                 "Z2004",
-                                format!(
-                                    "conflicting borrow of '{}' in call to '{}'",
-                                    name, callee
-                                ),
+                                format!("conflicting borrow of '{}' in call to '{}'", name, callee),
                                 arg.span,
                             ));
                         }
@@ -813,7 +851,10 @@ impl Checker {
                                         if info.is_let && ds.end >= ds.start + 3 {
                                             d = d.with_fix(
                                                 None,
-                                                crate::diag::Span::new(ds.start as usize, (ds.start + 3) as usize),
+                                                crate::diag::Span::new(
+                                                    ds.start as usize,
+                                                    (ds.start + 3) as usize,
+                                                ),
                                                 "var",
                                             );
                                         }
@@ -864,7 +905,10 @@ impl Checker {
                                     ),
                                     expr.span,
                                 )
-                                .with_help(format!("change return type to `{}` or use `unwrap_or`", it.name())),
+                                .with_help(format!(
+                                    "change return type to `{}` or use `unwrap_or`",
+                                    it.name()
+                                )),
                             );
                             return None;
                         }
@@ -886,7 +930,10 @@ impl Checker {
                                     ),
                                     expr.span,
                                 )
-                                .with_help(format!("change return type to `{}` or use `unwrap_or`", it.name())),
+                                .with_help(format!(
+                                    "change return type to `{}` or use `unwrap_or`",
+                                    it.name()
+                                )),
                             );
                             return None;
                         }
@@ -895,14 +942,20 @@ impl Checker {
                     _ => {
                         self.diags.push(Diagnostic::new(
                             "Z1005",
-                            format!("'?' requires Option[T] or Result[T, E], found '{}'", it.name()),
+                            format!(
+                                "'?' requires Option[T] or Result[T, E], found '{}'",
+                                it.name()
+                            ),
                             expr.span,
                         ));
                         None
                     }
                 }
             }
-            ExprKind::Cast { expr: inner, target } => {
+            ExprKind::Cast {
+                expr: inner,
+                target,
+            } => {
                 let src_ty = self.check_expr(inner)?;
                 let target_ty = self.norm_ty(target);
                 let ok = (src_ty.is_int() && target_ty.is_int())

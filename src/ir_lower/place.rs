@@ -22,7 +22,10 @@ impl<'a> FuncLowerer<'a> {
             } = &fexpr.kind
             {
                 self.lower_struct_fields_into(ptr, total_off, sub_name, sub_fields);
-            } else if matches!(fty, Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)) {
+            } else if matches!(
+                fty,
+                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+            ) {
                 let (w0, w1) = self.lower_pair_expr(fexpr);
                 self.emit(Inst::StoreMem {
                     ptr,
@@ -36,7 +39,7 @@ impl<'a> FuncLowerer<'a> {
                 });
             } else {
                 let val = self.lower_expr(fexpr);
-                self.emit_store_field(ptr, total_off, val, &fty, Some(sname));
+                self.emit_store_field(ptr, total_off, val, fty, Some(sname));
             }
         }
     }

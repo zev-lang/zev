@@ -1,6 +1,6 @@
 use crate::Target;
-use crate::ir::*;
 use crate::format::pe;
+use crate::ir::*;
 
 use super::super::encoder::Reg;
 use super::super::{FixupTarget, REGION_BYTES};
@@ -101,8 +101,7 @@ impl<'a> EmitCtx<'a> {
                 let done = self.enc.len();
                 self.enc.code[jbe_fast] =
                     ((fast_ok as isize) - ((jbe_fast + 1) as isize)) as i8 as u8;
-                self.enc.code[jmp_done] =
-                    ((done as isize) - ((jmp_done + 1) as isize)) as i8 as u8;
+                self.enc.code[jmp_done] = ((done as isize) - ((jmp_done + 1) as isize)) as i8 as u8;
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
             Inst::RegionExit { state_slot } => {
@@ -164,7 +163,11 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x48, 0x89, 0x50, 24]);
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
-            Inst::VecPush { vec_ptr, val, is_u8 } => {
+            Inst::VecPush {
+                vec_ptr,
+                val,
+                is_u8,
+            } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 let val_loc = self.resolve(*val);
                 self.load_into(Reg::Rax, vp_loc);
@@ -525,7 +528,8 @@ impl<'a> EmitCtx<'a> {
                 let back64 = (loop64 as isize) - ((self.enc.len() + 2) as isize);
                 self.enc.emit(&[0xEB, back64 as i8 as u8]);
                 let after64 = self.enc.len();
-                self.enc.code[jl_after64] = ((after64 as isize) - ((jl_after64 + 1) as isize)) as u8;
+                self.enc.code[jl_after64] =
+                    ((after64 as isize) - ((jl_after64 + 1) as isize)) as u8;
                 // .loop32: 32 bytes / iter
                 let loop32 = self.enc.len();
                 self.enc.emit(&[0x48, 0x83, 0xFA, 0x20]); // cmp rdx, 32
@@ -539,7 +543,8 @@ impl<'a> EmitCtx<'a> {
                 let back32 = (loop32 as isize) - ((self.enc.len() + 2) as isize);
                 self.enc.emit(&[0xEB, back32 as i8 as u8]);
                 let after32 = self.enc.len();
-                self.enc.code[jl_after32] = ((after32 as isize) - ((jl_after32 + 1) as isize)) as u8;
+                self.enc.code[jl_after32] =
+                    ((after32 as isize) - ((jl_after32 + 1) as isize)) as u8;
                 self.enc.emit_vzeroupper();
                 // .tail_qword: 8 bytes / iter
                 let tail_q = self.enc.len();

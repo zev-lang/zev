@@ -357,14 +357,19 @@ impl Parser {
                         // Generic enum variant init: `Maybe[i64].Just(42)` or `Maybe[i64].Nothing`
                         self.advance(); // '.'
                         let (variant, mut end) = self.expect_ident("variant name")?;
-                        if name == "Vec" && matches!(variant.as_str(), "new" | "with_cap" | "filled" | "from") {
+                        if name == "Vec"
+                            && matches!(variant.as_str(), "new" | "with_cap" | "filled" | "from")
+                        {
                             self.expect(&TokenKind::LParen, "'('")?;
                             if variant == "from" {
                                 let region_arg = self.parse_expr(0)?;
                                 self.expect(&TokenKind::Comma, "','")?;
                                 self.expect(&TokenKind::LBracket, "'['")?;
                                 let mut args = vec![region_arg];
-                                while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                                while !matches!(
+                                    self.peek_kind(),
+                                    TokenKind::RBracket | TokenKind::Eof
+                                ) {
                                     args.push(self.parse_expr(0)?);
                                     if matches!(self.peek_kind(), TokenKind::Comma) {
                                         self.advance();
@@ -417,41 +422,43 @@ impl Parser {
                             });
                         }
                         // User-defined associated function: `Point.new(3, 4)` (lowercase member name + '(')
-                    if variant
-                        .chars()
-                        .next()
-                        .map(|c| c.is_ascii_lowercase() || c == '_')
-                        .unwrap_or(false)
-                        && matches!(self.peek_kind(), TokenKind::LParen)
-                    {
-                        self.advance(); // '('
-                        let mut args = Vec::new();
-                        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                            args.push(self.parse_expr(0)?);
-                            if matches!(self.peek_kind(), TokenKind::Comma) {
-                                self.advance();
-                            } else {
-                                break;
+                        if variant
+                            .chars()
+                            .next()
+                            .map(|c| c.is_ascii_lowercase() || c == '_')
+                            .unwrap_or(false)
+                            && matches!(self.peek_kind(), TokenKind::LParen)
+                        {
+                            self.advance(); // '('
+                            let mut args = Vec::new();
+                            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                                args.push(self.parse_expr(0)?);
+                                if matches!(self.peek_kind(), TokenKind::Comma) {
+                                    self.advance();
+                                } else {
+                                    break;
+                                }
                             }
+                            let close = self.expect(&TokenKind::RParen, "')'")?;
+                            let mangled_args: Vec<String> = type_args
+                                .iter()
+                                .map(|t| t.name().replace(' ', "_"))
+                                .collect();
+                            let full_name = if mangled_args.is_empty() {
+                                format!("{}__{}", name, variant)
+                            } else {
+                                format!("{}__{}__{}", name, mangled_args.join("_"), variant)
+                            };
+                            return Ok(Expr {
+                                kind: ExprKind::Call {
+                                    callee: full_name,
+                                    type_args: Vec::new(),
+                                    args,
+                                },
+                                span: tok.span.merge(close.span),
+                            });
                         }
-                        let close = self.expect(&TokenKind::RParen, "')'")?;
-                        let mangled_args: Vec<String> =
-                            type_args.iter().map(|t| t.name().replace(' ', "_")).collect();
-                        let full_name = if mangled_args.is_empty() {
-                            format!("{}__{}", name, variant)
-                        } else {
-                            format!("{}__{}__{}", name, mangled_args.join("_"), variant)
-                        };
-                        return Ok(Expr {
-                            kind: ExprKind::Call {
-                                callee: full_name,
-                                type_args: Vec::new(),
-                                args,
-                            },
-                            span: tok.span.merge(close.span),
-                        });
-                    }
-                    let payload = if matches!(self.peek_kind(), TokenKind::LParen) {
+                        let payload = if matches!(self.peek_kind(), TokenKind::LParen) {
                             self.advance();
                             let val = self.parse_expr(0)?;
                             end = self.expect(&TokenKind::RParen, "')'")?.span;

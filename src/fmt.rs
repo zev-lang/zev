@@ -18,11 +18,11 @@ pub fn format_source(source: &str) -> String {
         }
 
         // Count leading '}' outside comments/strings to dedent the closing line itself.
-        let (leading_closes, net_delta, next_block_depth) =
-            scan_braces(trimmed, in_block_comment);
+        let (leading_closes, net_delta, next_block_depth) = scan_braces(trimmed, in_block_comment);
 
         let is_contract = trimmed.starts_with("requires ") || trimmed.starts_with("ensures ");
-        let line_indent = indent.saturating_sub(leading_closes) + usize::from(is_contract && indent == 0);
+        let line_indent =
+            indent.saturating_sub(leading_closes) + usize::from(is_contract && indent == 0);
         for _ in 0..line_indent {
             out.push_str("    ");
         }

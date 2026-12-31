@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use zev::{compile_source, CompileOptions, Target};
+use zev::{CompileOptions, Target, compile_source};
 
 fn link_and_run_with_c(name: &str, c_code: &str, zev_code: &str) -> (i32, String) {
     let pid = std::process::id();

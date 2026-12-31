@@ -12,234 +12,250 @@ impl Checker {
         type_args: &[Type],
         args: &[Expr],
     ) -> Option<Option<Type>> {
-                if matches!(
-                    callee,
-                    "str_raw_ptr" | "ptr_read_u8" | "ptr_read_i64" | "ptr_write_i64"
-                ) && self.unsafe_depth == 0
-                {
-                    self.diags.push(
-                        Diagnostic::new(
-                            "Z2007",
-                            format!("call to '{}' requires an 'unsafe {{ ... }}' block", callee),
-                            expr.span,
-                        )
-                        .with_help(format!(
-                            "wrap the call in `unsafe {{ ... }}` and document the memory-safety invariant"
-                        )),
-                    );
+        if matches!(
+            callee,
+            "str_raw_ptr" | "ptr_read_u8" | "ptr_read_i64" | "ptr_write_i64"
+        ) && self.unsafe_depth == 0
+        {
+            self.diags.push(
+                Diagnostic::new(
+                    "Z2007",
+                    format!("call to '{}' requires an 'unsafe {{ ... }}' block", callee),
+                    expr.span,
+                )
+                .with_help(
+                    "wrap the call in `unsafe { ... }` and document the memory-safety invariant"
+                        .to_string(),
+                ),
+            );
+        }
+        // Dot-method sugar for Vec[T], StrBuf, and str
+        let (callee, dot_vec_sugar) = if !self.funcs.contains_key(callee)
+            && let Some(a0) = args.first()
+        {
+            let recv_ty = match &a0.kind {
+                ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
+                    self.lookup_var(name).map(|v| match &v.ty {
+                        Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                        other => other.clone(),
+                    })
                 }
-                // Dot-method sugar for Vec[T], StrBuf, and str
-                let (callee, dot_vec_sugar) = if !self.funcs.contains_key(callee)
-                    && let Some(a0) = args.first()
-                {
-                    let recv_ty = match &a0.kind {
+                ExprKind::Field { base, field } => {
+                    let base_ty = match &base.kind {
                         ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
                             self.lookup_var(name).map(|v| match &v.ty {
                                 Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
                                 other => other.clone(),
                             })
                         }
-                        ExprKind::Field { base, field } => {
-                            let base_ty = match &base.kind {
-                                ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
-                                    self.lookup_var(name).map(|v| match &v.ty {
-                                        Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
-                                        other => other.clone(),
-                                    })
-                                }
-                                _ => None,
-                            };
-                            if let Some(Type::Struct(sname)) = base_ty {
-                                self.structs
-                                    .get(&sname)
-                                    .and_then(|l| l.field(field))
-                                    .map(|(ty, _)| ty.clone())
-                            } else {
-                                None
-                            }
-                        }
-                        ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
                         _ => None,
                     };
-                    if let Some(Type::Vec(ref elem)) = recv_ty
-                        && matches!(
-                            callee,
-                            "len" | "cap" | "push" | "pop" | "clear" | "is_empty" | "first" | "last" | "get"
-                        )
-                    {
-                        match callee {
-                            "is_empty" if args.len() == 1 => {
-                                self.check_expr(&args[0]);
-                                return Some(Some(Type::Bool));
-                            }
-                            "first" | "last" if args.len() == 1 => {
-                                self.check_expr(&args[0]);
-                                return Some(Some(Type::Option(elem.clone())));
-                            }
-                            "get" if args.len() == 2 => {
-                                self.check_expr(&args[0]);
-                                if let Some(it) = self.check_expr(&args[1])
-                                    && it != Type::I64
-                                {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1005",
-                                        format!("'get' index must be 'i64', found '{}'", it.name()),
-                                        args[1].span,
-                                    ));
-                                }
-                                return Some(Some(Type::Option(elem.clone())));
-                            }
-                            "is_empty" | "first" | "last" | "get" => {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1006",
-                                    format!("wrong argument count for Vec method '{}'", callee),
-                                    expr.span,
-                                ));
-                                return Some(None);
-                            }
-                            _ => {
-                                let mapped = match callee {
-                                    "len" => "vec_len",
-                                    "cap" => "vec_cap",
-                                    "push" => "vec_push",
-                                    "pop" => "vec_pop",
-                                    "clear" => "vec_clear",
-                                    _ => unreachable!(),
-                                };
-                                (mapped, true)
-                            }
-                        }
-                    } else if let Some(Type::Str) = recv_ty
-                        && matches!(callee, "len" | "is_empty" | "byte_at")
-                    {
-                        self.check_expr(&args[0]);
-                        match callee {
-                            "len" if args.len() == 1 => return Some(Some(Type::I64)),
-                            "is_empty" if args.len() == 1 => return Some(Some(Type::Bool)),
-                            "byte_at" if args.len() == 2 => {
-                                let t = self.check_expr(&args[1]);
-                                if t != Some(Type::I64) {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1005",
-                                        "'byte_at' expects 'i64' index",
-                                        args[1].span,
-                                    ));
-                                }
-                                return Some(Some(Type::I64));
-                            }
-                            _ => {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1006",
-                                    format!("wrong argument count for str method '{}'", callee),
-                                    expr.span,
-                                ));
-                                return Some(None);
-                            }
-                        }
-                    } else if let Some(Type::StrBuf) = recv_ty
-                        && matches!(callee, "len" | "clear" | "as_str" | "push_str" | "push_byte")
-                    {
-                        let ret = match callee {
-                            "len" if args.len() == 1 => Some(Type::I64),
-                            "clear" if args.len() == 1 => Some(Type::Unit),
-                            "as_str" if args.len() == 1 => Some(Type::Str),
-                            "push_str" if args.len() == 2 => {
-                                let t = self.check_expr(&args[1]);
-                                if t != Some(Type::Str) {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1005",
-                                        "'push_str' expects 'str'",
-                                        args[1].span,
-                                    ));
-                                }
-                                Some(Type::Unit)
-                            }
-                            "push_byte" if args.len() == 2 => {
-                                let t = self.check_expr(&args[1]);
-                                if t != Some(Type::I64) && t != Some(Type::U8) {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1005",
-                                        "'push_byte' expects 'i64' or 'u8'",
-                                        args[1].span,
-                                    ));
-                                }
-                                Some(Type::Unit)
-                            }
-                            _ => {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1006",
-                                    format!("wrong argument count for StrBuf method '{}'", callee),
-                                    expr.span,
-                                ));
-                                None
-                            }
-                        };
-                        self.check_expr(&args[0]);
-                        return Some(ret);
+                    if let Some(Type::Struct(sname)) = base_ty {
+                        self.structs
+                            .get(&sname)
+                            .and_then(|l| l.field(field))
+                            .map(|(ty, _)| ty.clone())
                     } else {
-                        (callee, false)
+                        None
                     }
-                } else {
-                    (callee, false)
-                };
-                if callee == "sbuf_new" {
-                    if args.len() != 2 {
-                        self.diags.push(Diagnostic::new(
-                            "Z1006",
-                            format!("'sbuf_new' expects 2 arguments (region, cap), found {}", args.len()),
-                            expr.span,
-                        ));
-                        return Some(Some(Type::StrBuf));
+                }
+                ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
+                _ => None,
+            };
+            if let Some(Type::Vec(ref elem)) = recv_ty
+                && matches!(
+                    callee,
+                    "len"
+                        | "cap"
+                        | "push"
+                        | "pop"
+                        | "clear"
+                        | "is_empty"
+                        | "first"
+                        | "last"
+                        | "get"
+                )
+            {
+                match callee {
+                    "is_empty" if args.len() == 1 => {
+                        self.check_expr(&args[0]);
+                        return Some(Some(Type::Bool));
                     }
-                    match &args[0].kind {
-                        ExprKind::Ident(rname) => {
-                            if self.lookup_region(rname).is_none() {
-                                self.diags.push(Diagnostic::new(
-                                    "Z2006",
-                                    format!("unknown or out-of-scope region '{}'", rname),
-                                    args[0].span,
-                                ));
-                            }
-                        }
-                        _ => self.diags.push(Diagnostic::new(
-                            "Z2006",
-                            "first argument to 'sbuf_new' must be a region name",
-                            args[0].span,
-                        )),
+                    "first" | "last" if args.len() == 1 => {
+                        self.check_expr(&args[0]);
+                        return Some(Some(Type::Option(elem.clone())));
                     }
-                    if let Some(ct) = self.check_expr(&args[1])
-                        && ct != Type::I64 {
+                    "get" if args.len() == 2 => {
+                        self.check_expr(&args[0]);
+                        if let Some(it) = self.check_expr(&args[1])
+                            && it != Type::I64
+                        {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
-                                format!("'sbuf_new' capacity must be 'i64', found '{}'", ct.name()),
+                                format!("'get' index must be 'i64', found '{}'", it.name()),
                                 args[1].span,
                             ));
                         }
-                    return Some(Some(Type::StrBuf));
+                        return Some(Some(Type::Option(elem.clone())));
+                    }
+                    "is_empty" | "first" | "last" | "get" => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("wrong argument count for Vec method '{}'", callee),
+                            expr.span,
+                        ));
+                        return Some(None);
+                    }
+                    _ => {
+                        let mapped = match callee {
+                            "len" => "vec_len",
+                            "cap" => "vec_cap",
+                            "push" => "vec_push",
+                            "pop" => "vec_pop",
+                            "clear" => "vec_clear",
+                            _ => unreachable!(),
+                        };
+                        (mapped, true)
+                    }
                 }
-
-                // Built-in region Vec allocation: vec_new[T](region_name, cap: i64) -> Vec[T]
-                // vec_filled[T](region_name, count: i64, val: T) -> Vec[T]
-                // and vec_from[T](region_name, elem1, elem2, ...) -> Vec[T]
-                if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" {
-                    let is_filled = callee == "vec_filled";
-                    let is_from = callee == "vec_from";
-                    let elem_ty = if type_args.is_empty() {
-                        Type::I64
-                    } else if type_args.len() == 1 {
-                        let t = self.norm_ty(&type_args[0]);
-                        if !t.is_int()
-                            && !t.is_float()
-                            && !matches!(
-                                t,
-                                Type::Bool
-                                    | Type::Str
-                                    | Type::Option(_)
-                                    | Type::Result(_, _)
-                                    | Type::Enum(_)
-                            )
-                        {
+            } else if let Some(Type::Str) = recv_ty
+                && matches!(callee, "len" | "is_empty" | "byte_at")
+            {
+                self.check_expr(&args[0]);
+                match callee {
+                    "len" if args.len() == 1 => return Some(Some(Type::I64)),
+                    "is_empty" if args.len() == 1 => return Some(Some(Type::Bool)),
+                    "byte_at" if args.len() == 2 => {
+                        let t = self.check_expr(&args[1]);
+                        if t != Some(Type::I64) {
                             self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                "'byte_at' expects 'i64' index",
+                                args[1].span,
+                            ));
+                        }
+                        return Some(Some(Type::I64));
+                    }
+                    _ => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("wrong argument count for str method '{}'", callee),
+                            expr.span,
+                        ));
+                        return Some(None);
+                    }
+                }
+            } else if let Some(Type::StrBuf) = recv_ty
+                && matches!(
+                    callee,
+                    "len" | "clear" | "as_str" | "push_str" | "push_byte"
+                )
+            {
+                let ret = match callee {
+                    "len" if args.len() == 1 => Some(Type::I64),
+                    "clear" if args.len() == 1 => Some(Type::Unit),
+                    "as_str" if args.len() == 1 => Some(Type::Str),
+                    "push_str" if args.len() == 2 => {
+                        let t = self.check_expr(&args[1]);
+                        if t != Some(Type::Str) {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                "'push_str' expects 'str'",
+                                args[1].span,
+                            ));
+                        }
+                        Some(Type::Unit)
+                    }
+                    "push_byte" if args.len() == 2 => {
+                        let t = self.check_expr(&args[1]);
+                        if t != Some(Type::I64) && t != Some(Type::U8) {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                "'push_byte' expects 'i64' or 'u8'",
+                                args[1].span,
+                            ));
+                        }
+                        Some(Type::Unit)
+                    }
+                    _ => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1006",
+                            format!("wrong argument count for StrBuf method '{}'", callee),
+                            expr.span,
+                        ));
+                        None
+                    }
+                };
+                self.check_expr(&args[0]);
+                return Some(ret);
+            } else {
+                (callee, false)
+            }
+        } else {
+            (callee, false)
+        };
+        if callee == "sbuf_new" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    format!(
+                        "'sbuf_new' expects 2 arguments (region, cap), found {}",
+                        args.len()
+                    ),
+                    expr.span,
+                ));
+                return Some(Some(Type::StrBuf));
+            }
+            match &args[0].kind {
+                ExprKind::Ident(rname) => {
+                    if self.lookup_region(rname).is_none() {
+                        self.diags.push(Diagnostic::new(
+                            "Z2006",
+                            format!("unknown or out-of-scope region '{}'", rname),
+                            args[0].span,
+                        ));
+                    }
+                }
+                _ => self.diags.push(Diagnostic::new(
+                    "Z2006",
+                    "first argument to 'sbuf_new' must be a region name",
+                    args[0].span,
+                )),
+            }
+            if let Some(ct) = self.check_expr(&args[1])
+                && ct != Type::I64
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    format!("'sbuf_new' capacity must be 'i64', found '{}'", ct.name()),
+                    args[1].span,
+                ));
+            }
+            return Some(Some(Type::StrBuf));
+        }
+
+        // Built-in region Vec allocation: vec_new[T](region_name, cap: i64) -> Vec[T]
+        // vec_filled[T](region_name, count: i64, val: T) -> Vec[T]
+        // and vec_from[T](region_name, elem1, elem2, ...) -> Vec[T]
+        if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" {
+            let is_filled = callee == "vec_filled";
+            let is_from = callee == "vec_from";
+            let elem_ty = if type_args.is_empty() {
+                Type::I64
+            } else if type_args.len() == 1 {
+                let t = self.norm_ty(&type_args[0]);
+                if !t.is_int()
+                    && !t.is_float()
+                    && !matches!(
+                        t,
+                        Type::Bool
+                            | Type::Str
+                            | Type::Option(_)
+                            | Type::Result(_, _)
+                            | Type::Enum(_)
+                    )
+                {
+                    self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
                                     "Vec[T] supports scalar (i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/bool) and 2-word (str, Option, Result, enum) types, found '{}'",
@@ -247,263 +263,351 @@ impl Checker {
                                 ),
                                 expr.span,
                             ));
-                        }
-                        t
-                    } else {
+                }
+                t
+            } else {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    format!(
+                        "'{}' expects at most 1 type argument, found {}",
+                        callee,
+                        type_args.len()
+                    ),
+                    expr.span,
+                ));
+                Type::I64
+            };
+            if is_from {
+                if args.is_empty() {
+                    self.diags.push(Diagnostic::new(
+                        "Z1006",
+                        "'vec_from' expects at least 1 argument (region)",
+                        expr.span,
+                    ));
+                    return Some(None);
+                }
+            } else {
+                let expected_args = if is_filled { 3 } else { 2 };
+                if args.len() != expected_args {
+                    self.diags.push(Diagnostic::new(
+                        "Z1006",
+                        format!(
+                            "'{}' expects {} arguments, found {}",
+                            callee,
+                            expected_args,
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                    return Some(None);
+                }
+            }
+            match &args[0].kind {
+                ExprKind::Ident(rname) => {
+                    if self.lookup_region(rname).is_none() {
                         self.diags.push(Diagnostic::new(
-                            "Z1006",
-                            format!("'{}' expects at most 1 type argument, found {}", callee, type_args.len()),
-                            expr.span,
-                        ));
-                        Type::I64
-                    };
-                    if is_from {
-                        if args.is_empty() {
-                            self.diags.push(Diagnostic::new(
-                                "Z1006",
-                                "'vec_from' expects at least 1 argument (region)",
-                                expr.span,
-                            ));
-                            return Some(None);
-                        }
-                    } else {
-                        let expected_args = if is_filled { 3 } else { 2 };
-                        if args.len() != expected_args {
-                            self.diags.push(Diagnostic::new(
-                                "Z1006",
-                                format!(
-                                    "'{}' expects {} arguments, found {}",
-                                    callee,
-                                    expected_args,
-                                    args.len()
-                                ),
-                                expr.span,
-                            ));
-                            return Some(None);
-                        }
-                    }
-                    match &args[0].kind {
-                        ExprKind::Ident(rname) => {
-                            if self.lookup_region(rname).is_none() {
-                                self.diags.push(Diagnostic::new(
-                                    "Z2006",
-                                    format!("unknown or out-of-scope region '{}'", rname),
-                                    args[0].span,
-                                ));
-                            }
-                        }
-                        _ => self.diags.push(Diagnostic::new(
                             "Z2006",
-                            format!("first argument to '{}' must be a region name", callee),
+                            format!("unknown or out-of-scope region '{}'", rname),
                             args[0].span,
-                        )),
-                    }
-                    if is_from {
-                        for elem in &args[1..] {
-                            if let Some(vt) = self.check_expr(elem)
-                                && elem_ty != vt
-                            {
-                                self.diags.push(Diagnostic::new(
-                                    "Z1005",
-                                    format!(
-                                        "'Vec[{}].from' element expected '{}', found '{}'",
-                                        elem_ty.name(),
-                                        elem_ty.name(),
-                                        vt.name()
-                                    ),
-                                    elem.span,
-                                ));
-                            }
-                        }
-                        return Some(Some(Type::Vec(Box::new(elem_ty))));
-                    }
-                    if let Some(ct) = self.check_expr(&args[1])
-                        && ct != Type::I64
-                    {
-                        self.diags.push(Diagnostic::new(
-                            "Z1005",
-                            format!("'{}' length/capacity must be 'i64', found '{}'", callee, ct.name()),
-                            args[1].span,
                         ));
                     }
-                    if is_filled
-                        && let Some(vt) = self.check_expr(&args[2])
+                }
+                _ => self.diags.push(Diagnostic::new(
+                    "Z2006",
+                    format!("first argument to '{}' must be a region name", callee),
+                    args[0].span,
+                )),
+            }
+            if is_from {
+                for elem in &args[1..] {
+                    if let Some(vt) = self.check_expr(elem)
                         && elem_ty != vt
                     {
                         self.diags.push(Diagnostic::new(
                             "Z1005",
                             format!(
-                                "'vec_filled' value expected '{}', found '{}'",
+                                "'Vec[{}].from' element expected '{}', found '{}'",
+                                elem_ty.name(),
                                 elem_ty.name(),
                                 vt.name()
                             ),
-                            args[2].span,
+                            elem.span,
                         ));
                     }
-                    return Some(Some(Type::Vec(Box::new(elem_ty))));
                 }
+                return Some(Some(Type::Vec(Box::new(elem_ty))));
+            }
+            if let Some(ct) = self.check_expr(&args[1])
+                && ct != Type::I64
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    format!(
+                        "'{}' length/capacity must be 'i64', found '{}'",
+                        callee,
+                        ct.name()
+                    ),
+                    args[1].span,
+                ));
+            }
+            if is_filled
+                && let Some(vt) = self.check_expr(&args[2])
+                && elem_ty != vt
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    format!(
+                        "'vec_filled' value expected '{}', found '{}'",
+                        elem_ty.name(),
+                        vt.name()
+                    ),
+                    args[2].span,
+                ));
+            }
+            return Some(Some(Type::Vec(Box::new(elem_ty))));
+        }
 
-                // Built-in Vec ops: vec_push(mut v, val), vec_get(ref v, idx), vec_set(mut v, idx, val), vec_len(ref v)
-                if callee == "vec_push" {
-                    if args.len() != 2 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_push' expects (mut v, val)", expr.span));
-                        return Some(Some(Type::Unit));
+        // Built-in Vec ops: vec_push(mut v, val), vec_get(ref v, idx), vec_set(mut v, idx, val), vec_len(ref v)
+        if callee == "vec_push" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_push' expects (mut v, val)",
+                    expr.span,
+                ));
+                return Some(Some(Type::Unit));
+            }
+            let vt = self.check_expr(&args[0]);
+            let elem_ty = match vt {
+                Some(Type::Mut(ref inner)) => match inner.as_ref() {
+                    Type::Vec(e) => Some(e.as_ref().clone()),
+                    _ => None,
+                },
+                Some(Type::Vec(ref e)) if dot_vec_sugar => match &args[0].kind {
+                    ExprKind::Ident(name) if self.lookup_var(name).is_some_and(|v| v.mutable) => {
+                        Some(e.as_ref().clone())
                     }
-                    let vt = self.check_expr(&args[0]);
-                    let elem_ty = match vt {
-                        Some(Type::Mut(ref inner)) => match inner.as_ref() {
-                            Type::Vec(e) => Some(e.as_ref().clone()),
-                            _ => None,
-                        },
-                        Some(Type::Vec(ref e)) if dot_vec_sugar => match &args[0].kind {
-                            ExprKind::Ident(name)
-                                if self.lookup_var(name).is_some_and(|v| v.mutable) =>
-                            {
-                                Some(e.as_ref().clone())
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if elem_ty.is_none() {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_push' requires first arg 'mut Vec[T]'", args[0].span));
-                    }
-                    let val_t = self.check_expr(&args[1]);
-                    if let (Some(expected), Some(actual)) = (elem_ty, val_t)
-                        && !types_match(&expected, &actual) {
-                            self.diags.push(Diagnostic::new(
-                                "Z1005",
-                                format!("'vec_push' expects '{}', found '{}'", expected.name(), actual.name()),
-                                args[1].span,
-                            ));
-                        }
-                    return Some(Some(Type::Unit));
-                }
-                if callee == "vec_get" {
-                    if args.len() != 2 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_get' expects (ref v, idx)", expr.span));
-                        return Some(Some(Type::I64));
-                    }
-                    let vt = self.check_expr(&args[0]);
-                    let elem_ty = match vt {
-                        Some(Type::Ref(ref inner)) | Some(Type::Mut(ref inner)) => match inner.as_ref() {
-                            Type::Vec(e) => Some(e.as_ref().clone()),
-                            _ => None,
-                        },
-                        Some(Type::Vec(ref e)) => Some(e.as_ref().clone()),
-                        _ => None,
-                    };
-                    if elem_ty.is_none() {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_get' requires first arg 'ref Vec[T]' or 'mut Vec[T]'", args[0].span));
-                    }
-                    let it = self.check_expr(&args[1]);
-                    if it != Some(Type::I64) {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_get' index must be 'i64'", args[1].span));
-                    }
-                    return Some(Some(elem_ty.unwrap_or(Type::I64)));
-                }
-                if callee == "vec_set" {
-                    if args.len() != 3 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_set' expects (mut v, idx, val)", expr.span));
-                        return Some(Some(Type::Unit));
-                    }
-                    let vt = self.check_expr(&args[0]);
-                    let elem_ty = match vt {
-                        Some(Type::Mut(ref inner)) => match inner.as_ref() {
-                            Type::Vec(e) => Some(e.as_ref().clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if elem_ty.is_none() {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_set' requires first arg 'mut Vec[T]'", args[0].span));
-                    }
-                    let it = self.check_expr(&args[1]);
-                    if it != Some(Type::I64) {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_set' index must be 'i64'", args[1].span));
-                    }
-                    let val_t = self.check_expr(&args[2]);
-                    if let (Some(expected), Some(actual)) = (elem_ty, val_t)
-                        && !types_match(&expected, &actual) {
-                            self.diags.push(Diagnostic::new(
-                                "Z1005",
-                                format!("'vec_set' expects '{}', found '{}'", expected.name(), actual.name()),
-                                args[2].span,
-                            ));
-                        }
-                    return Some(Some(Type::Unit));
-                }
-                if callee == "vec_len" {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_len' expects (ref v)", expr.span));
-                        return Some(Some(Type::I64));
-                    }
-                    let vt = self.check_expr(&args[0]);
-                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
-                        && !matches!(vt, Some(Type::Vec(_)))
-                    {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_len' requires 'ref Vec[T]' or 'mut Vec[T]'", args[0].span));
-                    }
-                    return Some(Some(Type::I64));
-                }
-                if callee == "vec_cap" {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_cap' expects (ref v)", expr.span));
-                        return Some(Some(Type::I64));
-                    }
-                    let vt = self.check_expr(&args[0]);
-                    if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
-                        && !matches!(vt, Some(Type::Vec(_)))
-                    {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_cap' requires 'ref Vec[T]' or 'mut Vec[T]'", args[0].span));
-                    }
-                    return Some(Some(Type::I64));
-                }
-                if callee == "vec_clear" {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_clear' expects (mut v)", expr.span));
-                        return Some(Some(Type::Unit));
-                    }
-                    let vt = self.check_expr(&args[0]);
-                    let ok = matches!(vt, Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
-                        || (dot_vec_sugar
-                            && matches!(vt, Some(Type::Vec(_)))
-                            && matches!(&args[0].kind, ExprKind::Ident(n) if self.lookup_var(n).is_some_and(|v| v.mutable)));
-                    if !ok {
-                        self.diags.push(Diagnostic::new("Z1005", "'vec_clear' requires 'mut Vec[T]'", args[0].span));
-                    }
-                    return Some(Some(Type::Unit));
-                }
-                if callee == "vec_pop" {
-                    if args.len() != 1 {
-                        self.diags.push(Diagnostic::new("Z1006", "'vec_pop' expects (mut v)", expr.span));
+                    _ => None,
+                },
+                _ => None,
+            };
+            if elem_ty.is_none() {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_push' requires first arg 'mut Vec[T]'",
+                    args[0].span,
+                ));
+            }
+            let val_t = self.check_expr(&args[1]);
+            if let (Some(expected), Some(actual)) = (elem_ty, val_t)
+                && !types_match(&expected, &actual)
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    format!(
+                        "'vec_push' expects '{}', found '{}'",
+                        expected.name(),
+                        actual.name()
+                    ),
+                    args[1].span,
+                ));
+            }
+            return Some(Some(Type::Unit));
+        }
+        if callee == "vec_get" {
+            if args.len() != 2 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_get' expects (ref v, idx)",
+                    expr.span,
+                ));
+                return Some(Some(Type::I64));
+            }
+            let vt = self.check_expr(&args[0]);
+            let elem_ty = match vt {
+                Some(Type::Ref(ref inner)) | Some(Type::Mut(ref inner)) => match inner.as_ref() {
+                    Type::Vec(e) => Some(e.as_ref().clone()),
+                    _ => None,
+                },
+                Some(Type::Vec(ref e)) => Some(e.as_ref().clone()),
+                _ => None,
+            };
+            if elem_ty.is_none() {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_get' requires first arg 'ref Vec[T]' or 'mut Vec[T]'",
+                    args[0].span,
+                ));
+            }
+            let it = self.check_expr(&args[1]);
+            if it != Some(Type::I64) {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_get' index must be 'i64'",
+                    args[1].span,
+                ));
+            }
+            return Some(Some(elem_ty.unwrap_or(Type::I64)));
+        }
+        if callee == "vec_set" {
+            if args.len() != 3 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_set' expects (mut v, idx, val)",
+                    expr.span,
+                ));
+                return Some(Some(Type::Unit));
+            }
+            let vt = self.check_expr(&args[0]);
+            let elem_ty = match vt {
+                Some(Type::Mut(ref inner)) => match inner.as_ref() {
+                    Type::Vec(e) => Some(e.as_ref().clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if elem_ty.is_none() {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_set' requires first arg 'mut Vec[T]'",
+                    args[0].span,
+                ));
+            }
+            let it = self.check_expr(&args[1]);
+            if it != Some(Type::I64) {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_set' index must be 'i64'",
+                    args[1].span,
+                ));
+            }
+            let val_t = self.check_expr(&args[2]);
+            if let (Some(expected), Some(actual)) = (elem_ty, val_t)
+                && !types_match(&expected, &actual)
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    format!(
+                        "'vec_set' expects '{}', found '{}'",
+                        expected.name(),
+                        actual.name()
+                    ),
+                    args[2].span,
+                ));
+            }
+            return Some(Some(Type::Unit));
+        }
+        if callee == "vec_len" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_len' expects (ref v)",
+                    expr.span,
+                ));
+                return Some(Some(Type::I64));
+            }
+            let vt = self.check_expr(&args[0]);
+            if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
+                && !matches!(vt, Some(Type::Vec(_)))
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_len' requires 'ref Vec[T]' or 'mut Vec[T]'",
+                    args[0].span,
+                ));
+            }
+            return Some(Some(Type::I64));
+        }
+        if callee == "vec_cap" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_cap' expects (ref v)",
+                    expr.span,
+                ));
+                return Some(Some(Type::I64));
+            }
+            let vt = self.check_expr(&args[0]);
+            if !matches!(vt, Some(Type::Ref(ref t)) | Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
+                && !matches!(vt, Some(Type::Vec(_)))
+            {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_cap' requires 'ref Vec[T]' or 'mut Vec[T]'",
+                    args[0].span,
+                ));
+            }
+            return Some(Some(Type::I64));
+        }
+        if callee == "vec_clear" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_clear' expects (mut v)",
+                    expr.span,
+                ));
+                return Some(Some(Type::Unit));
+            }
+            let vt = self.check_expr(&args[0]);
+            let ok = matches!(vt, Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
+                || (dot_vec_sugar
+                    && matches!(vt, Some(Type::Vec(_)))
+                    && matches!(&args[0].kind, ExprKind::Ident(n) if self.lookup_var(n).is_some_and(|v| v.mutable)));
+            if !ok {
+                self.diags.push(Diagnostic::new(
+                    "Z1005",
+                    "'vec_clear' requires 'mut Vec[T]'",
+                    args[0].span,
+                ));
+            }
+            return Some(Some(Type::Unit));
+        }
+        if callee == "vec_pop" {
+            if args.len() != 1 {
+                self.diags.push(Diagnostic::new(
+                    "Z1006",
+                    "'vec_pop' expects (mut v)",
+                    expr.span,
+                ));
+                return Some(None);
+            }
+            let vt = self.check_expr(&args[0]);
+            let elem = match vt {
+                Some(Type::Mut(ref inner)) => match inner.as_ref() {
+                    Type::Vec(e) => (**e).clone(),
+                    _ => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            "'vec_pop' requires 'mut Vec[T]'",
+                            args[0].span,
+                        ));
                         return Some(None);
                     }
-                    let vt = self.check_expr(&args[0]);
-                    let elem = match vt {
-                        Some(Type::Mut(ref inner)) => match inner.as_ref() {
-                            Type::Vec(e) => (**e).clone(),
-                            _ => {
-                                self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
-                                return Some(None);
-                            }
-                        },
-                        Some(Type::Vec(ref e)) if dot_vec_sugar => match &args[0].kind {
-                            ExprKind::Ident(n) if self.lookup_var(n).is_some_and(|v| v.mutable) => {
-                                (**e).clone()
-                            }
-                            _ => {
-                                self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
-                                return Some(None);
-                            }
-                        },
-                        _ => {
-                            self.diags.push(Diagnostic::new("Z1005", "'vec_pop' requires 'mut Vec[T]'", args[0].span));
-                            return Some(None);
-                        }
-                    };
-                    return Some(Some(elem));
+                },
+                Some(Type::Vec(ref e)) if dot_vec_sugar => match &args[0].kind {
+                    ExprKind::Ident(n) if self.lookup_var(n).is_some_and(|v| v.mutable) => {
+                        (**e).clone()
+                    }
+                    _ => {
+                        self.diags.push(Diagnostic::new(
+                            "Z1005",
+                            "'vec_pop' requires 'mut Vec[T]'",
+                            args[0].span,
+                        ));
+                        return Some(None);
+                    }
+                },
+                _ => {
+                    self.diags.push(Diagnostic::new(
+                        "Z1005",
+                        "'vec_pop' requires 'mut Vec[T]'",
+                        args[0].span,
+                    ));
+                    return Some(None);
                 }
+            };
+            return Some(Some(elem));
+        }
 
         None
     }

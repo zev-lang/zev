@@ -258,9 +258,16 @@ pub enum Inst {
         init: VReg,
     },
     /// Atomic sequentially-consistent load of `i64` at `ptr`.
-    SysAtomicLoad { dst: VReg, ptr: VReg },
+    SysAtomicLoad {
+        dst: VReg,
+        ptr: VReg,
+    },
     /// Atomic fetch-add (`lock xadd`) on `i64` at `ptr`, returning the previous value.
-    SysAtomicAdd { dst: VReg, ptr: VReg, delta: VReg },
+    SysAtomicAdd {
+        dst: VReg,
+        ptr: VReg,
+        delta: VReg,
+    },
     /// Atomic compare-exchange (`lock cmpxchg`) on `i64` at `ptr`, returning the previous value.
     SysAtomicCas {
         dst: VReg,
@@ -269,7 +276,10 @@ pub enum Inst {
         desired: VReg,
     },
     /// Free a shared atomic `i64` slot previously allocated by `SysAtomicNew`.
-    SysAtomicFree { dst: VReg, ptr: VReg },
+    SysAtomicFree {
+        dst: VReg,
+        ptr: VReg,
+    },
     SysUnlink {
         dst_tag: VReg,
         dst_val: VReg,
@@ -709,4 +719,3 @@ pub enum Terminator {
     Trap(TrapKind),
     Unreachable,
 }
-

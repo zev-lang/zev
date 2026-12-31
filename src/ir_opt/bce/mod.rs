@@ -183,9 +183,7 @@ pub(super) fn eliminate_bounds_checks(func: &mut IrFunc) {
     // everywhere reachable after `bb0`'s else branch.
     let mut proven_extra: HashMap<SlotId, Vec<SlotId>> = HashMap::new();
     if let Some(entry) = func.blocks.first()
-        && let Terminator::CondBr {
-            cond, then_bb, ..
-        } = entry.term
+        && let Terminator::CondBr { cond, then_bb, .. } = entry.term
         && let Some(&then_pos) = bb_pos.get(&then_bb)
         && matches!(func.blocks[then_pos].term, Terminator::Ret(_))
         && let Some(Inst::Cmp {
@@ -353,13 +351,11 @@ pub(super) fn eliminate_bounds_checks(func: &mut IrFunc) {
                         idx,
                         checked,
                         ..
-                    } => {
-                        if !idx_modified
-                            && vec_origin.get(vec_ptr) == Some(&vslot)
-                            && vec_origin.get(idx) == Some(&idx_slot)
-                        {
-                            *checked = false;
-                        }
+                    } if !idx_modified
+                        && vec_origin.get(vec_ptr) == Some(&vslot)
+                        && vec_origin.get(idx) == Some(&idx_slot) =>
+                    {
+                        *checked = false;
                     }
                     _ => {}
                 }

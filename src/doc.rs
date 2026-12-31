@@ -160,15 +160,15 @@ pub fn render_docs_json(target: &str, items: &[DocItem]) -> String {
 pub fn resolve_doc_target(raw: &str) -> Result<(String, String), String> {
     let direct = Path::new(raw);
     if direct.is_file() {
-        let txt = fs::read_to_string(direct)
-            .map_err(|e| format!("failed to read '{}': {}", raw, e))?;
+        let txt =
+            fs::read_to_string(direct).map_err(|e| format!("failed to read '{}': {}", raw, e))?;
         return Ok((raw.to_string(), txt));
     }
     let segs: Vec<String> = raw.split('.').map(|s| s.to_string()).collect();
     if let Some(p) = crate::loader::resolve_import_path(Path::new("."), &segs) {
         let label = p.display().to_string();
-        let txt = fs::read_to_string(&p)
-            .map_err(|e| format!("failed to read '{}': {}", label, e))?;
+        let txt =
+            fs::read_to_string(&p).map_err(|e| format!("failed to read '{}': {}", label, e))?;
         return Ok((label, txt));
     }
     Err(format!(
@@ -204,7 +204,11 @@ fn collect_zev_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// Search `.zev` files under `roots` (plus `builtins.rs` when `include_builtins` is true)
 /// for items whose file path, name, or signature matches `query` (case-insensitive substring).
-pub fn collect_map_hits(roots: &[&Path], query: Option<&str>, include_builtins: bool) -> Vec<MapHit> {
+pub fn collect_map_hits(
+    roots: &[&Path],
+    query: Option<&str>,
+    include_builtins: bool,
+) -> Vec<MapHit> {
     let needle = query.map(|q| q.to_ascii_lowercase()).unwrap_or_default();
     let matches = |file: &str, sig: &str, name: &str| -> bool {
         if needle.is_empty() {
@@ -246,7 +250,10 @@ pub fn collect_map_hits(roots: &[&Path], query: Option<&str>, include_builtins: 
         let label = f.display().to_string();
         for item in extract_docs(&src) {
             if matches(&label, &item.signature, &item.name) {
-                hits.push(MapHit { file: label.clone(), item });
+                hits.push(MapHit {
+                    file: label.clone(),
+                    item,
+                });
             }
         }
     }
@@ -260,7 +267,10 @@ pub fn render_map_human(hits: &[MapHit]) -> String {
     let mut out = String::new();
     for h in hits {
         if h.item.line > 0 {
-            out.push_str(&format!("{}:{}: {}\n", h.file, h.item.line, h.item.signature));
+            out.push_str(&format!(
+                "{}:{}: {}\n",
+                h.file, h.item.line, h.item.signature
+            ));
         } else {
             out.push_str(&format!("{}: {}\n", h.file, h.item.signature));
         }

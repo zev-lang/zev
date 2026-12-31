@@ -10,11 +10,10 @@ mod regalloc;
 
 use std::collections::HashMap;
 
+use crate::Target;
 use crate::backend::x86_64::AsmOutput;
 use crate::diag::Diagnostic;
 use crate::ir::*;
-use crate::Target;
-
 
 use emit::compile_func;
 use encoder::Encoder;
@@ -143,7 +142,7 @@ impl SysAbi {
                 sys_connect: 203,
                 sys_setsockopt: 208,
                 sys_fcntl: 25,
-                sys_poll: 73, // ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)
+                sys_poll: 73,   // ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)
                 sys_unlink: 35, // SYS_unlinkat(AT_FDCWD, path, 0)
                 sys_mkdir: 34,  // SYS_mkdirat(AT_FDCWD, path, mode)
                 o_nonblock: 0x0800,
@@ -177,7 +176,6 @@ pub(super) struct Fixup {
     pub(super) target: FixupTarget,
 }
 
-
 pub fn compile_module_for_target(
     module: &IrModule,
     target: Target,
@@ -201,11 +199,18 @@ pub fn compile_module_object(
     })
 }
 
+type CompiledModule = (
+    Vec<u8>,
+    usize,
+    Vec<crate::format::obj::ObjReloc>,
+    Vec<(String, u64)>,
+);
+
 fn compile_module_inner(
     module: &IrModule,
     target: Target,
     is_object: bool,
-) -> Result<(Vec<u8>, usize, Vec<crate::format::obj::ObjReloc>, Vec<(String, u64)>), Vec<Diagnostic>> {
+) -> Result<CompiledModule, Vec<Diagnostic>> {
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
 

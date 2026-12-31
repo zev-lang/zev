@@ -930,13 +930,15 @@ fn e2e_tcp_loopback_http_response() {
     let status = child.wait().unwrap();
     let _ = fs::remove_file(&path);
     assert_eq!(status.code(), Some(0));
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "got: {response:?}");
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK\r\n"),
+        "got: {response:?}"
+    );
     assert!(
         response.ends_with(r#"{"runtime":"kova","ok":true}"#),
         "got: {response:?}"
     );
 }
-
 
 #[test]
 fn e2e_vec_str_and_option_elements() {

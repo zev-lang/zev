@@ -563,9 +563,9 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                         .get(&lhs)
                         .and_then(|&(x1, n)| shl_defs.get(&rhs).map(|&(x2, m)| (x1, n, x2, m)))
                         .or_else(|| {
-                            shr_defs
-                                .get(&rhs)
-                                .and_then(|&(x1, n)| shl_defs.get(&lhs).map(|&(x2, m)| (x1, n, x2, m)))
+                            shr_defs.get(&rhs).and_then(|&(x1, n)| {
+                                shl_defs.get(&lhs).map(|&(x2, m)| (x1, n, x2, m))
+                            })
                         });
                     if let Some((x1, n, x2, m)) = pair {
                         let same = x1 == x2
@@ -602,7 +602,8 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
         for inst in &bb.insts {
             inst.for_each_use(|u| *use_counts.entry(u).or_insert(0) += 1);
         }
-        bb.term.for_each_use(|u| *use_counts.entry(u).or_insert(0) += 1);
+        bb.term
+            .for_each_use(|u| *use_counts.entry(u).or_insert(0) += 1);
     }
     let mut next_temp = func.next_vreg;
     for bb in &mut func.blocks {
@@ -649,7 +650,13 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                 lhs: src_x,
                 rhs: mask_v,
             };
-            bb.insts.insert(ridx, Inst::ConstInt { dst: mask_v, val: 1 });
+            bb.insts.insert(
+                ridx,
+                Inst::ConstInt {
+                    dst: mask_v,
+                    val: 1,
+                },
+            );
         }
     }
     func.next_vreg = next_temp;

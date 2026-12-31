@@ -1,6 +1,6 @@
-use zev::diag::{render_diagnostics, ErrorFormat};
+use zev::diag::{ErrorFormat, render_diagnostics};
 use zev::ir::{IrModule, Terminator};
-use zev::{check_source, compile_source, CompileOptions, Target};
+use zev::{CompileOptions, Target, check_source, compile_source};
 
 #[test]
 fn cross_platform_compile_emits_valid_elf64_magic() {
@@ -99,10 +99,11 @@ fn cross_platform_windows_pe32_plus_emits_valid_exe() {
     assert_eq!(&bin.bytes[0..2], b"MZ");
     let pe_off = u32::from_le_bytes(bin.bytes[0x3C..0x40].try_into().unwrap()) as usize;
     assert_eq!(&bin.bytes[pe_off..pe_off + 4], b"PE\0\0");
-    assert!(bin
-        .bytes
-        .windows(b"kernel32.dll".len())
-        .any(|w| w == b"kernel32.dll"));
+    assert!(
+        bin.bytes
+            .windows(b"kernel32.dll".len())
+            .any(|w| w == b"kernel32.dll")
+    );
 }
 
 #[test]
@@ -123,10 +124,7 @@ fn cross_platform_macos_macho64_emits_valid_binary() {
         u32::from_le_bytes(bin.bytes[0..4].try_into().unwrap()),
         0xFEED_FACF
     );
-    assert!(bin
-        .bytes
-        .windows(b"__TEXT".len())
-        .any(|w| w == b"__TEXT"));
+    assert!(bin.bytes.windows(b"__TEXT".len()).any(|w| w == b"__TEXT"));
 }
 
 #[test]
@@ -293,15 +291,11 @@ fn main() -> i64 {
     assert!(b.windows(b"c_add".len()).any(|w| w == b"c_add"));
     // Verify Win64 shadow space (`sub rsp, 32` -> 48 83 EC 20, `add rsp, 32` -> 48 83 C4 20)
     assert!(
-        bin.code
-            .windows(4)
-            .any(|w| w == [0x48, 0x83, 0xEC, 0x20]),
+        bin.code.windows(4).any(|w| w == [0x48, 0x83, 0xEC, 0x20]),
         "expected Win64 32-byte shadow space allocation before extern call"
     );
     assert!(
-        bin.code
-            .windows(4)
-            .any(|w| w == [0x48, 0x83, 0xC4, 0x20]),
+        bin.code.windows(4).any(|w| w == [0x48, 0x83, 0xC4, 0x20]),
         "expected Win64 32-byte shadow space cleanup after extern call"
     );
     // Verify `.text` NumberOfRelocations (header 20 + section offset 32 = 52)

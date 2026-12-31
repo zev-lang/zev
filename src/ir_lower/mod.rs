@@ -405,14 +405,6 @@ impl<'a> FuncLowerer<'a> {
         panic!("sema should have validated region '{}'", name);
     }
 
-    pub(super) fn struct_offset(&self, struct_name: &str, field: &str) -> usize {
-        self.structs
-            .get(struct_name)
-            .and_then(|l| l.field(field))
-            .map(|(_, off)| off)
-            .expect("sema validated struct field")
-    }
-
     pub(super) fn run_defers_from(&mut self, from_depth: usize) {
         if self.defers.len() <= from_depth {
             return;
@@ -431,11 +423,21 @@ impl<'a> FuncLowerer<'a> {
         self.defers = prev_defers;
     }
 
-    pub(super) fn emit_load_field(&mut self, dst: VReg, ptr: VReg, offset: i32, fty: &Type, struct_name: Option<&str>) {
+    pub(super) fn emit_load_field(
+        &mut self,
+        dst: VReg,
+        ptr: VReg,
+        offset: i32,
+        fty: &Type,
+        struct_name: Option<&str>,
+    ) {
         let is_c = struct_name
             .and_then(|n| self.structs.get(n))
             .is_some_and(|l| l.c_layout.is_some());
-        if is_c && let Some((sz, _)) = fty.c_scalar_size_align() && sz < 8 {
+        if is_c
+            && let Some((sz, _)) = fty.c_scalar_size_align()
+            && sz < 8
+        {
             let signed = matches!(fty, Type::I8 | Type::I16 | Type::I32);
             let is_f32 = *fty == Type::F32;
             self.emit(Inst::LoadMemN {
@@ -451,11 +453,21 @@ impl<'a> FuncLowerer<'a> {
         self.emit(Inst::LoadMem { dst, ptr, offset });
     }
 
-    pub(super) fn emit_store_field(&mut self, ptr: VReg, offset: i32, src: VReg, fty: &Type, struct_name: Option<&str>) {
+    pub(super) fn emit_store_field(
+        &mut self,
+        ptr: VReg,
+        offset: i32,
+        src: VReg,
+        fty: &Type,
+        struct_name: Option<&str>,
+    ) {
         let is_c = struct_name
             .and_then(|n| self.structs.get(n))
             .is_some_and(|l| l.c_layout.is_some());
-        if is_c && let Some((sz, _)) = fty.c_scalar_size_align() && sz < 8 {
+        if is_c
+            && let Some((sz, _)) = fty.c_scalar_size_align()
+            && sz < 8
+        {
             let is_f32 = *fty == Type::F32;
             self.emit(Inst::StoreMemN {
                 ptr,

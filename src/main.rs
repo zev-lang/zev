@@ -3,9 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
-use zev::diag::{render_diagnostics, ErrorFormat};
+use zev::diag::{ErrorFormat, render_diagnostics};
 use zev::{
-    check_file_with, compile_file, compile_tests_file, write_executable, CompileOptions, Target,
+    CompileOptions, Target, check_file_with, compile_file, compile_tests_file, write_executable,
 };
 
 struct TempFile(PathBuf);
@@ -220,7 +220,11 @@ fn main() {
                             eprintln!("error [{}]: failed to write zev.lock: {}", member, e);
                             failed = true;
                         } else {
-                            println!("locked {}: wrote zev.lock ({} package(s))", member, lf.packages.len());
+                            println!(
+                                "locked {}: wrote zev.lock ({} package(s))",
+                                member,
+                                lf.packages.len()
+                            );
                         }
                     }
                     Err(e) => {
@@ -415,7 +419,10 @@ fn main() {
             let mut all = Vec::new();
             for mdir in members {
                 if !mdir.is_dir() {
-                    eprintln!("error: workspace member '{}' does not exist", mdir.display());
+                    eprintln!(
+                        "error: workspace member '{}' does not exist",
+                        mdir.display()
+                    );
                     process::exit(1);
                 }
                 all.extend(collect_project_zev_files(&mdir));
@@ -456,7 +463,11 @@ fn main() {
                 process::exit(1);
             }
             if !fmt_check && !fmt_stdout {
-                println!("formatted {} file(s) ({} changed)", project_files.len(), formatted_count);
+                println!(
+                    "formatted {} file(s) ({} changed)",
+                    project_files.len(),
+                    formatted_count
+                );
             }
             return;
         }
@@ -566,12 +577,19 @@ fn main() {
                 println!("running {} test(s)", all_tests.len());
             }
             for (idx, t) in all_tests.iter().enumerate() {
-                let tmp = TempFile::new(env::temp_dir().join(format!("zev_ws_test_{}_{}", process::id(), idx)));
+                let tmp = TempFile::new(env::temp_dir().join(format!(
+                    "zev_ws_test_{}_{}",
+                    process::id(),
+                    idx
+                )));
                 if let Err(e) = write_executable(tmp.path(), &t.bytes) {
                     eprintln!("error: failed to write temp test binary: {}", e);
                     process::exit(1);
                 }
-                let ok = Command::new(tmp.path()).status().map(|s| s.success()).unwrap_or(false);
+                let ok = Command::new(tmp.path())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
                 if ok {
                     passed += 1;
                     if error_format == ErrorFormat::Human {
@@ -653,7 +671,11 @@ fn main() {
                                     let _ = fs::create_dir_all(parent);
                                 }
                                 if let Err(e) = fs::write(hpath, hdr) {
-                                    eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                                    eprintln!(
+                                        "error: failed to write '{}': {}",
+                                        hpath.display(),
+                                        e
+                                    );
                                     process::exit(1);
                                 }
                             }
@@ -726,7 +748,9 @@ fn main() {
                     let _ = fs::create_dir_all(parent);
                 }
                 if bin.is_object {
-                    if let Err(e) = link_object(&bin.bytes, &out_path, &link_libs, linker.as_deref()) {
+                    if let Err(e) =
+                        link_object(&bin.bytes, &out_path, &link_libs, linker.as_deref())
+                    {
                         eprintln!("error: {}", e);
                         process::exit(1);
                     }
@@ -761,7 +785,9 @@ fn main() {
                 }
                 let tmp = TempFile::new(env::temp_dir().join(format!("zev_run_{}", process::id())));
                 if bin.is_object {
-                    if let Err(e) = link_object(&bin.bytes, tmp.path(), &link_libs, linker.as_deref()) {
+                    if let Err(e) =
+                        link_object(&bin.bytes, tmp.path(), &link_libs, linker.as_deref())
+                    {
                         eprintln!("error: {}", e);
                         drop(tmp);
                         process::exit(1);
@@ -845,7 +871,10 @@ fn main() {
                 if error_format == ErrorFormat::Json {
                     println!("{{\"passed\":0,\"failed\":0,\"tests\":[]}}");
                 } else if skipped_files > 0 {
-                    println!("running 0 tests ({} unchanged file(s) cached)", skipped_files);
+                    println!(
+                        "running 0 tests ({} unchanged file(s) cached)",
+                        skipped_files
+                    );
                 } else {
                     println!("running 0 tests");
                 }
@@ -863,9 +892,11 @@ fn main() {
                 }
             }
             for (idx, (fidx, t)) in all_tests.iter().enumerate() {
-                let tmp = TempFile::new(
-                    env::temp_dir().join(format!("zev_test_{}_{}", process::id(), idx)),
-                );
+                let tmp = TempFile::new(env::temp_dir().join(format!(
+                    "zev_test_{}_{}",
+                    process::id(),
+                    idx
+                )));
                 if let Err(e) = write_executable(tmp.path(), &t.bytes) {
                     eprintln!("error: failed to write test binary: {}", e);
                     drop(tmp);
@@ -920,11 +951,11 @@ fn main() {
                 }
             } else if fmt_stdout {
                 print!("{}", formatted);
-            } else if formatted != normalized {
-                if let Err(e) = fs::write(path, &formatted) {
-                    eprintln!("error: failed to write '{}': {}", file_path, e);
-                    process::exit(1);
-                }
+            } else if formatted != normalized
+                && let Err(e) = fs::write(path, &formatted)
+            {
+                eprintln!("error: failed to write '{}': {}", file_path, e);
+                process::exit(1);
             }
         }
         other => {
@@ -936,7 +967,11 @@ fn main() {
 }
 
 fn print_asm_dump(code: &[u8], entry_offset: usize) {
-    println!("text+rodata: {} bytes (entry offset: 0x{:x})", code.len(), entry_offset);
+    println!(
+        "text+rodata: {} bytes (entry offset: 0x{:x})",
+        code.len(),
+        entry_offset
+    );
     for (i, chunk) in code.chunks(16).enumerate() {
         print!("  {:04x}:", i * 16);
         for b in chunk {
@@ -948,10 +983,7 @@ fn print_asm_dump(code: &[u8], entry_offset: usize) {
 
 fn default_out_path(input: &str) -> PathBuf {
     let p = Path::new(input);
-    let stem = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("a.out");
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out");
     PathBuf::from("build").join(stem)
 }
 
@@ -1014,7 +1046,8 @@ fn link_object(
     Ok(())
 }
 
-const DEFAULT_GITIGNORE: &str = "target/\nbuild/\n.zev/\n*.o\n*.out\n*.exe\n.DS_Store\n.env\n.env.*\n!.env.example\n";
+const DEFAULT_GITIGNORE: &str =
+    "target/\nbuild/\n.zev/\n*.o\n*.out\n*.exe\n.DS_Store\n.env\n.env.*\n!.env.example\n";
 
 const MIT_LICENSE: &str = "MIT License\n\nCopyright (c) 2026\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n";
 
@@ -1045,11 +1078,17 @@ fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
         if !dir.join("README.md").exists() {
             fs::write(
                 dir.join("README.md"),
-                format!("# {}\n\nA Zev library.\n\n## Test\n\n```bash\nzev test\n```\n", name),
+                format!(
+                    "# {}\n\nA Zev library.\n\n## Test\n\n```bash\nzev test\n```\n",
+                    name
+                ),
             )?;
         }
         if !dir.join("CHANGELOG.md").exists() {
-            fs::write(dir.join("CHANGELOG.md"), "# Changelog\n\n## 0.1.0\n\n- Initial release.\n")?;
+            fs::write(
+                dir.join("CHANGELOG.md"),
+                "# Changelog\n\n## 0.1.0\n\n- Initial release.\n",
+            )?;
         }
         if !dir.join("LICENSE").exists() {
             fs::write(dir.join("LICENSE"), MIT_LICENSE)?;
@@ -1064,7 +1103,10 @@ fn init_project(dir: &Path, is_lib: bool) -> std::io::Result<()> {
         if !dir.join("README.md").exists() {
             fs::write(
                 dir.join("README.md"),
-                format!("# {}\n\nA Zev project.\n\n## Run\n\n```bash\nzev run\n```\n", name),
+                format!(
+                    "# {}\n\nA Zev project.\n\n## Run\n\n```bash\nzev run\n```\n",
+                    name
+                ),
             )?;
         }
     }
@@ -1191,7 +1233,12 @@ fn load_workspace_members(dir: &Path) -> Option<Vec<PathBuf>> {
     if m.workspace_members.is_empty() {
         return None;
     }
-    Some(m.workspace_members.into_iter().map(|rel| dir.join(rel)).collect())
+    Some(
+        m.workspace_members
+            .into_iter()
+            .map(|rel| dir.join(rel))
+            .collect(),
+    )
 }
 
 fn print_usage() {
@@ -1199,11 +1246,19 @@ fn print_usage() {
     eprintln!("  zev new       <dir> [--lib]");
     eprintln!("  zev init      [--lib]");
     eprintln!("  zev doc       [file.zev|std.<mod>|pkg] [--compact|--json]");
-    eprintln!("  zev map       [query] [--json]  (search fn/struct/enum/trait & builtin signatures)");
-    eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--dump-ir] [--dump-asm] [--json]");
-    eprintln!("  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]");
+    eprintln!(
+        "  zev map       [query] [--json]  (search fn/struct/enum/trait & builtin signatures)"
+    );
+    eprintln!(
+        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--dump-ir] [--dump-asm] [--json]"
+    );
+    eprintln!(
+        "  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]"
+    );
     eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");
-    eprintln!("  zev test      [file.zev|dir] [--target <triple>] [--release] [--no-cache] [--json]");
+    eprintln!(
+        "  zev test      [file.zev|dir] [--target <triple>] [--release] [--no-cache] [--json]"
+    );
     eprintln!("  zev fmt       [file.zev] [--check] [--stdout]");
     eprintln!("  zev explain   <Zxxxx> [--json]");
     eprintln!("  zev lock      (resolve local deps, check semver, write zev.lock with sha256)");

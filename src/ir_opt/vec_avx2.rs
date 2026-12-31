@@ -219,7 +219,9 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
             && sum_slot != base_slot
             && !matches!(len_src, LenSource::Slot(ls) if ls == base_slot)
         {
-            rewrites.push((hpos, base_slot, len_src, sum_slot, idx_slot, after_id, is_f64));
+            rewrites.push((
+                hpos, base_slot, len_src, sum_slot, idx_slot, after_id, is_f64,
+            ));
         }
     }
 

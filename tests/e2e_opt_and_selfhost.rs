@@ -439,17 +439,19 @@ fn selfhost_bootstrap_compiles_file_cli() {
     .unwrap();
 
     let compile_out = (0..50)
-        .find_map(|_| match Command::new(&compiler_path)
-            .arg(&input_path)
-            .arg(&output_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&compiler_path)
+                .arg(&input_path)
+                .arg(&output_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run selfhost compiler: {}", e),
             }
-            Err(e) => panic!("failed to run selfhost compiler: {}", e),
         })
         .expect("selfhost compiler remained busy (ETXTBSY)");
     assert_eq!(
@@ -483,10 +485,16 @@ fn selfhost_bootstrap_for_elseif_and_six_params() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let compiler_path =
         env::temp_dir().join(format!("zev_selfhost_ext_{}_{}", std::process::id(), id));
-    let input_path =
-        env::temp_dir().join(format!("zev_selfhost_ext_in_{}_{}.zev", std::process::id(), id));
-    let output_path =
-        env::temp_dir().join(format!("zev_selfhost_ext_out_{}_{}", std::process::id(), id));
+    let input_path = env::temp_dir().join(format!(
+        "zev_selfhost_ext_in_{}_{}.zev",
+        std::process::id(),
+        id
+    ));
+    let output_path = env::temp_dir().join(format!(
+        "zev_selfhost_ext_out_{}_{}",
+        std::process::id(),
+        id
+    ));
 
     let bootstrap_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("selfhost/bootstrap.zev");
@@ -518,17 +526,19 @@ fn selfhost_bootstrap_for_elseif_and_six_params() {
     .unwrap();
 
     let compile_out = (0..50)
-        .find_map(|_| match Command::new(&compiler_path)
-            .arg(&input_path)
-            .arg(&output_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&compiler_path)
+                .arg(&input_path)
+                .arg(&output_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run selfhost compiler: {}", e),
             }
-            Err(e) => panic!("failed to run selfhost compiler: {}", e),
         })
         .expect("selfhost compiler remained busy (ETXTBSY)");
     assert_eq!(compile_out.status.code(), Some(0));
@@ -583,17 +593,19 @@ fn selfhost_bootstrap_structs_and_field_mutation() {
     .unwrap();
 
     let compile_out = (0..50)
-        .find_map(|_| match Command::new(&compiler_path)
-            .arg(&input_path)
-            .arg(&output_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&compiler_path)
+                .arg(&input_path)
+                .arg(&output_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run selfhost compiler: {}", e),
             }
-            Err(e) => panic!("failed to run selfhost compiler: {}", e),
         })
         .expect("selfhost compiler remained busy (ETXTBSY)");
     assert_eq!(compile_out.status.code(), Some(0));
@@ -652,17 +664,19 @@ fn selfhost_bootstrap_region_and_vec() {
     .unwrap();
 
     let compile_out = (0..50)
-        .find_map(|_| match Command::new(&compiler_path)
-            .arg(&input_path)
-            .arg(&output_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&compiler_path)
+                .arg(&input_path)
+                .arg(&output_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run selfhost compiler: {}", e),
             }
-            Err(e) => panic!("failed to run selfhost compiler: {}", e),
         })
         .expect("selfhost compiler remained busy (ETXTBSY)");
     assert_eq!(compile_out.status.code(), Some(0));
@@ -721,17 +735,19 @@ fn selfhost_bootstrap_str_fat_pointers() {
     .unwrap();
 
     let compile_out = (0..50)
-        .find_map(|_| match Command::new(&compiler_path)
-            .arg(&input_path)
-            .arg(&output_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&compiler_path)
+                .arg(&input_path)
+                .arg(&output_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run selfhost compiler: {}", e),
             }
-            Err(e) => panic!("failed to run selfhost compiler: {}", e),
         })
         .expect("selfhost compiler remained busy (ETXTBSY)");
     assert_eq!(compile_out.status.code(), Some(0));
@@ -799,17 +815,19 @@ fn selfhost_bootstrap_sbuf_and_file_io() {
     .unwrap();
 
     let compile_out = (0..50)
-        .find_map(|_| match Command::new(&compiler_path)
-            .arg(&input_path)
-            .arg(&output_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&compiler_path)
+                .arg(&input_path)
+                .arg(&output_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run selfhost compiler: {}", e),
             }
-            Err(e) => panic!("failed to run selfhost compiler: {}", e),
         })
         .expect("selfhost compiler remained busy (ETXTBSY)");
     assert_eq!(compile_out.status.code(), Some(0));
@@ -932,17 +950,19 @@ fn selfhost_stage2_cli_compiler_e2e() {
 
     // Stage 1 compiles stage2.zev -> stage2
     let s1_out = (0..50)
-        .find_map(|_| match Command::new(&stage1_path)
-            .arg(&stage2_src)
-            .arg(&stage2_path)
-            .output()
-        {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
+        .find_map(|_| {
+            match Command::new(&stage1_path)
+                .arg(&stage2_src)
+                .arg(&stage2_path)
+                .output()
+            {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage1 compiler: {}", e),
             }
-            Err(e) => panic!("failed to run stage1 compiler: {}", e),
         })
         .expect("stage1 compiler remained busy (ETXTBSY)");
     assert_eq!(s1_out.status.code(), Some(0));
@@ -957,14 +977,16 @@ fn selfhost_stage2_cli_compiler_e2e() {
 
     // Stage 2 runs with CLI arg <out_bin> -> emits standalone ELF64 exiting 42
     let s2_out = (0..50)
-        .find_map(|_| match Command::new(&stage2_path).arg(&out_bin).output() {
-            Ok(out) => Some(out),
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                None
-            }
-            Err(e) => panic!("failed to run stage2 compiler: {}", e),
-        })
+        .find_map(
+            |_| match Command::new(&stage2_path).arg(&out_bin).output() {
+                Ok(out) => Some(out),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(e) => panic!("failed to run stage2 compiler: {}", e),
+            },
+        )
         .expect("stage2 compiler remained busy (ETXTBSY)");
     assert_eq!(s2_out.status.code(), Some(0));
 
@@ -1027,7 +1049,11 @@ fn main() -> i64 {
     let stage2_bin = env::temp_dir().join(format!("zev_lex_bin_{}_{}", pid, id));
 
     write_executable(&stage1_path, &bin.bytes).unwrap();
-    fs::write(&combined_src, format!("{}\n{}\n{}", char_src, lex_src, driver)).unwrap();
+    fs::write(
+        &combined_src,
+        format!("{}\n{}\n{}", char_src, lex_src, driver),
+    )
+    .unwrap();
 
     let s1_out = (0..50)
         .find_map(|_| {
@@ -1619,7 +1645,8 @@ fn selfhost_bootstrap_compiles_itself_to_stage2() {
     let s2_bytes = fs::read(&stage2_path).unwrap();
     let s2b_bytes = fs::read(&stage2b_path).unwrap();
     assert_eq!(
-        s2_bytes, s2b_bytes,
+        s2_bytes,
+        s2b_bytes,
         "self-hosting fixed point violated: stage2 ({}B) != stage2b ({}B)",
         s2_bytes.len(),
         s2b_bytes.len()

@@ -28,9 +28,7 @@ impl<'a> FuncLowerer<'a> {
             {
                 Type::Str
             }
-            ExprKind::Call { callee, .. }
-                if crate::builtins::return_type(callee).is_some() =>
-            {
+            ExprKind::Call { callee, .. } if crate::builtins::return_type(callee).is_some() => {
                 crate::builtins::return_type(callee).unwrap()
             }
             ExprKind::Call { callee, args, .. } if callee == "Some" => {
@@ -179,13 +177,23 @@ impl<'a> FuncLowerer<'a> {
                 let ptr = self.new_vreg();
                 self.emit(Inst::ConstStrPtr { dst: ptr, str_id });
                 let len = self.new_vreg();
-                self.emit(Inst::ConstInt { dst: len, val: len_val });
+                self.emit(Inst::ConstInt {
+                    dst: len,
+                    val: len_val,
+                });
                 (ptr, len)
             }
             ExprKind::StrInterp(parts) => {
-                let state_slot = self.regions.last().expect("sema validated enclosing region").state_slot;
+                let state_slot = self
+                    .regions
+                    .last()
+                    .expect("sema validated enclosing region")
+                    .state_slot;
                 let init_cap = self.new_vreg();
-                self.emit(Inst::ConstInt { dst: init_cap, val: 64 });
+                self.emit(Inst::ConstInt {
+                    dst: init_cap,
+                    val: 64,
+                });
                 let buf_ptr = self.new_vreg();
                 self.emit(Inst::SBufNew {
                     dst: buf_ptr,
@@ -205,9 +213,15 @@ impl<'a> FuncLowerer<'a> {
                                 let sp = self.new_vreg();
                                 self.emit(Inst::ConstStrPtr { dst: sp, str_id });
                                 let sl = self.new_vreg();
-                                self.emit(Inst::ConstInt { dst: sl, val: len_val });
+                                self.emit(Inst::ConstInt {
+                                    dst: sl,
+                                    val: len_val,
+                                });
                                 let bp = self.new_vreg();
-                                self.emit(Inst::LoadSlot { dst: bp, slot: buf_slot });
+                                self.emit(Inst::LoadSlot {
+                                    dst: bp,
+                                    slot: buf_slot,
+                                });
                                 self.emit(Inst::SBufPushStr {
                                     buf_ptr: bp,
                                     str_ptr: sp,
@@ -221,7 +235,10 @@ impl<'a> FuncLowerer<'a> {
                                 Type::Str => {
                                     let (sp, sl) = self.lower_pair_expr(e);
                                     let bp = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: bp, slot: buf_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: bp,
+                                        slot: buf_slot,
+                                    });
                                     self.emit(Inst::SBufPushStr {
                                         buf_ptr: bp,
                                         str_ptr: sp,
@@ -241,11 +258,17 @@ impl<'a> FuncLowerer<'a> {
                                     self.cur_bb = t_bb;
                                     let (tid, tlen) = self.intern_str("true");
                                     let tp = self.new_vreg();
-                                    self.emit(Inst::ConstStrPtr { dst: tp, str_id: tid });
+                                    self.emit(Inst::ConstStrPtr {
+                                        dst: tp,
+                                        str_id: tid,
+                                    });
                                     let tl = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: tl, val: tlen });
                                     let bp = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: bp, slot: buf_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: bp,
+                                        slot: buf_slot,
+                                    });
                                     self.emit(Inst::SBufPushStr {
                                         buf_ptr: bp,
                                         str_ptr: tp,
@@ -256,11 +279,17 @@ impl<'a> FuncLowerer<'a> {
                                     self.cur_bb = f_bb;
                                     let (fid, flen) = self.intern_str("false");
                                     let fp = self.new_vreg();
-                                    self.emit(Inst::ConstStrPtr { dst: fp, str_id: fid });
+                                    self.emit(Inst::ConstStrPtr {
+                                        dst: fp,
+                                        str_id: fid,
+                                    });
                                     let fl = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: fl, val: flen });
                                     let bp2 = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: bp2, slot: buf_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: bp2,
+                                        slot: buf_slot,
+                                    });
                                     self.emit(Inst::SBufPushStr {
                                         buf_ptr: bp2,
                                         str_ptr: fp,
@@ -274,11 +303,17 @@ impl<'a> FuncLowerer<'a> {
                                     // Integer interpolation: inline top-down base-10 emitter (zero heap, zero scratch array).
                                     let raw_v = self.lower_expr(e);
                                     let v_slot = self.new_slot(1);
-                                    self.emit(Inst::StoreSlot { slot: v_slot, src: raw_v });
+                                    self.emit(Inst::StoreSlot {
+                                        slot: v_slot,
+                                        src: raw_v,
+                                    });
 
                                     // Handle i64::MIN explicitly so negation never overflows.
                                     let min_v = self.new_vreg();
-                                    self.emit(Inst::ConstInt { dst: min_v, val: i64::MIN });
+                                    self.emit(Inst::ConstInt {
+                                        dst: min_v,
+                                        val: i64::MIN,
+                                    });
                                     let is_min = self.new_vreg();
                                     self.emit(Inst::Cmp {
                                         dst: is_min,
@@ -298,11 +333,17 @@ impl<'a> FuncLowerer<'a> {
                                     self.cur_bb = min_bb;
                                     let (mid, mlen) = self.intern_str("-9223372036854775808");
                                     let mp = self.new_vreg();
-                                    self.emit(Inst::ConstStrPtr { dst: mp, str_id: mid });
+                                    self.emit(Inst::ConstStrPtr {
+                                        dst: mp,
+                                        str_id: mid,
+                                    });
                                     let ml = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: ml, val: mlen });
                                     let mbp = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: mbp, slot: buf_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: mbp,
+                                        slot: buf_slot,
+                                    });
                                     self.emit(Inst::SBufPushStr {
                                         buf_ptr: mbp,
                                         str_ptr: mp,
@@ -312,7 +353,10 @@ impl<'a> FuncLowerer<'a> {
 
                                     self.cur_bb = norm_bb;
                                     let v_check = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: v_check, slot: v_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: v_check,
+                                        slot: v_slot,
+                                    });
                                     let zero = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: zero, val: 0 });
                                     let is_neg = self.new_vreg();
@@ -332,15 +376,24 @@ impl<'a> FuncLowerer<'a> {
 
                                     self.cur_bb = neg_bb;
                                     let minus_b = self.new_vreg();
-                                    self.emit(Inst::ConstInt { dst: minus_b, val: 45 });
+                                    self.emit(Inst::ConstInt {
+                                        dst: minus_b,
+                                        val: 45,
+                                    });
                                     let nbp = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: nbp, slot: buf_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: nbp,
+                                        slot: buf_slot,
+                                    });
                                     self.emit(Inst::SBufPushByte {
                                         buf_ptr: nbp,
                                         byte: minus_b,
                                     });
                                     let nv0 = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: nv0, slot: v_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: nv0,
+                                        slot: v_slot,
+                                    });
                                     let nz = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: nz, val: 0 });
                                     let nv1 = self.new_vreg();
@@ -350,14 +403,20 @@ impl<'a> FuncLowerer<'a> {
                                         rhs: nv0,
                                         check_overflow: false,
                                     });
-                                    self.emit(Inst::StoreSlot { slot: v_slot, src: nv1 });
+                                    self.emit(Inst::StoreSlot {
+                                        slot: v_slot,
+                                        src: nv1,
+                                    });
                                     self.set_term(Terminator::Br(pos_bb));
 
                                     self.cur_bb = pos_bb;
                                     let div_slot = self.new_slot(1);
                                     let one = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: one, val: 1 });
-                                    self.emit(Inst::StoreSlot { slot: div_slot, src: one });
+                                    self.emit(Inst::StoreSlot {
+                                        slot: div_slot,
+                                        src: one,
+                                    });
                                     let div_cond_bb = self.new_block();
                                     let div_body_bb = self.new_block();
                                     let emit_cond_bb = self.new_block();
@@ -367,9 +426,15 @@ impl<'a> FuncLowerer<'a> {
                                     // while v / div >= 10 { div *= 10 }
                                     self.cur_bb = div_cond_bb;
                                     let cv = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: cv, slot: v_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: cv,
+                                        slot: v_slot,
+                                    });
                                     let cd = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: cd, slot: div_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: cd,
+                                        slot: div_slot,
+                                    });
                                     let cq = self.new_vreg();
                                     self.emit(Inst::Div {
                                         dst: cq,
@@ -393,7 +458,10 @@ impl<'a> FuncLowerer<'a> {
 
                                     self.cur_bb = div_body_bb;
                                     let bd = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: bd, slot: div_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: bd,
+                                        slot: div_slot,
+                                    });
                                     let bten = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: bten, val: 10 });
                                     let nd = self.new_vreg();
@@ -403,13 +471,19 @@ impl<'a> FuncLowerer<'a> {
                                         rhs: bten,
                                         check_overflow: false,
                                     });
-                                    self.emit(Inst::StoreSlot { slot: div_slot, src: nd });
+                                    self.emit(Inst::StoreSlot {
+                                        slot: div_slot,
+                                        src: nd,
+                                    });
                                     self.set_term(Terminator::Br(div_cond_bb));
 
                                     // while div > 0 { push('0' + v/div); v %= div; div /= 10 }
                                     self.cur_bb = emit_cond_bb;
                                     let ed = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ed, slot: div_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ed,
+                                        slot: div_slot,
+                                    });
                                     let ez = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: ez, val: 0 });
                                     let ehas = self.new_vreg();
@@ -427,9 +501,15 @@ impl<'a> FuncLowerer<'a> {
 
                                     self.cur_bb = emit_body_bb;
                                     let ev = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ev, slot: v_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ev,
+                                        slot: v_slot,
+                                    });
                                     let ebd = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ebd, slot: div_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ebd,
+                                        slot: div_slot,
+                                    });
                                     let dig = self.new_vreg();
                                     self.emit(Inst::Div {
                                         dst: dig,
@@ -446,24 +526,39 @@ impl<'a> FuncLowerer<'a> {
                                         check_overflow: false,
                                     });
                                     let ebp = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ebp, slot: buf_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ebp,
+                                        slot: buf_slot,
+                                    });
                                     self.emit(Inst::SBufPushByte {
                                         buf_ptr: ebp,
                                         byte: ch,
                                     });
                                     let ev2 = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ev2, slot: v_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ev2,
+                                        slot: v_slot,
+                                    });
                                     let ebd2 = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ebd2, slot: div_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ebd2,
+                                        slot: div_slot,
+                                    });
                                     let rem = self.new_vreg();
                                     self.emit(Inst::Rem {
                                         dst: rem,
                                         lhs: ev2,
                                         rhs: ebd2,
                                     });
-                                    self.emit(Inst::StoreSlot { slot: v_slot, src: rem });
+                                    self.emit(Inst::StoreSlot {
+                                        slot: v_slot,
+                                        src: rem,
+                                    });
                                     let ebd3 = self.new_vreg();
-                                    self.emit(Inst::LoadSlot { dst: ebd3, slot: div_slot });
+                                    self.emit(Inst::LoadSlot {
+                                        dst: ebd3,
+                                        slot: div_slot,
+                                    });
                                     let eten = self.new_vreg();
                                     self.emit(Inst::ConstInt { dst: eten, val: 10 });
                                     let next_d = self.new_vreg();
@@ -472,7 +567,10 @@ impl<'a> FuncLowerer<'a> {
                                         lhs: ebd3,
                                         rhs: eten,
                                     });
-                                    self.emit(Inst::StoreSlot { slot: div_slot, src: next_d });
+                                    self.emit(Inst::StoreSlot {
+                                        slot: div_slot,
+                                        src: next_d,
+                                    });
                                     self.set_term(Terminator::Br(emit_cond_bb));
 
                                     self.cur_bb = done_bb;
@@ -482,7 +580,10 @@ impl<'a> FuncLowerer<'a> {
                     }
                 }
                 let final_bp = self.new_vreg();
-                self.emit(Inst::LoadSlot { dst: final_bp, slot: buf_slot });
+                self.emit(Inst::LoadSlot {
+                    dst: final_bp,
+                    slot: buf_slot,
+                });
                 let dst_ptr = self.new_vreg();
                 let dst_len = self.new_vreg();
                 self.emit(Inst::SBufAsStr {
@@ -655,5 +756,4 @@ impl<'a> FuncLowerer<'a> {
             other => panic!("unexpected pair expression: {:?}", other),
         }
     }
-
 }

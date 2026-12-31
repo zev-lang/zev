@@ -174,7 +174,13 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::Neg { src, .. }
                 | Inst::FNeg { src, .. }
                 | Inst::Not { src, .. } => {
-                    record(*src, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(
+                        *src,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
                 }
                 Inst::Add { lhs, rhs, .. }
                 | Inst::Sub { lhs, rhs, .. }
@@ -193,17 +199,49 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                 | Inst::FDiv { lhs, rhs, .. }
                 | Inst::Cmp { lhs, rhs, .. }
                 | Inst::FCmp { lhs, rhs, .. } => {
-                    record(*lhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
-                    record(*rhs, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(
+                        *lhs,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
+                    record(
+                        *rhs,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
                 }
                 Inst::RotR32 { src, .. } => {
-                    record(*src, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(
+                        *src,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
                 }
                 Inst::VecGet { vec_ptr, idx, .. }
-                | Inst::LoadIdx { base: vec_ptr, idx, .. }
+                | Inst::LoadIdx {
+                    base: vec_ptr, idx, ..
+                }
                 | Inst::BoundsCheck { idx, len: vec_ptr } => {
-                    record(*vec_ptr, &defs, &mut last_use, &mut has_call_between, &calls_seen);
-                    record(*idx, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(
+                        *vec_ptr,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
+                    record(
+                        *idx,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
                 }
                 Inst::VecSet {
                     vec_ptr, idx, val, ..
@@ -214,12 +252,36 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                     val,
                     ..
                 } => {
-                    record(*vec_ptr, &defs, &mut last_use, &mut has_call_between, &calls_seen);
-                    record(*idx, &defs, &mut last_use, &mut has_call_between, &calls_seen);
-                    record(*val, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(
+                        *vec_ptr,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
+                    record(
+                        *idx,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
+                    record(
+                        *val,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
                 }
                 Inst::VecLen { vec_ptr, .. } | Inst::VecCap { vec_ptr, .. } => {
-                    record(*vec_ptr, &defs, &mut last_use, &mut has_call_between, &calls_seen);
+                    record(
+                        *vec_ptr,
+                        &defs,
+                        &mut last_use,
+                        &mut has_call_between,
+                        &calls_seen,
+                    );
                 }
                 Inst::Call { args, .. } | Inst::Call2 { args, .. } | Inst::Call3 { args, .. } => {
                     for a in args {
