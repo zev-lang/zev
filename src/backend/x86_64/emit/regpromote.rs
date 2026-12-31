@@ -716,6 +716,11 @@ pub(super) fn allocate_xmm_consts(func: &IrFunc, start_xmm: u8) -> HashMap<i64, 
                         *fp_const_uses.entry(b).or_insert(0) += 1;
                     }
                 }
+                Inst::FNeg { src, .. } => {
+                    if let Some(&b) = const_bits.get(src) {
+                        *fp_const_uses.entry(b).or_insert(0) += 1;
+                    }
+                }
                 Inst::ConstInt { .. } | Inst::ConstBool { .. } => {}
                 other => {
                     other.for_each_use(|u| {

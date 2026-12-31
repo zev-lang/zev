@@ -44,8 +44,8 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
         }
     }
 
-    let mut rewrites: Vec<(usize, SlotId, LenSource, SlotId, SlotId, BlockId)> = Vec::new();
-    // (hdr_pos, base_slot, len_src, sum_slot, idx_slot, after_id)
+    let mut rewrites: Vec<(usize, SlotId, LenSource, SlotId, SlotId, BlockId, bool)> = Vec::new();
+    // (hdr_pos, base_slot, len_src, sum_slot, idx_slot, after_id, is_f64)
 
     for (hpos, hdr_bb) in func.blocks.iter().enumerate() {
         let Terminator::CondBr {
@@ -126,11 +126,12 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
 
         // Inspect `body_bb`: must ONLY perform:
         //   elem = LoadIdx(base_slot, idx_slot, is_u8=false)
-        //   sum_slot = sum_slot + elem   (check_overflow == false)
+        //   sum_slot = sum_slot + elem   (Add with check_overflow==false, OR FAdd)
         //   idx_slot = idx_slot + 1
         let mut load_info: Option<(VReg, SlotId)> = None; // (elem_vreg, base_slot)
         let mut add_defs: HashMap<VReg, (VReg, VReg, bool)> = HashMap::new();
-        let mut sum_store: Option<SlotId> = None;
+        let mut fadd_defs: HashMap<VReg, (VReg, VReg)> = HashMap::new();
+        let mut sum_store: Option<(SlotId, bool)> = None;
         let mut idx_inc = false;
         let mut ok = true;
 
@@ -161,12 +162,15 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
                 } => {
                     add_defs.insert(dst, (lhs, rhs, check_overflow));
                 }
+                Inst::FAdd { dst, lhs, rhs } => {
+                    fadd_defs.insert(dst, (lhs, rhs));
+                }
                 Inst::StoreSlot { slot, src } => {
-                    let Some(&(a, b, check_ovf)) = add_defs.get(&src) else {
-                        ok = false;
-                        break;
-                    };
                     if slot == idx_slot {
+                        let Some(&(a, b, _)) = add_defs.get(&src) else {
+                            ok = false;
+                            break;
+                        };
                         let is_inc = (slot_origin.get(&a) == Some(&idx_slot)
                             && const_ints.get(&b) == Some(&1))
                             || (slot_origin.get(&b) == Some(&idx_slot)
@@ -177,12 +181,23 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
                         }
                         idx_inc = true;
                     } else if let Some((elem_v, _)) = load_info
-                        && !check_ovf
                         && sum_store.is_none()
-                        && ((slot_origin.get(&a) == Some(&slot) && b == elem_v)
-                            || (slot_origin.get(&b) == Some(&slot) && a == elem_v))
                     {
-                        sum_store = Some(slot);
+                        if let Some(&(a, b, check_ovf)) = add_defs.get(&src)
+                            && !check_ovf
+                            && ((slot_origin.get(&a) == Some(&slot) && b == elem_v)
+                                || (slot_origin.get(&b) == Some(&slot) && a == elem_v))
+                        {
+                            sum_store = Some((slot, false));
+                        } else if let Some(&(a, b)) = fadd_defs.get(&src)
+                            && ((slot_origin.get(&a) == Some(&slot) && b == elem_v)
+                                || (slot_origin.get(&b) == Some(&slot) && a == elem_v))
+                        {
+                            sum_store = Some((slot, true));
+                        } else {
+                            ok = false;
+                            break;
+                        }
                     } else {
                         ok = false;
                         break;
@@ -197,18 +212,18 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
 
         if ok
             && idx_inc
-            && let (Some((_, base_slot)), Some(sum_slot)) = (load_info, sum_store)
+            && let (Some((_, base_slot)), Some((sum_slot, is_f64))) = (load_info, sum_store)
             && !pinned.contains(&sum_slot)
             && !pinned.contains(&base_slot)
             && sum_slot != idx_slot
             && sum_slot != base_slot
             && !matches!(len_src, LenSource::Slot(ls) if ls == base_slot)
         {
-            rewrites.push((hpos, base_slot, len_src, sum_slot, idx_slot, after_id));
+            rewrites.push((hpos, base_slot, len_src, sum_slot, idx_slot, after_id, is_f64));
         }
     }
 
-    for (hpos, base_slot, len_src, sum_slot, idx_slot, after_id) in rewrites {
+    for (hpos, base_slot, len_src, sum_slot, idx_slot, after_id, is_f64) in rewrites {
         let bv = VReg(func.next_vreg);
         let lv = VReg(func.next_vreg + 1);
         let pv = VReg(func.next_vreg + 2);
@@ -226,27 +241,46 @@ pub(super) fn vectorize_vec_sum(func: &mut IrFunc) {
             LenSource::Const(val) => Inst::ConstInt { dst: lv2, val },
         };
 
+        let vec_sum = if is_f64 {
+            Inst::VecSumF64 {
+                dst: pv,
+                base: bv,
+                len: lv,
+            }
+        } else {
+            Inst::VecSumI64 {
+                dst: pv,
+                base: bv,
+                len: lv,
+            }
+        };
+        let combine = if is_f64 {
+            Inst::FAdd {
+                dst: nv,
+                lhs: sv,
+                rhs: pv,
+            }
+        } else {
+            Inst::Add {
+                dst: nv,
+                lhs: sv,
+                rhs: pv,
+                check_overflow: false,
+            }
+        };
+
         func.blocks[hpos].insts = vec![
             Inst::LoadSlot {
                 dst: bv,
                 slot: base_slot,
             },
             load_len1,
-            Inst::VecSumI64 {
-                dst: pv,
-                base: bv,
-                len: lv,
-            },
+            vec_sum,
             Inst::LoadSlot {
                 dst: sv,
                 slot: sum_slot,
             },
-            Inst::Add {
-                dst: nv,
-                lhs: sv,
-                rhs: pv,
-                check_overflow: false,
-            },
+            combine,
             Inst::StoreSlot {
                 slot: sum_slot,
                 src: nv,

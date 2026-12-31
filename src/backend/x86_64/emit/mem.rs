@@ -416,6 +416,67 @@ impl<'a> EmitCtx<'a> {
                 self.enc.code[jle_done] = ((done as isize) - ((jle_done + 1) as isize)) as u8;
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }
+            Inst::VecSumF64 { dst, base, len } => {
+                let base_loc = self.resolve(*base);
+                let len_loc = self.resolve(*len);
+                if matches!(len_loc, ValLoc::Reg(Reg::Rdi)) {
+                    self.enc.emit_mov_rr(Reg::Rcx, Reg::Rdi);
+                    self.load_into(Reg::Rdi, base_loc);
+                    self.enc.emit_mov_rr(Reg::Rsi, Reg::Rcx);
+                } else {
+                    self.load_into(Reg::Rdi, base_loc);
+                    self.load_into(Reg::Rsi, len_loc);
+                }
+                // vpxor ymm0, ymm0, ymm0; vpxor ymm1, ymm1, ymm1
+                self.enc.emit(&[0xC5, 0xFD, 0xEF, 0xC0]);
+                self.enc.emit(&[0xC5, 0xF5, 0xEF, 0xC9]);
+                // .loop8: while rsi >= 8 (64 bytes / iteration)
+                let loop8 = self.enc.len();
+                self.enc.emit(&[0x48, 0x83, 0xFE, 0x08]); // cmp rsi, 8
+                self.enc.emit(&[0x7C, 0x00]); // jl .after8
+                let jl_after8 = self.enc.len() - 1;
+                self.enc.emit(&[0xC5, 0xFD, 0x58, 0x07]); // vaddpd ymm0, ymm0, [rdi]
+                self.enc.emit(&[0xC5, 0xF5, 0x58, 0x4F, 0x20]); // vaddpd ymm1, ymm1, [rdi + 32]
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x40]); // add rdi, 64
+                self.enc.emit(&[0x48, 0x83, 0xEE, 0x08]); // sub rsi, 8
+                let back8 = (loop8 as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back8 as i8 as u8]);
+                let after8 = self.enc.len();
+                self.enc.code[jl_after8] = ((after8 as isize) - ((jl_after8 + 1) as isize)) as u8;
+                // .loop4: while rsi >= 4 (32 bytes / iteration)
+                let loop4 = self.enc.len();
+                self.enc.emit(&[0x48, 0x83, 0xFE, 0x04]); // cmp rsi, 4
+                self.enc.emit(&[0x7C, 0x00]); // jl .reduce
+                let jl_reduce = self.enc.len() - 1;
+                self.enc.emit(&[0xC5, 0xFD, 0x58, 0x07]); // vaddpd ymm0, ymm0, [rdi]
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x20]); // add rdi, 32
+                self.enc.emit(&[0x48, 0x83, 0xEE, 0x04]); // sub rsi, 4
+                let back4 = (loop4 as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back4 as i8 as u8]);
+                let reduce = self.enc.len();
+                self.enc.code[jl_reduce] = ((reduce as isize) - ((jl_reduce + 1) as isize)) as u8;
+                // Horizontal sum of ymm0 + ymm1 -> xmm0
+                self.enc.emit(&[0xC5, 0xFD, 0x58, 0xC1]); // vaddpd ymm0, ymm0, ymm1
+                self.enc.emit(&[0xC4, 0xE3, 0x7D, 0x19, 0xC1, 0x01]); // vextractf128 xmm1, ymm0, 1
+                self.enc.emit(&[0xC5, 0xF9, 0x58, 0xC1]); // vaddpd xmm0, xmm0, xmm1
+                self.enc.emit(&[0xC5, 0xF9, 0x15, 0xC8]); // vunpckhpd xmm1, xmm0, xmm0
+                self.enc.emit(&[0xC5, 0xFB, 0x58, 0xC1]); // vaddsd xmm0, xmm0, xmm1
+                self.enc.emit_vzeroupper();
+                // .tail: while rsi > 0
+                let tail = self.enc.len();
+                self.enc.emit(&[0x48, 0x85, 0xF6]); // test rsi, rsi
+                self.enc.emit(&[0x7E, 0x00]); // jle .done
+                let jle_done = self.enc.len() - 1;
+                self.enc.emit(&[0xF2, 0x0F, 0x58, 0x07]); // addsd xmm0, [rdi]
+                self.enc.emit(&[0x48, 0x83, 0xC7, 0x08]); // add rdi, 8
+                self.enc.emit(&[0x48, 0x83, 0xEE, 0x01]); // sub rsi, 1
+                let back_t = (tail as isize) - ((self.enc.len() + 2) as isize);
+                self.enc.emit(&[0xEB, back_t as i8 as u8]);
+                let done = self.enc.len();
+                self.enc.code[jle_done] = ((done as isize) - ((jle_done + 1) as isize)) as u8;
+                self.enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
             Inst::VecLen { dst, vec_ptr } => {
                 let vp_loc = self.resolve(*vec_ptr);
                 self.load_into(Reg::Rax, vp_loc);

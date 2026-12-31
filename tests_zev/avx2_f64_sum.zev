@@ -1,0 +1,46 @@
+fn sum_f64(v: ref Vec[f64]) -> f64 {
+    let n = v.len()
+    var total: f64 = 0.0
+    var i = 0
+    while i < n {
+        total = total + v[i]
+        i += 1
+    }
+    return total
+}
+
+@test
+fn test_avx2_vec_sum_f64() -> i64 {
+    region r {
+        let empty = Vec[f64].with_cap(r, 4)
+        if sum_f64(empty) != 0.0 {
+            return 1
+        }
+        var tail = Vec[f64].with_cap(r, 4)
+        tail.push(1.5)
+        tail.push(2.5)
+        tail.push(3.0)
+        if sum_f64(tail) != 7.0 {
+            return 2
+        }
+        var mid = Vec[f64].with_cap(r, 6)
+        var i = 0
+        while i < 6 {
+            mid.push((i + 1) as f64)
+            i += 1
+        }
+        if sum_f64(mid) != 21.0 {
+            return 3
+        }
+        var big = Vec[f64].with_cap(r, 101)
+        var j = 0
+        while j < 101 {
+            big.push((j + 1) as f64)
+            j += 1
+        }
+        if sum_f64(big) != 5151.0 {
+            return 4
+        }
+        return 0
+    }
+}

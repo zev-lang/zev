@@ -274,16 +274,18 @@ pub(super) fn compile_func(
         &block_caller_regs,
         &mut vreg_regs,
     );
-    // Also reuse `rdx` for short single-block scalar intervals that do not cross any
+    // Also reuse `rdx` and `rsi` for short single-block scalar intervals that do not cross any
     // clobbering op (calls, div/rem, indexed memory ops, bounds checks).
-    if !slot_regs.values().any(|sr| *sr == Reg::Rdx) {
-        crate::backend::regalloc::linear_scan_scratch_reg(
-            func,
-            &cross_block_vregs,
-            &vreg_uses,
-            Reg::Rdx,
-            &mut vreg_regs,
-        );
+    for scratch in [Reg::Rdx, Reg::Rsi] {
+        if !slot_regs.values().any(|sr| *sr == scratch) {
+            crate::backend::regalloc::linear_scan_scratch_reg(
+                func,
+                &cross_block_vregs,
+                &vreg_uses,
+                scratch,
+                &mut vreg_regs,
+            );
+        }
     }
     // Drop callee-saved regs promoted to XMM and caller-saved leaf scratch regs (Rdi, R8..R11).
     used_callee_regs.retain(|r| {
@@ -713,6 +715,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::LoadIdx { .. }
             | Inst::StoreIdx { .. }
             | Inst::VecSumI64 { .. }
+            | Inst::VecSumF64 { .. }
             | Inst::BoundsCheck { .. }
             | Inst::VecLen { .. }
             | Inst::VecCap { .. }
@@ -988,6 +991,7 @@ fn compute_vreg_spills(
                 | Inst::VecGet { dst, .. }
                 | Inst::LoadIdx { dst, .. }
                 | Inst::VecSumI64 { dst, .. }
+                | Inst::VecSumF64 { dst, .. }
                 | Inst::Call { dst: Some(dst), .. }
                 | Inst::CallIndirect { dst: Some(dst), .. }
                 | Inst::Argc { dst }

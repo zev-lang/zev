@@ -501,6 +501,12 @@ pub enum Inst {
         base: VReg,
         len: VReg,
     },
+    /// Vectorized (AVX2 `vaddpd` on x86-64-v3) sum of `len` `f64` elements at `base`.
+    VecSumF64 {
+        dst: VReg,
+        base: VReg,
+        len: VReg,
+    },
     VecLen {
         dst: VReg,
         vec_ptr: VReg,
