@@ -180,15 +180,21 @@ pub fn compile_module_for_target(
     module: &IrModule,
     target: Target,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
-    let (code, entry_offset, _relocs, _exports) = compile_module_inner(module, target, false)?;
-    Ok(AsmOutput { code, entry_offset })
+    let (code, entry_offset, _relocs, _exports, func_syms) =
+        compile_module_inner(module, target, false)?;
+    Ok(AsmOutput {
+        code,
+        entry_offset,
+        func_syms,
+    })
 }
 
 pub fn compile_module_object(
     module: &IrModule,
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
-    let (text, main_offset, relocs, export_syms) = compile_module_inner(module, target, true)?;
+    let (text, main_offset, relocs, export_syms, _syms) =
+        compile_module_inner(module, target, true)?;
     Ok(crate::format::obj::ObjInput {
         text,
         rodata: Vec::new(),
@@ -204,6 +210,7 @@ type CompiledModule = (
     usize,
     Vec<crate::format::obj::ObjReloc>,
     Vec<(String, u64)>,
+    Vec<(String, u64, u64)>,
 );
 
 fn compile_module_inner(
@@ -414,7 +421,18 @@ fn compile_module_inner(
                 export_syms.push((sym.clone(), off as u64));
             }
         }
-        Ok((enc.code, entry_offset, relocs, export_syms))
+        let mut sorted: Vec<(String, usize)> = func_offsets
+            .into_iter()
+            .chain(std::iter::once(("_start".to_string(), entry_offset)))
+            .collect();
+        sorted.sort_by_key(|(_, off)| *off);
+        let mut func_syms = Vec::with_capacity(sorted.len());
+        for i in 0..sorted.len() {
+            let (ref name, off) = sorted[i];
+            let end = sorted.get(i + 1).map(|(_, o)| *o).unwrap_or(trap_offset);
+            func_syms.push((name.clone(), off as u64, end.saturating_sub(off) as u64));
+        }
+        Ok((enc.code, entry_offset, relocs, export_syms, func_syms))
     } else {
         Err(diags)
     }

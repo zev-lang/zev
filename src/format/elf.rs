@@ -12,15 +12,73 @@ const CODE_OFFSET: u64 = 0xC0;
 
 /// Emit a standalone Linux x86-64 ELF64 executable with zero external dependencies.
 pub fn emit_elf64(code: &[u8], entry_offset: usize) -> Vec<u8> {
-    emit_elf64_machine(code, entry_offset, 0x3E) // EM_X86_64
+    emit_elf64_machine(code, entry_offset, 0x3E, &[]) // EM_X86_64
 }
 
 /// Emit a standalone Linux AArch64 (ARM64) ELF64 executable with zero external dependencies.
 pub fn emit_elf64_aarch64(code: &[u8], entry_offset: usize) -> Vec<u8> {
-    emit_elf64_machine(code, entry_offset, 0xB7) // EM_AARCH64
+    emit_elf64_machine(code, entry_offset, 0xB7, &[]) // EM_AARCH64
 }
 
-fn emit_elf64_machine(code: &[u8], entry_offset: usize, e_machine: u16) -> Vec<u8> {
+/// Emit a standalone Linux ELF64 executable with an optional `.symtab` / `.strtab`
+/// section table so `nm`, `objdump`, `gdb`, and `perf` resolve Zev function symbols.
+pub fn emit_elf64_with_symbols(
+    code: &[u8],
+    entry_offset: usize,
+    e_machine: u16,
+    symbols: &[(String, u64, u64)],
+) -> Vec<u8> {
+    emit_elf64_machine(code, entry_offset, e_machine, symbols)
+}
+
+fn push_cstr(tab: &mut Vec<u8>, s: &str) -> u32 {
+    let off = tab.len() as u32;
+    tab.extend_from_slice(s.as_bytes());
+    tab.push(0);
+    off
+}
+
+fn emit_elf64_sym(buf: &mut Vec<u8>, name: u32, info: u8, shndx: u16, value: u64, size: u64) {
+    buf.extend_from_slice(&name.to_le_bytes());
+    buf.push(info);
+    buf.push(0); // st_other
+    buf.extend_from_slice(&shndx.to_le_bytes());
+    buf.extend_from_slice(&value.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_elf64_shdr(
+    buf: &mut Vec<u8>,
+    name: u32,
+    sh_type: u32,
+    flags: u64,
+    addr: u64,
+    offset: u64,
+    size: u64,
+    link: u32,
+    info: u32,
+    addralign: u64,
+    entsize: u64,
+) {
+    buf.extend_from_slice(&name.to_le_bytes());
+    buf.extend_from_slice(&sh_type.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
+    buf.extend_from_slice(&addr.to_le_bytes());
+    buf.extend_from_slice(&offset.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+    buf.extend_from_slice(&link.to_le_bytes());
+    buf.extend_from_slice(&info.to_le_bytes());
+    buf.extend_from_slice(&addralign.to_le_bytes());
+    buf.extend_from_slice(&entsize.to_le_bytes());
+}
+
+fn emit_elf64_machine(
+    code: &[u8],
+    entry_offset: usize,
+    e_machine: u16,
+    symbols: &[(String, u64, u64)],
+) -> Vec<u8> {
     let total_file_size = CODE_OFFSET + code.len() as u64;
     let entry_vaddr = VADDR_BASE + CODE_OFFSET + entry_offset as u64;
 
@@ -69,6 +127,113 @@ fn emit_elf64_machine(code: &[u8], entry_offset: usize, e_machine: u16) -> Vec<u
     write_u64(&mut buf, ph1 + 48, 0x1000); // p_align
 
     buf.extend_from_slice(code);
+
+    if !symbols.is_empty() {
+        let mut shstrtab = vec![0u8];
+        let sh_text = push_cstr(&mut shstrtab, ".text");
+        let sh_symtab = push_cstr(&mut shstrtab, ".symtab");
+        let sh_strtab = push_cstr(&mut shstrtab, ".strtab");
+        let sh_shstrtab = push_cstr(&mut shstrtab, ".shstrtab");
+
+        let mut strtab = vec![0u8];
+        let mut symtab = Vec::with_capacity((symbols.len() + 1) * 24);
+        emit_elf64_sym(&mut symtab, 0, 0, 0, 0, 0); // STN_UNDEF
+        for (name, off, size) in symbols {
+            let noff = push_cstr(&mut strtab, name);
+            // STB_GLOBAL (1) << 4 | STT_FUNC (2), shndx = 1 (.text)
+            emit_elf64_sym(
+                &mut symtab,
+                noff,
+                (1 << 4) | 2,
+                1,
+                VADDR_BASE + CODE_OFFSET + *off,
+                *size,
+            );
+        }
+
+        while !buf.len().is_multiple_of(8) {
+            buf.push(0);
+        }
+        let symtab_off = buf.len() as u64;
+        let symtab_size = symtab.len() as u64;
+        buf.extend_from_slice(&symtab);
+
+        let strtab_off = buf.len() as u64;
+        let strtab_size = strtab.len() as u64;
+        buf.extend_from_slice(&strtab);
+
+        let shstrtab_off = buf.len() as u64;
+        let shstrtab_size = shstrtab.len() as u64;
+        buf.extend_from_slice(&shstrtab);
+
+        while !buf.len().is_multiple_of(8) {
+            buf.push(0);
+        }
+        let shoff = buf.len() as u64;
+        // 0: NULL
+        emit_elf64_shdr(&mut buf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        // 1: .text (SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR)
+        emit_elf64_shdr(
+            &mut buf,
+            sh_text,
+            1,
+            0x2 | 0x4,
+            VADDR_BASE + CODE_OFFSET,
+            CODE_OFFSET,
+            code.len() as u64,
+            0,
+            0,
+            16,
+            0,
+        );
+        // 2: .symtab (SHT_SYMTAB, link=3 (.strtab), info=1 (first global))
+        emit_elf64_shdr(
+            &mut buf,
+            sh_symtab,
+            2,
+            0,
+            0,
+            symtab_off,
+            symtab_size,
+            3,
+            1,
+            8,
+            24,
+        );
+        // 3: .strtab (SHT_STRTAB)
+        emit_elf64_shdr(
+            &mut buf,
+            sh_strtab,
+            3,
+            0,
+            0,
+            strtab_off,
+            strtab_size,
+            0,
+            0,
+            1,
+            0,
+        );
+        // 4: .shstrtab (SHT_STRTAB)
+        emit_elf64_shdr(
+            &mut buf,
+            sh_shstrtab,
+            3,
+            0,
+            0,
+            shstrtab_off,
+            shstrtab_size,
+            0,
+            0,
+            1,
+            0,
+        );
+
+        write_u64(&mut buf, 40, shoff); // e_shoff
+        write_u16(&mut buf, 58, 64); // e_shentsize
+        write_u16(&mut buf, 60, 5); // e_shnum
+        write_u16(&mut buf, 62, 4); // e_shstrndx
+    }
     buf
 }
 

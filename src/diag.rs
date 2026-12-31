@@ -702,7 +702,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 ## CLI (Zero-Arg Defaults Inside Project Dirs)
 - `zev new <dir> [--lib]` — scaffold project (`zev.toml`, `.gitignore`, `README.md`, `src/main.zev|lib.zev`; `--lib` adds `CHANGELOG.md`, `LICENSE`)
 - `zev run [--release]` — runs `src/main.zev`
-- `zev build [--release] [-o <out>] [--target <triple>]` — builds standalone binary
+- `zev build [--release] [--trace] [--symbols] [-o <out>] [--target <triple>]` — builds standalone binary (`--trace` prints trap stderr; `--symbols` adds ELF `.symtab` for `nm`/`gdb`/`perf`)
 - `zev check [file.zev] [--json]` — checks project or single file (libs & test-only files work without `main`; clean `--json` prints `[]`)
 - `zev test [file.zev|dir] [--release] [--json]` — runs `@test` functions
 - `zev doc [file.zev|std.<mod>|pkg] [--compact|--json]` — extracts API docs without reading whole files

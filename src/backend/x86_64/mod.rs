@@ -71,6 +71,7 @@ pub(super) struct Fixup {
 pub struct AsmOutput {
     pub code: Vec<u8>,
     pub entry_offset: usize,
+    pub func_syms: Vec<(String, u64, u64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -507,9 +508,22 @@ pub fn compile_module_for_target_with_opts(
     }
 
     if diags.is_empty() {
+        let mut sorted: Vec<(String, usize)> = func_offsets
+            .into_iter()
+            .chain(std::iter::once(("_start".to_string(), entry_offset)))
+            .collect();
+        sorted.sort_by_key(|(_, off)| *off);
+        let mut func_syms = Vec::with_capacity(sorted.len());
+        for i in 0..sorted.len() {
+            let (ref name, off) = sorted[i];
+            let end = sorted.get(i + 1).map(|(_, o)| *o).unwrap_or(trap_offset);
+            let size = end.saturating_sub(off) as u64;
+            func_syms.push((name.clone(), off as u64, size));
+        }
         Ok(AsmOutput {
             code: enc.code,
             entry_offset,
+            func_syms,
         })
     } else {
         Err(diags)
