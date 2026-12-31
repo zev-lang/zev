@@ -148,10 +148,7 @@ pub(super) fn publish_diagnostics(
         Ok(w) => w,
         Err(d) => d,
     };
-    let is_lib_path = uri.contains("/std/")
-        || uri.contains("/packages/")
-        || uri.ends_with("/src/lib.zev")
-        || uri.ends_with("lex_core.zev");
+    let is_lib_path = crate::is_library_path(Path::new(uri));
     let items: Vec<String> = diags
         .iter()
         .filter(|d| !(is_lib_path && d.code == "Z1002"))

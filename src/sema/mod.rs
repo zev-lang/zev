@@ -229,6 +229,14 @@ fn warn_walk_block(
 }
 
 pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
+    check_with_main(program, true)
+}
+
+pub fn check_lib(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
+    check_with_main(program, false)
+}
+
+fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, Vec<Diagnostic>> {
     let mut checker = Checker {
         structs: HashMap::new(),
         enums: HashMap::new(),
@@ -624,11 +632,15 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
     }
 
     match checker.funcs.get("main") {
-        None => checker.diags.push(Diagnostic::new(
-            "Z1002",
-            "missing 'fn main() -> i64' entry point",
-            Span::new(0, 0),
-        )),
+        None => {
+            if require_main {
+                checker.diags.push(Diagnostic::new(
+                    "Z1002",
+                    "missing 'fn main() -> i64' entry point",
+                    Span::new(0, 0),
+                ));
+            }
+        }
         Some(sig) => {
             if !sig.params.is_empty() || sig.ret_ty != Type::I64 {
                 checker.diags.push(

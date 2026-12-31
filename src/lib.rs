@@ -82,11 +82,30 @@ pub fn collect_warnings_file(path: &Path) -> Vec<Diagnostic> {
         .unwrap_or_default()
 }
 
+pub fn is_library_path(path: &Path) -> bool {
+    let s = path.to_string_lossy().replace('\\', "/");
+    s.contains("/std/")
+        || s.starts_with("std/")
+        || s.contains("/packages/")
+        || s.starts_with("packages/")
+        || s.ends_with("/src/lib.zev")
+        || s == "src/lib.zev"
+        || s.ends_with("/lib.zev")
+        || s == "lib.zev"
+        || s.ends_with("lex_core.zev")
+}
+
 pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let mut ast = loader::load_program(path)?;
     derive::expand_derives(&mut ast);
     mono::monomorphize(&mut ast)?;
-    let sema_res = sema::check(&ast)?;
+    let has_main = ast.functions.iter().any(|f| f.name == "main");
+    let has_tests = ast.functions.iter().any(|f| f.is_test);
+    let sema_res = if is_library_path(path) || (!has_main && has_tests) {
+        sema::check_lib(&ast)?
+    } else {
+        sema::check(&ast)?
+    };
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     Ok(ir)
 }
