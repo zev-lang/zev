@@ -26,6 +26,35 @@ impl<'a> FuncLowerer<'a> {
                             "push" => "vec_push",
                             "pop" => "vec_pop",
                             "clear" => "vec_clear",
+                            "is_empty" => {
+                                let is_pair = is_pair_vec_ty(&self.infer_expr_type(a0));
+                                let vec_ptr = self.lower_expr(a0);
+                                let raw_len = self.new_vreg();
+                                self.emit(Inst::VecLen { dst: raw_len, vec_ptr });
+                                let len = if is_pair {
+                                    let one = self.new_vreg();
+                                    self.emit(Inst::ConstInt { dst: one, val: 1 });
+                                    let half = self.new_vreg();
+                                    self.emit(Inst::Shr {
+                                        dst: half,
+                                        lhs: raw_len,
+                                        rhs: one,
+                                    });
+                                    half
+                                } else {
+                                    raw_len
+                                };
+                                let zero = self.new_vreg();
+                                self.emit(Inst::ConstInt { dst: zero, val: 0 });
+                                let dst = self.new_vreg();
+                                self.emit(Inst::Cmp {
+                                    dst,
+                                    op: CmpOp::Eq,
+                                    lhs: len,
+                                    rhs: zero,
+                                });
+                                return Some(dst);
+                            }
                             _ => callee,
                         },
                         Type::StrBuf => match callee {

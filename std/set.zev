@@ -5,108 +5,110 @@
 import std.core
 
 pub struct Set[T] {
-    keys: Vec[T],
-    states: Vec[i64],
+    pub keys: Vec[T],
+    pub states: Vec[i64],
 }
 
-pub fn set_insert[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
-    var keys = s.keys
-    var states = s.states
-    let cap = states.len()
-    var idx = key.hash() & (cap - 1)
-    var first_tomb = -1
-    for step in 0..cap {
-        let st = states[idx]
-        if st == 0 {
-            if first_tomb >= 0 {
-                idx = first_tomb
+impl[T: Hash + Eq] Set[T] {
+    pub fn insert(self: mut Set[T], key: T) -> bool {
+        var keys = self.keys
+        var states = self.states
+        let cap = states.len()
+        var idx = key.hash() & (cap - 1)
+        var first_tomb = -1
+        for step in 0..cap {
+            let st = states[idx]
+            if st == 0 {
+                if first_tomb >= 0 {
+                    idx = first_tomb
+                }
+                keys[idx] = key
+                states[idx] = 1
+                return true
             }
-            keys[idx] = key
-            states[idx] = 1
+            if st == 2 {
+                if first_tomb < 0 {
+                    first_tomb = idx
+                }
+            } else {
+                let existing = keys[idx]
+                if existing.eq(key) {
+                    return true
+                }
+            }
+            idx = (idx + 1) & (cap - 1)
+        }
+        if first_tomb >= 0 {
+            keys[first_tomb] = key
+            states[first_tomb] = 1
             return true
         }
-        if st == 2 {
-            if first_tomb < 0 {
-                first_tomb = idx
-            }
-        } else {
-            let existing = keys[idx]
-            if existing.eq(key) {
-                return true
-            }
-        }
-        idx = (idx + 1) & (cap - 1)
+        return false
     }
-    if first_tomb >= 0 {
-        keys[first_tomb] = key
-        states[first_tomb] = 1
-        return true
-    }
-    return false
-}
 
-pub fn set_contains[T: Hash + Eq](s: ref Set[T], key: T) -> bool {
-    let keys = s.keys
-    let states = s.states
-    let cap = states.len()
-    var idx = key.hash() & (cap - 1)
-    for step in 0..cap {
-        let st = states[idx]
-        if st == 0 {
-            return false
-        }
-        if st == 1 {
-            let existing = keys[idx]
-            if existing.eq(key) {
-                return true
+    pub fn contains(self: ref Set[T], key: T) -> bool {
+        let keys = self.keys
+        let states = self.states
+        let cap = states.len()
+        var idx = key.hash() & (cap - 1)
+        for step in 0..cap {
+            let st = states[idx]
+            if st == 0 {
+                return false
             }
+            if st == 1 {
+                let existing = keys[idx]
+                if existing.eq(key) {
+                    return true
+                }
+            }
+            idx = (idx + 1) & (cap - 1)
         }
-        idx = (idx + 1) & (cap - 1)
+        return false
     }
-    return false
-}
 
-pub fn set_delete[T: Hash + Eq](s: mut Set[T], key: T) -> bool {
-    var keys = s.keys
-    var states = s.states
-    let cap = states.len()
-    var idx = key.hash() & (cap - 1)
-    for step in 0..cap {
-        let st = states[idx]
-        if st == 0 {
-            return false
+    pub fn remove(self: mut Set[T], key: T) -> bool {
+        var keys = self.keys
+        var states = self.states
+        let cap = states.len()
+        var idx = key.hash() & (cap - 1)
+        for step in 0..cap {
+            let st = states[idx]
+            if st == 0 {
+                return false
+            }
+            if st == 1 {
+                let existing = keys[idx]
+                if existing.eq(key) {
+                    states[idx] = 2
+                    return true
+                }
+            }
+            idx = (idx + 1) & (cap - 1)
         }
-        if st == 1 {
-            let existing = keys[idx]
-            if existing.eq(key) {
-                states[idx] = 2
-                return true
+        return false
+    }
+
+    pub fn count(self: ref Set[T]) -> i64 {
+        let states = self.states
+        let n = states.len()
+        var count = 0
+        for i in 0..n {
+            if states[i] == 1 {
+                count += 1
             }
         }
-        idx = (idx + 1) & (cap - 1)
+        return count
     }
-    return false
-}
 
-pub fn set_count[T](s: ref Set[T]) -> i64 {
-    let states = s.states
-    let n = states.len()
-    var count = 0
-    for i in 0..n {
-        if states[i] == 1 {
-            count += 1
-        }
-    }
-    return count
-}
-
-pub fn set_rehash[T: Hash + Eq](src: ref Set[T], dst: mut Set[T]) {
-    let keys = src.keys
-    let states = src.states
-    let n = states.len()
-    for i in 0..n {
-        if states[i] == 1 {
-            set_insert[T](dst, keys[i])
+    pub fn rehash(self: ref Set[T], dst: mut Set[T]) {
+        let keys = self.keys
+        let states = self.states
+        let n = states.len()
+        for i in 0..n {
+            if states[i] == 1 {
+                dst.insert(keys[i])
+            }
         }
     }
 }
@@ -117,25 +119,25 @@ fn test_std_generic_set() -> i64 {
         var ks = Vec[i64].filled(r, 16, 0)
         var ss = Vec[i64].filled(r, 16, 0)
         var s = Set[i64] { keys: ks, states: ss }
-        if !set_insert[i64](mut s, 10) { return 1 }
-        if !set_insert[i64](mut s, 26) { return 2 }
-        if !set_insert[i64](mut s, 10) { return 3 }
-        if !set_contains[i64](s, 10) { return 4 }
-        if !set_contains[i64](s, 26) { return 5 }
-        if set_contains[i64](s, 99) { return 6 }
-        if set_count[i64](s) != 2 { return 7 }
-        if !set_delete[i64](mut s, 10) { return 8 }
-        if set_contains[i64](s, 10) { return 9 }
-        if set_count[i64](s) != 1 { return 10 }
+        if !s.insert(10) { return 1 }
+        if !s.insert(26) { return 2 }
+        if !s.insert(10) { return 3 }
+        if !s.contains(10) { return 4 }
+        if !s.contains(26) { return 5 }
+        if s.contains(99) { return 6 }
+        if s.count() != 2 { return 7 }
+        if !s.remove(10) { return 8 }
+        if s.contains(10) { return 9 }
+        if s.count() != 1 { return 10 }
 
         var s2 = Set[i64] {
             keys: Vec[i64].filled(r, 32, 0),
             states: Vec[i64].filled(r, 32, 0),
         }
-        set_rehash[i64](s, mut s2)
-        if set_contains[i64](s2, 10) { return 12 }
-        if !set_contains[i64](s2, 26) { return 13 }
-        if set_count[i64](s2) != 1 { return 14 }
+        s.rehash(mut s2)
+        if s2.contains(10) { return 12 }
+        if !s2.contains(26) { return 13 }
+        if s2.count() != 1 { return 14 }
         return 0
     }
     return 11

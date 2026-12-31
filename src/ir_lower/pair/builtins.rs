@@ -449,6 +449,119 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
+            ExprKind::Call { callee, args, .. }
+                if !self.func_param_tys.contains_key(callee)
+                    && matches!(callee.as_str(), "first" | "last" | "get")
+                    && !args.is_empty()
+                    && matches!(
+                        match self.infer_expr_type(&args[0]) {
+                            Type::Ref(inner) | Type::Mut(inner) => *inner,
+                            other => other,
+                        },
+                        Type::Vec(_)
+                    ) =>
+            {
+                let vec_ptr = self.lower_expr(&args[0]);
+                let is_u8 = super::super::expr::is_u8_vec_ty(&self.infer_expr_type(&args[0]));
+                let len = self.new_vreg();
+                self.emit(Inst::VecLen { dst: len, vec_ptr });
+                let zero = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: zero, val: 0 });
+                let idx = match callee.as_str() {
+                    "first" => zero,
+                    "last" => {
+                        let one = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: one, val: 1 });
+                        let d = self.new_vreg();
+                        self.emit(Inst::Sub {
+                            dst: d,
+                            lhs: len,
+                            rhs: one,
+                            check_overflow: false,
+                        });
+                        d
+                    }
+                    "get" => self.lower_expr(&args[1]),
+                    _ => unreachable!(),
+                };
+                // Bounds check: 0 <= idx && idx < len
+                let ge0 = self.new_vreg();
+                self.emit(Inst::Cmp {
+                    dst: ge0,
+                    op: CmpOp::GtEq,
+                    lhs: idx,
+                    rhs: zero,
+                });
+                let lt_len = self.new_vreg();
+                self.emit(Inst::Cmp {
+                    dst: lt_len,
+                    op: CmpOp::Lt,
+                    lhs: idx,
+                    rhs: len,
+                });
+                let ok = self.new_vreg();
+                self.emit(Inst::BitAnd {
+                    dst: ok,
+                    lhs: ge0,
+                    rhs: lt_len,
+                });
+                let tag_slot = self.new_slot(1);
+                let val_slot = self.new_slot(1);
+                let some_bb = self.new_block();
+                let none_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: ok,
+                    then_bb: some_bb,
+                    else_bb: none_bb,
+                });
+                self.cur_bb = some_bb;
+                let one = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: one, val: 1 });
+                self.emit(Inst::StoreSlot {
+                    slot: tag_slot,
+                    src: one,
+                });
+                let elem = self.new_vreg();
+                self.emit(Inst::VecGet {
+                    dst: elem,
+                    vec_ptr,
+                    idx,
+                    is_u8,
+                    checked: false,
+                });
+                self.emit(Inst::StoreSlot {
+                    slot: val_slot,
+                    src: elem,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+
+                self.cur_bb = none_bb;
+                let z = self.new_vreg();
+                self.emit(Inst::ConstInt { dst: z, val: 0 });
+                self.emit(Inst::StoreSlot {
+                    slot: tag_slot,
+                    src: z,
+                });
+                self.emit(Inst::StoreSlot {
+                    slot: val_slot,
+                    src: z,
+                });
+                self.set_term(Terminator::Br(merge_bb));
+
+                self.cur_bb = merge_bb;
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: dst_tag,
+                    slot: tag_slot,
+                });
+                self.emit(Inst::LoadSlot {
+                    dst: dst_val,
+                    slot: val_slot,
+                });
+                (dst_tag, dst_val)
+            }
             ExprKind::Call { callee, args, .. } if callee == "sys_udp_exchange" => {
                 let ip_le = self.lower_expr(&args[0]);
                 let port = self.lower_expr(&args[1]);

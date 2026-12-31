@@ -1,6 +1,7 @@
 pub(crate) mod ast;
 pub(crate) mod backend;
 pub(crate) mod builtins;
+pub(crate) mod derive;
 pub mod diag;
 pub mod doc;
 pub mod fmt;
@@ -64,6 +65,7 @@ pub fn check_source(source: &str) -> Result<IrModule, Vec<Diagnostic>> {
 pub fn check_source_with(source: &str, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let tokens = lexer::lex(source)?;
     let mut ast = parser::parse(tokens)?;
+    derive::expand_derives(&mut ast);
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
@@ -82,6 +84,7 @@ pub fn collect_warnings_file(path: &Path) -> Vec<Diagnostic> {
 
 pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let mut ast = loader::load_program(path)?;
+    derive::expand_derives(&mut ast);
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
@@ -92,6 +95,7 @@ pub(crate) fn compile_program_owned(
     mut ast: Program,
     opts: CompileOptions,
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
+    derive::expand_derives(&mut ast);
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);

@@ -39,6 +39,25 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 Ok(s) => structs.push(s),
                 Err(()) => p.sync_to_top(),
             },
+            Some(TokenKind::At) => {
+                // Distinguish `@derive(...) struct ...` from `@test fn ...`
+                let look = if is_pub { 3 } else { 2 };
+                let is_derive = matches!(
+                    p.peek_at(look - 1),
+                    Some(TokenKind::Ident(name)) if name == "derive"
+                );
+                if is_derive {
+                    match p.parse_struct() {
+                        Ok(s) => structs.push(s),
+                        Err(()) => p.sync_to_top(),
+                    }
+                } else {
+                    match p.parse_func() {
+                        Ok(f) => functions.push(f),
+                        Err(()) => p.sync_to_top(),
+                    }
+                }
+            }
             Some(TokenKind::Enum) => match p.parse_enum() {
                 Ok(e) => enums.push(e),
                 Err(()) => p.sync_to_top(),
@@ -60,7 +79,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
                 Ok(ef) => externs.push(ef),
                 Err(()) => p.sync_to_top(),
             },
-            Some(TokenKind::Fn | TokenKind::At) => match p.parse_func() {
+            Some(TokenKind::Fn) => match p.parse_func() {
                 Ok(f) => functions.push(f),
                 Err(()) => p.sync_to_top(),
             },

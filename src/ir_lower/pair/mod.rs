@@ -10,6 +10,7 @@ impl<'a> FuncLowerer<'a> {
     pub(super) fn infer_pair_type(&self, expr: &Expr) -> Type {
         match &expr.kind {
             ExprKind::If { then_expr, .. } => self.infer_pair_type(then_expr),
+            ExprKind::Field { .. } => self.infer_expr_type(expr),
             ExprKind::Str(_) | ExprKind::StrInterp(_) => Type::Str,
             ExprKind::VariantInit { enum_name, .. } => Type::Enum(enum_name.clone()),
             ExprKind::Ident(name) if name == "None" => {
@@ -634,6 +635,22 @@ impl<'a> FuncLowerer<'a> {
                     args: arg_regs,
                 });
                 (dst_tag, dst_val)
+            }
+            ExprKind::Field { .. } => {
+                let (ptr, off, _fty) = self.lower_field_addr(expr);
+                let a = self.new_vreg();
+                let b = self.new_vreg();
+                self.emit(Inst::LoadMem {
+                    dst: a,
+                    ptr,
+                    offset: off,
+                });
+                self.emit(Inst::LoadMem {
+                    dst: b,
+                    ptr,
+                    offset: off + 8,
+                });
+                (a, b)
             }
             other => panic!("unexpected pair expression: {:?}", other),
         }

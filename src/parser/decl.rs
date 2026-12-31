@@ -433,9 +433,60 @@ impl Parser {
     }
 
     pub(super) fn parse_struct(&mut self) -> Result<StructDecl, ()> {
-        let (is_pub, pub_span) = self.parse_pub();
+        let mut is_pub = false;
+        let mut pub_span: Option<Span> = None;
+        let mut derives = Vec::new();
+        let mut attr_start: Option<Span> = None;
+        if matches!(self.peek_kind(), TokenKind::Pub) {
+            let tok = self.advance();
+            is_pub = true;
+            pub_span = Some(tok.span);
+        }
+        while matches!(self.peek_kind(), TokenKind::At) {
+            let at = self.advance();
+            if attr_start.is_none() {
+                attr_start = Some(at.span);
+            }
+            let (attr_name, attr_span) = self.expect_ident("attribute name")?;
+            if attr_name == "derive" {
+                self.expect(&TokenKind::LParen, "'('")?;
+                while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                    let (trait_name, tspan) = self.expect_ident("trait name in @derive")?;
+                    if !matches!(trait_name.as_str(), "Eq" | "Hash" | "Show") {
+                        self.error(
+                            "Z0106",
+                            format!(
+                                "unsupported derive trait '{}'; expected 'Eq', 'Hash', or 'Show'",
+                                trait_name
+                            ),
+                            tspan,
+                        );
+                        return Err(());
+                    }
+                    derives.push(trait_name);
+                    if matches!(self.peek_kind(), TokenKind::Comma) {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen, "')'")?;
+            } else {
+                self.error(
+                    "Z0106",
+                    format!("unknown attribute '@{}'", attr_name),
+                    attr_span,
+                );
+                return Err(());
+            }
+        }
+        if !is_pub && matches!(self.peek_kind(), TokenKind::Pub) {
+            let tok = self.advance();
+            is_pub = true;
+            pub_span = Some(tok.span);
+        }
         let kw = self.expect(&TokenKind::Struct, "'struct'")?;
-        let start_span = pub_span.unwrap_or(kw.span);
+        let start_span = attr_start.or(pub_span).unwrap_or(kw.span);
         let (name, _) = self.expect_ident("struct name")?;
         let mut type_params = Vec::new();
         if matches!(self.peek_kind(), TokenKind::LBracket) {
@@ -479,6 +530,7 @@ impl Parser {
             name,
             type_params,
             fields,
+            derives,
             span: start_span.merge(close.span),
             file: None,
         })

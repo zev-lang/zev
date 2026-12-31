@@ -11,7 +11,7 @@ pub fn read_line_fd(fd: i64, buf: mut StrBuf) -> Result[i64, i64] {
         if b < 0 {
             return Ok(count)
         }
-        count = count + 1
+        count += 1
         if b == 10 {
             return Ok(count)
         }

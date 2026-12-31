@@ -154,9 +154,9 @@ zev build src/main.zev --release -o hello
 ## Repository Layout
 
 - `src/` — Compiler (lexer, parser, sema, IR, optimizer, x86-64/AArch64 backends, ELF/Mach-O/PE/object emitters, LSP)
-- `std/` — Standard library written in Zev (22 modules: `algo`, `base64`, `bits`, `char`, `cli`, `crypto`, `csv`, `env`, `fs`, `http`, `io`, `json`, `map`, `math`, `process`, `regex`, `set`, `sort`, `str`, `toml`, `url`, `uuid`)
+- `std/` — Standard library written in Zev (23 modules: `algo`, `base64`, `bits`, `char`, `cli`, `core`, `env`, `fs`, `hash`, `io`, `json`, `map`, `math`, `net`, `path`, `process`, `set`, `sort`, `str`, `time`, `toml`, `url`, `uuid`)
 - `selfhost/` — Pure-Zev self-hosting compiler pipeline
-- `packages/` — Experimental packages (`kv`, `redis`, `tls`, `ws`) *(pre-alpha)*
+- `packages/` — Ecosystem packages (`crypto`, `csv`, `gzip`, `http`, `kv`, `redis`, `regex`, `sqlite`, `tar`, `tls`, `ws`) *(pre-alpha)*
 - `benchmarks/` — 6-language 12-program benchmark suite & raw results
 - `examples/` — Standalone example programs
 - `scripts/` — Cross-platform install/uninstall scripts

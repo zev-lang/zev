@@ -8,10 +8,10 @@ pub fn vec_sum(v: ref Vec[i64]) -> i64 {
 }
 
 pub fn vec_min(v: ref Vec[i64]) -> Option[i64] {
-    let n = v.len()
-    if n == 0 {
+    if v.is_empty() {
         return None
     }
+    let n = v.len()
     var best = v[0]
     for i in 1..n {
         let x = v[i]
@@ -23,10 +23,10 @@ pub fn vec_min(v: ref Vec[i64]) -> Option[i64] {
 }
 
 pub fn vec_max(v: ref Vec[i64]) -> Option[i64] {
-    let n = v.len()
-    if n == 0 {
+    if v.is_empty() {
         return None
     }
+    let n = v.len()
     var best = v[0]
     for i in 1..n {
         let x = v[i]

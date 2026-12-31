@@ -913,7 +913,7 @@ impl<'a> FuncLowerer<'a> {
                     let (t, v) = self.lower_pair_expr(a);
                     arg_regs.push(t);
                     arg_regs.push(v);
-                } else if (matches!(pt, Type::Ref(_))
+                } else if (matches!(pt, Type::Ref(_) | Type::Struct(_))
                     || (is_method_call && i == 0 && matches!(pt, Type::Mut(_))))
                     && let ExprKind::Ident(name) = &a.kind
                 {

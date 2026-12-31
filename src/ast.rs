@@ -201,6 +201,7 @@ pub struct StructDecl {
     pub name: String,
     pub type_params: Vec<String>,
     pub fields: Vec<FieldDecl>,
+    pub derives: Vec<String>,
     pub span: Span,
     pub file: Option<String>,
 }

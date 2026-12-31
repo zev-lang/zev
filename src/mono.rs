@@ -233,12 +233,26 @@ fn instantiate_struct(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let mut s = stpl.clone();
-    s.name = mangled;
+    s.name = mangled.clone();
     s.type_params.clear();
     for f in &mut s.fields {
         f.ty = subst_type(&f.ty, &map);
     }
     ctx.concrete_structs.push(s);
+
+    // Monomorphize any generic `impl[T...] StructName[T...] { fn method(...) }` methods
+    // under the concrete mangled receiver name (`StructName__args__method`).
+    let prefix = format!("{}__", stpl.name);
+    let method_tpls: Vec<(String, FuncDecl)> = ctx
+        .func_templates
+        .iter()
+        .filter(|(k, tpl)| k.starts_with(&prefix) && tpl.type_params.len() == type_args.len())
+        .map(|(k, tpl)| (k[prefix.len()..].to_string(), tpl.clone()))
+        .collect();
+    for (method_name, tpl) in method_tpls {
+        let method_mangled = format!("{}__{}", mangled, method_name);
+        instantiate_func(ctx, &tpl, type_args, method_mangled, span);
+    }
 }
 
 fn instantiate_enum(

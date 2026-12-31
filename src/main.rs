@@ -577,6 +577,7 @@ fn main() {
         },
         "build" => match compile_file(path, opts) {
             Ok(bin) => {
+                maybe_update_lockfile(path);
                 if dump_ir {
                     print!("{}", bin.ir);
                 }
@@ -584,6 +585,11 @@ fn main() {
                     print_asm_dump(&bin.code, bin.entry_offset);
                 }
                 let out_path = output.unwrap_or_else(|| default_out_path(&file_path));
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = fs::create_dir_all(parent);
+                }
                 if bin.is_object {
                     if let Err(e) = link_object(&bin.bytes, &out_path, &link_libs, linker.as_deref()) {
                         eprintln!("error: {}", e);
@@ -777,11 +783,29 @@ fn print_asm_dump(code: &[u8], entry_offset: usize) {
 
 fn default_out_path(input: &str) -> PathBuf {
     let p = Path::new(input);
-    PathBuf::from(
-        p.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("a.out"),
-    )
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("a.out");
+    PathBuf::from("build").join(stem)
+}
+
+/// Auto-update `zev.lock` next to the enclosing `zev.toml` when `[dependencies]` are declared.
+fn maybe_update_lockfile(source_path: &Path) {
+    let mut dir = source_path.parent();
+    while let Some(d) = dir {
+        let manifest_path = d.join("zev.toml");
+        if manifest_path.is_file() {
+            if let Ok(m) = zev::manifest::Manifest::load(&manifest_path)
+                && !m.dependencies.is_empty()
+                && let Ok(lf) = zev::manifest::resolve_local_lock(d, &m)
+            {
+                let _ = fs::write(d.join("zev.lock"), lf.render());
+            }
+            return;
+        }
+        dir = d.parent();
+    }
 }
 
 fn link_object(

@@ -17,7 +17,8 @@ use std::io::{self, BufRead, BufReader, Write};
 
 use crate::diag::escape_json;
 use handlers::{
-    handle_completion, handle_definition, handle_formatting, handle_hover, handle_semantic_tokens,
+    handle_code_action, handle_completion, handle_definition, handle_document_symbol,
+    handle_formatting, handle_hover, handle_references, handle_rename, handle_semantic_tokens,
     handle_signature_help,
 };
 use json::{parse_json, Json};
@@ -49,6 +50,10 @@ pub fn run_stdio() -> io::Result<()> {
                         "\"hoverProvider\":true,",
                         "\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"]},",
                         "\"definitionProvider\":true,",
+                        "\"documentSymbolProvider\":true,",
+                        "\"referencesProvider\":true,",
+                        "\"renameProvider\":true,",
+                        "\"codeActionProvider\":true,",
                         "\"documentFormattingProvider\":true,",
                         "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},",
                         "\"semanticTokensProvider\":{",
@@ -145,6 +150,30 @@ pub fn run_stdio() -> io::Result<()> {
                 if let Some(id) = id {
                     let res =
                         handle_signature_help(&docs, params).unwrap_or_else(|| "null".to_string());
+                    write_response(&mut writer, id, &res)?;
+                }
+            }
+            "textDocument/documentSymbol" => {
+                if let Some(id) = id {
+                    let res = handle_document_symbol(&docs, params);
+                    write_response(&mut writer, id, &res)?;
+                }
+            }
+            "textDocument/references" => {
+                if let Some(id) = id {
+                    let res = handle_references(&docs, params);
+                    write_response(&mut writer, id, &res)?;
+                }
+            }
+            "textDocument/rename" => {
+                if let Some(id) = id {
+                    let res = handle_rename(&docs, params).unwrap_or_else(|| "null".to_string());
+                    write_response(&mut writer, id, &res)?;
+                }
+            }
+            "textDocument/codeAction" => {
+                if let Some(id) = id {
+                    let res = handle_code_action(&docs, params);
                     write_response(&mut writer, id, &res)?;
                 }
             }

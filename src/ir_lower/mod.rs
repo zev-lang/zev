@@ -185,6 +185,10 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
                     src: v,
                 });
                 lb.define_var(p.name.clone(), pair_slot, pty);
+            } else if matches!(pty, Type::Struct(_)) {
+                let slot = lb.new_slot(1);
+                lb.func.params.push((IrType::Ptr, slot));
+                lb.define_var_ext(p.name.clone(), slot, pty, true);
             } else {
                 let slot = lb.new_slot(1);
                 lb.func.params.push((lower_type(&pty), slot));

@@ -45,18 +45,54 @@ impl Checker {
                         ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
                         _ => None,
                     };
-                    if let Some(Type::Vec(_)) = recv_ty
-                        && matches!(callee, "len" | "cap" | "push" | "pop" | "clear")
+                    if let Some(Type::Vec(ref elem)) = recv_ty
+                        && matches!(
+                            callee,
+                            "len" | "cap" | "push" | "pop" | "clear" | "is_empty" | "first" | "last" | "get"
+                        )
                     {
-                        let mapped = match callee {
-                            "len" => "vec_len",
-                            "cap" => "vec_cap",
-                            "push" => "vec_push",
-                            "pop" => "vec_pop",
-                            "clear" => "vec_clear",
-                            _ => unreachable!(),
-                        };
-                        (mapped, true)
+                        match callee {
+                            "is_empty" if args.len() == 1 => {
+                                self.check_expr(&args[0]);
+                                return Some(Some(Type::Bool));
+                            }
+                            "first" | "last" if args.len() == 1 => {
+                                self.check_expr(&args[0]);
+                                return Some(Some(Type::Option(elem.clone())));
+                            }
+                            "get" if args.len() == 2 => {
+                                self.check_expr(&args[0]);
+                                if let Some(it) = self.check_expr(&args[1])
+                                    && it != Type::I64
+                                {
+                                    self.diags.push(Diagnostic::new(
+                                        "Z1005",
+                                        format!("'get' index must be 'i64', found '{}'", it.name()),
+                                        args[1].span,
+                                    ));
+                                }
+                                return Some(Some(Type::Option(elem.clone())));
+                            }
+                            "is_empty" | "first" | "last" | "get" => {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1006",
+                                    format!("wrong argument count for Vec method '{}'", callee),
+                                    expr.span,
+                                ));
+                                return Some(None);
+                            }
+                            _ => {
+                                let mapped = match callee {
+                                    "len" => "vec_len",
+                                    "cap" => "vec_cap",
+                                    "push" => "vec_push",
+                                    "pop" => "vec_pop",
+                                    "clear" => "vec_clear",
+                                    _ => unreachable!(),
+                                };
+                                (mapped, true)
+                            }
+                        }
                     } else if let Some(Type::Str) = recv_ty
                         && matches!(callee, "len" | "is_empty" | "byte_at")
                     {

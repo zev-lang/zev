@@ -243,6 +243,7 @@ impl<'a> FuncLowerer<'a> {
                     init.kind,
                     ExprKind::Call { .. }
                         | ExprKind::Ident(_)
+                        | ExprKind::Field { .. }
                         | ExprKind::VariantInit { .. }
                         | ExprKind::Str(_)
                         | ExprKind::StrInterp(_)

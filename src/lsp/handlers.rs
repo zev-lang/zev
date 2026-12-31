@@ -394,3 +394,261 @@ pub(super) fn handle_formatting(docs: &HashMap<String, String>, params: Option<&
         escape_json(&formatted)
     )
 }
+
+fn byte_to_line_col(src: &str, byte_offset: usize) -> (usize, usize) {
+    let clamped = byte_offset.min(src.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for b in &src.as_bytes()[..clamped] {
+        if *b == b'\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn lsp_range_for_span(src: &str, span: crate::diag::Span) -> String {
+    let (sl, sc) = byte_to_line_col(src, span.start as usize);
+    let (el, ec) = byte_to_line_col(src, span.end as usize);
+    format!(
+        "{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}}",
+        sl.saturating_sub(1),
+        sc.saturating_sub(1),
+        el.saturating_sub(1),
+        ec.saturating_sub(1)
+    )
+}
+
+/// Returns LSP `DocumentSymbol[]` for all top-level `struct`, `enum`, `trait`, `fn`, and `extern fn` declarations.
+pub(super) fn handle_document_symbol(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> String {
+    let Some(uri) = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|t| t.get("uri"))
+        .and_then(Json::as_str)
+    else {
+        return "[]".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "[]".to_string();
+    };
+    let Ok(tokens) = crate::lexer::lex(src) else {
+        return "[]".to_string();
+    };
+    let Ok(prog) = crate::parser::parse(tokens) else {
+        return "[]".to_string();
+    };
+    let mut syms = Vec::new();
+    // LSP SymbolKind: Struct = 23, Enum = 10, Interface (Trait) = 11, Function = 12
+    for s in &prog.structs {
+        let r = lsp_range_for_span(src, s.span);
+        syms.push(format!(
+            "{{\"name\":\"{}\",\"kind\":23,\"range\":{},\"selectionRange\":{}}}",
+            escape_json(&s.name),
+            r,
+            r
+        ));
+    }
+    for e in &prog.enums {
+        let r = lsp_range_for_span(src, e.span);
+        syms.push(format!(
+            "{{\"name\":\"{}\",\"kind\":10,\"range\":{},\"selectionRange\":{}}}",
+            escape_json(&e.name),
+            r,
+            r
+        ));
+    }
+    for t in &prog.traits {
+        let r = lsp_range_for_span(src, t.span);
+        syms.push(format!(
+            "{{\"name\":\"{}\",\"kind\":11,\"range\":{},\"selectionRange\":{}}}",
+            escape_json(&t.name),
+            r,
+            r
+        ));
+    }
+    for ef in &prog.externs {
+        let r = lsp_range_for_span(src, ef.span);
+        syms.push(format!(
+            "{{\"name\":\"{}\",\"kind\":12,\"range\":{},\"selectionRange\":{}}}",
+            escape_json(&ef.name),
+            r,
+            r
+        ));
+    }
+    for f in &prog.functions {
+        let r = lsp_range_for_span(src, f.span);
+        syms.push(format!(
+            "{{\"name\":\"{}\",\"kind\":12,\"range\":{},\"selectionRange\":{}}}",
+            escape_json(&f.name),
+            r,
+            r
+        ));
+    }
+    format!("[{}]", syms.join(","))
+}
+
+/// Returns LSP `CodeAction[]` quick-fixes derived from `Diagnostic::fix`.
+pub(super) fn handle_code_action(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> String {
+    let Some(uri) = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|t| t.get("uri"))
+        .and_then(Json::as_str)
+    else {
+        return "[]".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "[]".to_string();
+    };
+    let req_line = params
+        .and_then(|p| p.get("range"))
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_u64)
+        .map(|l| (l as usize) + 1);
+    let diags = match crate::check_source(src) {
+        Ok(_) => return "[]".to_string(),
+        Err(ds) => ds,
+    };
+    let mut actions = Vec::new();
+    for d in &diags {
+        let Some(fix) = &d.fix else {
+            continue;
+        };
+        if let Some(rl) = req_line {
+            let (dl, _) = byte_to_line_col(src, fix.span.start as usize);
+            if dl != rl {
+                continue;
+            }
+        }
+        let range = lsp_range_for_span(src, fix.span);
+        let title = format!("Fix [{}]: replace with '{}'", d.code, fix.replacement);
+        actions.push(format!(
+            "{{\"title\":\"{}\",\"kind\":\"quickfix\",\"edit\":{{\"changes\":{{\"{}\":[{{\"range\":{},\"newText\":\"{}\"}}]}}}}}}",
+            escape_json(&title),
+            escape_json(uri),
+            range,
+            escape_json(&fix.replacement)
+        ));
+    }
+    format!("[{}]", actions.join(","))
+}
+
+fn find_ident_spans(src: &str, target: &str) -> Vec<crate::diag::Span> {
+    let Ok(tokens) = crate::lexer::lex(src) else {
+        return Vec::new();
+    };
+    tokens
+        .into_iter()
+        .filter_map(|t| match t.kind {
+            TokenKind::Ident(ref name) if name == target => Some(t.span),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ident_at_position(src: &str, params: Option<&Json>) -> Option<String> {
+    let pos = params.and_then(|p| p.get("position"))?;
+    let line = pos.get("line").and_then(Json::as_u64)? as usize;
+    let ch = pos.get("character").and_then(Json::as_u64)? as usize;
+    let off = line_col_to_byte(src, line, ch)?;
+    let tokens = crate::lexer::lex(src).ok()?;
+    tokens.into_iter().find_map(|t| match t.kind {
+        TokenKind::Ident(name) if (t.span.start as usize) <= off && off <= (t.span.end as usize) => {
+            Some(name)
+        }
+        _ => None,
+    })
+}
+
+fn line_col_to_byte(src: &str, target_line: usize, target_col: usize) -> Option<usize> {
+    let mut line = 0usize;
+    let mut col = 0usize;
+    for (i, b) in src.bytes().enumerate() {
+        if line == target_line && col == target_col {
+            return Some(i);
+        }
+        if b == b'\n' {
+            if line == target_line {
+                return Some(i);
+            }
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    if line == target_line {
+        Some(src.len())
+    } else {
+        None
+    }
+}
+
+/// Returns LSP `Location[]` for all identifier occurrences in the current document.
+pub(super) fn handle_references(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> String {
+    let Some(uri) = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|t| t.get("uri"))
+        .and_then(Json::as_str)
+    else {
+        return "[]".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "[]".to_string();
+    };
+    let Some(name) = ident_at_position(src, params) else {
+        return "[]".to_string();
+    };
+    let locs: Vec<String> = find_ident_spans(src, &name)
+        .into_iter()
+        .map(|sp| {
+            format!(
+                "{{\"uri\":\"{}\",\"range\":{}}}",
+                escape_json(uri),
+                lsp_range_for_span(src, sp)
+            )
+        })
+        .collect();
+    format!("[{}]", locs.join(","))
+}
+
+/// Returns an LSP `WorkspaceEdit` renaming all identifier occurrences in the current document.
+pub(super) fn handle_rename(
+    docs: &HashMap<String, String>,
+    params: Option<&Json>,
+) -> Option<String> {
+    let uri = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|t| t.get("uri"))
+        .and_then(Json::as_str)?;
+    let new_name = params.and_then(|p| p.get("newName")).and_then(Json::as_str)?;
+    let src = docs.get(uri)?;
+    let old_name = ident_at_position(src, params)?;
+    let edits: Vec<String> = find_ident_spans(src, &old_name)
+        .into_iter()
+        .map(|sp| {
+            format!(
+                "{{\"range\":{},\"newText\":\"{}\"}}",
+                lsp_range_for_span(src, sp),
+                escape_json(new_name)
+            )
+        })
+        .collect();
+    Some(format!(
+        "{{\"changes\":{{\"{}\":[{}]}}}}",
+        escape_json(uri),
+        edits.join(",")
+    ))
+}

@@ -5,26 +5,25 @@ fn toml_ws(ch: i64) -> bool {
     return ch == 32 || ch == 9
 }
 
-// Look up `key` inside `[section]` and copy its string value (unquoted) into `out`.
-// Returns true if found.
-pub fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
+// Find the raw value slice (from after `=` whitespace to end of line) for `key` inside `[section]`.
+fn toml_find_value(src: str, section: str, key: str) -> Option[str] {
     let n = src.len()
     var i = 0
-    var in_sec = section.len() == 0
+    var in_sec = section.is_empty()
     while i < n {
         var ls = i
         while ls < n && toml_ws(src.byte_at(ls)) {
-            ls = ls + 1
+            ls += 1
         }
         var le = ls
         while le < n && src.byte_at(le) != 10 && src.byte_at(le) != 13 {
-            le = le + 1
+            le += 1
         }
         if ls < le && src.byte_at(ls) != 35 {
             if src.byte_at(ls) == 91 {
                 var re = ls + 1
                 while re < le && src.byte_at(re) != 93 {
-                    re = re + 1
+                    re += 1
                 }
                 in_sec = str_eq(str_slice(src, ls + 1, re), section)
             } else if in_sec {
@@ -32,82 +31,60 @@ pub fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> boo
                 if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
                     var p = ls + klen
                     while p < le && toml_ws(src.byte_at(p)) {
-                        p = p + 1
+                        p += 1
                     }
                     if p < le && src.byte_at(p) == 61 {
-                        p = p + 1
+                        p += 1
                         while p < le && toml_ws(src.byte_at(p)) {
-                            p = p + 1
+                            p += 1
                         }
-                        if p < le && src.byte_at(p) == 34 {
-                            let vs = p + 1
-                            var ve = vs
-                            while ve < le && src.byte_at(ve) != 34 {
-                                ve = ve + 1
-                            }
-                            out.push_str(str_slice(src, vs, ve))
-                            return true
-                        }
+                        return Some(str_slice(src, p, le))
                     }
                 }
             }
         }
         i = le + 1
         while i < n && (src.byte_at(i) == 10 || src.byte_at(i) == 13) {
-            i = i + 1
-        }
-    }
-    return false
-}
-
-pub fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
-    let n = src.len()
-    var i = 0
-    var in_sec = section.len() == 0
-    while i < n {
-        var ls = i
-        while ls < n && toml_ws(src.byte_at(ls)) {
-            ls = ls + 1
-        }
-        var le = ls
-        while le < n && src.byte_at(le) != 10 && src.byte_at(le) != 13 {
-            le = le + 1
-        }
-        if ls < le && src.byte_at(ls) != 35 {
-            if src.byte_at(ls) == 91 {
-                var re = ls + 1
-                while re < le && src.byte_at(re) != 93 {
-                    re = re + 1
-                }
-                in_sec = str_eq(str_slice(src, ls + 1, re), section)
-            } else if in_sec {
-                let klen = key.len()
-                if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
-                    var p = ls + klen
-                    while p < le && toml_ws(src.byte_at(p)) {
-                        p = p + 1
-                    }
-                    if p < le && src.byte_at(p) == 61 {
-                        p = p + 1
-                        while p < le && toml_ws(src.byte_at(p)) {
-                            p = p + 1
-                        }
-                        if p + 4 <= le && str_eq(str_slice(src, p, p + 4), "true") {
-                            return Some(true)
-                        }
-                        if p + 5 <= le && str_eq(str_slice(src, p, p + 5), "false") {
-                            return Some(false)
-                        }
-                    }
-                }
-            }
-        }
-        i = le + 1
-        while i < n && (src.byte_at(i) == 10 || src.byte_at(i) == 13) {
-            i = i + 1
+            i += 1
         }
     }
     return None
+}
+
+// Look up `key` inside `[section]` and copy its string value (unquoted) into `out`.
+// Returns true if found.
+pub fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
+    match toml_find_value(src, section, key) {
+        Some(val) => {
+            if !val.is_empty() && val.byte_at(0) == 34 {
+                let n = val.len()
+                var ve = 1
+                while ve < n && val.byte_at(ve) != 34 {
+                    ve += 1
+                }
+                out.push_str(str_slice(val, 1, ve))
+                return true
+            }
+            return false
+        }
+        None => return false,
+    }
+}
+
+pub fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
+    match toml_find_value(src, section, key) {
+        Some(val) => {
+            let n = val.len()
+            if n >= 4 && str_eq(str_slice(val, 0, 4), "true") {
+                return Some(true)
+            }
+            if n >= 5 && str_eq(str_slice(val, 0, 5), "false") {
+                return Some(false)
+            }
+            return None
+        }
+        None => return None,
+    }
 }
 
 @test
@@ -115,11 +92,11 @@ fn test_toml_reader() -> i64 {
     let cfg = "# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n"
     region r {
         var name = StrBuf.with_cap(r, 64)
-        if !toml_get_string(cfg, "package", "name", mut name) || !str_eq(sbuf_as_str(name), "kax") {
+        if !toml_get_string(cfg, "package", "name", mut name) || !str_eq(name.as_str(), "kax") {
             return 1
         }
         var ver = StrBuf.with_cap(r, 64)
-        if !toml_get_string(cfg, "package", "version", mut ver) || !str_eq(sbuf_as_str(ver), "0.1.0") {
+        if !toml_get_string(cfg, "package", "version", mut ver) || !str_eq(ver.as_str(), "0.1.0") {
             return 2
         }
         if !unwrap_or(toml_get_bool(cfg, "permissions", "net"), false) {
