@@ -154,6 +154,43 @@ fn main() {
         }
         return;
     }
+    if cmd == "show" {
+        let as_json = args
+            .iter()
+            .any(|a| a == "--json" || a == "--error-format=json");
+        let sig_flag = args.iter().any(|a| a == "--sig");
+        let callers_flag = args.iter().any(|a| a == "--callers");
+        let want_sig = sig_flag || !callers_flag;
+        let want_callers = callers_flag || !sig_flag;
+        let mut positional = args.iter().skip(1).filter(|a| !a.starts_with('-'));
+        let Some(sym) = positional.next() else {
+            eprintln!("error: missing symbol name after 'show' (e.g. zev show --callers parse)");
+            process::exit(2);
+        };
+        let path_arg = positional.next();
+        let mut root_bufs: Vec<PathBuf> = Vec::new();
+        if let Some(p) = path_arg {
+            root_bufs.push(PathBuf::from(p));
+        } else {
+            for cand in [".", "../packages"] {
+                let p = Path::new(cand);
+                if p.exists() {
+                    root_bufs.push(p.to_path_buf());
+                }
+            }
+        }
+        let root_refs: Vec<&Path> = root_bufs.iter().map(|p| p.as_path()).collect();
+        let (defs, callers) = zev::doc::collect_show(&root_refs, sym, want_sig, want_callers);
+        if as_json {
+            println!("{}", zev::doc::render_show_json(sym, &defs, &callers));
+        } else {
+            print!(
+                "{}",
+                zev::doc::render_show_human(sym, &defs, &callers, want_sig, want_callers)
+            );
+        }
+        return;
+    }
     if cmd == "map" {
         let as_json = args
             .iter()
@@ -1344,6 +1381,9 @@ fn print_usage() {
     eprintln!("  zev doc       [file.zev|std.<mod>|pkg] [--compact|--json]");
     eprintln!(
         "  zev map       [query] [--json]  (search fn/struct/enum/trait & builtin signatures)"
+    );
+    eprintln!(
+        "  zev show      [--sig|--callers] [--json] <sym> [path]  (inspect definitions & call sites)"
     );
     eprintln!(
         "  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--dump-ir] [--dump-asm] [--json]"

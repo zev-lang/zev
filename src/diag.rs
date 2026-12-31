@@ -679,7 +679,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 
 ## Types & Syntax
 - Scalars: `i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 bool str` (no implicit casts; use `as`)
-- Containers: `Vec[T]` (all scalars + `str`/`Option`/`Result`/`enum`), `StrBuf`, `Option[T]`, `Result[T, E]`, `fn(A) -> B`
+- Containers: `Vec[T]` (all scalars + `str`/`Option`/`Result`/`enum`), `Slice[T]` (borrowed zero-copy view: `v.slice(lo, hi)`, `s.len()`, `s[i]`), `StrBuf`, `Option[T]`, `Result[T, E]`, `fn(A) -> B`
 - Borrows (second-class): `ref x` (implicit on read calls), `mut x` (explicit on regular calls; auto-borrowed on `var`/`mut` method receivers). Never store refs in structs (`Z2002`) or return local refs (`Z2003`).
 - Arenas: `region r { var v = Vec[i64].with_cap(r, 8); v.push(42); return v[0] }` (escape is `Z2006`)
 - Errors: `Some(v)`/`None`, `Ok(v)`/`Err(e)`, `?` propagation, `if let Some(v) = x { ... } else { ... }`, exhaustive `match`
@@ -693,6 +693,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - `zev test [file.zev|dir] [--release] [--json]` — runs `@test` functions
 - `zev doc [file.zev|std.<mod>|pkg] [--compact|--json]` — extracts API docs without reading whole files
 - `zev map [query] [--json]` — searches fn/struct/enum/trait & builtin signatures across project, `std/`, and `packages/`
+- `zev show [--sig|--callers] [--json] <sym> [path]` — shows exact definitions and call sites (skips comments/strings/decls)
 - `zev fmt [--check] [--stdout]` — formats `.zev` files in place by default
 - `zev explain <Zxxxx> [--json]` — explains any diagnostic code with before/after fix
 - `zev llms --full` — prints full reference + live builtin signatures

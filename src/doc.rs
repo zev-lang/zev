@@ -295,9 +295,231 @@ pub fn render_map_json(hits: &[MapHit]) -> String {
     format!("[{}]", entries.join(","))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerHit {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub snippet: String,
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Find call sites `<sym>(...)` in `source`, skipping `//` comments, string literals,
+/// identifier prefixes/suffixes (`add` vs `add_one`/`my_add`), and `fn <sym>(` declarations.
+pub fn find_callers_in_source(file: &str, source: &str, sym: &str) -> Vec<CallerHit> {
+    if sym.is_empty() {
+        return Vec::new();
+    }
+    let sym_bytes = sym.as_bytes();
+    let mut hits = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut in_str = false;
+        let mut escaped = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + sym_bytes.len() <= bytes.len() && &bytes[i..i + sym_bytes.len()] == sym_bytes {
+                let prev_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+                let mut after = i + sym_bytes.len();
+                let next_ok = after < bytes.len() && !is_ident_byte(bytes[after]);
+                if prev_ok && next_ok {
+                    while after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\t') {
+                        after += 1;
+                    }
+                    let is_call =
+                        after < bytes.len() && (bytes[after] == b'(' || bytes[after] == b'[');
+                    let prefix = line[..i].trim_end();
+                    let is_decl = prefix.ends_with("fn")
+                        && prefix
+                            .len()
+                            .checked_sub(2)
+                            .is_none_or(|p| p == 0 || !is_ident_byte(prefix.as_bytes()[p - 1]));
+                    if is_call && !is_decl {
+                        hits.push(CallerHit {
+                            file: file.to_string(),
+                            line: idx + 1,
+                            col: i + 1,
+                            snippet: line.trim().to_string(),
+                        });
+                    }
+                    i += sym_bytes.len();
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    hits
+}
+
+pub fn collect_show(
+    roots: &[&Path],
+    sym: &str,
+    want_sig: bool,
+    want_callers: bool,
+) -> (Vec<MapHit>, Vec<CallerHit>) {
+    let target = sym.rsplit('.').next().unwrap_or(sym);
+    let mut defs = Vec::new();
+    let mut callers = Vec::new();
+    if want_sig {
+        for b in crate::builtins::ALL {
+            if b.name == target {
+                defs.push(MapHit {
+                    file: "builtin".to_string(),
+                    item: DocItem {
+                        kind: "fn",
+                        name: b.name.to_string(),
+                        signature: b.signature.to_string(),
+                        summary: String::new(),
+                        line: 0,
+                    },
+                });
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for root in roots {
+        if root.is_file() {
+            files.push(root.to_path_buf());
+        } else if root.is_dir() {
+            collect_zev_files(root, &mut files);
+        }
+    }
+    for f in files {
+        let Ok(src) = fs::read_to_string(&f) else {
+            continue;
+        };
+        let label = f.display().to_string();
+        if want_sig {
+            for item in extract_docs(&src) {
+                if item.name == target {
+                    defs.push(MapHit {
+                        file: label.clone(),
+                        item,
+                    });
+                }
+            }
+        }
+        if want_callers {
+            callers.extend(find_callers_in_source(&label, &src, target));
+        }
+    }
+    (defs, callers)
+}
+
+pub fn render_show_human(
+    sym: &str,
+    defs: &[MapHit],
+    callers: &[CallerHit],
+    want_sig: bool,
+    want_callers: bool,
+) -> String {
+    let mut out = String::new();
+    if want_sig {
+        if defs.is_empty() {
+            out.push_str(&format!("# {} (no definitions found)\n", sym));
+        } else {
+            for d in defs {
+                if d.item.line > 0 {
+                    out.push_str(&format!(
+                        "{}:{}: {}\n",
+                        d.file, d.item.line, d.item.signature
+                    ));
+                } else {
+                    out.push_str(&format!("{}: {}\n", d.file, d.item.signature));
+                }
+                if !d.item.summary.is_empty() {
+                    out.push_str(&format!("  // {}\n", d.item.summary));
+                }
+            }
+        }
+    }
+    if want_callers {
+        if want_sig && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("callers ({}):\n", callers.len()));
+        for c in callers {
+            out.push_str(&format!(
+                "  {}:{}:{}: {}\n",
+                c.file, c.line, c.col, c.snippet
+            ));
+        }
+    }
+    out
+}
+
+pub fn render_show_json(sym: &str, defs: &[MapHit], callers: &[CallerHit]) -> String {
+    let d_json = render_map_json(defs);
+    let c_entries: Vec<String> = callers
+        .iter()
+        .map(|c| {
+            format!(
+                "{{\"file\":\"{}\",\"line\":{},\"col\":{},\"snippet\":\"{}\"}}",
+                escape_json(&c.file),
+                c.line,
+                c.col,
+                escape_json(&c.snippet)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"symbol\":\"{}\",\"defs\":{},\"callers\":[{}]}}",
+        escape_json(sym),
+        d_json,
+        c_entries.join(",")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_callers_skipping_decls_comments_and_strings() {
+        let src = r#"
+fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+fn add_one(x: i64) -> i64 {
+    // add(1, 2)
+    let msg = "add(3, 4)"
+    let _ = msg
+    return add(x, 1)
+}
+fn other(x: i64) -> i64 {
+    return my_add(x, 2) + obj.add(x, 3)
+}
+"#;
+        let hits = find_callers_in_source("sample.zev", src, "add");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].line, 9);
+        assert_eq!(hits[1].line, 12);
+        assert!(hits[1].snippet.contains("obj.add(x, 3)"));
+    }
 
     #[test]
     fn extracts_sigs_summaries_and_skips_tests() {
