@@ -39,14 +39,19 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
             pending_doc.clear();
             continue;
         }
-        if line.starts_with("fn ") {
+        let (is_pub, decl) = if let Some(rest) = line.strip_prefix("pub ") {
+            (true, rest.trim())
+        } else {
+            (false, line)
+        };
+        if decl.starts_with("fn ") {
             if skip_test {
                 skip_test = false;
                 pending_doc.clear();
                 continue;
             }
             let sig = line.split('{').next().unwrap_or(line).trim().to_string();
-            let name = sig
+            let name = decl
                 .strip_prefix("fn ")
                 .unwrap_or("")
                 .split(['(', '['])
@@ -54,6 +59,7 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let _ = is_pub;
             items.push(DocItem {
                 kind: "fn",
                 name,
@@ -64,14 +70,23 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
             pending_doc.clear();
             continue;
         }
-        if line.starts_with("struct ") || line.starts_with("enum ") {
-            let kind = if line.starts_with("struct ") { "struct" } else { "enum" };
+        if decl.starts_with("struct ") || decl.starts_with("enum ") || decl.starts_with("trait ") {
+            let kind = if decl.starts_with("struct ") {
+                "struct"
+            } else if decl.starts_with("enum ") {
+                "enum"
+            } else {
+                "trait"
+            };
             let sig = line.split('{').next().unwrap_or(line).trim().to_string();
             let name = sig
+                .strip_prefix("pub ")
+                .unwrap_or(&sig)
+                .trim()
                 .strip_prefix(kind)
                 .unwrap_or("")
                 .trim()
-                .split('[')
+                .split(['[', ':', '{'])
                 .next()
                 .unwrap_or("")
                 .trim()
@@ -154,6 +169,114 @@ pub fn resolve_doc_target(raw: &str) -> Result<(String, String), String> {
         "could not resolve doc target '{}' (expected a .zev file, std.<mod>, or package name)",
         raw
     ))
+}
+
+#[derive(Debug, Clone)]
+pub struct MapHit {
+    pub file: String,
+    pub item: DocItem,
+}
+
+fn collect_zev_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.starts_with('.') || matches!(name, "target" | "build" | "node_modules") {
+            continue;
+        }
+        if p.is_dir() {
+            collect_zev_files(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("zev") {
+            out.push(p);
+        }
+    }
+}
+
+/// Search `.zev` files under `roots` (plus `builtins.rs` when `include_builtins` is true)
+/// for items whose file path, name, or signature matches `query` (case-insensitive substring).
+pub fn collect_map_hits(roots: &[&Path], query: Option<&str>, include_builtins: bool) -> Vec<MapHit> {
+    let needle = query.map(|q| q.to_ascii_lowercase()).unwrap_or_default();
+    let matches = |file: &str, sig: &str, name: &str| -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        file.to_ascii_lowercase().contains(&needle)
+            || sig.to_ascii_lowercase().contains(&needle)
+            || name.to_ascii_lowercase().contains(&needle)
+    };
+    let mut hits = Vec::new();
+    if include_builtins {
+        for b in crate::builtins::ALL {
+            if matches("builtin", b.signature, b.name) {
+                hits.push(MapHit {
+                    file: "builtin".to_string(),
+                    item: DocItem {
+                        kind: "fn",
+                        name: b.name.to_string(),
+                        signature: b.signature.to_string(),
+                        summary: String::new(),
+                        line: 0,
+                    },
+                });
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for root in roots {
+        if root.is_file() {
+            files.push(root.to_path_buf());
+        } else if root.is_dir() {
+            collect_zev_files(root, &mut files);
+        }
+    }
+    for f in files {
+        let Ok(src) = fs::read_to_string(&f) else {
+            continue;
+        };
+        let label = f.display().to_string();
+        for item in extract_docs(&src) {
+            if matches(&label, &item.signature, &item.name) {
+                hits.push(MapHit { file: label.clone(), item });
+            }
+        }
+    }
+    hits
+}
+
+pub fn render_map_human(hits: &[MapHit]) -> String {
+    if hits.is_empty() {
+        return "(no matching items)\n".to_string();
+    }
+    let mut out = String::new();
+    for h in hits {
+        if h.item.line > 0 {
+            out.push_str(&format!("{}:{}: {}\n", h.file, h.item.line, h.item.signature));
+        } else {
+            out.push_str(&format!("{}: {}\n", h.file, h.item.signature));
+        }
+    }
+    out
+}
+
+pub fn render_map_json(hits: &[MapHit]) -> String {
+    let entries: Vec<String> = hits
+        .iter()
+        .map(|h| {
+            format!(
+                "{{\"file\":\"{}\",\"line\":{},\"kind\":\"{}\",\"name\":\"{}\",\"signature\":\"{}\"}}",
+                escape_json(&h.file),
+                h.item.line,
+                h.item.kind,
+                escape_json(&h.item.name),
+                escape_json(&h.item.signature)
+            )
+        })
+        .collect();
+    format!("[{}]", entries.join(","))
 }
 
 #[cfg(test)]

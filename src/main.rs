@@ -154,6 +154,35 @@ fn main() {
         }
         return;
     }
+    if cmd == "map" {
+        let as_json = args
+            .iter()
+            .any(|a| a == "--json" || a == "--error-format=json");
+        let query = args
+            .iter()
+            .skip(1)
+            .find(|a| !a.starts_with('-'))
+            .map(|s| s.as_str());
+        let mut root_bufs: Vec<PathBuf> = Vec::new();
+        for cand in [".", "std", "packages", "../packages"] {
+            let p = Path::new(cand);
+            if p.exists() && !root_bufs.iter().any(|r| r == p) {
+                // Skip redundant std/packages when "." already contains them.
+                if (cand == "std" || cand == "packages") && Path::new(".").exists() {
+                    continue;
+                }
+                root_bufs.push(p.to_path_buf());
+            }
+        }
+        let root_refs: Vec<&Path> = root_bufs.iter().map(|p| p.as_path()).collect();
+        let hits = zev::doc::collect_map_hits(&root_refs, query, true);
+        if as_json {
+            println!("{}", zev::doc::render_map_json(&hits));
+        } else {
+            print!("{}", zev::doc::render_map_human(&hits));
+        }
+        return;
+    }
     if cmd == "lock" {
         let dir = Path::new(".");
         let m = match zev::manifest::Manifest::load(dir) {
@@ -1034,6 +1063,7 @@ fn print_usage() {
     eprintln!("  zev new       <dir> [--lib]");
     eprintln!("  zev init      [--lib]");
     eprintln!("  zev doc       [file.zev|std.<mod>|pkg] [--compact|--json]");
+    eprintln!("  zev map       [query] [--json]  (search fn/struct/enum/trait & builtin signatures)");
     eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json]");
     eprintln!("  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]");
     eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");

@@ -489,6 +489,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - `zev check [file.zev] [--json]` — checks project or single file (libs & test-only files work without `main`; clean `--json` prints `[]`)
 - `zev test [file.zev|dir] [--release] [--json]` — runs `@test` functions
 - `zev doc [file.zev|std.<mod>|pkg] [--compact|--json]` — extracts API docs without reading whole files
+- `zev map [query] [--json]` — searches fn/struct/enum/trait & builtin signatures across project, `std/`, and `packages/`
 - `zev fmt [--check] [--stdout]` — formats `.zev` files in place by default
 - `zev explain <Zxxxx> [--json]` — explains any diagnostic code with before/after fix
 - `zev llms --full` — prints full reference + live builtin signatures
