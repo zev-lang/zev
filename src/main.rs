@@ -314,6 +314,7 @@ fn main() {
     }
     let mut file: Option<String> = None;
     let mut output: Option<PathBuf> = None;
+    let mut emit_header: Option<PathBuf> = None;
     let mut dump_ir = false;
     let mut dump_asm = false;
     let mut release = false;
@@ -339,6 +340,14 @@ fn main() {
                     process::exit(2);
                 }
                 output = Some(PathBuf::from(&args[i]));
+            }
+            "--emit-header" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing path after --emit-header");
+                    process::exit(2);
+                }
+                emit_header = Some(PathBuf::from(&args[i]));
             }
             "--dump-ir" => dump_ir = true,
             "--dump-asm" => dump_asm = true,
@@ -583,6 +592,28 @@ fn main() {
     match cmd {
         "check" => match check_file_with(path, opts) {
             Ok(ir) => {
+                if let Some(ref hpath) = emit_header {
+                    match zev::emit_c_header_file(path) {
+                        Ok(hdr) => {
+                            if let Some(parent) = hpath.parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            if let Err(e) = fs::write(hpath, hdr) {
+                                eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                                process::exit(1);
+                            }
+                        }
+                        Err(diags) => {
+                            eprintln!(
+                                "{}",
+                                render_diagnostics(&diags, &file_path, &source, error_format)
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
                 let warns = zev::collect_warnings_file(path);
                 if !warns.is_empty() {
                     eprint!(
@@ -607,6 +638,28 @@ fn main() {
         "build" => match compile_file(path, opts) {
             Ok(bin) => {
                 maybe_update_lockfile(path);
+                if let Some(ref hpath) = emit_header {
+                    match zev::emit_c_header_file(path) {
+                        Ok(hdr) => {
+                            if let Some(parent) = hpath.parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            if let Err(e) = fs::write(hpath, hdr) {
+                                eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                                process::exit(1);
+                            }
+                        }
+                        Err(diags) => {
+                            eprintln!(
+                                "{}",
+                                render_diagnostics(&diags, &file_path, &source, error_format)
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
                 if dump_ir {
                     print!("{}", bin.ir);
                 }
@@ -1064,7 +1117,7 @@ fn print_usage() {
     eprintln!("  zev init      [--lib]");
     eprintln!("  zev doc       [file.zev|std.<mod>|pkg] [--compact|--json]");
     eprintln!("  zev map       [query] [--json]  (search fn/struct/enum/trait & builtin signatures)");
-    eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json]");
+    eprintln!("  zev build     [file.zev] [-o <out>] [--target <triple>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--dump-ir] [--dump-asm] [--json]");
     eprintln!("  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--dump-ir] [--dump-asm] [--json] [-- <args...>]");
     eprintln!("  zev check     [file.zev] [--dump-ir] [--json]");
     eprintln!("  zev test      [file.zev|dir] [--target <triple>] [--release] [--json]");
