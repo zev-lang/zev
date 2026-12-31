@@ -73,6 +73,7 @@ pub struct AsmOutput {
     pub code: Vec<u8>,
     pub entry_offset: usize,
     pub func_syms: Vec<(String, u64, u64)>,
+    pub func_locs: Vec<(u64, u64, String, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -526,16 +527,28 @@ pub fn compile_module_for_target_with_opts(
             .collect();
         sorted.sort_by_key(|(_, off)| *off);
         let mut func_syms = Vec::with_capacity(sorted.len());
+        let loc_map: HashMap<&str, (&str, u32)> = module
+            .funcs
+            .iter()
+            .filter_map(|f| f.file.as_deref().map(|fp| (f.name.as_str(), (fp, f.line))))
+            .collect();
+        let mut func_locs = Vec::new();
         for i in 0..sorted.len() {
             let (ref name, off) = sorted[i];
             let end = sorted.get(i + 1).map(|(_, o)| *o).unwrap_or(trap_offset);
             let size = end.saturating_sub(off) as u64;
             func_syms.push((name.clone(), off as u64, size));
+            if let Some(&(fp, ln)) = loc_map.get(name.as_str())
+                && ln > 0
+            {
+                func_locs.push((off as u64, size, fp.to_string(), ln));
+            }
         }
         Ok(AsmOutput {
             code: enc.code,
             entry_offset,
             func_syms,
+            func_locs,
         })
     } else {
         Err(diags)

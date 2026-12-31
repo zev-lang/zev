@@ -317,7 +317,13 @@ pub(crate) fn compile_program_owned_ext(
         Target::LinuxX86_64 => {
             let a = backend::x86_64::compile_module_for_target_with_opts(&ir, opts.target, trace)?;
             let b = if symbols {
-                elf::emit_elf64_with_symbols(&a.code, a.entry_offset, 0x3E, &a.func_syms)
+                elf::emit_elf64_with_symbols(
+                    &a.code,
+                    a.entry_offset,
+                    0x3E,
+                    &a.func_syms,
+                    &a.func_locs,
+                )
             } else {
                 elf::emit_elf64(&a.code, a.entry_offset)
             };
@@ -336,7 +342,13 @@ pub(crate) fn compile_program_owned_ext(
         Target::LinuxAarch64 => {
             let a = backend::aarch64::compile_module_for_target_with_opts(&ir, opts.target, trace)?;
             let b = if symbols {
-                elf::emit_elf64_with_symbols(&a.code, a.entry_offset, 0xB7, &a.func_syms)
+                elf::emit_elf64_with_symbols(
+                    &a.code,
+                    a.entry_offset,
+                    0xB7,
+                    &a.func_syms,
+                    &a.func_locs,
+                )
             } else {
                 elf::emit_elf64_aarch64(&a.code, a.entry_offset)
             };

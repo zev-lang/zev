@@ -183,12 +183,13 @@ pub fn compile_module_for_target_with_opts(
     target: Target,
     trace: bool,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
-    let (code, entry_offset, _relocs, _exports, func_syms) =
+    let (code, entry_offset, _relocs, _exports, func_syms, func_locs) =
         compile_module_inner(module, target, false, trace)?;
     Ok(AsmOutput {
         code,
         entry_offset,
         func_syms,
+        func_locs,
     })
 }
 
@@ -196,7 +197,7 @@ pub fn compile_module_object(
     module: &IrModule,
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
-    let (text, main_offset, relocs, export_syms, _syms) =
+    let (text, main_offset, relocs, export_syms, _syms, _locs) =
         compile_module_inner(module, target, true, false)?;
     Ok(crate::format::obj::ObjInput {
         text,
@@ -214,6 +215,7 @@ type CompiledModule = (
     Vec<crate::format::obj::ObjReloc>,
     Vec<(String, u64)>,
     Vec<(String, u64, u64)>,
+    Vec<(u64, u64, String, u32)>,
 );
 
 fn compile_module_inner(
@@ -471,13 +473,32 @@ fn compile_module_inner(
             .chain(std::iter::once(("_start".to_string(), entry_offset)))
             .collect();
         sorted.sort_by_key(|(_, off)| *off);
+        let loc_map: HashMap<&str, (&str, u32)> = module
+            .funcs
+            .iter()
+            .filter_map(|f| f.file.as_deref().map(|fp| (f.name.as_str(), (fp, f.line))))
+            .collect();
         let mut func_syms = Vec::with_capacity(sorted.len());
+        let mut func_locs = Vec::new();
         for i in 0..sorted.len() {
             let (ref name, off) = sorted[i];
             let end = sorted.get(i + 1).map(|(_, o)| *o).unwrap_or(trap_offset);
-            func_syms.push((name.clone(), off as u64, end.saturating_sub(off) as u64));
+            let size = end.saturating_sub(off) as u64;
+            func_syms.push((name.clone(), off as u64, size));
+            if let Some(&(fp, ln)) = loc_map.get(name.as_str())
+                && ln > 0
+            {
+                func_locs.push((off as u64, size, fp.to_string(), ln));
+            }
         }
-        Ok((enc.code, entry_offset, relocs, export_syms, func_syms))
+        Ok((
+            enc.code,
+            entry_offset,
+            relocs,
+            export_syms,
+            func_syms,
+            func_locs,
+        ))
     } else {
         Err(diags)
     }
