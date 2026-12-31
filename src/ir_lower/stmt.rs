@@ -235,6 +235,22 @@ impl<'a> FuncLowerer<'a> {
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
+        let stmt_span = match stmt {
+            Stmt::Let { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::If { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::ForRange { span, .. }
+            | Stmt::Match { span, .. }
+            | Stmt::Region { span, .. }
+            | Stmt::Unsafe { span, .. }
+            | Stmt::Defer { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::Break { span }
+            | Stmt::Continue { span }
+            | Stmt::Expr { span, .. } => *span,
+        };
+        self.set_stmt_line(stmt_span);
         match stmt {
             Stmt::Let { name, init, ty, .. } => {
                 if let ExprKind::StructInit {

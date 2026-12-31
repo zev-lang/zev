@@ -249,6 +249,7 @@ pub(super) fn compile_func(
     use_region_cache: bool,
     trace: bool,
     trap_msgs: &mut Vec<Vec<u8>>,
+    stmt_locs: &mut Vec<(u64, u64, String, u32)>,
 ) {
     let has_call = func_has_call(func);
     let is_pure_leaf = !has_call && func_is_pure_leaf(func);
@@ -567,7 +568,24 @@ pub(super) fn compile_func(
             continue;
         }
 
+        let mut last_line: u32 = 0;
         for (inst_idx, inst) in bb.insts[..inst_count].iter().enumerate() {
+            if let Some(ref fp) = func.file
+                && let Some(&ln) = bb.inst_lines.get(inst_idx)
+                && ln > 0
+                && ln != last_line
+            {
+                let cur_off = ctx.enc.len() as u64;
+                if let Some(prev) = stmt_locs.last_mut()
+                    && prev.0 == cur_off
+                {
+                    prev.2 = fp.clone();
+                    prev.3 = ln;
+                } else {
+                    stmt_locs.push((cur_off, 0, fp.clone(), ln));
+                }
+                last_line = ln;
+            }
             ctx.emit_inst(inst, bb, inst_idx, inst_count);
         }
 

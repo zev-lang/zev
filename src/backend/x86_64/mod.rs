@@ -245,6 +245,7 @@ pub fn compile_module_for_target_with_opts(
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
     let mut trap_msgs: Vec<Vec<u8>> = Vec::new();
+    let mut stmt_locs: Vec<(u64, u64, String, u32)> = Vec::new();
     let enable_trace = trace && target != Target::WindowsX86_64;
 
     let empty_externs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -261,6 +262,7 @@ pub fn compile_module_for_target_with_opts(
             true,
             enable_trace,
             &mut trap_msgs,
+            &mut stmt_locs,
         );
     }
 
@@ -544,11 +546,16 @@ pub fn compile_module_for_target_with_opts(
                 func_locs.push((off as u64, size, fp.to_string(), ln));
             }
         }
+        let final_locs = if !stmt_locs.is_empty() {
+            stmt_locs
+        } else {
+            func_locs
+        };
         Ok(AsmOutput {
             code: enc.code,
             entry_offset,
             func_syms,
-            func_locs,
+            func_locs: final_locs,
         })
     } else {
         Err(diags)
@@ -580,6 +587,7 @@ pub fn compile_module_object_for_target(
     let extern_syms_set: std::collections::HashSet<String> =
         module.externs.iter().cloned().collect();
     let mut obj_trap_msgs: Vec<Vec<u8>> = Vec::new();
+    let mut obj_stmt_locs: Vec<(u64, u64, String, u32)> = Vec::new();
     for (func_idx, func) in module.funcs.iter().enumerate() {
         func_offsets.insert(func.name.clone(), enc.len());
         compile_func(
@@ -593,6 +601,7 @@ pub fn compile_module_object_for_target(
             false,
             false,
             &mut obj_trap_msgs,
+            &mut obj_stmt_locs,
         );
     }
 

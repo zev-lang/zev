@@ -81,6 +81,8 @@ pub struct IrFunc {
 pub struct BasicBlock {
     pub id: BlockId,
     pub insts: Vec<Inst>,
+    /// Optional 1-indexed source line for each instruction (populated only under `--symbols`).
+    pub inst_lines: Vec<u32>,
     pub term: Terminator,
 }
 

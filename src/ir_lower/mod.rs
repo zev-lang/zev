@@ -11,7 +11,33 @@ use crate::ir::*;
 use crate::sema::{EnumLayout, SemaResult, StructLayout};
 
 pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrModule {
+    lower_with_lines(program, sema, check_overflow, false)
+}
+
+pub fn lower_with_lines(
+    program: &Program,
+    sema: &SemaResult,
+    check_overflow: bool,
+    record_lines: bool,
+) -> IrModule {
     let mut strings: Vec<Vec<u8>> = Vec::new();
+    let mut line_starts_cache: HashMap<String, Vec<usize>> = HashMap::new();
+    if record_lines {
+        for fd in &program.functions {
+            if let Some(ref fp) = fd.file
+                && !line_starts_cache.contains_key(fp)
+                && let Ok(src) = std::fs::read_to_string(fp)
+            {
+                let mut starts = vec![0usize];
+                for (idx, b) in src.bytes().enumerate() {
+                    if b == b'\n' {
+                        starts.push(idx + 1);
+                    }
+                }
+                line_starts_cache.insert(fp.clone(), starts);
+            }
+        }
+    }
     let mut func_ret_tys: HashMap<String, IrType> = program
         .functions
         .iter()
@@ -98,6 +124,13 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             },
             sret_slot: None,
             check_overflow,
+            record_lines,
+            cur_line: f.line,
+            cur_file_line_starts: if record_lines {
+                f.file.as_ref().and_then(|fp| line_starts_cache.get(fp))
+            } else {
+                None
+            },
             func_ret_tys: &func_ret_tys,
             func_ast_ret_tys: &func_ast_ret_tys,
             func_param_tys: &func_param_tys,
@@ -293,6 +326,9 @@ pub(super) struct FuncLowerer<'a> {
     pub(super) ret_ty: Type,
     pub(super) sret_slot: Option<SlotId>,
     pub(super) check_overflow: bool,
+    pub(super) record_lines: bool,
+    pub(super) cur_line: u32,
+    pub(super) cur_file_line_starts: Option<&'a Vec<usize>>,
     pub(super) func_ret_tys: &'a HashMap<String, IrType>,
     pub(super) func_ast_ret_tys: &'a HashMap<String, Type>,
     pub(super) func_param_tys: &'a HashMap<String, Vec<Type>>,
@@ -327,9 +363,21 @@ impl<'a> FuncLowerer<'a> {
         self.func.blocks.push(BasicBlock {
             id,
             insts: Vec::new(),
+            inst_lines: Vec::new(),
             term: Terminator::Unreachable,
         });
         id
+    }
+
+    pub(super) fn set_stmt_line(&mut self, span: crate::diag::Span) {
+        if !self.record_lines {
+            return;
+        }
+        if let Some(starts) = self.cur_file_line_starts {
+            let off = span.start as usize;
+            let idx = starts.partition_point(|&s| s <= off);
+            self.cur_line = idx.max(1) as u32;
+        }
     }
 
     pub(super) fn cur_block(&mut self) -> &mut BasicBlock {
@@ -338,7 +386,13 @@ impl<'a> FuncLowerer<'a> {
 
     pub(super) fn emit(&mut self, inst: Inst) {
         if matches!(self.cur_block().term, Terminator::Unreachable) {
-            self.cur_block().insts.push(inst);
+            let line = self.cur_line;
+            let rec = self.record_lines;
+            let bb = self.cur_block();
+            bb.insts.push(inst);
+            if rec {
+                bb.inst_lines.push(line);
+            }
         }
     }
 

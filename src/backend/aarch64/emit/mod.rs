@@ -80,6 +80,7 @@ impl<'a> EmitCtx<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compile_func(
     enc: &mut Encoder,
     func_idx: usize,
@@ -88,6 +89,7 @@ pub(super) fn compile_func(
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     trace: bool,
     trap_msgs: &mut Vec<Vec<u8>>,
+    stmt_locs: &mut Vec<(u64, u64, String, u32)>,
 ) {
     // Promote hot non-address-taken 1-word slots into callee-saved regs (X20..=X26).
     let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
@@ -171,7 +173,24 @@ pub(super) fn compile_func(
         block_offsets.insert((func_idx, bb.id), ctx.enc.byte_len());
         let next_bb_id = func.blocks.get(bb_pos + 1).map(|b| b.id);
 
-        for inst in &bb.insts {
+        let mut last_line: u32 = 0;
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            if let Some(ref fp) = func.file
+                && let Some(&ln) = bb.inst_lines.get(inst_idx)
+                && ln > 0
+                && ln != last_line
+            {
+                let cur_off = ctx.enc.byte_len() as u64;
+                if let Some(prev) = stmt_locs.last_mut()
+                    && prev.0 == cur_off
+                {
+                    prev.2 = fp.clone();
+                    prev.3 = ln;
+                } else {
+                    stmt_locs.push((cur_off, 0, fp.clone(), ln));
+                }
+                last_line = ln;
+            }
             if ctx.emit_alu(inst) || ctx.emit_mem(inst) || ctx.emit_sys(inst) {
                 continue;
             }

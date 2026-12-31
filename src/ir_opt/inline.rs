@@ -380,6 +380,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                     cloned.push(BasicBlock {
                         id: map_bb(lb.id),
                         insts,
+                        inst_lines: Vec::new(),
                         term,
                     });
                 }
@@ -392,6 +393,7 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
                 cloned.push(BasicBlock {
                     id: cont_id,
                     insts: cont_insts,
+                    inst_lines: Vec::new(),
                     term: orig_term,
                 });
 

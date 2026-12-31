@@ -247,6 +247,7 @@ fn compile_module_inner(
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
     let mut trap_msgs: Vec<Vec<u8>> = Vec::new();
+    let mut stmt_locs: Vec<(u64, u64, String, u32)> = Vec::new();
     let enable_trace = trace && !is_object;
 
     for (func_idx, func) in module.funcs.iter().enumerate() {
@@ -263,6 +264,7 @@ fn compile_module_inner(
             &mut block_offsets,
             enable_trace,
             &mut trap_msgs,
+            &mut stmt_locs,
         );
     }
 
@@ -491,13 +493,18 @@ fn compile_module_inner(
                 func_locs.push((off as u64, size, fp.to_string(), ln));
             }
         }
+        let final_locs = if !stmt_locs.is_empty() {
+            stmt_locs
+        } else {
+            func_locs
+        };
         Ok((
             enc.code,
             entry_offset,
             relocs,
             export_syms,
             func_syms,
-            func_locs,
+            final_locs,
         ))
     } else {
         Err(diags)

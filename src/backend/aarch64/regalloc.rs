@@ -66,6 +66,7 @@ mod tests {
                         slot: SlotId(2),
                     },
                 ],
+                inst_lines: Vec::new(),
                 term: Terminator::Ret(Some(VReg(1))),
             }],
         };

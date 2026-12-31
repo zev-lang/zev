@@ -276,8 +276,9 @@ pub(crate) fn compile_program_owned_ext(
     mono::monomorphize(&mut ast)?;
     closures::expand_closures(&mut ast)?;
     let sema_res = sema::check(&ast)?;
-    let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
-    if opts.optimize {
+    let record_lines = symbols && opts.check_overflow;
+    let mut ir = ir_lower::lower_with_lines(&ast, &sema_res, opts.check_overflow, record_lines);
+    if opts.optimize && !record_lines {
         ir_opt::optimize(&mut ir);
     }
     if opts.target == Target::Wasm32 {

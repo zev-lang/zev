@@ -152,6 +152,7 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
                 src: zero_v,
             },
         ],
+        inst_lines: Vec::new(),
         term: Terminator::Br(loop_entry),
     };
 
@@ -375,6 +376,7 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
                     rhs: i_v,
                 },
             ],
+            inst_lines: Vec::new(),
             term: Terminator::CondBr {
                 cond: c_v,
                 then_bb: fast_ret_id,
@@ -384,6 +386,7 @@ fn optimize_accumulator_tail_calls(func: &mut IrFunc) {
         let fast_ret = BasicBlock {
             id: fast_ret_id,
             insts: vec![fast_ret_inst.0],
+            inst_lines: Vec::new(),
             term: Terminator::Ret(Some(fast_ret_inst.1)),
         };
         Some((fast_entry, fast_ret, else_bb))

@@ -378,6 +378,7 @@ pub(in crate::ir_opt) fn hoist_loop_range_guards(func: &mut IrFunc) {
                 BasicBlock {
                     id: guard_id,
                     insts: guard_insts,
+                    inst_lines: Vec::new(),
                     term: Terminator::Br(else_bb),
                 },
             ));
@@ -629,11 +630,13 @@ pub(in crate::ir_opt) fn hoist_loop_range_guards(func: &mut IrFunc) {
                 },
                 Inst::BoundsCheck { idx: last, len: lv },
             ],
+            inst_lines: Vec::new(),
             term: Terminator::Br(cont_id),
         };
         let cont_bb = BasicBlock {
             id: cont_id,
             insts: orig_entry_insts,
+            inst_lines: Vec::new(),
             term: orig_entry_term,
         };
         func.blocks.insert(1, cont_bb);
