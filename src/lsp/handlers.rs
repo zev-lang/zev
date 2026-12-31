@@ -318,6 +318,7 @@ pub(super) fn handle_semantic_tokens(docs: &HashMap<String, String>, params: Opt
             | TokenKind::Return
             | TokenKind::Region
             | TokenKind::Unsafe
+            | TokenKind::Defer
             | TokenKind::Requires
             | TokenKind::Ensures
             | TokenKind::Import

@@ -16,6 +16,7 @@ pub(super) struct Checker {
     pub(super) current_file: Option<String>,
     pub(super) loop_depth: usize,
     pub(super) unsafe_depth: usize,
+    pub(super) defer_depth: usize,
     pub(super) diags: Vec<Diagnostic>,
 }
 
@@ -130,6 +131,7 @@ impl Checker {
         self.current_file = f.file.clone();
         self.loop_depth = 0;
         self.unsafe_depth = 0;
+        self.defer_depth = 0;
         self.regions.clear();
         self.push_scope();
         for p in &f.params {
@@ -737,7 +739,20 @@ impl Checker {
                 self.unsafe_depth -= 1;
                 returns
             }
+            Stmt::Defer { body, .. } => {
+                self.defer_depth += 1;
+                let _ = self.check_block(body);
+                self.defer_depth -= 1;
+                false
+            }
             Stmt::Return { value, span } => {
+                if self.defer_depth > 0 {
+                    self.diags.push(Diagnostic::new(
+                        "Z1007",
+                        "'return' is not allowed inside a 'defer' block",
+                        *span,
+                    ));
+                }
                 if let Some(expr) = value
                     && self.expr_region_origin(expr).is_some() {
                         self.diags.push(
@@ -774,7 +789,13 @@ impl Checker {
                 true
             }
             Stmt::Break { span } => {
-                if self.loop_depth == 0 {
+                if self.defer_depth > 0 {
+                    self.diags.push(Diagnostic::new(
+                        "Z1007",
+                        "'break' is not allowed inside a 'defer' block",
+                        *span,
+                    ));
+                } else if self.loop_depth == 0 {
                     self.diags.push(Diagnostic::new(
                         "Z1007",
                         "'break' used outside of loop",
@@ -784,7 +805,13 @@ impl Checker {
                 false
             }
             Stmt::Continue { span } => {
-                if self.loop_depth == 0 {
+                if self.defer_depth > 0 {
+                    self.diags.push(Diagnostic::new(
+                        "Z1007",
+                        "'continue' is not allowed inside a 'defer' block",
+                        *span,
+                    ));
+                } else if self.loop_depth == 0 {
                     self.diags.push(Diagnostic::new(
                         "Z1007",
                         "'continue' used outside of loop",

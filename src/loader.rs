@@ -242,7 +242,7 @@ fn expand_include_str_stmt(
                 expand_include_str_block(&mut arm.body, base_dir, file_label)?;
             }
         }
-        Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } => {
+        Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Defer { body, .. } => {
             expand_include_str_block(body, base_dir, file_label)?
         }
         Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}

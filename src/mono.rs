@@ -416,7 +416,9 @@ fn subst_block(block: &mut Block, map: &HashMap<String, Type>) {
                     subst_block(&mut arm.body, map);
                 }
             }
-            Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } => subst_block(body, map),
+            Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Defer { body, .. } => {
+                subst_block(body, map)
+            }
             Stmt::Return { value, .. } => {
                 if let Some(e) = value {
                     subst_expr(e, map);
@@ -541,7 +543,9 @@ fn rewrite_block(ctx: &mut MonoCtx, block: &mut Block) {
                     rewrite_block(ctx, &mut arm.body);
                 }
             }
-            Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } => rewrite_block(ctx, body),
+            Stmt::Region { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Defer { body, .. } => {
+                rewrite_block(ctx, body)
+            }
             Stmt::Return { value, .. } => {
                 if let Some(e) = value {
                     rewrite_expr(ctx, e);

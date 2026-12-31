@@ -83,6 +83,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             regions: Vec::new(),
+            defers: Vec::new(),
             ensures: if check_overflow {
                 f.ensures.clone()
             } else {
@@ -268,6 +269,7 @@ pub(super) struct VarBinding {
 pub(super) struct LoopTargets {
     pub(super) break_bb: BlockId,
     pub(super) continue_bb: BlockId,
+    pub(super) defer_depth: usize,
 }
 
 pub(super) struct ActiveRegion {
@@ -281,6 +283,7 @@ pub(super) struct FuncLowerer<'a> {
     pub(super) scopes: Vec<HashMap<String, VarBinding>>,
     pub(super) loops: Vec<LoopTargets>,
     pub(super) regions: Vec<ActiveRegion>,
+    pub(super) defers: Vec<Vec<Block>>,
     pub(super) ensures: Vec<Expr>,
     pub(super) ret_ty: Type,
     pub(super) sret_slot: Option<SlotId>,
@@ -409,13 +412,41 @@ impl<'a> FuncLowerer<'a> {
             .expect("sema validated struct field")
     }
 
+    pub(super) fn run_defers_from(&mut self, from_depth: usize) {
+        if self.defers.len() <= from_depth {
+            return;
+        }
+        let saved: Vec<Vec<Block>> = self.defers[from_depth..].to_vec();
+        let keep: Vec<Vec<Block>> = self.defers[..from_depth].to_vec();
+        let prev_defers = std::mem::replace(&mut self.defers, keep);
+        for scope in saved.into_iter().rev() {
+            for body in scope.into_iter().rev() {
+                if self.is_terminated() {
+                    break;
+                }
+                self.lower_block(&body);
+            }
+        }
+        self.defers = prev_defers;
+    }
+
     pub(super) fn lower_block(&mut self, block: &Block) {
         self.push_scope();
+        self.defers.push(Vec::new());
         for stmt in &block.stmts {
             if self.is_terminated() {
                 break;
             }
             self.lower_stmt(stmt);
+        }
+        let scope_defers = self.defers.pop().unwrap_or_default();
+        if !self.is_terminated() {
+            for body in scope_defers.into_iter().rev() {
+                if self.is_terminated() {
+                    break;
+                }
+                self.lower_block(&body);
+            }
         }
         self.pop_scope();
     }

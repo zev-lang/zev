@@ -1,0 +1,85 @@
+fn push_digit(log: mut Vec[i64], d: i64) {
+    log.push(d)
+}
+
+@test
+fn test_defer_lifo_order() -> i64 {
+    region r {
+        var log = Vec[i64].with_cap(r, 8)
+        defer {
+            push_digit(mut log, 1)
+        }
+        defer {
+            push_digit(mut log, 2)
+        }
+        push_digit(mut log, 9)
+        if log.len() != 1 || log[0] != 9 {
+            return 1
+        }
+        region inner {
+            defer {
+                push_digit(mut log, 3)
+            }
+            push_digit(mut log, 8)
+        }
+        if log.len() != 3 || log[1] != 8 || log[2] != 3 {
+            return 2
+        }
+        return 0
+    }
+}
+
+fn early_return_with_defer(log: mut Vec[i64]) -> i64 {
+    var x = 42
+    defer {
+        push_digit(mut log, 7)
+        x = 99
+    }
+    return x
+}
+
+@test
+fn test_defer_on_return_preserves_value() -> i64 {
+    region r {
+        var log = Vec[i64].with_cap(r, 4)
+        let got = early_return_with_defer(mut log)
+        if got != 42 {
+            return 1
+        }
+        if log.len() != 1 || log[0] != 7 {
+            return 2
+        }
+        return 0
+    }
+}
+
+@test
+fn test_defer_on_break_and_continue() -> i64 {
+    region r {
+        var log = Vec[i64].with_cap(r, 16)
+        var i = 0
+        while i < 4 {
+            defer {
+                push_digit(mut log, i + 10)
+            }
+            i += 1
+            if i == 2 {
+                continue
+            }
+            if i == 3 {
+                break
+            }
+            push_digit(mut log, i)
+        }
+        // iter 0: push 1, defer -> 11
+        // iter 1: continue -> defer -> 12
+        // iter 2: break -> defer -> 13
+        if log.len() != 4 {
+            return 1
+        }
+        if log[0] != 1 || log[1] != 11 || log[2] != 12 || log[3] != 13 {
+            return 2
+        }
+        return 0
+    }
+}

@@ -367,6 +367,10 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    Defer {
+        body: Block,
+        span: Span,
+    },
     Return {
         value: Option<Expr>,
         span: Span,

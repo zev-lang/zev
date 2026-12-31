@@ -479,9 +479,11 @@ impl<'a> FuncLowerer<'a> {
                     else_bb: exit_bb,
                 });
 
+                let defer_depth = self.defers.len();
                 self.loops.push(LoopTargets {
                     break_bb: exit_bb,
                     continue_bb: cond_bb,
+                    defer_depth,
                 });
                 self.cur_bb = body_bb;
                 self.lower_block(body);
@@ -545,9 +547,11 @@ impl<'a> FuncLowerer<'a> {
 
                 self.push_scope();
                 self.define_var(var.clone(), var_slot, Type::I64);
+                let defer_depth = self.defers.len();
                 self.loops.push(LoopTargets {
                     break_bb: exit_bb,
                     continue_bb: step_bb,
+                    defer_depth,
                 });
                 self.cur_bb = body_bb;
                 self.lower_block(body);
@@ -893,6 +897,11 @@ impl<'a> FuncLowerer<'a> {
             Stmt::Unsafe { body, .. } => {
                 self.lower_block(body);
             }
+            Stmt::Defer { body, .. } => {
+                if let Some(top) = self.defers.last_mut() {
+                    top.push(body.clone());
+                }
+            }
             Stmt::Region { name, body, .. } => {
                 let state_slot = self.new_slot(2); // [base_ptr, cursor_ptr]
                 self.emit(Inst::RegionEnter { state_slot });
@@ -917,6 +926,7 @@ impl<'a> FuncLowerer<'a> {
                     });
                     let rt = self.ret_ty.clone();
                     self.lower_sret_into(dst_ptr, expr, &rt);
+                    self.run_defers_from(0);
                     let active: Vec<SlotId> =
                         self.regions.iter().rev().map(|r| r.state_slot).collect();
                     for state_slot in active {
@@ -928,6 +938,25 @@ impl<'a> FuncLowerer<'a> {
                 if self.ret_ty.is_triple_ty() {
                     let expr = value.as_ref().expect("sema checked return value");
                     let (tag, w1, w2) = self.lower_triple_expr(expr);
+                    let ts = self.new_slot(1);
+                    let w1s = self.new_slot(1);
+                    let w2s = self.new_slot(1);
+                    let has_defers = self.defers.iter().any(|d| !d.is_empty());
+                    let (tag, w1, w2) = if has_defers {
+                        self.emit(Inst::StoreSlot { slot: ts, src: tag });
+                        self.emit(Inst::StoreSlot { slot: w1s, src: w1 });
+                        self.emit(Inst::StoreSlot { slot: w2s, src: w2 });
+                        self.run_defers_from(0);
+                        let t2 = self.new_vreg();
+                        let a2 = self.new_vreg();
+                        let b2 = self.new_vreg();
+                        self.emit(Inst::LoadSlot { dst: t2, slot: ts });
+                        self.emit(Inst::LoadSlot { dst: a2, slot: w1s });
+                        self.emit(Inst::LoadSlot { dst: b2, slot: w2s });
+                        (t2, a2, b2)
+                    } else {
+                        (tag, w1, w2)
+                    };
                     let active: Vec<SlotId> =
                         self.regions.iter().rev().map(|r| r.state_slot).collect();
                     for state_slot in active {
@@ -942,6 +971,21 @@ impl<'a> FuncLowerer<'a> {
                 ) {
                     let expr = value.as_ref().expect("sema checked return value");
                     let (tag, val) = self.lower_pair_expr(expr);
+                    let has_defers = self.defers.iter().any(|d| !d.is_empty());
+                    let (tag, val) = if has_defers {
+                        let ts = self.new_slot(1);
+                        let vs = self.new_slot(1);
+                        self.emit(Inst::StoreSlot { slot: ts, src: tag });
+                        self.emit(Inst::StoreSlot { slot: vs, src: val });
+                        self.run_defers_from(0);
+                        let t2 = self.new_vreg();
+                        let v2 = self.new_vreg();
+                        self.emit(Inst::LoadSlot { dst: t2, slot: ts });
+                        self.emit(Inst::LoadSlot { dst: v2, slot: vs });
+                        (t2, v2)
+                    } else {
+                        (tag, val)
+                    };
                     let active: Vec<SlotId> =
                         self.regions.iter().rev().map(|r| r.state_slot).collect();
                     for state_slot in active {
@@ -987,6 +1031,24 @@ impl<'a> FuncLowerer<'a> {
                         v = Some(reloaded);
                     }
                 }
+                if self.defers.iter().any(|d| !d.is_empty()) {
+                    let res_slot = self.new_slot(1);
+                    if let Some(rv) = v {
+                        self.emit(Inst::StoreSlot {
+                            slot: res_slot,
+                            src: rv,
+                        });
+                    }
+                    self.run_defers_from(0);
+                    if v.is_some() {
+                        let reloaded = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: reloaded,
+                            slot: res_slot,
+                        });
+                        v = Some(reloaded);
+                    }
+                }
                 // Cleanly unmap all active lexical regions in reverse order before returning
                 let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
                 for state_slot in active {
@@ -995,11 +1057,19 @@ impl<'a> FuncLowerer<'a> {
                 self.set_term(Terminator::Ret(v));
             }
             Stmt::Break { .. } => {
-                let target = self.loops.last().expect("sema checks loop").break_bb;
+                let (target, defer_depth) = {
+                    let lp = self.loops.last().expect("sema checks loop");
+                    (lp.break_bb, lp.defer_depth)
+                };
+                self.run_defers_from(defer_depth);
                 self.set_term(Terminator::Br(target));
             }
             Stmt::Continue { .. } => {
-                let target = self.loops.last().expect("sema checks loop").continue_bb;
+                let (target, defer_depth) = {
+                    let lp = self.loops.last().expect("sema checks loop");
+                    (lp.continue_bb, lp.defer_depth)
+                };
+                self.run_defers_from(defer_depth);
                 self.set_term(Terminator::Br(target));
             }
             Stmt::Expr { expr, .. } => {

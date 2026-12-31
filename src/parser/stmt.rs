@@ -73,6 +73,7 @@ impl Parser {
             TokenKind::Match => self.parse_match(),
             TokenKind::Region => self.parse_region(),
             TokenKind::Unsafe => self.parse_unsafe(),
+            TokenKind::Defer => self.parse_defer(),
             TokenKind::Return => self.parse_return(),
             TokenKind::Break => {
                 let tok = self.advance();
@@ -468,7 +469,8 @@ impl Parser {
                     | Stmt::ForRange { span, .. }
                     | Stmt::Match { span, .. }
                     | Stmt::Region { span, .. }
-                    | Stmt::Unsafe { span, .. } => *span,
+                    | Stmt::Unsafe { span, .. }
+                    | Stmt::Defer { span, .. } => *span,
                 };
                 Block {
                     stmts: vec![stmt],
@@ -508,6 +510,15 @@ impl Parser {
         let kw = self.expect(&TokenKind::Unsafe, "'unsafe'")?;
         let body = self.parse_block()?;
         Ok(Stmt::Unsafe {
+            body: body.clone(),
+            span: kw.span.merge(body.span),
+        })
+    }
+
+    fn parse_defer(&mut self) -> Result<Stmt, ()> {
+        let kw = self.expect(&TokenKind::Defer, "'defer'")?;
+        let body = self.parse_block()?;
+        Ok(Stmt::Defer {
             body: body.clone(),
             span: kw.span.merge(body.span),
         })
