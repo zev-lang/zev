@@ -24,7 +24,7 @@ use helpers::{
 
 const VADDR_BASE: u64 = 0x0040_0000;
 pub(super) const BSS_VADDR: u64 = 0x0060_0000;
-const CODE_OFFSET: u64 = 0x1000;
+const CODE_OFFSET: u64 = 0xC0;
 const REGION_BYTES: i32 = 1024 * 1024; // 1 MiB lexical bump arena
 
 const ARG_REGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];

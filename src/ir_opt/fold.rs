@@ -99,6 +99,7 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
         let mut const_ints: HashMap<VReg, i64> = HashMap::new();
         let mut const_bools: HashMap<VReg, bool> = HashMap::new();
         let mut const_floats: HashMap<VReg, f64> = HashMap::new();
+        let mut u8_vregs: std::collections::HashSet<VReg> = std::collections::HashSet::new();
         let mut copies: HashMap<VReg, VReg> = HashMap::new();
         let mut next_temp = func.next_vreg;
         let mut extra_insts: Vec<(usize, Inst)> = Vec::new();
@@ -114,6 +115,10 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                 }
                 Inst::ConstBool { dst, val } => {
                     const_bools.insert(dst, val);
+                    None
+                }
+                Inst::StrByteAt { dst, .. } | Inst::PtrReadU8 { dst, .. } => {
+                    u8_vregs.insert(dst);
                     None
                 }
                 Inst::Neg { dst, src } => const_ints
@@ -380,7 +385,21 @@ pub(super) fn fold_and_strength_reduce(func: &mut IrFunc) {
                     } else if const_ints.get(&lhs) == Some(&-1) {
                         copies.insert(dst, rhs);
                         None
+                    } else if const_ints.get(&rhs) == Some(&255) && u8_vregs.contains(&lhs) {
+                        // StrByteAt / PtrReadU8 are already zero-extended to 0..=255.
+                        copies.insert(dst, lhs);
+                        u8_vregs.insert(dst);
+                        None
+                    } else if const_ints.get(&lhs) == Some(&255) && u8_vregs.contains(&rhs) {
+                        copies.insert(dst, rhs);
+                        u8_vregs.insert(dst);
+                        None
                     } else {
+                        if matches!(const_ints.get(&rhs), Some(0..=255))
+                            || matches!(const_ints.get(&lhs), Some(0..=255))
+                        {
+                            u8_vregs.insert(dst);
+                        }
                         None
                     }
                 }

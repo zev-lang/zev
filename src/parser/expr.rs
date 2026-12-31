@@ -269,7 +269,7 @@ impl Parser {
                             }));
                         }
                         crate::lexer::StrPartTok::ExprSrc(src) => {
-                            let sub_toks = match crate::lexer::lex(&src) {
+                            let mut sub_toks = match crate::lexer::lex(&src) {
                                 Ok(t) => t,
                                 Err(mut ds) => {
                                     for d in &mut ds {
@@ -279,6 +279,9 @@ impl Parser {
                                     return Err(());
                                 }
                             };
+                            for st in &mut sub_toks {
+                                st.span = tok.span;
+                            }
                             let mut sub_parser = Parser {
                                 tokens: sub_toks,
                                 pos: 0,

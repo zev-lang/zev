@@ -420,6 +420,15 @@ pub(super) fn compile_func(
         if skip_blocks.contains(&bb.id) {
             continue;
         }
+        if is_loop_body_block(func, &slot_regs, bb.id) {
+            let rem = ctx.enc.len() & 15;
+            if rem != 0 {
+                let pad = 16 - rem;
+                for _ in 0..pad {
+                    ctx.enc.emit(&[0x90]);
+                }
+            }
+        }
         block_offsets.insert((func_idx, bb.id), ctx.enc.len());
         let next_bb_id = func.blocks.get(bb_pos + 1).map(|b| b.id);
         ctx.val_cache.clear();
@@ -525,6 +534,8 @@ pub(super) fn compile_func(
         }
 
         ctx.emit_term(
+            func,
+            bb.id,
             &bb.term,
             func_idx,
             next_bb_id,
@@ -703,6 +714,8 @@ impl<'a> EmitCtx<'a> {
 
     fn emit_term(
         &mut self,
+        func: &IrFunc,
+        bb_id: BlockId,
         term: &Terminator,
         func_idx: usize,
         next_bb_id: Option<BlockId>,
@@ -739,7 +752,20 @@ impl<'a> EmitCtx<'a> {
                 emit_restore_and_ret(self.enc);
             }
             Terminator::Br(target) => {
-                if next_bb_id != Some(*target) {
+                if let Some((op, lhs_reg, rhs_imm_or_reg, exit_bb)) =
+                    match_invertible_loop_header(func, &self.slot_regs, *target, bb_id)
+                {
+                    match rhs_imm_or_reg {
+                        Ok(imm) => self.enc.emit_cmp_reg_imm32(lhs_reg, imm),
+                        Err(r) => self.enc.emit_cmp_rr(lhs_reg, r),
+                    }
+                    self.enc
+                        .emit_jcc_fixup(op, FixupTarget::Block(func_idx, bb_id));
+                    if next_bb_id != Some(exit_bb) {
+                        self.enc
+                            .emit_jmp_fixup(FixupTarget::Block(func_idx, exit_bb));
+                    }
+                } else if next_bb_id != Some(*target) {
                     self.enc
                         .emit_jmp_fixup(FixupTarget::Block(func_idx, *target));
                 }
@@ -1141,5 +1167,64 @@ fn invert_cmp(op: CmpOp) -> CmpOp {
         CmpOp::Gt => CmpOp::LtEq,
         CmpOp::GtEq => CmpOp::Lt,
     }
+}
+
+/// Check if `hdr_id` is a pure single-comparison loop header that enters `body_id` on true
+/// and exits to `else_bb` on false, using only promoted GPR slots and `i32` constants.
+/// Returns `(cmp_op, lhs_reg, Ok(imm32) | Err(rhs_reg), exit_bb)`.
+fn match_invertible_loop_header(
+    func: &IrFunc,
+    slot_regs: &HashMap<SlotId, Reg>,
+    hdr_id: BlockId,
+    body_id: BlockId,
+) -> Option<(CmpOp, Reg, Result<i32, Reg>, BlockId)> {
+    if hdr_id == body_id {
+        return None;
+    }
+    let hdr = func.blocks.iter().find(|b| b.id == hdr_id)?;
+    let Terminator::CondBr {
+        cond,
+        then_bb,
+        else_bb,
+    } = hdr.term
+    else {
+        return None;
+    };
+    if then_bb != body_id || else_bb == body_id {
+        return None;
+    }
+    let Some(Inst::Cmp { dst, op, lhs, rhs }) = hdr.insts.last() else {
+        return None;
+    };
+    if *dst != cond {
+        return None;
+    }
+    let mut vals: HashMap<VReg, Result<i32, Reg>> = HashMap::new();
+    for inst in &hdr.insts[..hdr.insts.len() - 1] {
+        match *inst {
+            Inst::LoadSlot { dst, slot } => {
+                let &r = slot_regs.get(&slot)?;
+                vals.insert(dst, Err(r));
+            }
+            Inst::ConstInt { dst, val } => {
+                let imm = fits_i32(val)?;
+                vals.insert(dst, Ok(imm));
+            }
+            _ => return None,
+        }
+    }
+    let Err(lhs_reg) = *vals.get(lhs)? else {
+        return None;
+    };
+    let rhs_val = *vals.get(rhs)?;
+    Some((*op, lhs_reg, rhs_val, else_bb))
+}
+
+/// True if any block `b` branches back to a header that loops into `bb_id`.
+fn is_loop_body_block(func: &IrFunc, slot_regs: &HashMap<SlotId, Reg>, bb_id: BlockId) -> bool {
+    let Some(bb) = func.blocks.iter().find(|b| b.id == bb_id) else {
+        return false;
+    };
+    matches!(bb.term, Terminator::Br(target) if match_invertible_loop_header(func, slot_regs, target, bb_id).is_some())
 }
 

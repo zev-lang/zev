@@ -8,7 +8,7 @@ const VADDR_BASE: u64 = 0x0040_0000;
 const BSS_VADDR: u64 = 0x0060_0000;
 const ELF_HEADER_SIZE: u64 = 64;
 const PHDR_SIZE: u64 = 56;
-const CODE_OFFSET: u64 = 0x1000;
+const CODE_OFFSET: u64 = 0xC0;
 
 /// Emit a standalone Linux x86-64 ELF64 executable with zero external dependencies.
 pub fn emit_elf64(code: &[u8], entry_offset: usize) -> Vec<u8> {

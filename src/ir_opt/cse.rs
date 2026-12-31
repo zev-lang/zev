@@ -20,6 +20,7 @@ enum ExprKey {
     Shr(VReg, VReg),
     UShr(VReg, VReg),
     RotR32(VReg, u8),
+    AddrOfSlot(SlotId),
 }
 
 fn canon_pair(a: VReg, b: VReg) -> (VReg, VReg) {
@@ -108,6 +109,7 @@ pub(super) fn local_cse(func: &mut IrFunc) {
             let key_dst: Option<(ExprKey, VReg)> = match *inst {
                 Inst::ConstInt { dst, val } => Some((ExprKey::ConstInt(val), dst)),
                 Inst::ConstBool { dst, val } => Some((ExprKey::ConstBool(val), dst)),
+                Inst::AddrOfSlot { dst, slot } => Some((ExprKey::AddrOfSlot(slot), dst)),
                 Inst::Neg { dst, src } => Some((ExprKey::Neg(src), dst)),
                 Inst::Not { dst, src } => Some((ExprKey::Not(src), dst)),
                 Inst::Add {
