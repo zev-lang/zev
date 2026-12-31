@@ -190,6 +190,30 @@ impl Encoder {
         }
     }
 
+    /// Emit 3-operand non-destructive `lea dst, [base + idx]` (returns false only if both are rsp).
+    pub(super) fn emit_lea_add_rr(&mut self, dst: Reg, base: Reg, idx: Reg) -> bool {
+        let (b, x) = if idx == Reg::Rsp {
+            if base == Reg::Rsp {
+                return false;
+            }
+            (idx, base)
+        } else {
+            (base, idx)
+        };
+        let rex = 0x48
+            | if dst.hi() { 0x04 } else { 0 }
+            | if x.hi() { 0x02 } else { 0 }
+            | if b.hi() { 0x01 } else { 0 };
+        let sib = (x.low() << 3) | b.low();
+        if b.low() == 5 {
+            // rbp / r13 as base requires explicit disp8 = 0
+            self.emit(&[rex, 0x8D, 0x44 | (dst.low() << 3), sib, 0x00]);
+        } else {
+            self.emit(&[rex, 0x8D, 0x04 | (dst.low() << 3), sib]);
+        }
+        true
+    }
+
     pub(super) fn emit_lea_reg_base_disp(&mut self, dst: Reg, base: Reg, disp: i32) {
         let rex = 0x48 | if dst.hi() { 0x04 } else { 0 } | if base.hi() { 0x01 } else { 0 };
         let needs_sib = base.low() == 4;

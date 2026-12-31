@@ -179,6 +179,14 @@ impl<'a> EmitCtx<'a> {
                         self.finish_arith(*dst, target_reg, bb, inst_idx, inst_count);
                         return;
                     }
+                    if let (ValLoc::Reg(r1), ValLoc::Reg(r2)) = (ll, rl)
+                        && r1 != target_reg
+                        && r2 != target_reg
+                        && self.enc.emit_lea_add_rr(target_reg, r1, r2)
+                    {
+                        self.finish_arith(*dst, target_reg, bb, inst_idx, inst_count);
+                        return;
+                    }
                 }
                 let (first, second) = if matches!(rl, ValLoc::Reg(r) if r == target_reg) {
                     (rl, ll)
