@@ -160,9 +160,93 @@ fn mod_sub(a: ref Vec[i64], b: ref Vec[i64], m: ref Vec[i64], out: mut Vec[i64])
     }
 }
 
-// out = (a * b) mod m using clean double-and-add (Russian peasant) mod m.
-// Avoids intermediate overflow completely and is rock-solid for both p and n.
+// Fast unsigned 8x8 -> 16-limb (32-bit each) multiply using signed-i64-safe 16-bit halves.
+fn u256_mul_raw(a: ref Vec[i64], b: ref Vec[i64], c: mut Vec[i64]) {
+    var k = 0
+    while k < 16 { c[k] = 0; k += 1 }
+    var i = 0
+    while i < 8 {
+        let ai = a[i]
+        let a_lo = ai & 0xFFFF
+        let a_hi = (ai >> 16) & 0xFFFF
+        var carry = 0
+        var j = 0
+        while j < 8 {
+            let bj = b[j]
+            let b_lo = bj & 0xFFFF
+            let b_hi = (bj >> 16) & 0xFFFF
+            let p0 = a_lo * b_lo
+            let p1 = a_lo * b_hi
+            let p2 = a_hi * b_lo
+            let p3 = a_hi * b_hi
+            let mid = p1 + p2
+            let lo = (p0 + ((mid & 0xFFFF) << 16)) & 0xFFFFFFFF
+            let mid_carry = (p0 + ((mid & 0xFFFF) << 16)) >> 32
+            let hi = p3 + (mid >> 16) + mid_carry
+            let sum = c[i + j] + lo + carry
+            c[i + j] = sum & 0xFFFFFFFF
+            carry = hi + (sum >> 32)
+            j += 1
+        }
+        c[i + 8] = c[i + 8] + carry
+        i += 1
+    }
+}
+
+// FIPS 186-4 §D.2.3 fast Solinas reduction of 16-limb product `c` mod NIST P-256 prime `p`.
+fn p256_solinas_reduce(c: ref Vec[i64], p: ref Vec[i64], out: mut Vec[i64]) {
+    region r {
+        var acc = Vec[i64].filled(r, 8, 0)
+        // Exact FIPS 186-4 §D.2.3 Solinas reduction (verified for all basis vectors 2^(32*k), k=8..15).
+        acc[0] = c[0] + c[8] + c[9] - c[11] - c[12] - c[13] - c[14]
+        acc[1] = c[1] + c[9] + c[10] - c[12] - c[13] - c[14] - c[15]
+        acc[2] = c[2] + c[10] + c[11] - c[13] - c[14] - c[15]
+        acc[3] = c[3] - c[8] - c[9] + 2 * c[11] + 2 * c[12] + c[13] - c[15]
+        acc[4] = c[4] - c[9] - c[10] + 2 * c[12] + 2 * c[13] + c[14]
+        acc[5] = c[5] - c[10] - c[11] + 2 * c[13] + 2 * c[14] + c[15]
+        acc[6] = c[6] - c[8] - c[9] + c[13] + 3 * c[14] + 2 * c[15]
+        acc[7] = c[7] + c[8] - c[10] - c[11] - c[12] - c[13] + 3 * c[15]
+
+        // Arithmetic carry propagation with floor division by 2^32 (handles negative values safely!)
+        var carry = 0
+        var i = 0
+        while i < 8 {
+            let v = acc[i] + carry
+            let rem = v & 0xFFFFFFFF
+            acc[i] = rem
+            carry = (v - rem) >> 32
+            i += 1
+        }
+        var tmp = Vec[i64].filled(r, 8, 0)
+        while carry > 0 {
+            let br = u256_sub(ref acc, ref p, mut tmp)
+            u256_copy(mut acc, ref tmp)
+            carry -= br
+        }
+        while carry < 0 {
+            let cr = u256_add(ref acc, ref p, mut tmp)
+            u256_copy(mut acc, ref tmp)
+            carry += cr
+        }
+        while u256_cmp(ref acc, ref p) >= 0 {
+            let _ = u256_sub(ref acc, ref p, mut tmp)
+            u256_copy(mut acc, ref tmp)
+        }
+        u256_copy(mut out, ref acc)
+    }
+}
+
+// out = (a * b) mod m.
+// Fast 8x8 + Solinas reduction when m == P-256 prime p; generic Russian-peasant for m == n.
 fn mod_mul(a: ref Vec[i64], b: ref Vec[i64], m: ref Vec[i64], out: mut Vec[i64]) {
+    if m[0] == 0xFFFFFFFF {
+        region r {
+            var c = Vec[i64].filled(r, 16, 0)
+            u256_mul_raw(ref a, ref b, mut c)
+            p256_solinas_reduce(ref c, ref m, mut out)
+        }
+        return
+    }
     region r {
         var res = Vec[i64].filled(r, 8, 0)
         var cur = Vec[i64].filled(r, 8, 0)
