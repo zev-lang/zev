@@ -274,6 +274,17 @@ pub(super) fn compile_func(
         &block_caller_regs,
         &mut vreg_regs,
     );
+    // Also reuse `rdx` for short single-block scalar intervals that do not cross any
+    // clobbering op (calls, div/rem, indexed memory ops, bounds checks).
+    if !slot_regs.values().any(|sr| *sr == Reg::Rdx) {
+        crate::backend::regalloc::linear_scan_scratch_reg(
+            func,
+            &cross_block_vregs,
+            &vreg_uses,
+            Reg::Rdx,
+            &mut vreg_regs,
+        );
+    }
     // Drop callee-saved regs promoted to XMM and caller-saved leaf scratch regs (Rdi, R8..R11).
     used_callee_regs.retain(|r| {
         !matches!(r, Reg::Rdi | Reg::R8 | Reg::R9 | Reg::R10 | Reg::R11)

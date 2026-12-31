@@ -442,3 +442,114 @@ pub(super) fn linear_scan_caller_saved_blocks<R: Copy + Eq + Hash>(
         }
     }
 }
+
+/// Allocate unassigned single-block scalar VRegs into `rdx` for short intervals
+/// that do not cross any instruction which clobbers `rdx` (calls, div/rem, memory
+/// index ops, bounds checks, etc.). Huge win for register-pressured pure leaf
+/// loops like `sha256::digest` where `r9..r11` are all occupied by loop slots.
+pub(super) fn linear_scan_scratch_reg<R: Copy + Eq + Hash>(
+    func: &IrFunc,
+    cross_block_vregs: &HashSet<VReg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    scratch_reg: R,
+    assigned: &mut HashMap<VReg, R>,
+) {
+    for bb in &func.blocks {
+        let mut defs: HashMap<VReg, usize> = HashMap::new();
+        let mut last_use: HashMap<VReg, usize> = HashMap::new();
+        let mut clobbers: Vec<usize> = Vec::new();
+        let mut idx = 0usize;
+
+        for inst in &bb.insts {
+            let cur = idx;
+            if !matches!(
+                inst,
+                Inst::LoadSlot { .. } | Inst::ConstInt { .. } | Inst::ConstBool { .. }
+            ) {
+                idx += 1;
+            }
+            inst.for_each_use(|u| {
+                if defs.contains_key(&u) {
+                    last_use.insert(u, cur);
+                }
+            });
+            let safe_op = matches!(
+                inst,
+                Inst::ConstInt { .. }
+                    | Inst::ConstBool { .. }
+                    | Inst::LoadSlot { .. }
+                    | Inst::StoreSlot { .. }
+                    | Inst::Neg { .. }
+                    | Inst::Not { .. }
+                    | Inst::Add { .. }
+                    | Inst::Sub { .. }
+                    | Inst::Mul { .. }
+                    | Inst::BitAnd { .. }
+                    | Inst::BitOr { .. }
+                    | Inst::BitXor { .. }
+                    | Inst::Shl { .. }
+                    | Inst::Shr { .. }
+                    | Inst::UShr { .. }
+                    | Inst::RotR32 { .. }
+                    | Inst::Cmp { .. }
+                    | Inst::Cast { .. }
+            );
+            if !safe_op {
+                clobbers.push(cur);
+            }
+            let def = match inst {
+                Inst::Add { dst, .. }
+                | Inst::Sub { dst, .. }
+                | Inst::Mul { dst, .. }
+                | Inst::Neg { dst, .. }
+                | Inst::Not { dst, .. }
+                | Inst::Cast { dst, .. }
+                | Inst::BitAnd { dst, .. }
+                | Inst::BitOr { dst, .. }
+                | Inst::BitXor { dst, .. }
+                | Inst::Shl { dst, .. }
+                | Inst::Shr { dst, .. }
+                | Inst::UShr { dst, .. }
+                | Inst::RotR32 { dst, .. } => Some(*dst),
+                _ => None,
+            };
+            if let Some(d) = def
+                && !assigned.contains_key(&d)
+                && !cross_block_vregs.contains(&d)
+                && vreg_uses.get(&d).copied().unwrap_or(0) >= 1
+            {
+                defs.insert(d, cur);
+            }
+        }
+        let term_idx = idx;
+        bb.term.for_each_use(|u| {
+            if defs.contains_key(&u) {
+                last_use.insert(u, term_idx);
+            }
+        });
+
+        let mut intervals: Vec<(VReg, usize, usize)> = defs
+            .into_iter()
+            .filter_map(|(v, d)| {
+                let u = *last_use.get(&v)?;
+                if !(u > d + 1 || vreg_uses.get(&v).copied().unwrap_or(0) > 1) {
+                    return None;
+                }
+                if clobbers.iter().any(|&c| c > d && c <= u) {
+                    return None;
+                }
+                Some((v, d, u))
+            })
+            .collect();
+        intervals.sort_by_key(|&(_, start, _)| start);
+
+        let mut busy_until: Option<usize> = None;
+        for (v, start, end) in intervals {
+            if busy_until.is_some_and(|e| start <= e) {
+                continue;
+            }
+            assigned.insert(v, scratch_reg);
+            busy_until = Some(end);
+        }
+    }
+}
