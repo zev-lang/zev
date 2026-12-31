@@ -130,8 +130,27 @@ impl<'a> EmitCtx<'a> {
             self.slot_regs,
             self.vreg_uses,
             self.cross_block_vregs,
+        ) || is_rhs_of_fused_cmp(
+            dst,
+            bb,
+            inst_idx,
+            inst_count,
+            self.slot_regs,
+            self.vreg_uses,
+            self.cross_block_vregs,
+            &self.val_cache,
         ) {
             self.val_cache.insert(dst, ValLoc::Reg(Reg::Rax));
+        } else if let Some(sr) = forward_store_slot_reg(
+            dst,
+            bb,
+            inst_idx,
+            inst_count,
+            self.slot_regs,
+            self.cross_block_vregs,
+        ) {
+            self.enc.emit_mov_rr(sr, Reg::Rax);
+            self.val_cache.insert(dst, ValLoc::Reg(sr));
         } else if self.vreg_disps.contains_key(&dst) {
             self.enc.emit_store_rbp_rax(self.vreg_disp(dst));
         }
@@ -166,6 +185,120 @@ impl<'a> EmitCtx<'a> {
 
 /// True when `d` is used ONLY by the immediately following instruction or block
 /// terminator in this same basic block — safe to keep live in `rax` without spilling.
+/// Returns `Some(slot_reg)` when `dst` is immediately stored to a promoted `slot_regs`
+/// register that is neither overwritten nor call-clobbered before the end of `bb`.
+fn forward_store_slot_reg(
+    d: VReg,
+    bb: &BasicBlock,
+    inst_idx: usize,
+    inst_count: usize,
+    slot_regs: &HashMap<SlotId, Reg>,
+    cross_block_vregs: &HashSet<VReg>,
+) -> Option<Reg> {
+    if cross_block_vregs.contains(&d) || inst_idx + 1 >= inst_count {
+        return None;
+    }
+    let Inst::StoreSlot { slot, src } = bb.insts[inst_idx + 1] else {
+        return None;
+    };
+    if src != d {
+        return None;
+    }
+    let &sr = slot_regs.get(&slot)?;
+    if sr == Reg::Rax {
+        return None;
+    }
+    let is_caller_saved = matches!(
+        sr,
+        Reg::R8 | Reg::R9 | Reg::R10 | Reg::R11 | Reg::Rdi | Reg::Rsi | Reg::Rdx | Reg::Rcx
+    );
+    for later in &bb.insts[(inst_idx + 2)..inst_count] {
+        if matches!(later, Inst::StoreSlot { slot: s, .. } if *s == slot) {
+            return None;
+        }
+        if is_caller_saved
+            && matches!(
+                later,
+                Inst::Call { .. }
+                    | Inst::Call2 { .. }
+                    | Inst::Call3 { .. }
+                    | Inst::CallIndirect { .. }
+            )
+        {
+            return None;
+        }
+    }
+    Some(sr)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn is_rhs_of_fused_cmp(
+    d: VReg,
+    bb: &BasicBlock,
+    inst_idx: usize,
+    inst_count: usize,
+    slot_regs: &HashMap<SlotId, Reg>,
+    vreg_uses: &HashMap<VReg, usize>,
+    cross_block_vregs: &HashSet<VReg>,
+    val_cache: &HashMap<VReg, ValLoc>,
+) -> bool {
+    if vreg_uses.get(&d).copied().unwrap_or(0) != 1 || cross_block_vregs.contains(&d) {
+        return false;
+    }
+    let mut ni = inst_idx + 1;
+    while ni < inst_count {
+        match &bb.insts[ni] {
+            Inst::ConstInt { dst, .. } | Inst::ConstBool { dst, .. }
+                if !cross_block_vregs.contains(dst) =>
+            {
+                ni += 1
+            }
+            Inst::LoadSlot { slot, .. } if slot_regs.contains_key(slot) => ni += 1,
+            _ => break,
+        }
+    }
+    ni == inst_count
+        && matches!(
+            bb.insts.get(inst_count),
+            Some(Inst::Cmp { lhs, rhs, .. })
+                if *rhs == d && *lhs != d && matches!(val_cache.get(lhs), Some(ValLoc::Reg(_)))
+        )
+}
+
+fn match_simple_loop_head(
+    bb: &BasicBlock,
+    slot_regs: &HashMap<SlotId, Reg>,
+) -> Option<(CmpOp, Reg, ValLoc, BlockId, BlockId)> {
+    let Terminator::CondBr {
+        cond,
+        then_bb,
+        else_bb,
+    } = bb.term
+    else {
+        return None;
+    };
+    if bb.insts.len() != 3 {
+        return None;
+    }
+    let Inst::LoadSlot { dst: d0, slot: s0 } = bb.insts[0] else {
+        return None;
+    };
+    let &r0 = slot_regs.get(&s0)?;
+    let (d1, loc1) = match bb.insts[1] {
+        Inst::LoadSlot { dst, slot } => (dst, ValLoc::Reg(*slot_regs.get(&slot)?)),
+        Inst::ConstInt { dst, val } if fits_i32(val).is_some() => (dst, ValLoc::Imm(val)),
+        _ => return None,
+    };
+    let Inst::Cmp { dst, op, lhs, rhs } = bb.insts[2] else {
+        return None;
+    };
+    if dst == cond && lhs == d0 && rhs == d1 {
+        Some((op, r0, loc1, then_bb, else_bb))
+    } else {
+        None
+    }
+}
+
 fn is_used_only_next(
     d: VReg,
     bb: &BasicBlock,
@@ -455,6 +588,22 @@ pub(super) fn compile_func(
         trap_msgs,
     };
 
+    let mut pred_counts: HashMap<BlockId, usize> = HashMap::new();
+    let mut block_pos_map: HashMap<BlockId, usize> = HashMap::new();
+    for (pos, b) in func.blocks.iter().enumerate() {
+        block_pos_map.insert(b.id, pos);
+        match b.term {
+            Terminator::Br(t) => *pred_counts.entry(t).or_insert(0) += 1,
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                *pred_counts.entry(then_bb).or_insert(0) += 1;
+                *pred_counts.entry(else_bb).or_insert(0) += 1;
+            }
+            _ => {}
+        }
+    }
+
     for (bb_pos, bb) in func.blocks.iter().enumerate() {
         if skip_blocks.contains(&bb.id) {
             continue;
@@ -587,6 +736,87 @@ pub(super) fn compile_func(
                 last_line = ln;
             }
             ctx.emit_inst(inst, bb, inst_idx, inst_count);
+        }
+
+        // Hot-loop diamond + bottom-test fusion:
+        // Turns `if cond { rare_body } latch; jmp head` (3-4 branches/iter) into
+        // `j<inv> .skip; rare_body; .skip: latch; cmp; jl body; jmp exit` (1 taken branch/iter!).
+        if bb.inst_lines.is_empty()
+            && let Some((op, lhs, rhs, false)) = fused_cmp
+            && let Terminator::CondBr {
+                then_bb, else_bb, ..
+            } = bb.term
+            && then_bb != else_bb
+            && !skip_blocks.contains(&then_bb)
+            && !skip_blocks.contains(&else_bb)
+            && pred_counts.get(&then_bb).copied().unwrap_or(0) == 1
+            && pred_counts.get(&else_bb).copied().unwrap_or(0) == 2
+            && let Some(&then_pos) = block_pos_map.get(&then_bb)
+            && let Some(&else_pos) = block_pos_map.get(&else_bb)
+            && then_pos > bb_pos
+            && else_pos > bb_pos
+            && matches!(func.blocks[then_pos].term, Terminator::Br(t) if t == else_bb)
+            && func.blocks[then_pos].insts.len() <= 8
+            && func.blocks[else_pos].insts.len() <= 8
+            && let Terminator::Br(head_bb) = func.blocks[else_pos].term
+            && let Some(&head_pos) = block_pos_map.get(&head_bb)
+            && let Some((hop, h_lhs_reg, h_rhs_val, h_then, h_else)) =
+                match_simple_loop_head(&func.blocks[head_pos], ctx.slot_regs)
+            && h_then == bb.id
+        {
+            // Emit `cmp lhs, rhs; j<inv> else_bb`
+            let ll = ctx.resolve(lhs);
+            let rl = ctx.resolve(rhs);
+            let lhs_reg = match ll {
+                ValLoc::Reg(r) => r,
+                other => {
+                    ctx.load_into(Reg::Rax, other);
+                    Reg::Rax
+                }
+            };
+            match rl {
+                ValLoc::Imm(imm) if fits_i32(imm).is_some() => {
+                    ctx.enc.emit_cmp_reg_imm32(lhs_reg, imm as i32);
+                }
+                ValLoc::Reg(r) => ctx.enc.emit_cmp_rr(lhs_reg, r),
+                other => {
+                    ctx.load_into(Reg::Rcx, other);
+                    ctx.enc.emit_cmp_rr(lhs_reg, Reg::Rcx);
+                }
+            }
+            ctx.enc
+                .emit_jcc_fixup(invert_cmp(op), FixupTarget::Block(func_idx, else_bb));
+
+            // Inline rare `then_bb` body
+            let tbb = &func.blocks[then_pos];
+            block_offsets.insert((func_idx, then_bb), ctx.enc.len());
+            ctx.val_cache.clear();
+            for (ti, tinst) in tbb.insts.iter().enumerate() {
+                ctx.emit_inst(tinst, tbb, ti, tbb.insts.len());
+            }
+
+            // Fall through straight into `else_bb` latch
+            let ebb = &func.blocks[else_pos];
+            block_offsets.insert((func_idx, else_bb), ctx.enc.len());
+            ctx.val_cache.clear();
+            for (ei, einst) in ebb.insts.iter().enumerate() {
+                ctx.emit_inst(einst, ebb, ei, ebb.insts.len());
+            }
+
+            // Bottom-tested loop exit/backedge (1 taken branch `j<hop> bb`!)
+            match h_rhs_val {
+                ValLoc::Reg(hr) => ctx.enc.emit_cmp_rr(h_lhs_reg, hr),
+                ValLoc::Imm(imm) => ctx.enc.emit_cmp_reg_imm32(h_lhs_reg, imm as i32),
+                _ => unreachable!(),
+            }
+            ctx.enc
+                .emit_jcc_fixup(hop, FixupTarget::Block(func_idx, h_then));
+            if next_bb_id != Some(h_else) {
+                ctx.enc.emit_jmp_fixup(FixupTarget::Block(func_idx, h_else));
+            }
+            skip_blocks.insert(then_bb);
+            skip_blocks.insert(else_bb);
+            continue;
         }
 
         ctx.emit_term(
