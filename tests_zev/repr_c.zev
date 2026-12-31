@@ -9,7 +9,10 @@ pub struct ColorRgba {
 @repr(packed)
 struct Header {
     tag: u8,
+    delta: i8,
+    port: u16,
     len: u32,
+    scale: f32,
 }
 
 @test
@@ -20,15 +23,35 @@ fn test_repr_c_and_packed_structs() -> i64 {
         b: 0 as u8,
         a: 255 as u8,
     }
-    if (c.r as i64) != 255 || (c.g as i64) != 128 || (c.b as i64) != 0 {
+    if (c.r as i64) != 255 || (c.g as i64) != 128 || (c.b as i64) != 0 || (c.a as i64) != 255 {
         return 1
     }
-    let h = Header {
-        tag: 7 as u8,
+    var h = Header {
+        tag: 171 as u8,
+        delta: (-5) as i8,
+        port: 8080 as u16,
         len: 1024 as u32,
+        scale: 1.5 as f32,
     }
-    if (h.tag as i64) != 7 || (h.len as i64) != 1024 {
+    if (h.tag as i64) != 171 {
         return 2
+    }
+    if (h.delta as i64) != -5 {
+        return 3
+    }
+    if (h.port as i64) != 8080 {
+        return 4
+    }
+    if (h.len as i64) != 1024 {
+        return 5
+    }
+    if h.scale != (1.5 as f32) {
+        return 6
+    }
+    h.delta = (-12) as i8
+    h.scale = 2.25 as f32
+    if (h.tag as i64) != 171 || (h.delta as i64) != -12 || (h.port as i64) != 8080 || (h.len as i64) != 1024 || h.scale != (2.25 as f32) {
+        return 7
     }
     return 0
 }

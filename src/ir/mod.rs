@@ -118,6 +118,21 @@ pub enum Inst {
         offset: i32,
         src: VReg,
     },
+    LoadMemN {
+        dst: VReg,
+        ptr: VReg,
+        offset: i32,
+        width: u8,
+        signed: bool,
+        is_f32: bool,
+    },
+    StoreMemN {
+        ptr: VReg,
+        offset: i32,
+        src: VReg,
+        width: u8,
+        is_f32: bool,
+    },
     WriteStr {
         dst: VReg,
         fd: i32,

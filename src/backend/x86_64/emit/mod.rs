@@ -651,6 +651,60 @@ impl<'a> EmitCtx<'a> {
                 self.load_into(Reg::Rcx, src_loc);
                 self.enc.emit_store_mem_rcx(*offset);
             }
+            Inst::LoadMemN {
+                dst,
+                ptr,
+                offset,
+                width,
+                signed,
+                is_f32,
+            } => {
+                let loc = self.resolve(*ptr);
+                self.load_into(Reg::Rcx, loc);
+                match (*width, *signed, *is_f32) {
+                    (1, false, _) => self.enc.emit(&[0x0F, 0xB6, 0x81]),
+                    (1, true, _) => self.enc.emit(&[0x48, 0x0F, 0xBE, 0x81]),
+                    (2, false, _) => self.enc.emit(&[0x0F, 0xB7, 0x81]),
+                    (2, true, _) => self.enc.emit(&[0x48, 0x0F, 0xBF, 0x81]),
+                    (4, _, true) => {
+                        self.enc.emit(&[0xF3, 0x0F, 0x10, 0x81]);
+                        self.enc.emit_i32(*offset);
+                        self.enc.emit(&[0xF3, 0x0F, 0x5A, 0xC0]); // cvtss2sd xmm0, xmm0
+                        self.enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                        self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+                        return;
+                    }
+                    (4, false, false) => self.enc.emit(&[0x8B, 0x81]),
+                    (4, true, false) => self.enc.emit(&[0x48, 0x63, 0x81]),
+                    _ => self.enc.emit(&[0x48, 0x8B, 0x81]),
+                }
+                self.enc.emit_i32(*offset);
+                self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
+            }
+            Inst::StoreMemN {
+                ptr,
+                offset,
+                src,
+                width,
+                is_f32,
+            } => {
+                let ptr_loc = self.resolve(*ptr);
+                let src_loc = self.resolve(*src);
+                self.load_into(Reg::Rax, src_loc);
+                self.load_into(Reg::Rcx, ptr_loc);
+                match (*width, *is_f32) {
+                    (1, _) => self.enc.emit(&[0x88, 0x81]),
+                    (2, _) => self.enc.emit(&[0x66, 0x89, 0x81]),
+                    (4, true) => {
+                        self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                        self.enc.emit(&[0xF2, 0x0F, 0x5A, 0xC0]); // cvtsd2ss xmm0, xmm0
+                        self.enc.emit(&[0xF3, 0x0F, 0x11, 0x81]); // movss [rcx+disp32], xmm0
+                    }
+                    (4, false) => self.enc.emit(&[0x89, 0x81]),
+                    _ => self.enc.emit(&[0x48, 0x89, 0x81]),
+                }
+                self.enc.emit_i32(*offset);
+            }
             // Syscalls, I/O, TCP, CLI args, strings, and StrBuf
             Inst::WriteStr { .. }
             | Inst::PrintI64 { .. }
@@ -1014,6 +1068,7 @@ fn compute_vreg_spills(
                 | Inst::FuncAddr { dst, .. }
                 | Inst::AddrOfSlot { dst, .. }
                 | Inst::LoadMem { dst, .. }
+                | Inst::LoadMemN { dst, .. }
                 | Inst::WriteStr { dst, .. }
                 | Inst::PrintI64 { dst, .. }
                 | Inst::SysClose { dst, .. }

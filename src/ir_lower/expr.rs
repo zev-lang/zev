@@ -93,24 +93,25 @@ impl<'a> FuncLowerer<'a> {
                 let ptr = self.new_vreg();
                 self.emit(Inst::AddrOfSlot { dst: ptr, slot });
                 for (fname, fexpr) in fields {
-                    let off = layout.field(fname).expect("sema validated").1;
+                    let (fty, off) = layout.field(fname).expect("sema validated");
+                    let fty = fty.clone();
                     let val = self.lower_expr(fexpr);
-                    self.emit(Inst::StoreMem {
-                        ptr,
-                        offset: off as i32,
-                        src: val,
-                    });
+                    self.emit_store_field(ptr, off as i32, val, &fty, Some(name));
                 }
                 ptr
             }
-            ExprKind::Field { .. } => {
-                let (ptr, off, _fty) = self.lower_field_addr(expr);
+            ExprKind::Field { base, .. } => {
+                let sname = match self.infer_expr_type(base) {
+                    Type::Struct(s) => Some(s),
+                    Type::Ref(inner) | Type::Mut(inner) => match *inner {
+                        Type::Struct(s) => Some(s),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let (ptr, off, fty) = self.lower_field_addr(expr);
                 let dst = self.new_vreg();
-                self.emit(Inst::LoadMem {
-                    dst,
-                    ptr,
-                    offset: off,
-                });
+                self.emit_load_field(dst, ptr, off, &fty, sname.as_deref());
                 dst
             }
             ExprKind::If {
@@ -765,13 +766,10 @@ impl<'a> FuncLowerer<'a> {
                         size: aligned_size,
                     });
                     for (fname, fexpr) in fields {
-                        let off = layout.field(fname).expect("sema validated").1;
+                        let (fty, off) = layout.field(fname).expect("sema validated");
+                        let fty = fty.clone();
                         let val = self.lower_expr(fexpr);
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: off as i32,
-                            src: val,
-                        });
+                        self.emit_store_field(ptr, off as i32, val, &fty, Some(&sname));
                     }
                     return ptr;
                 }

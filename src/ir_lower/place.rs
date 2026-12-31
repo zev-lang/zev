@@ -36,11 +36,7 @@ impl<'a> FuncLowerer<'a> {
                 });
             } else {
                 let val = self.lower_expr(fexpr);
-                self.emit(Inst::StoreMem {
-                    ptr,
-                    offset: total_off,
-                    src: val,
-                });
+                self.emit_store_field(ptr, total_off, val, &fty, Some(sname));
             }
         }
     }

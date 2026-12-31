@@ -431,6 +431,44 @@ impl<'a> FuncLowerer<'a> {
         self.defers = prev_defers;
     }
 
+    pub(super) fn emit_load_field(&mut self, dst: VReg, ptr: VReg, offset: i32, fty: &Type, struct_name: Option<&str>) {
+        let is_c = struct_name
+            .and_then(|n| self.structs.get(n))
+            .is_some_and(|l| l.c_layout.is_some());
+        if is_c && let Some((sz, _)) = fty.c_scalar_size_align() && sz < 8 {
+            let signed = matches!(fty, Type::I8 | Type::I16 | Type::I32);
+            let is_f32 = *fty == Type::F32;
+            self.emit(Inst::LoadMemN {
+                dst,
+                ptr,
+                offset,
+                width: sz as u8,
+                signed,
+                is_f32,
+            });
+            return;
+        }
+        self.emit(Inst::LoadMem { dst, ptr, offset });
+    }
+
+    pub(super) fn emit_store_field(&mut self, ptr: VReg, offset: i32, src: VReg, fty: &Type, struct_name: Option<&str>) {
+        let is_c = struct_name
+            .and_then(|n| self.structs.get(n))
+            .is_some_and(|l| l.c_layout.is_some());
+        if is_c && let Some((sz, _)) = fty.c_scalar_size_align() && sz < 8 {
+            let is_f32 = *fty == Type::F32;
+            self.emit(Inst::StoreMemN {
+                ptr,
+                offset,
+                src,
+                width: sz as u8,
+                is_f32,
+            });
+            return;
+        }
+        self.emit(Inst::StoreMem { ptr, offset, src });
+    }
+
     pub(super) fn lower_block(&mut self, block: &Block) {
         self.push_scope();
         self.defers.push(Vec::new());

@@ -423,12 +423,13 @@ impl<'a> FuncLowerer<'a> {
                         },
                         _ => unreachable!(),
                     };
-                    let off = self.struct_offset(&sname, field);
-                    self.emit(Inst::StoreMem {
-                        ptr,
-                        offset: off as i32,
-                        src: val,
-                    });
+                    let (fty, off) = self
+                        .structs
+                        .get(&sname)
+                        .and_then(|l| l.field(field))
+                        .map(|(t, o)| (t.clone(), o))
+                        .expect("sema validated");
+                    self.emit_store_field(ptr, off as i32, val, &fty, Some(&sname));
                 }
             },
             Stmt::If {

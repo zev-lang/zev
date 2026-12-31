@@ -50,6 +50,56 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_mov_imm64(X11, *offset as i64);
                     self.enc.emit_str_reg_off(X10, X9, X11);
                 }
+                Inst::LoadMemN {
+                    dst,
+                    ptr,
+                    offset,
+                    width,
+                    signed,
+                    is_f32,
+                } => {
+                    self.load_vreg(X9, *ptr);
+                    self.enc.emit_mov_imm64(X10, *offset as i64);
+                    self.enc.emit_add(X9, X9, X10);
+                    match (*width, *signed, *is_f32) {
+                        (1, false, _) => self.enc.emit_u32(0x3940_0000 | (X9 << 5) | X11),
+                        (1, true, _) => self.enc.emit_u32(0x3980_0000 | (X9 << 5) | X11),
+                        (2, false, _) => self.enc.emit_u32(0x7940_0000 | (X9 << 5) | X11),
+                        (2, true, _) => self.enc.emit_u32(0x7980_0000 | (X9 << 5) | X11),
+                        (4, _, true) => {
+                            self.enc.emit_u32(0xBD40_0000 | (X9 << 5)); // ldr s0, [x9]
+                            self.enc.emit_u32(0x1E22_C000); // fcvt d0, s0
+                            self.enc.emit_u32(0x9E66_0000 | X11); // fmov x11, d0
+                        }
+                        (4, false, false) => self.enc.emit_u32(0xB940_0000 | (X9 << 5) | X11),
+                        (4, true, false) => self.enc.emit_u32(0xB980_0000 | (X9 << 5) | X11),
+                        _ => self.enc.emit_u32(0xF940_0000 | (X9 << 5) | X11),
+                    }
+                    self.store_vreg(X11, *dst);
+                }
+                Inst::StoreMemN {
+                    ptr,
+                    offset,
+                    src,
+                    width,
+                    is_f32,
+                } => {
+                    self.load_vreg(X9, *ptr);
+                    self.enc.emit_mov_imm64(X10, *offset as i64);
+                    self.enc.emit_add(X9, X9, X10);
+                    self.load_vreg(X11, *src);
+                    match (*width, *is_f32) {
+                        (1, _) => self.enc.emit_u32(0x3900_0000 | (X9 << 5) | X11),
+                        (2, _) => self.enc.emit_u32(0x7900_0000 | (X9 << 5) | X11),
+                        (4, true) => {
+                            self.enc.emit_u32(0x9E67_0000 | (X11 << 5)); // fmov d0, x11
+                            self.enc.emit_u32(0x1E62_4000); // fcvt s0, d0
+                            self.enc.emit_u32(0xBD00_0000 | (X9 << 5)); // str s0, [x9]
+                        }
+                        (4, false) => self.enc.emit_u32(0xB900_0000 | (X9 << 5) | X11),
+                        _ => self.enc.emit_u32(0xF900_0000 | (X9 << 5) | X11),
+                    }
+                }
                 Inst::Neg { dst, src } => {
                     self.load_vreg( X9, *src);
                     self.enc.emit_u32(0xCB00_03E0 | (X9 << 16) | X9); // neg x9, x9

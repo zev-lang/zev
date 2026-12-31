@@ -51,6 +51,7 @@ impl Inst {
             | Inst::AddrOfSlot { dst, .. }
             | Inst::LoadSlot { dst, .. }
             | Inst::LoadMem { dst, .. }
+            | Inst::LoadMemN { dst, .. }
             | Inst::WriteStr { dst, .. }
             | Inst::PrintI64 { dst, .. }
             | Inst::SysClose { dst, .. }
@@ -221,6 +222,7 @@ impl Inst {
             }
             Inst::StoreSlot { .. }
             | Inst::StoreMem { .. }
+            | Inst::StoreMemN { .. }
             | Inst::Exit { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
@@ -247,6 +249,7 @@ impl Inst {
             | Inst::AddrOfSlot { dst, .. }
             | Inst::LoadSlot { dst, .. }
             | Inst::LoadMem { dst, .. }
+            | Inst::LoadMemN { dst, .. }
             | Inst::WriteStr { dst, .. }
             | Inst::PrintI64 { dst, .. }
             | Inst::SysClose { dst, .. }
@@ -417,6 +420,7 @@ impl Inst {
             }
             Inst::StoreSlot { .. }
             | Inst::StoreMem { .. }
+            | Inst::StoreMemN { .. }
             | Inst::Exit { .. }
             | Inst::SBufPushStr { .. }
             | Inst::SBufPushByte { .. }
@@ -442,8 +446,8 @@ impl Inst {
             | Inst::FNeg { src, .. }
             | Inst::Not { src, .. }
             | Inst::Cast { src, .. } => f(*src),
-            Inst::LoadMem { ptr, .. } => f(*ptr),
-            Inst::StoreMem { ptr, src, .. } => {
+            Inst::LoadMem { ptr, .. } | Inst::LoadMemN { ptr, .. } => f(*ptr),
+            Inst::StoreMem { ptr, src, .. } | Inst::StoreMemN { ptr, src, .. } => {
                 f(*ptr);
                 f(*src);
             }
@@ -780,8 +784,8 @@ impl Inst {
             | Inst::FNeg { src, .. }
             | Inst::Not { src, .. }
             | Inst::Cast { src, .. } => f(src),
-            Inst::LoadMem { ptr, .. } => f(ptr),
-            Inst::StoreMem { ptr, src, .. } => {
+            Inst::LoadMem { ptr, .. } | Inst::LoadMemN { ptr, .. } => f(ptr),
+            Inst::StoreMem { ptr, src, .. } | Inst::StoreMemN { ptr, src, .. } => {
                 f(ptr);
                 f(src);
             }

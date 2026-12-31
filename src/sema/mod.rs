@@ -445,7 +445,6 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
             offset += fsize;
         }
         visiting.remove(name);
-        let size = offset.max(8);
         let c_layout = if matches!(decl.repr, StructRepr::C | StructRepr::Packed) {
             let packed = decl.repr == StructRepr::Packed;
             let mut c_fields = Vec::with_capacity(fields.len());
@@ -502,20 +501,25 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         } else {
             None
         };
+        let (final_fields, final_size) = if let Some((ref c_fields, c_size, _)) = c_layout {
+            (c_fields.clone(), c_size.max(1))
+        } else {
+            (fields, offset.max(8))
+        };
         layouts.insert(
             name.to_string(),
             StructLayout {
                 name: name.to_string(),
-                fields,
+                fields: final_fields,
                 field_vis,
-                size,
+                size: final_size,
                 repr: decl.repr,
                 c_layout,
                 is_pub: decl.is_pub,
                 file: decl.file.clone(),
             },
         );
-        size
+        final_size
     }
 
     let mut visiting = HashSet::new();
