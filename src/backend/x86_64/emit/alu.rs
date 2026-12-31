@@ -93,6 +93,12 @@ impl<'a> EmitCtx<'a> {
                         self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
                         self.enc.emit(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]);
                     }
+                    CastKind::RoundF32 => {
+                        self.enc.emit(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+                        self.enc.emit(&[0xF2, 0x0F, 0x5A, 0xC0]); // cvtsd2ss xmm0, xmm0
+                        self.enc.emit(&[0xF3, 0x0F, 0x5A, 0xC0]); // cvtss2sd xmm0, xmm0
+                        self.enc.emit(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+                    }
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }

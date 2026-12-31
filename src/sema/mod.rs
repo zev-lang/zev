@@ -379,6 +379,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
                 | Type::U16
                 | Type::U8
                 | Type::F64
+                | Type::F32
                 | Type::Bool
                 | Type::Fn(_, _) => 8,
                 Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_) => 16,
@@ -518,6 +519,7 @@ pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
             "u16" => Type::U16,
             "u8" => Type::U8,
             "f64" => Type::F64,
+            "f32" => Type::F32,
             "bool" => Type::Bool,
             "str" => Type::Str,
             other => {

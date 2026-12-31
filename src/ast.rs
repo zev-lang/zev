@@ -12,6 +12,7 @@ pub enum Type {
     U16,
     U8,
     F64,
+    F32,
     Bool,
     Str,
     Unit,
@@ -39,6 +40,7 @@ impl Type {
             Type::U16 => "u16".to_string(),
             Type::U8 => "u8".to_string(),
             Type::F64 => "f64".to_string(),
+            Type::F32 => "f32".to_string(),
             Type::Bool => "bool".to_string(),
             Type::Str => "str".to_string(),
             Type::Unit => "()".to_string(),
@@ -75,6 +77,7 @@ impl Type {
             Type::U16 => Some("u16".to_string()),
             Type::U8 => Some("u8".to_string()),
             Type::F64 => Some("f64".to_string()),
+            Type::F32 => Some("f32".to_string()),
             Type::Bool => Some("bool".to_string()),
             Type::Str => Some("str".to_string()),
             _ => None,
@@ -99,6 +102,10 @@ impl Type {
         matches!(self, Type::U64 | Type::U32 | Type::U16 | Type::U8)
     }
 
+    pub fn is_float(&self) -> bool {
+        matches!(self, Type::F64 | Type::F32)
+    }
+
     pub fn is_word_scalar(&self) -> bool {
         matches!(
             self,
@@ -111,6 +118,7 @@ impl Type {
                 | Type::U16
                 | Type::U8
                 | Type::F64
+                | Type::F32
                 | Type::Bool
                 | Type::StrBuf
                 | Type::Vec(_)

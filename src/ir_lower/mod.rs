@@ -238,7 +238,8 @@ pub(super) fn lower_type(ty: &Type) -> IrType {
         | Type::U32
         | Type::U16
         | Type::U8
-        | Type::F64 => IrType::I64,
+        | Type::F64
+        | Type::F32 => IrType::I64,
         Type::Bool => IrType::Bool,
         t if t.is_sret_ty() => IrType::Void,
         t if t.is_triple_ty() => IrType::Triple,

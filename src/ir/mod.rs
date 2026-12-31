@@ -36,6 +36,7 @@ pub enum CastKind {
     SignI32,
     IntToF64,
     F64ToInt,
+    RoundF32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -266,7 +266,7 @@ impl Checker {
             ExprKind::Unary { op, expr: inner } => {
                 let inner_ty = self.check_expr(inner)?;
                 match (op, &inner_ty) {
-                    (UnaryOp::Neg, t) if t.is_int() || *t == Type::F64 => Some(inner_ty),
+                    (UnaryOp::Neg, t) if t.is_int() || t.is_float() => Some(inner_ty),
                     (UnaryOp::Not, Type::Bool) => Some(Type::Bool),
                     (_, other) => {
                         self.diags.push(Diagnostic::new(
@@ -298,7 +298,7 @@ impl Checker {
                     | BinaryOp::Sub
                     | BinaryOp::Mul
                     | BinaryOp::Div => {
-                        if !lt.is_int() && lt != Type::F64 {
+                        if !lt.is_int() && !lt.is_float() {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!("arithmetic requires numeric type, found '{}'", lt.name()),
@@ -325,7 +325,7 @@ impl Checker {
                         Some(lt)
                     }
                     BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                        if !lt.is_int() && lt != Type::F64 {
+                        if !lt.is_int() && !lt.is_float() {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
@@ -900,9 +900,10 @@ impl Checker {
                 let src_ty = self.check_expr(inner)?;
                 let target_ty = self.norm_ty(target);
                 let ok = (src_ty.is_int() && target_ty.is_int())
-                    || (src_ty.is_int() && target_ty == Type::F64)
-                    || (src_ty == Type::F64 && target_ty.is_int())
-                    || (src_ty == Type::Bool && target_ty.is_int())
+                    || (src_ty.is_int() && target_ty.is_float())
+                    || (src_ty.is_float() && target_ty.is_int())
+                    || (src_ty.is_float() && target_ty.is_float())
+                    || (src_ty == Type::Bool && (target_ty.is_int() || target_ty.is_float()))
                     || src_ty == target_ty;
                 if !ok {
                     self.diags.push(Diagnostic::new(

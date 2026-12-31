@@ -1,0 +1,73 @@
+@test
+fn test_f32_rounding_vs_f64() -> i64 {
+    let one64: f64 = 1.0
+    let eps64: f64 = 0.00000001
+    if (one64 + eps64) == one64 {
+        return 1
+    }
+    let one32 = one64 as f32
+    let eps32 = eps64 as f32
+    if (one32 + eps32) != one32 {
+        return 2
+    }
+    return 0
+}
+
+@test
+fn test_f32_arith_and_neg() -> i64 {
+    let a = 1.5 as f32
+    let b = 2.5 as f32
+    if (a + b) != (4.0 as f32) {
+        return 1
+    }
+    if (b - a) != (1.0 as f32) {
+        return 2
+    }
+    if (a * b) != (3.75 as f32) {
+        return 3
+    }
+    if (b / (2.0 as f32)) != (1.25 as f32) {
+        return 4
+    }
+    if (-a) != (-1.5 as f32) {
+        return 5
+    }
+    return 0
+}
+
+@test
+fn test_f32_casts() -> i64 {
+    let x = 42 as f32
+    if (x as i64) != 42 {
+        return 1
+    }
+    let y = 300.7 as f32
+    if ((y as u8) as i64) != 44 {
+        return 2
+    }
+    let z = (1.0 as f32) / (3.0 as f32)
+    let z64: f64 = 1.0 / 3.0
+    if (z as f64) == z64 {
+        return 3
+    }
+    return 0
+}
+
+@test
+fn test_f32_compare() -> i64 {
+    let a = 2.0 as f32
+    let b = 3.0 as f32
+    if !(a < b) {
+        return 1
+    }
+    if !(b > a) {
+        return 2
+    }
+    if !(a <= a) {
+        return 3
+    }
+    if !(b >= a) {
+        return 4
+    }
+    return 0
+}

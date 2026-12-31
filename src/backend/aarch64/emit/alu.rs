@@ -222,6 +222,12 @@ impl<'a> EmitCtx<'a> {
                             self.enc.emit_u32(0x9E67_0000 | (X9 << 5)); // fmov d0, x9
                             self.enc.emit_u32(0x9E78_0000 | X9); // fcvtzs x9, d0
                         }
+                        CastKind::RoundF32 => {
+                            self.enc.emit_u32(0x9E67_0000 | (X9 << 5)); // fmov d0, x9
+                            self.enc.emit_u32(0x1E62_4000); // fcvt s0, d0
+                            self.enc.emit_u32(0x1E22_C000); // fcvt d0, s0
+                            self.enc.emit_u32(0x9E66_0000 | X9); // fmov x9, d0
+                        }
                     }
                     self.store_vreg( X9, *dst);
                 }

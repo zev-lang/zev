@@ -151,7 +151,7 @@ impl<'a> FuncLowerer<'a> {
                 dst
             }
             ExprKind::Unary { op, expr: inner } => {
-                let is_float = self.infer_expr_type(inner) == Type::F64;
+                let is_float = self.infer_expr_type(inner).is_float();
                 let src = self.lower_expr(inner);
                 let dst = self.new_vreg();
                 match op {
@@ -237,13 +237,19 @@ impl<'a> FuncLowerer<'a> {
                     return neq;
                 }
 
-                let is_float = self.infer_expr_type(lhs) == Type::F64;
+                let lhs_ty = self.infer_expr_type(lhs);
+                let is_float = lhs_ty.is_float();
+                let is_f32 = lhs_ty == Type::F32;
                 let l = self.lower_expr(lhs);
                 let r = self.lower_expr(rhs);
                 let dst = self.new_vreg();
-                let is_unsigned = self.infer_expr_type(lhs).is_unsigned_int();
+                let is_unsigned = lhs_ty.is_unsigned_int();
                 let check = self.check_overflow && !is_unsigned;
                 if is_float {
+                    let is_arith = matches!(
+                        op,
+                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                    );
                     match op {
                         BinaryOp::Add => self.emit(Inst::FAdd { dst, lhs: l, rhs: r }),
                         BinaryOp::Sub => self.emit(Inst::FSub { dst, lhs: l, rhs: r }),
@@ -256,6 +262,15 @@ impl<'a> FuncLowerer<'a> {
                         BinaryOp::Gt => self.emit(Inst::FCmp { dst, op: CmpOp::Gt, lhs: l, rhs: r }),
                         BinaryOp::GtEq => self.emit(Inst::FCmp { dst, op: CmpOp::GtEq, lhs: l, rhs: r }),
                         _ => unreachable!(),
+                    }
+                    if is_f32 && is_arith {
+                        let rounded = self.new_vreg();
+                        self.emit(Inst::Cast {
+                            dst: rounded,
+                            kind: CastKind::RoundF32,
+                            src: dst,
+                        });
+                        return rounded;
                     }
                     return dst;
                 }
@@ -857,7 +872,7 @@ impl<'a> FuncLowerer<'a> {
                     Type::I32 => Some(CastKind::SignI32),
                     _ => None,
                 };
-                if matches!(src_ty, Type::F64) && target.is_int() {
+                if src_ty.is_float() && target.is_int() {
                     self.emit(Inst::Cast {
                         dst,
                         kind: CastKind::F64ToInt,
@@ -874,9 +889,23 @@ impl<'a> FuncLowerer<'a> {
                     } else {
                         dst
                     }
+                } else if *target == Type::F32 && (src_ty.is_int() || src_ty == Type::Bool) {
+                    self.emit(Inst::Cast {
+                        dst,
+                        kind: CastKind::IntToF64,
+                        src,
+                    });
+                    let rounded = self.new_vreg();
+                    self.emit(Inst::Cast {
+                        dst: rounded,
+                        kind: CastKind::RoundF32,
+                        src: dst,
+                    });
+                    rounded
                 } else {
                     let kind = match (&src_ty, target) {
                         (s, Type::F64) if s.is_int() || *s == Type::Bool => CastKind::IntToF64,
+                        (_, Type::F32) => CastKind::RoundF32,
                         _ => narrow_kind.unwrap_or(CastKind::Identity),
                     };
                     self.emit(Inst::Cast { dst, kind, src });
