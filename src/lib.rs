@@ -1,6 +1,7 @@
 pub(crate) mod ast;
 pub(crate) mod backend;
 pub(crate) mod builtins;
+pub mod cache;
 pub(crate) mod consts;
 pub(crate) mod derive;
 pub mod diag;
@@ -203,6 +204,30 @@ pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Ve
     };
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
     Ok(ir)
+}
+
+/// Check `path` using the persistent content-hashed cache when clean and unchanged.
+/// Returns `Ok(true)` on cache hit, `Ok(false)` on freshly checked clean pass.
+pub fn check_file_cached(path: &Path, opts: CompileOptions) -> Result<bool, Vec<Diagnostic>> {
+    if cache::is_check_cached(path, opts) {
+        return Ok(true);
+    }
+    let (mut ast, deps) = loader::load_program_with_deps(path)?;
+    derive::expand_derives(&mut ast);
+    consts::expand_consts(&mut ast)?;
+    mono::monomorphize(&mut ast)?;
+    let has_main = ast.functions.iter().any(|f| f.name == "main");
+    let has_tests = ast.functions.iter().any(|f| f.is_test);
+    let _sema_res = if is_library_path(path) || (!has_main && has_tests) {
+        sema::check_lib(&ast)?
+    } else {
+        sema::check(&ast)?
+    };
+    let warns = sema::collect_warnings(&ast);
+    if warns.is_empty() {
+        cache::store_check_cache(path, opts, &deps);
+    }
+    Ok(false)
 }
 
 pub(crate) fn compile_program_owned(

@@ -9,6 +9,10 @@ use crate::{lexer, parser};
 /// Load a root `.zev` file and recursively resolve all `import foo.bar` dependencies
 /// in topological DAG order, rejecting circular imports with `Z1010`.
 pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
+    load_program_with_deps(root_path).map(|(p, _)| p)
+}
+
+pub fn load_program_with_deps(root_path: &Path) -> Result<(Program, Vec<PathBuf>), Vec<Diagnostic>> {
     let mut loader = Loader {
         visiting: HashSet::new(),
         visiting_stack: Vec::new(),
@@ -22,16 +26,21 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
         functions: Vec::new(),
     };
     loader.load_file(root_path, Span::new(0, 0))?;
-    Ok(Program {
-        imports: Vec::new(),
-        consts: loader.consts,
-        structs: loader.structs,
-        enums: loader.enums,
-        traits: loader.traits,
-        trait_impls: loader.trait_impls,
-        externs: loader.externs,
-        functions: loader.functions,
-    })
+    let mut deps: Vec<PathBuf> = loader.visited.into_iter().collect();
+    deps.sort();
+    Ok((
+        Program {
+            imports: Vec::new(),
+            consts: loader.consts,
+            structs: loader.structs,
+            enums: loader.enums,
+            traits: loader.traits,
+            trait_impls: loader.trait_impls,
+            externs: loader.externs,
+            functions: loader.functions,
+        },
+        deps,
+    ))
 }
 
 struct Loader {

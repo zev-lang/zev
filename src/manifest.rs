@@ -442,7 +442,7 @@ fn parse_dep_spec(val: &str) -> DepSpec {
 }
 
 /// Minimal FIPS 180-4 SHA-256 implementation (pure `std`, zero crates).
-struct Sha256 {
+pub(crate) struct Sha256 {
     h: [u32; 8],
     buf: Vec<u8>,
     len_bits: u64,
@@ -460,7 +460,7 @@ const K256: [u32; 64] = [
 ];
 
 impl Sha256 {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             h: [
                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
@@ -471,7 +471,7 @@ impl Sha256 {
         }
     }
 
-    fn update(&mut self, data: &[u8]) {
+    pub(crate) fn update(&mut self, data: &[u8]) {
         self.len_bits = self.len_bits.wrapping_add((data.len() as u64) * 8);
         self.buf.extend_from_slice(data);
         while self.buf.len() >= 64 {
@@ -524,7 +524,7 @@ impl Sha256 {
         self.h[7] = self.h[7].wrapping_add(h);
     }
 
-    fn finalize_hex(mut self) -> String {
+    pub(crate) fn finalize_hex(mut self) -> String {
         let len_bits = self.len_bits;
         self.buf.push(0x80);
         while (self.buf.len() % 64) != 56 {

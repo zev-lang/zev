@@ -463,6 +463,28 @@ fn main() {
             for pf in &project_files {
                 let pf_str = pf.display().to_string();
                 let src = fs::read_to_string(pf).unwrap_or_default();
+                if !dump_ir && emit_header.is_none() {
+                    match zev::check_file_cached(pf, opts) {
+                        Ok(true) => continue,
+                        Ok(false) => {
+                            let warns = zev::collect_warnings_file(pf);
+                            if !warns.is_empty() {
+                                eprint!(
+                                    "{}",
+                                    render_diagnostics(&warns, &pf_str, &src, error_format)
+                                );
+                            }
+                        }
+                        Err(diags) => {
+                            eprintln!(
+                                "{}",
+                                render_diagnostics(&diags, &pf_str, &src, error_format)
+                            );
+                            had_err = true;
+                        }
+                    }
+                    continue;
+                }
                 match check_file_with(pf, opts) {
                     Ok(ir) => {
                         let warns = zev::collect_warnings_file(pf);
@@ -590,51 +612,80 @@ fn main() {
     let source = fs::read_to_string(path).unwrap_or_default();
 
     match cmd {
-        "check" => match check_file_with(path, opts) {
-            Ok(ir) => {
-                if let Some(ref hpath) = emit_header {
-                    match zev::emit_c_header_file(path) {
-                        Ok(hdr) => {
-                            if let Some(parent) = hpath.parent()
-                                && !parent.as_os_str().is_empty()
-                            {
-                                let _ = fs::create_dir_all(parent);
+        "check" => {
+            if !dump_ir && emit_header.is_none() {
+                match zev::check_file_cached(path, opts) {
+                    Ok(hit) => {
+                        if !hit {
+                            let warns = zev::collect_warnings_file(path);
+                            if !warns.is_empty() {
+                                eprint!(
+                                    "{}",
+                                    render_diagnostics(&warns, &file_path, &source, error_format)
+                                );
+                            } else if error_format == ErrorFormat::Json {
+                                println!("[]");
                             }
-                            if let Err(e) = fs::write(hpath, hdr) {
-                                eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                        } else if error_format == ErrorFormat::Json {
+                            println!("[]");
+                        }
+                    }
+                    Err(diags) => {
+                        eprintln!(
+                            "{}",
+                            render_diagnostics(&diags, &file_path, &source, error_format)
+                        );
+                        process::exit(1);
+                    }
+                }
+                return;
+            }
+            match check_file_with(path, opts) {
+                Ok(ir) => {
+                    if let Some(ref hpath) = emit_header {
+                        match zev::emit_c_header_file(path) {
+                            Ok(hdr) => {
+                                if let Some(parent) = hpath.parent()
+                                    && !parent.as_os_str().is_empty()
+                                {
+                                    let _ = fs::create_dir_all(parent);
+                                }
+                                if let Err(e) = fs::write(hpath, hdr) {
+                                    eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                                    process::exit(1);
+                                }
+                            }
+                            Err(diags) => {
+                                eprintln!(
+                                    "{}",
+                                    render_diagnostics(&diags, &file_path, &source, error_format)
+                                );
                                 process::exit(1);
                             }
                         }
-                        Err(diags) => {
-                            eprintln!(
-                                "{}",
-                                render_diagnostics(&diags, &file_path, &source, error_format)
-                            );
-                            process::exit(1);
-                        }
+                    }
+                    let warns = zev::collect_warnings_file(path);
+                    if !warns.is_empty() {
+                        eprint!(
+                            "{}",
+                            render_diagnostics(&warns, &file_path, &source, error_format)
+                        );
+                    }
+                    if dump_ir {
+                        print!("{}", ir);
+                    } else if error_format == ErrorFormat::Json && warns.is_empty() {
+                        println!("[]");
                     }
                 }
-                let warns = zev::collect_warnings_file(path);
-                if !warns.is_empty() {
-                    eprint!(
+                Err(diags) => {
+                    eprintln!(
                         "{}",
-                        render_diagnostics(&warns, &file_path, &source, error_format)
+                        render_diagnostics(&diags, &file_path, &source, error_format)
                     );
-                }
-                if dump_ir {
-                    print!("{}", ir);
-                } else if error_format == ErrorFormat::Json && warns.is_empty() {
-                    println!("[]");
+                    process::exit(1);
                 }
             }
-            Err(diags) => {
-                eprintln!(
-                    "{}",
-                    render_diagnostics(&diags, &file_path, &source, error_format)
-                );
-                process::exit(1);
-            }
-        },
+        }
         "build" => match compile_file(path, opts) {
             Ok(bin) => {
                 maybe_update_lockfile(path);
