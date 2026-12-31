@@ -438,6 +438,47 @@ sig_out: mut Vec[i64],
     }
 }
 
+// Extract uncompressed NIST P-256 (secp256r1) public key (64 bytes X||Y) from X.509 DER.
+// Matches OID 1.2.840.10045.3.1.7 (`06 08 2A 86 48 CE 3D 03 01 07`) followed by
+// BIT STRING `03 42 00 04 <64-byte X||Y>`.
+fn x509_extract_p256_pubkey(cert_der: ref Vec[i64], out_xy: mut Vec[i64]) -> bool {
+    let n = vec_len(cert_der)
+    var i = 0
+    while i + 14 < n {
+        if (cert_der[i] & 255) == 0x06
+            && (cert_der[i + 1] & 255) == 0x08
+            && (cert_der[i + 2] & 255) == 0x2A
+            && (cert_der[i + 3] & 255) == 0x86
+            && (cert_der[i + 4] & 255) == 0x48
+            && (cert_der[i + 5] & 255) == 0xCE
+            && (cert_der[i + 6] & 255) == 0x3D
+            && (cert_der[i + 7] & 255) == 0x03
+            && (cert_der[i + 8] & 255) == 0x01
+            && (cert_der[i + 9] & 255) == 0x07
+        {
+            var j = i + 10
+            let limit = if j + 16 < n { j + 16 } else { n }
+            while j + 68 <= n && j < limit {
+                if (cert_der[j] & 255) == 0x03
+                    && (cert_der[j + 1] & 255) == 0x42
+                    && (cert_der[j + 2] & 255) == 0x00
+                    && (cert_der[j + 3] & 255) == 0x04
+                {
+                    var k = 0
+                    while k < 64 {
+                        vec_push(out_xy, cert_der[j + 4 + k] & 255)
+                        k = k + 1
+                    }
+                    return true
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
 // Verify an Ed25519-signed leaf certificate against a single Ed25519 CA certificate (both DER).
 fn x509_verify_ed25519_cert_against_ca(leaf_der: ref Vec[i64], ca_der: ref Vec[i64]) -> bool {
     region r {
