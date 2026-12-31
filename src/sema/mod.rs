@@ -14,11 +14,36 @@ pub struct StructLayout {
     pub fields: Vec<(String, Type, usize)>, // (name, ty, byte_offset)
     pub field_vis: HashMap<String, bool>,
     pub size: usize,
+    #[allow(dead_code)]
+    pub repr: StructRepr,
+    /// Exact C ABI layout `(field_offsets, total_size, align)` when `repr` is `C` or `Packed`.
+    #[allow(dead_code)]
+    pub c_layout: Option<(Vec<(String, Type, usize)>, usize, usize)>,
     pub is_pub: bool,
     pub file: Option<String>,
 }
 
 impl StructLayout {
+    /// Emit a C11 struct declaration for `@repr(C)` / `@repr(packed)` structs.
+    #[allow(dead_code)]
+    pub fn emit_c_decl(&self) -> Option<String> {
+        let (c_fields, _, _) = self.c_layout.as_ref()?;
+        let mut out = String::new();
+        if self.repr == StructRepr::Packed {
+            out.push_str(&format!("typedef struct __attribute__((packed)) {} {{\n", self.name));
+        } else {
+            out.push_str(&format!("typedef struct {} {{\n", self.name));
+        }
+        for (fname, fty, _) in c_fields {
+            let cty = match fty {
+                Type::Struct(s) => s.as_str(),
+                other => other.c_scalar_type_name()?,
+            };
+            out.push_str(&format!("    {} {};\n", cty, fname));
+        }
+        out.push_str(&format!("}} {};\n", self.name));
+        Some(out)
+    }
     pub fn field(&self, name: &str) -> Option<(&Type, usize)> {
         self.fields
             .iter()
@@ -421,6 +446,62 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         }
         visiting.remove(name);
         let size = offset.max(8);
+        let c_layout = if matches!(decl.repr, StructRepr::C | StructRepr::Packed) {
+            let packed = decl.repr == StructRepr::Packed;
+            let mut c_fields = Vec::with_capacity(fields.len());
+            let mut c_off = 0usize;
+            let mut c_align = 1usize;
+            let mut valid = true;
+            for (fname, fty, _) in &fields {
+                let (fsz, fal) = if let Some(sa) = fty.c_scalar_size_align() {
+                    sa
+                } else if let Type::Struct(sub) = fty
+                    && let Some(sub_l) = layouts.get(sub)
+                    && let Some((_, ss, sa)) = sub_l.c_layout
+                {
+                    (ss, sa)
+                } else {
+                    let fspan = decl
+                        .fields
+                        .iter()
+                        .find(|df| &df.name == fname)
+                        .map(|df| df.span)
+                        .unwrap_or(decl.span);
+                    diags.push(Diagnostic::new(
+                        "Z1005",
+                        format!(
+                            "field '{}' of @repr({}) struct '{}' has non-C-ABI type '{}'",
+                            fname,
+                            if packed { "packed" } else { "C" },
+                            decl.name,
+                            fty.name()
+                        ),
+                        fspan,
+                    ));
+                    valid = false;
+                    continue;
+                };
+                let align = if packed { 1 } else { fal };
+                c_align = c_align.max(align);
+                let rem = c_off % align;
+                if rem != 0 {
+                    c_off += align - rem;
+                }
+                c_fields.push((fname.clone(), fty.clone(), c_off));
+                c_off += fsz;
+            }
+            if valid {
+                let rem = c_off % c_align;
+                if rem != 0 {
+                    c_off += c_align - rem;
+                }
+                Some((c_fields, c_off, c_align))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         layouts.insert(
             name.to_string(),
             StructLayout {
@@ -428,6 +509,8 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
                 fields,
                 field_vis,
                 size,
+                repr: decl.repr,
+                c_layout,
                 is_pub: decl.is_pub,
                 file: decl.file.clone(),
             },
@@ -705,5 +788,66 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         })
     } else {
         Err(checker.diags)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_src(src: &str) -> Result<SemaResult, Vec<Diagnostic>> {
+        let tokens = crate::lexer::lex(src)?;
+        let ast = crate::parser::parse(tokens)?;
+        check(&ast)
+    }
+
+    #[test]
+    fn repr_c_and_packed_layouts_and_c_decl() {
+        let src = r#"
+@repr(C)
+struct Packet {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+@repr(packed)
+struct PackedPacket {
+    a: u8,
+    b: u32,
+    c: u8,
+}
+fn main() -> i64 { return 0 }
+"#;
+        let res = check_src(src).expect("should check");
+        let pkt = &res.structs["Packet"];
+        let (fields, sz, al) = pkt.c_layout.as_ref().unwrap();
+        assert_eq!((*sz, *al), (12, 4));
+        assert_eq!(fields[0].2, 0);
+        assert_eq!(fields[1].2, 4);
+        assert_eq!(fields[2].2, 8);
+        let hdr = pkt.emit_c_decl().unwrap();
+        assert!(hdr.contains("uint8_t a;"));
+        assert!(hdr.contains("uint32_t b;"));
+
+        let pp = &res.structs["PackedPacket"];
+        let (pfields, psz, pal) = pp.c_layout.as_ref().unwrap();
+        assert_eq!((*psz, *pal), (6, 1));
+        assert_eq!(pfields[0].2, 0);
+        assert_eq!(pfields[1].2, 1);
+        assert_eq!(pfields[2].2, 5);
+        assert!(pp.emit_c_decl().unwrap().contains("__attribute__((packed))"));
+    }
+
+    #[test]
+    fn repr_c_rejects_non_c_abi_field() {
+        let src = r#"
+@repr(C)
+struct Bad {
+    name: str,
+}
+fn main() -> i64 { return 0 }
+"#;
+        let diags = check_src(src).unwrap_err();
+        assert!(diags.iter().any(|d| d.code == "Z1005"));
     }
 }

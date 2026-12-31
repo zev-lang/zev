@@ -170,6 +170,45 @@ impl Type {
     pub fn is_borrow(&self) -> bool {
         matches!(self, Type::Ref(_) | Type::Mut(_))
     }
+
+    /// Natural `(size_bytes, align_bytes)` for C ABI scalars on 64-bit targets.
+    pub fn c_scalar_size_align(&self) -> Option<(usize, usize)> {
+        Some(match self {
+            Type::I8 | Type::U8 | Type::Bool => (1, 1),
+            Type::I16 | Type::U16 => (2, 2),
+            Type::I32 | Type::U32 | Type::F32 => (4, 4),
+            Type::I64 | Type::U64 | Type::Isize | Type::Usize | Type::F64 => (8, 8),
+            _ => return None,
+        })
+    }
+
+    /// C11 typedef name for C ABI scalar types.
+    pub fn c_scalar_type_name(&self) -> Option<&'static str> {
+        Some(match self {
+            Type::I8 => "int8_t",
+            Type::I16 => "int16_t",
+            Type::I32 => "int32_t",
+            Type::I64 => "int64_t",
+            Type::Isize => "ptrdiff_t",
+            Type::U8 => "uint8_t",
+            Type::U16 => "uint16_t",
+            Type::U32 => "uint32_t",
+            Type::U64 => "uint64_t",
+            Type::Usize => "size_t",
+            Type::F32 => "float",
+            Type::F64 => "double",
+            Type::Bool => "bool",
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StructRepr {
+    #[default]
+    Zev,
+    C,
+    Packed,
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +303,7 @@ pub struct StructDecl {
     pub type_params: Vec<String>,
     pub fields: Vec<FieldDecl>,
     pub derives: Vec<String>,
+    pub repr: StructRepr,
     pub span: Span,
     pub file: Option<String>,
 }

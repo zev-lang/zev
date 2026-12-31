@@ -508,6 +508,7 @@ impl Parser {
         let mut is_pub = false;
         let mut pub_span: Option<Span> = None;
         let mut derives = Vec::new();
+        let mut repr = StructRepr::Zev;
         let mut attr_start: Option<Span> = None;
         if matches!(self.peek_kind(), TokenKind::Pub) {
             let tok = self.advance();
@@ -542,6 +543,22 @@ impl Parser {
                         break;
                     }
                 }
+                self.expect(&TokenKind::RParen, "')'")?;
+            } else if attr_name == "repr" {
+                self.expect(&TokenKind::LParen, "'('")?;
+                let (mode, mspan) = self.expect_ident("repr mode ('C' or 'packed')")?;
+                repr = match mode.as_str() {
+                    "C" => StructRepr::C,
+                    "packed" => StructRepr::Packed,
+                    _ => {
+                        self.error(
+                            "Z0106",
+                            format!("unsupported @repr mode '{}'; expected 'C' or 'packed'", mode),
+                            mspan,
+                        );
+                        return Err(());
+                    }
+                };
                 self.expect(&TokenKind::RParen, "')'")?;
             } else {
                 self.error(
@@ -603,6 +620,7 @@ impl Parser {
             type_params,
             fields,
             derives,
+            repr,
             span: start_span.merge(close.span),
             file: None,
         })

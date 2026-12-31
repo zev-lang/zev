@@ -47,11 +47,11 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
             Some(TokenKind::At) => {
                 // Distinguish `@derive(...) struct ...` from `@test fn ...`
                 let look = if is_pub { 3 } else { 2 };
-                let is_derive = matches!(
+                let is_struct_attr = matches!(
                     p.peek_at(look - 1),
-                    Some(TokenKind::Ident(name)) if name == "derive"
+                    Some(TokenKind::Ident(name)) if matches!(name.as_str(), "derive" | "repr")
                 );
-                if is_derive {
+                if is_struct_attr {
                     match p.parse_struct() {
                         Ok(s) => structs.push(s),
                         Err(()) => p.sync_to_top(),
