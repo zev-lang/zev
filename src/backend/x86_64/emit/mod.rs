@@ -254,7 +254,11 @@ fn is_rhs_of_fused_cmp(
             {
                 ni += 1
             }
-            Inst::LoadSlot { slot, .. } if slot_regs.contains_key(slot) => ni += 1,
+            Inst::LoadSlot { dst, slot }
+                if !cross_block_vregs.contains(dst) && slot_regs.contains_key(slot) =>
+            {
+                ni += 1
+            }
             _ => break,
         }
     }
@@ -321,7 +325,11 @@ fn is_used_only_next(
             {
                 ni += 1
             }
-            Inst::LoadSlot { slot, .. } if slot_regs.contains_key(slot) => ni += 1,
+            Inst::LoadSlot { dst, slot }
+                if !cross_block_vregs.contains(dst) && slot_regs.contains_key(slot) =>
+            {
+                ni += 1
+            }
             _ => break,
         }
     }

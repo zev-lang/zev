@@ -408,3 +408,61 @@ fn main() -> i64 {
         assert_eq!(status.code(), Some(0), "failed with optimize={}", optimize);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn x86_64_val_cache_does_not_skip_cross_block_load_slot() {
+    use std::fs;
+    use std::process::Command;
+    use zev::{CompileOptions, compile_source, write_executable};
+
+    // Regression test caught by zevos/kernel/cap: `is_used_only_next` must not skip a
+    // promoted `LoadSlot` whose `dst` is in `cross_block_vregs` (spilling it clobbers `rax`).
+    let src = r#"
+struct Tab {
+    a: i64,
+    stride: i64,
+    slots: Vec[i64],
+}
+
+fn move_slot(t: mut Tab, src_cell: i64, dst_cell: i64, src_slot: i64, dst_slot: i64, flag: i64) -> i64 {
+    if flag == 1 {
+        let src_flat = src_cell * t.stride + src_slot
+        let dst_flat = dst_cell * t.stride + dst_slot
+        var s = t.slots
+        s[src_flat] = -1
+        s[dst_flat] = 77
+        return dst_flat
+    }
+    return dst_slot
+}
+
+fn main() -> i64 {
+    region r {
+        var slots = Vec[i64].filled(r, 64, 0)
+        var t = Tab { a: 0, stride: 16, slots: slots }
+        let df = move_slot(mut t, 1, 2, 0, 0, 1)
+        if df != 32 { return 1 }
+        if t.slots[32] != 77 { return 2 }
+        return 0
+    }
+}
+"#;
+    for optimize in [false, true] {
+        let opts = CompileOptions {
+            check_overflow: !optimize,
+            optimize,
+            ..CompileOptions::default()
+        };
+        let bin = compile_source(src, opts).expect("compile failed");
+        let tmp = std::env::temp_dir().join(format!(
+            "zev_rax_loadslot_{}_{}",
+            std::process::id(),
+            if optimize { "rel" } else { "dbg" }
+        ));
+        write_executable(&tmp, &bin.bytes).expect("write failed");
+        let status = Command::new(&tmp).status().expect("run failed");
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(status.code(), Some(0), "failed with optimize={}", optimize);
+    }
+}
