@@ -1,0 +1,57 @@
+@test
+fn test_vec_all_scalar_types() -> i64 {
+    region r {
+        var vi8 = Vec[i8].with_cap(r, 2)
+        vi8.push(255 as i8)
+        vi8.push(127 as i8)
+        if (vi8[0] as i64) != -1 || (vi8[1] as i64) != 127 {
+            return 1
+        }
+
+        var vi16 = Vec[i16].with_cap(r, 2)
+        vi16.push((-10) as i16)
+        vi16.push(1000 as i16)
+        if (vi16[0] as i64) != -10 || (vi16[1] as i64) != 1000 {
+            return 2
+        }
+
+        var vi32 = Vec[i32].with_cap(r, 2)
+        vi32.push((-42) as i32)
+        vi32.push(99 as i32)
+        if (vi32[0] as i64) != -42 || (vi32[1] as i64) != 99 {
+            return 3
+        }
+
+        var vu16 = Vec[u16].with_cap(r, 2)
+        vu16.push((-1) as u16)
+        if (vu16[0] as i64) != 65535 {
+            return 4
+        }
+
+        var vu32 = Vec[u32].with_cap(r, 2)
+        vu32.push((-1) as u32)
+        if (vu32[0] as i64) != 4294967295 {
+            return 5
+        }
+
+        var vu64 = Vec[u64].with_cap(r, 2)
+        vu64.push(12345 as u64)
+        if (vu64[0] as i64) != 12345 {
+            return 6
+        }
+
+        var vf32 = Vec[f32].with_cap(r, 2)
+        vf32.push(1.5 as f32)
+        vf32.push(2.5 as f32)
+        if (vf32[0] + vf32[1]) != (4.0 as f32) {
+            return 7
+        }
+
+        vf32[0] = 3.0 as f32
+        if vf32[0] != (3.0 as f32) {
+            return 8
+        }
+
+        return 0
+    }
+}

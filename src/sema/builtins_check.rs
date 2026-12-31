@@ -212,21 +212,21 @@ impl Checker {
                         Type::I64
                     } else if type_args.len() == 1 {
                         let t = self.norm_ty(&type_args[0]);
-                        if !matches!(
-                            t,
-                            Type::I64
-                                | Type::U8
-                                | Type::F64
-                                | Type::Bool
-                                | Type::Str
-                                | Type::Option(_)
-                                | Type::Result(_, _)
-                                | Type::Enum(_)
-                        ) {
+                        if !t.is_int()
+                            && !t.is_float()
+                            && !matches!(
+                                t,
+                                Type::Bool
+                                    | Type::Str
+                                    | Type::Option(_)
+                                    | Type::Result(_, _)
+                                    | Type::Enum(_)
+                            )
+                        {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "Vec[T] supports scalar (i64, u8, f64, bool) and 2-word (str, Option, Result, enum) types, found '{}'",
+                                    "Vec[T] supports scalar (i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/bool) and 2-word (str, Option, Result, enum) types, found '{}'",
                                     t.name()
                                 ),
                                 expr.span,
