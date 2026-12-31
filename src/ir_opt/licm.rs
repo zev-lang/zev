@@ -56,23 +56,139 @@ pub(super) fn hoist_loop_invariants(func: &mut IrFunc) {
     let mut next_vreg = func.next_vreg;
     let mut hoisted_count = 0usize;
 
-    for hpos in 0..func.blocks.len() {
-        let fwd_preds: Vec<usize> = preds[hpos].iter().copied().filter(|&p| p < hpos).collect();
-        let back_preds: Vec<usize> = preds[hpos].iter().copied().filter(|&p| p >= hpos).collect();
-        if fwd_preds.len() != 1 || back_preds.is_empty() {
+    // Compute exact dominators over the CFG so only true natural loops
+    // (where header `hpos` dominates back-edge source `p`) are considered.
+    let n = func.blocks.len();
+    let words = n.div_ceil(64);
+    let mut reachable = vec![false; n];
+    let mut stack = vec![0usize];
+    reachable[0] = true;
+    while let Some(u) = stack.pop() {
+        let mut push_succ = |t: BlockId| {
+            if let Some(&tp) = id_to_pos.get(&t)
+                && !reachable[tp]
+            {
+                reachable[tp] = true;
+                stack.push(tp);
+            }
+        };
+        match func.blocks[u].term {
+            Terminator::Br(t) => push_succ(t),
+            Terminator::CondBr {
+                then_bb, else_bb, ..
+            } => {
+                push_succ(then_bb);
+                push_succ(else_bb);
+            }
+            _ => {}
+        }
+    }
+    let mut dom = vec![vec![!0u64; words]; n];
+    if let Some(last) = dom[0].last_mut() {
+        *last = 0;
+    }
+    for w in dom[0].iter_mut() {
+        *w = 0;
+    }
+    dom[0][0] = 1;
+    let rem = n % 64;
+    if rem != 0 {
+        let mask = (1u64 << rem) - 1;
+        for row in dom.iter_mut().skip(1) {
+            row[words - 1] = mask;
+        }
+    }
+    let mut tmp_dom = vec![0u64; words];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 1..n {
+            if !reachable[i] {
+                continue;
+            }
+            let mut first = true;
+            for &p in &preds[i] {
+                if !reachable[p] {
+                    continue;
+                }
+                if first {
+                    tmp_dom.copy_from_slice(&dom[p]);
+                    first = false;
+                } else {
+                    for w in 0..words {
+                        tmp_dom[w] &= dom[p][w];
+                    }
+                }
+            }
+            if first {
+                continue;
+            }
+            tmp_dom[i / 64] |= 1u64 << (i % 64);
+            if tmp_dom != dom[i] {
+                dom[i].copy_from_slice(&tmp_dom);
+                changed = true;
+            }
+        }
+    }
+    let dominates = |a: usize, b: usize| -> bool {
+        reachable[a] && reachable[b] && (dom[b][a / 64] & (1u64 << (a % 64))) != 0
+    };
+
+    for hpos in 0..n {
+        if !reachable[hpos] {
+            continue;
+        }
+        let back_preds: Vec<usize> = preds[hpos]
+            .iter()
+            .copied()
+            .filter(|&p| dominates(hpos, p))
+            .collect();
+        if back_preds.is_empty() {
+            continue;
+        }
+        let fwd_preds: Vec<usize> = preds[hpos]
+            .iter()
+            .copied()
+            .filter(|&p| reachable[p] && !dominates(hpos, p))
+            .collect();
+        if fwd_preds.len() != 1 {
             continue;
         }
         let pre_pos = fwd_preds[0];
-        if !matches!(func.blocks[pre_pos].term, Terminator::Br(t) if t == func.blocks[hpos].id) {
+        if !dominates(pre_pos, hpos)
+            || !matches!(func.blocks[pre_pos].term, Terminator::Br(t) if t == func.blocks[hpos].id)
+        {
             continue;
         }
-        let max_back = *back_preds.iter().max().unwrap();
 
-        // Collect all slots written in [hpos..=max_back] and reject loops with calls/resizes.
+        // Collect exact natural-loop body blocks by walking predecessors from back-edges to `hpos`.
+        let mut loop_blocks: Vec<usize> = vec![hpos];
+        let mut in_loop = vec![false; n];
+        in_loop[hpos] = true;
+        let mut work: Vec<usize> = Vec::new();
+        for &bp in &back_preds {
+            if !in_loop[bp] {
+                in_loop[bp] = true;
+                loop_blocks.push(bp);
+                work.push(bp);
+            }
+        }
+        while let Some(u) = work.pop() {
+            for &p in &preds[u] {
+                if reachable[p] && !in_loop[p] {
+                    in_loop[p] = true;
+                    loop_blocks.push(p);
+                    work.push(p);
+                }
+            }
+        }
+        loop_blocks.sort_unstable();
+
+        // Collect all slots written inside the loop and reject loops with calls/resizes.
         let mut written_slots: HashSet<SlotId> = HashSet::new();
         let mut may_resize = false;
-        for bb in func.blocks.iter().take(max_back + 1).skip(hpos) {
-            for inst in &bb.insts {
+        for &bpos in &loop_blocks {
+            for inst in &func.blocks[bpos].insts {
                 match inst {
                     Inst::StoreSlot { slot, .. } => {
                         written_slots.insert(*slot);
@@ -113,7 +229,7 @@ pub(super) fn hoist_loop_invariants(func: &mut IrFunc) {
         // Reuse one hoisted slot per (vec_slot, is_cap) pair for this loop.
         let mut hoisted: HashMap<(SlotId, bool), SlotId> = HashMap::new();
         let mut pre_insts: Vec<Inst> = Vec::new();
-        for bpos in hpos..=max_back {
+        for &bpos in &loop_blocks {
             for inst in &mut func.blocks[bpos].insts {
                 let (dst, vec_ptr, is_cap) = match *inst {
                     Inst::VecLen { dst, vec_ptr } => (dst, vec_ptr, false),

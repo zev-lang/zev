@@ -360,3 +360,51 @@ fn main() -> i64 { return 0 }
         errs2
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn licm_does_not_hoist_from_short_circuit_merge() {
+    use std::fs;
+    use std::process::Command;
+    use zev::{CompileOptions, compile_source, write_executable};
+
+    // Regression test caught by zevos/vm: short-circuit `&&` with `||` emits an
+    // out-of-order merge block that must not be mistaken for a natural loop back-edge.
+    let src = r#"
+fn check(ekind: i64, eidx: i64, flen: i64) -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(flen)
+        if ekind == 0 && (eidx < 0 || eidx >= v.len()) {
+            return 1
+        }
+        return 0
+    }
+}
+
+fn main() -> i64 {
+    if check(0, 0, 1) != 0 { return 1 }
+    if check(0, 1, 1) != 1 { return 2 }
+    if check(0, -1, 1) != 1 { return 3 }
+    if check(1, 5, 1) != 0 { return 4 }
+    return 0
+}
+"#;
+    for optimize in [false, true] {
+        let opts = CompileOptions {
+            check_overflow: !optimize,
+            optimize,
+            ..CompileOptions::default()
+        };
+        let bin = compile_source(src, opts).expect("compile failed");
+        let tmp = std::env::temp_dir().join(format!(
+            "zev_licm_sc_{}_{}",
+            std::process::id(),
+            if optimize { "rel" } else { "dbg" }
+        ));
+        write_executable(&tmp, &bin.bytes).expect("write failed");
+        let status = Command::new(&tmp).status().expect("run failed");
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(status.code(), Some(0), "failed with optimize={}", optimize);
+    }
+}
