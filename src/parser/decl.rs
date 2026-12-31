@@ -813,6 +813,7 @@ impl Parser {
             export_name,
             body,
             span,
+            line: 0,
             file: None,
         })
     }

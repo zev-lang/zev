@@ -160,6 +160,8 @@ pub(super) enum FixupTarget {
     Func(String),
     Block(usize, BlockId),
     Trap,
+    TrapStub(usize),
+    TrapMsg(usize),
     StrAddr(StrId),
 }
 
@@ -176,12 +178,13 @@ pub(super) struct Fixup {
     pub(super) target: FixupTarget,
 }
 
-pub fn compile_module_for_target(
+pub fn compile_module_for_target_with_opts(
     module: &IrModule,
     target: Target,
+    trace: bool,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
     let (code, entry_offset, _relocs, _exports, func_syms) =
-        compile_module_inner(module, target, false)?;
+        compile_module_inner(module, target, false, trace)?;
     Ok(AsmOutput {
         code,
         entry_offset,
@@ -194,7 +197,7 @@ pub fn compile_module_object(
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
     let (text, main_offset, relocs, export_syms, _syms) =
-        compile_module_inner(module, target, true)?;
+        compile_module_inner(module, target, true, false)?;
     Ok(crate::format::obj::ObjInput {
         text,
         rodata: Vec::new(),
@@ -217,6 +220,7 @@ fn compile_module_inner(
     module: &IrModule,
     target: Target,
     is_object: bool,
+    trace: bool,
 ) -> Result<CompiledModule, Vec<Diagnostic>> {
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
@@ -240,6 +244,8 @@ fn compile_module_inner(
 
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
+    let mut trap_msgs: Vec<Vec<u8>> = Vec::new();
+    let enable_trace = trace && !is_object;
 
     for (func_idx, func) in module.funcs.iter().enumerate() {
         let foff = enc.byte_len();
@@ -247,12 +253,41 @@ fn compile_module_inner(
             entry_offset = foff;
         }
         func_offsets.insert(func.name.clone(), foff);
-        compile_func(&mut enc, func_idx, func, abi, &mut block_offsets);
+        compile_func(
+            &mut enc,
+            func_idx,
+            func,
+            abi,
+            &mut block_offsets,
+            enable_trace,
+            &mut trap_msgs,
+        );
     }
 
-    // Shared hardware trap stub
+    // Shared hardware trap stub (+ per-trap diagnostic stubs when `--trace` is enabled).
     let trap_offset = enc.byte_len();
-    enc.emit_brk0();
+    let mut trap_stub_offsets: Vec<usize> = Vec::with_capacity(trap_msgs.len());
+    if enable_trace {
+        let fallback_id = trap_msgs.len();
+        trap_msgs.push(b"zev trap: runtime fault\n".to_vec());
+        let emit_stub = |enc: &mut Encoder, msg_id: usize, len: usize| {
+            enc.emit_adr_fixup(X1, FixupTarget::TrapMsg(msg_id));
+            enc.emit_mov_imm64(X2, len as i64);
+            enc.emit_mov_imm64(X0, 2);
+            enc.emit_mov_imm64(abi.sys_reg, abi.sys_write as i64);
+            enc.emit_svc(abi.svc_imm);
+            enc.emit_mov_imm64(X0, 101);
+            enc.emit_mov_imm64(abi.sys_reg, abi.sys_exit as i64);
+            enc.emit_svc(abi.svc_imm);
+        };
+        emit_stub(&mut enc, fallback_id, trap_msgs[fallback_id].len());
+        for (id, msg) in trap_msgs.iter().enumerate().take(fallback_id) {
+            trap_stub_offsets.push(enc.byte_len());
+            emit_stub(&mut enc, id, msg.len());
+        }
+    } else {
+        enc.emit_brk0();
+    }
 
     // Dead-strip runtime helpers
     let mut needs_print_i64 = false;
@@ -349,6 +384,14 @@ fn compile_module_inner(
             enc.code.push(0);
         }
     }
+    let mut trap_msg_offsets: Vec<usize> = Vec::with_capacity(trap_msgs.len());
+    for m in &trap_msgs {
+        trap_msg_offsets.push(enc.byte_len());
+        enc.code.extend_from_slice(m);
+        while enc.code.len() % 4 != 0 {
+            enc.code.push(0);
+        }
+    }
 
     // Patch all PC-relative fixups (recording R_AARCH64_CALL26 relocs for externs in object mode)
     let extern_set: std::collections::HashSet<&str> =
@@ -393,6 +436,8 @@ fn compile_module_inner(
                 }
             },
             FixupTarget::Trap => trap_offset,
+            FixupTarget::TrapStub(id) => trap_stub_offsets[id],
+            FixupTarget::TrapMsg(id) => trap_msg_offsets[id],
             FixupTarget::StrAddr(StrId(sid)) => str_offsets[sid as usize],
         };
         let pc_byte = fx.word_offset * 4;

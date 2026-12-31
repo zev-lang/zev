@@ -32,6 +32,8 @@ mod tests {
         let func = IrFunc {
             name: "f".to_string(),
             export_name: None,
+            file: None,
+            line: 0,
             params: Vec::new(),
             ret_ty: IrType::I64,
             slot_words: vec![1, 1, 2, 1],

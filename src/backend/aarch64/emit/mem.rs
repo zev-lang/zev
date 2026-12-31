@@ -194,9 +194,10 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X9, *vec_ptr);
                 self.load_vreg(X11, *idx);
                 if *checked {
+                    let tgt = self.trap_fixup("vec bounds check");
                     self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.enc.emit_cmp_rr(X11, X10);
-                    self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    self.enc.emit_bcond_fixup(COND_CS, tgt);
                 }
                 self.enc.emit_ldr_uimm(X10, X9, 0); // data_ptr
                 if *is_u8 {
@@ -218,9 +219,10 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X9, *vec_ptr);
                 self.load_vreg(X11, *idx);
                 if *checked {
+                    let tgt = self.trap_fixup("vec bounds check");
                     self.enc.emit_ldr_uimm(X10, X9, 1); // len
                     self.enc.emit_cmp_rr(X11, X10);
-                    self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                    self.enc.emit_bcond_fixup(COND_CS, tgt);
                 }
                 self.enc.emit_ldr_uimm(X10, X9, 0); // data_ptr
                 self.load_vreg(X12, *val);
@@ -236,7 +238,8 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X11, *idx);
                 self.load_vreg(X10, *len);
                 self.enc.emit_cmp_rr(X11, X10);
-                self.enc.emit_bcond_fixup(COND_CS, FixupTarget::Trap);
+                let tgt = self.trap_fixup("bounds check");
+                self.enc.emit_bcond_fixup(COND_CS, tgt);
             }
             Inst::LoadIdx {
                 dst,

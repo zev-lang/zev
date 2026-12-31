@@ -539,6 +539,7 @@ impl ClosureCtx {
                 export_name: None,
                 body,
                 span,
+                line: 0,
                 file: None,
             };
             self.func_map.insert(fn_name.clone(), func.clone());
@@ -605,6 +606,7 @@ impl ClosureCtx {
             export_name: None,
             body,
             span,
+            line: 0,
             file: None,
         };
         self.func_map.insert(fn_name.clone(), func.clone());

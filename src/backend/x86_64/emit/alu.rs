@@ -197,7 +197,8 @@ impl<'a> EmitCtx<'a> {
                     }
                 }
                 if *check_overflow {
-                    self.enc.emit_jo_fixup(FixupTarget::Trap);
+                    let tgt = self.trap_fixup("integer overflow");
+                    self.enc.emit_jo_fixup(tgt);
                 }
                 self.finish_arith(*dst, target_reg, bb, inst_idx, inst_count);
             }
@@ -262,7 +263,8 @@ impl<'a> EmitCtx<'a> {
                     }
                 }
                 if *check_overflow {
-                    self.enc.emit_jo_fixup(FixupTarget::Trap);
+                    let tgt = self.trap_fixup("integer overflow");
+                    self.enc.emit_jo_fixup(tgt);
                 }
                 self.finish_arith(*dst, target_reg, bb, inst_idx, inst_count);
             }
@@ -311,7 +313,8 @@ impl<'a> EmitCtx<'a> {
                             }
                         }
                         if *check_overflow {
-                            self.enc.emit_jo_fixup(FixupTarget::Trap);
+                            let tgt = self.trap_fixup("integer overflow");
+                            self.enc.emit_jo_fixup(tgt);
                         }
                         self.val_cache.insert(*dst, ValLoc::Reg(sr));
                         return;
@@ -355,7 +358,8 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_imul_rax_rcx();
                 }
                 if *check_overflow {
-                    self.enc.emit_jo_fixup(FixupTarget::Trap);
+                    let tgt = self.trap_fixup("integer overflow");
+                    self.enc.emit_jo_fixup(tgt);
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }

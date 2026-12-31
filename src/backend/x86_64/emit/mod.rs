@@ -41,9 +41,29 @@ pub(super) struct EmitCtx<'a> {
     pub(super) cross_block_vregs: &'a HashSet<VReg>,
     pub(super) val_cache: HashMap<VReg, ValLoc>,
     pub(super) use_region_cache: bool,
+    pub(super) trace: bool,
+    pub(super) func_name: &'a str,
+    pub(super) func_file: Option<&'a str>,
+    pub(super) func_line: u32,
+    pub(super) trap_msgs: &'a mut Vec<Vec<u8>>,
 }
 
 impl<'a> EmitCtx<'a> {
+    pub(super) fn trap_fixup(&mut self, reason: &str) -> FixupTarget {
+        if !self.trace {
+            return FixupTarget::Trap;
+        }
+        let loc = match (self.func_file, self.func_line) {
+            (Some(f), l) if l > 0 => format!(" ({}:{})", f, l),
+            (Some(f), _) => format!(" ({})", f),
+            (None, l) if l > 0 => format!(" (line {})", l),
+            _ => String::new(),
+        };
+        let id = self.trap_msgs.len();
+        self.trap_msgs
+            .push(format!("zev trap: {} in {}{}\n", reason, self.func_name, loc).into_bytes());
+        FixupTarget::TrapStub(id)
+    }
     pub(super) fn slot_disp(&self, s: SlotId) -> i32 {
         self.slot_disps[s.0 as usize]
     }
@@ -227,6 +247,8 @@ pub(super) fn compile_func(
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
     _diags: &mut Vec<Diagnostic>,
     use_region_cache: bool,
+    trace: bool,
+    trap_msgs: &mut Vec<Vec<u8>>,
 ) {
     let has_call = func_has_call(func);
     let is_pure_leaf = !has_call && func_is_pure_leaf(func);
@@ -425,6 +447,11 @@ pub(super) fn compile_func(
         cross_block_vregs: &cross_block_vregs,
         val_cache: HashMap::new(),
         use_region_cache,
+        trace,
+        func_name: &func.name,
+        func_file: func.file.as_deref(),
+        func_line: func.line,
+        trap_msgs,
     };
 
     for (bb_pos, bb) in func.blocks.iter().enumerate() {
@@ -941,14 +968,31 @@ impl<'a> EmitCtx<'a> {
                     }
                 }
             }
-            Terminator::Trap(_) | Terminator::Unreachable => {
-                self.enc.emit(&[0xE9]); // jmp rel32 to shared trap stub (ud2 or --trace stderr)
+            Terminator::Trap(kind) => {
+                let reason = match kind {
+                    TrapKind::Overflow => "integer overflow",
+                    TrapKind::DivByZero => "division by zero",
+                    TrapKind::Contract => "contract failure",
+                };
+                let tgt = self.trap_fixup(reason);
+                self.enc.emit(&[0xE9]); // jmp rel32 to trap stub
                 let patch_offset = self.enc.len();
                 self.enc.emit_i32(0);
                 self.enc.fixups.push(super::Fixup {
                     patch_offset,
                     is_abs64: false,
-                    target: FixupTarget::Trap,
+                    target: tgt,
+                });
+            }
+            Terminator::Unreachable => {
+                let tgt = self.trap_fixup("unreachable");
+                self.enc.emit(&[0xE9]); // jmp rel32 to trap stub
+                let patch_offset = self.enc.len();
+                self.enc.emit_i32(0);
+                self.enc.fixups.push(super::Fixup {
+                    patch_offset,
+                    is_abs64: false,
+                    target: tgt,
                 });
             }
         }

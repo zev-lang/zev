@@ -55,6 +55,7 @@ pub(super) enum FixupTarget {
     Func(String),
     Block(usize, BlockId),
     Trap,
+    TrapStub(usize),
     TrapMsg(usize),
     StrAddr(StrId),
     GotPcrel(String),
@@ -242,6 +243,8 @@ pub fn compile_module_for_target_with_opts(
 
     let mut func_offsets: HashMap<String, usize> = HashMap::new();
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
+    let mut trap_msgs: Vec<Vec<u8>> = Vec::new();
+    let enable_trace = trace && target != Target::WindowsX86_64;
 
     let empty_externs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (func_idx, func) in module.funcs.iter().enumerate() {
@@ -255,33 +258,41 @@ pub fn compile_module_for_target_with_opts(
             &mut block_offsets,
             &mut diags,
             true,
+            enable_trace,
+            &mut trap_msgs,
         );
     }
 
     // Shared hardware trap stub for checked overflow / div-by-zero / bounds / contracts.
-    // With `--trace` on Unix targets, print a diagnostic to stderr and exit 101.
-    let mut trap_msgs: Vec<Vec<u8>> = Vec::new();
+    // With `--trace` on Unix targets, emit per-trap diagnostic stubs + shared fallback stub.
     let trap_offset = enc.len();
-    if trace && target != Target::WindowsX86_64 {
-        let msg = b"zev trap: runtime fault (overflow/bounds/div-by-zero/contract)\n".to_vec();
-        let msg_id = trap_msgs.len();
-        trap_msgs.push(msg);
-        enc.emit(&[0x48, 0x8D, 0x35]); // lea rsi, [rip + disp32]
-        let patch_offset = enc.len();
-        enc.emit_i32(0);
-        enc.fixups.push(Fixup {
-            patch_offset,
-            is_abs64: false,
-            target: FixupTarget::TrapMsg(msg_id),
-        });
-        let len_le = (trap_msgs[msg_id].len() as u32).to_le_bytes();
-        enc.emit(&[0xBA, len_le[0], len_le[1], len_le[2], len_le[3]]); // mov edx, len
-        enc.emit(&[0xBF, 2, 0, 0, 0]); // mov edi, 2 (stderr)
-        enc.emit_mov_eax_imm32(abi.sys_write);
-        enc.emit_syscall();
-        enc.emit(&[0xBF, 101, 0, 0, 0]); // mov edi, 101
-        enc.emit_mov_eax_imm32(abi.sys_exit);
-        enc.emit_syscall();
+    let mut trap_stub_offsets: Vec<usize> = Vec::with_capacity(trap_msgs.len());
+    if enable_trace {
+        let fallback_id = trap_msgs.len();
+        trap_msgs.push(b"zev trap: runtime fault\n".to_vec());
+        let emit_stub = |enc: &mut Encoder, msg_id: usize, len: usize| {
+            enc.emit(&[0x48, 0x8D, 0x35]); // lea rsi, [rip + disp32]
+            let patch_offset = enc.len();
+            enc.emit_i32(0);
+            enc.fixups.push(Fixup {
+                patch_offset,
+                is_abs64: false,
+                target: FixupTarget::TrapMsg(msg_id),
+            });
+            let len_le = (len as u32).to_le_bytes();
+            enc.emit(&[0xBA, len_le[0], len_le[1], len_le[2], len_le[3]]); // mov edx, len
+            enc.emit(&[0xBF, 2, 0, 0, 0]); // mov edi, 2 (stderr)
+            enc.emit_mov_eax_imm32(abi.sys_write);
+            enc.emit_syscall();
+            enc.emit(&[0xBF, 101, 0, 0, 0]); // mov edi, 101
+            enc.emit_mov_eax_imm32(abi.sys_exit);
+            enc.emit_syscall();
+        };
+        emit_stub(&mut enc, fallback_id, trap_msgs[fallback_id].len());
+        for (id, msg) in trap_msgs.iter().enumerate().take(fallback_id) {
+            trap_stub_offsets.push(enc.len());
+            emit_stub(&mut enc, id, msg.len());
+        }
     } else {
         enc.emit_ud2();
     }
@@ -492,6 +503,7 @@ pub fn compile_module_for_target_with_opts(
                     }
                 },
                 FixupTarget::Trap => trap_offset,
+                FixupTarget::TrapStub(id) => trap_stub_offsets[id],
                 FixupTarget::TrapMsg(id) => trap_msg_offsets[id],
                 FixupTarget::StrAddr(_)
                 | FixupTarget::GotPcrel(_)
@@ -554,6 +566,7 @@ pub fn compile_module_object_for_target(
 
     let extern_syms_set: std::collections::HashSet<String> =
         module.externs.iter().cloned().collect();
+    let mut obj_trap_msgs: Vec<Vec<u8>> = Vec::new();
     for (func_idx, func) in module.funcs.iter().enumerate() {
         func_offsets.insert(func.name.clone(), enc.len());
         compile_func(
@@ -565,6 +578,8 @@ pub fn compile_module_object_for_target(
             &mut block_offsets,
             &mut diags,
             false,
+            false,
+            &mut obj_trap_msgs,
         );
     }
 
@@ -820,7 +835,7 @@ pub fn compile_module_object_for_target(
                     continue;
                 }
                 FixupTarget::Trap => trap_offset,
-                FixupTarget::TrapMsg(_) => unreachable!(),
+                FixupTarget::TrapStub(_) | FixupTarget::TrapMsg(_) => unreachable!(),
                 FixupTarget::PeBss => {
                     relocs.push(ObjReloc {
                         offset: fx.patch_offset as u64,

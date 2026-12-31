@@ -120,8 +120,9 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X9, *lhs);
                 self.load_vreg(X10, *rhs);
                 if *check_overflow {
+                    let tgt = self.trap_fixup("integer overflow");
                     self.enc.emit_adds(X9, X9, X10);
-                    self.enc.emit_bcond_fixup(COND_VS, FixupTarget::Trap);
+                    self.enc.emit_bcond_fixup(COND_VS, tgt);
                 } else {
                     self.enc.emit_add(X9, X9, X10);
                 }
@@ -136,8 +137,9 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X9, *lhs);
                 self.load_vreg(X10, *rhs);
                 if *check_overflow {
+                    let tgt = self.trap_fixup("integer overflow");
                     self.enc.emit_subs(X9, X9, X10);
-                    self.enc.emit_bcond_fixup(COND_VS, FixupTarget::Trap);
+                    self.enc.emit_bcond_fixup(COND_VS, tgt);
                 } else {
                     self.enc.emit_sub(X9, X9, X10);
                 }
@@ -157,7 +159,8 @@ impl<'a> EmitCtx<'a> {
                     self.enc
                         .emit_u32(0x9B40_7C00 | (X10 << 16) | (X9 << 5) | X12);
                     self.enc.emit_u32(0xEB8B_FC1F | (X12 << 5)); // cmp x12, x11, asr #63
-                    self.enc.emit_bcond_fixup(COND_NE, FixupTarget::Trap);
+                    let tgt = self.trap_fixup("integer overflow");
+                    self.enc.emit_bcond_fixup(COND_NE, tgt);
                 }
                 self.store_vreg(X11, *dst);
             }
@@ -165,7 +168,8 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X9, *lhs);
                 self.load_vreg(X10, *rhs);
                 self.enc.emit_cmp_reg_imm0(X10);
-                self.enc.emit_bcond_fixup(COND_EQ, FixupTarget::Trap);
+                let tgt = self.trap_fixup("division by zero");
+                self.enc.emit_bcond_fixup(COND_EQ, tgt);
                 self.enc.emit_sdiv(X9, X9, X10);
                 self.store_vreg(X9, *dst);
             }
@@ -173,7 +177,8 @@ impl<'a> EmitCtx<'a> {
                 self.load_vreg(X9, *lhs);
                 self.load_vreg(X10, *rhs);
                 self.enc.emit_cmp_reg_imm0(X10);
-                self.enc.emit_bcond_fixup(COND_EQ, FixupTarget::Trap);
+                let tgt = self.trap_fixup("division by zero");
+                self.enc.emit_bcond_fixup(COND_EQ, tgt);
                 self.enc.emit_sdiv(X11, X9, X10);
                 self.enc.emit_msub(X12, X11, X10, X9); // x12 = x9 - x11 * x10
                 self.store_vreg(X12, *dst);

@@ -333,6 +333,7 @@ pub struct FuncDecl {
     pub export_name: Option<String>,
     pub body: Block,
     pub span: Span,
+    pub line: u32,
     pub file: Option<String>,
 }
 

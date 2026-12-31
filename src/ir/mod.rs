@@ -67,6 +67,8 @@ pub struct IrModule {
 pub struct IrFunc {
     pub name: String,
     pub export_name: Option<String>,
+    pub file: Option<String>,
+    pub line: u32,
     pub params: Vec<(IrType, SlotId)>,
     pub ret_ty: IrType,
     /// Size in 8-byte words of each stack slot (index = SlotId.0).

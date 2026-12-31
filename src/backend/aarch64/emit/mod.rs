@@ -17,9 +17,29 @@ pub(super) struct EmitCtx<'a> {
     pub(super) slot_disps: &'a [i32],
     pub(super) vreg_regs: &'a HashMap<VReg, u32>,
     pub(super) vreg_disps: &'a [i32],
+    pub(super) trace: bool,
+    pub(super) func_name: &'a str,
+    pub(super) func_file: Option<&'a str>,
+    pub(super) func_line: u32,
+    pub(super) trap_msgs: &'a mut Vec<Vec<u8>>,
 }
 
 impl<'a> EmitCtx<'a> {
+    pub(super) fn trap_fixup(&mut self, reason: &str) -> FixupTarget {
+        if !self.trace {
+            return FixupTarget::Trap;
+        }
+        let loc = match (self.func_file, self.func_line) {
+            (Some(f), l) if l > 0 => format!(" ({}:{})", f, l),
+            (Some(f), _) => format!(" ({})", f),
+            (None, l) if l > 0 => format!(" (line {})", l),
+            _ => String::new(),
+        };
+        let id = self.trap_msgs.len();
+        self.trap_msgs
+            .push(format!("zev trap: {} in {}{}\n", reason, self.func_name, loc).into_bytes());
+        FixupTarget::TrapStub(id)
+    }
     pub(super) fn slot_disp(&self, s: SlotId) -> i32 {
         self.slot_disps[s.0 as usize]
     }
@@ -66,6 +86,8 @@ pub(super) fn compile_func(
     func: &IrFunc,
     abi: SysAbi,
     block_offsets: &mut HashMap<(usize, BlockId), usize>,
+    trace: bool,
+    trap_msgs: &mut Vec<Vec<u8>>,
 ) {
     // Promote hot non-address-taken 1-word slots into callee-saved regs (X20..=X26).
     let (slot_regs, mut used_callee_regs, free_callee_regs) = allocate_slot_regs(func);
@@ -119,6 +141,11 @@ pub(super) fn compile_func(
         slot_disps: &slot_disps,
         vreg_regs: &vreg_regs,
         vreg_disps: &vreg_disps,
+        trace,
+        func_name: &func.name,
+        func_file: func.file.as_deref(),
+        func_line: func.line,
+        trap_msgs,
     };
 
     // Store incoming parameters (x0..x7 + stack args at [x29 + 16 + (i-8)*8])
@@ -277,8 +304,18 @@ pub(super) fn compile_func(
                     ctx.enc.emit_b_fixup(FixupTarget::Block(func_idx, *else_bb));
                 }
             }
-            Terminator::Trap(_) | Terminator::Unreachable => {
-                ctx.enc.emit_brk0();
+            Terminator::Trap(kind) => {
+                let reason = match kind {
+                    TrapKind::Overflow => "integer overflow",
+                    TrapKind::DivByZero => "division by zero",
+                    TrapKind::Contract => "contract failure",
+                };
+                let tgt = ctx.trap_fixup(reason);
+                ctx.enc.emit_b_fixup(tgt);
+            }
+            Terminator::Unreachable => {
+                let tgt = ctx.trap_fixup("unreachable");
+                ctx.enc.emit_b_fixup(tgt);
             }
         }
     }

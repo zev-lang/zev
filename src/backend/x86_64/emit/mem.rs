@@ -219,9 +219,10 @@ impl<'a> EmitCtx<'a> {
                     && ir != Reg::Rsp
                 {
                     if *checked {
+                        let tgt = self.trap_fixup("vec bounds check");
                         self.enc.emit_load_reg_mem_to(Reg::Rcx, vr, 8);
                         self.enc.emit_cmp_rr(ir, Reg::Rcx);
-                        self.enc.emit_jae_fixup(FixupTarget::Trap);
+                        self.enc.emit_jae_fixup(tgt);
                     }
                     self.enc.emit_load_reg_mem_to(Reg::Rdx, vr, 0);
                     self.enc.emit_load_idx_rax(Reg::Rdx, ir, *is_u8);
@@ -235,9 +236,10 @@ impl<'a> EmitCtx<'a> {
                 {
                     self.load_into(Reg::Rsi, idx_loc);
                     if *checked {
+                        let tgt = self.trap_fixup("vec bounds check");
                         self.enc.emit_load_reg_mem_to(Reg::Rcx, vr, 8);
                         self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
-                        self.enc.emit_jae_fixup(FixupTarget::Trap);
+                        self.enc.emit_jae_fixup(tgt);
                     }
                     self.enc.emit_load_reg_mem_to(Reg::Rdx, vr, 0);
                     self.enc.emit_load_idx_rax(Reg::Rdx, Reg::Rsi, *is_u8);
@@ -247,9 +249,10 @@ impl<'a> EmitCtx<'a> {
                 self.load_into(Reg::Rsi, idx_loc);
                 self.load_into(Reg::Rax, vp_loc);
                 if *checked {
+                    let tgt = self.trap_fixup("vec bounds check");
                     self.enc.emit_load_reg_mem_to(Reg::Rcx, Reg::Rax, 8);
                     self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
-                    self.enc.emit_jae_fixup(FixupTarget::Trap);
+                    self.enc.emit_jae_fixup(tgt);
                 }
                 self.enc.emit_load_reg_mem_to(Reg::Rdx, Reg::Rax, 0);
                 self.enc.emit_load_idx_rax(Reg::Rdx, Reg::Rsi, *is_u8);
@@ -303,7 +306,8 @@ impl<'a> EmitCtx<'a> {
                     self.load_into(Reg::Rcx, len_loc);
                     self.enc.emit_cmp_rr(Reg::Rsi, Reg::Rcx);
                 }
-                self.enc.emit_jae_fixup(FixupTarget::Trap);
+                let tgt = self.trap_fixup("bounds check");
+                self.enc.emit_jae_fixup(tgt);
             }
             Inst::LoadIdx {
                 dst,
@@ -606,7 +610,8 @@ impl<'a> EmitCtx<'a> {
                 self.load_into(Reg::Rax, vp_loc);
                 self.enc.emit_load_rax_mem_to(Reg::Rcx, 8);
                 self.enc.emit(&[0x48, 0x85, 0xC9]);
-                self.enc.emit_je_fixup(FixupTarget::Trap);
+                let tgt = self.trap_fixup("pop empty vec");
+                self.enc.emit_je_fixup(tgt);
                 self.enc.emit_sub_reg_imm32(Reg::Rcx, 1);
                 self.enc.emit_store_mem_rcx(8);
                 self.enc.emit_load_rax_mem_to(Reg::Rdx, 0);

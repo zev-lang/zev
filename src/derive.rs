@@ -141,6 +141,7 @@ fn synth_eq(s: &StructDecl) -> FuncDecl {
         export_name: None,
         body: Block { stmts, span: sp },
         span: sp,
+        line: 0,
         file: s.file.clone(),
     }
 }
@@ -237,6 +238,7 @@ fn synth_hash(s: &StructDecl) -> FuncDecl {
         export_name: None,
         body: Block { stmts, span: sp },
         span: sp,
+        line: 0,
         file: s.file.clone(),
     }
 }
@@ -350,6 +352,7 @@ fn synth_show(s: &StructDecl) -> FuncDecl {
         export_name: None,
         body: Block { stmts, span: sp },
         span: sp,
+        line: 0,
         file: s.file.clone(),
     }
 }

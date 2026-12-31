@@ -190,6 +190,14 @@ impl Loader {
             self.externs.push(ef);
         }
         for mut f in prog.functions {
+            if f.line == 0 {
+                let off = (f.span.start as usize).min(source.len());
+                f.line = source.as_bytes()[..off]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count() as u32
+                    + 1;
+            }
             if f.file.is_none() {
                 f.file = Some(canonical_label.clone());
             }

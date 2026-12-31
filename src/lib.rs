@@ -334,7 +334,7 @@ pub(crate) fn compile_program_owned_ext(
             (a, b)
         }
         Target::LinuxAarch64 => {
-            let a = backend::aarch64::compile_module_for_target(&ir, opts.target)?;
+            let a = backend::aarch64::compile_module_for_target_with_opts(&ir, opts.target, trace)?;
             let b = if symbols {
                 elf::emit_elf64_with_symbols(&a.code, a.entry_offset, 0xB7, &a.func_syms)
             } else {
@@ -343,7 +343,7 @@ pub(crate) fn compile_program_owned_ext(
             (a, b)
         }
         Target::MacosAarch64 => {
-            let a = backend::aarch64::compile_module_for_target(&ir, opts.target)?;
+            let a = backend::aarch64::compile_module_for_target_with_opts(&ir, opts.target, trace)?;
             let b = macho::emit_macho64_arm64(&a.code, a.entry_offset);
             (a, b)
         }
@@ -447,6 +447,7 @@ pub fn compile_tests_file(
                 span: Span::new(0, 0),
             },
             span: Span::new(0, 0),
+            line: 0,
             file: test_file,
         });
 
