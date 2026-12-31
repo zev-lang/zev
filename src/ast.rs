@@ -328,6 +328,7 @@ pub struct FuncDecl {
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub is_test: bool,
+    pub export_name: Option<String>,
     pub body: Block,
     pub span: Span,
     pub file: Option<String>,

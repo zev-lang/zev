@@ -787,6 +787,14 @@ pub fn compile_module_object_for_target(
         }
     }
 
+    let mut export_syms: Vec<(String, u64)> = Vec::new();
+    for f in &module.funcs {
+        if let Some(ref sym) = f.export_name
+            && let Some(&off) = func_offsets.get(&f.name)
+        {
+            export_syms.push((sym.clone(), off as u64));
+        }
+    }
     let mut extern_syms = module.externs.clone();
     extern_syms.extend(extra_extern_syms);
     if diags.is_empty() {
@@ -794,6 +802,7 @@ pub fn compile_module_object_for_target(
             text: enc.code,
             rodata,
             main_offset,
+            export_syms,
             extern_syms,
             relocs,
         })

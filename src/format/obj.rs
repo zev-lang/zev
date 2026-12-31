@@ -13,6 +13,7 @@ pub struct ObjInput {
     pub text: Vec<u8>,
     pub rodata: Vec<u8>,
     pub main_offset: u64,
+    pub export_syms: Vec<(String, u64)>,
     pub extern_syms: Vec<String>,
     pub relocs: Vec<ObjReloc>,
 }

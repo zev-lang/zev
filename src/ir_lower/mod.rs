@@ -69,6 +69,7 @@ pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrMo
         let mut lb = FuncLowerer {
             func: IrFunc {
                 name: f.name.clone(),
+                export_name: f.export_name.clone(),
                 params: Vec::new(),
                 ret_ty: match &f.ret_ty {
                     Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,

@@ -182,7 +182,7 @@ pub fn compile_module_for_target(
     module: &IrModule,
     target: Target,
 ) -> Result<AsmOutput, Vec<Diagnostic>> {
-    let (code, entry_offset, _relocs) = compile_module_inner(module, target, false)?;
+    let (code, entry_offset, _relocs, _exports) = compile_module_inner(module, target, false)?;
     Ok(AsmOutput { code, entry_offset })
 }
 
@@ -190,11 +190,12 @@ pub fn compile_module_object(
     module: &IrModule,
     target: Target,
 ) -> Result<crate::format::obj::ObjInput, Vec<Diagnostic>> {
-    let (text, main_offset, relocs) = compile_module_inner(module, target, true)?;
+    let (text, main_offset, relocs, export_syms) = compile_module_inner(module, target, true)?;
     Ok(crate::format::obj::ObjInput {
         text,
         rodata: Vec::new(),
         main_offset: main_offset as u64,
+        export_syms,
         extern_syms: module.externs.clone(),
         relocs,
     })
@@ -204,7 +205,7 @@ fn compile_module_inner(
     module: &IrModule,
     target: Target,
     is_object: bool,
-) -> Result<(Vec<u8>, usize, Vec<crate::format::obj::ObjReloc>), Vec<Diagnostic>> {
+) -> Result<(Vec<u8>, usize, Vec<crate::format::obj::ObjReloc>, Vec<(String, u64)>), Vec<Diagnostic>> {
     let abi = SysAbi::for_target(target);
     let mut enc = Encoder::new();
 
@@ -400,7 +401,15 @@ fn compile_module_inner(
     }
 
     if diags.is_empty() {
-        Ok((enc.code, entry_offset, relocs))
+        let mut export_syms = Vec::new();
+        for f in &module.funcs {
+            if let Some(ref sym) = f.export_name
+                && let Some(&off) = func_offsets.get(&f.name)
+            {
+                export_syms.push((sym.clone(), off as u64));
+            }
+        }
+        Ok((enc.code, entry_offset, relocs, export_syms))
     } else {
         Err(diags)
     }

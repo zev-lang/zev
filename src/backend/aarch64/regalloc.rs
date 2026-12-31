@@ -31,6 +31,7 @@ mod tests {
     fn promotes_hot_non_pinned_slots_to_x20_x26() {
         let func = IrFunc {
             name: "f".to_string(),
+            export_name: None,
             params: Vec::new(),
             ret_ty: IrType::I64,
             slot_words: vec![1, 1, 2, 1],

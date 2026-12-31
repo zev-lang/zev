@@ -39,6 +39,11 @@ fn prune_dead_functions(module: &mut IrModule) {
     let mut reachable: HashSet<String> = HashSet::new();
     let mut work: Vec<String> = vec!["main".to_string()];
     reachable.insert("main".to_string());
+    for f in &module.funcs {
+        if f.export_name.is_some() && reachable.insert(f.name.clone()) {
+            work.push(f.name.clone());
+        }
+    }
 
     while let Some(name) = work.pop() {
         let Some(&idx) = idx_by_name.get(&name) else {

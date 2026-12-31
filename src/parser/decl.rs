@@ -629,6 +629,7 @@ impl Parser {
     pub(super) fn parse_func(&mut self) -> Result<FuncDecl, ()> {
         let mut is_test = false;
         let mut is_pub = false;
+        let mut export_name: Option<String> = None;
         let mut attr_start: Option<Span> = None;
         if matches!(self.peek_kind(), TokenKind::Pub) {
             let p = self.advance();
@@ -643,6 +644,17 @@ impl Parser {
             let (attr_name, attr_span) = self.expect_ident("attribute name")?;
             if attr_name == "test" {
                 is_test = true;
+            } else if attr_name == "export" {
+                self.expect(&TokenKind::LParen, "'('")?;
+                let tok = self.peek().clone();
+                if let TokenKind::Str(sym) = tok.kind {
+                    self.advance();
+                    export_name = Some(sym);
+                } else {
+                    self.error("Z0106", "expected string symbol name in @export(\"...\")", tok.span);
+                    return Err(());
+                }
+                self.expect(&TokenKind::RParen, "')'")?;
             } else {
                 self.error(
                     "Z0106",
@@ -779,6 +791,7 @@ impl Parser {
             requires,
             ensures,
             is_test,
+            export_name,
             body,
             span,
             file: None,

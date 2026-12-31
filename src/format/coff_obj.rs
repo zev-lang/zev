@@ -117,6 +117,21 @@ pub fn emit_coff_x86_64_object(input: &ObjInput) -> Vec<u8> {
         IMAGE_SYM_CLASS_EXTERNAL,
     );
     next_sym += 1;
+    for (exp_name, exp_off) in &input.export_syms {
+        if exp_name == "main" {
+            continue;
+        }
+        emit_coff_sym(
+            &mut symtab,
+            &mut strtab,
+            exp_name,
+            *exp_off as u32,
+            1,
+            IMAGE_SYM_DTYPE_FUNCTION,
+            IMAGE_SYM_CLASS_EXTERNAL,
+        );
+        next_sym += 1;
+    }
 
     // Undefined external symbols
     let mut sym_indices: HashMap<&str, u32> = HashMap::new();

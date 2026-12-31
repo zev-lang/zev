@@ -115,6 +115,21 @@ pub fn emit_elf64_object_for_arch(input: &ObjInput, machine: u16) -> Vec<u8> {
 
     let mut sym_indices: HashMap<&str, u32> = HashMap::new();
     let mut next_sym = 5u32;
+    for (exp_name, exp_off) in &input.export_syms {
+        if exp_name == "main" {
+            continue;
+        }
+        let off = push_str(&mut strtab, exp_name);
+        emit_sym(
+            &mut symtab,
+            off,
+            (STB_GLOBAL << 4) | STT_FUNC,
+            1,
+            *exp_off,
+            0,
+        );
+        next_sym += 1;
+    }
     for name in &input.extern_syms {
         if name == "__zev_bss" || sym_indices.contains_key(name.as_str()) {
             continue;

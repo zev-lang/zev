@@ -125,7 +125,7 @@ pub(crate) fn compile_program_owned(
     if opts.optimize {
         ir_opt::optimize(&mut ir);
     }
-    if !ir.externs.is_empty() {
+    if !ir.externs.is_empty() || ir.funcs.iter().any(|f| f.export_name.is_some()) {
         let (obj, bytes) = match opts.target {
             Target::LinuxX86_64 => {
                 let o = backend::x86_64::compile_module_object(&ir)?;
@@ -270,6 +270,7 @@ pub fn compile_tests_file(
             requires: Vec::new(),
             ensures: Vec::new(),
             is_test: false,
+            export_name: None,
             body: Block {
                 stmts,
                 span: Span::new(0, 0),

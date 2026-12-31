@@ -137,6 +137,14 @@ pub fn emit_macho64_object(input: &ObjInput, is_arm64: bool) -> Vec<u8> {
 
     let mut sym_indices: HashMap<&str, u32> = HashMap::new();
     let mut next_sym: u32 = 1;
+    for (exp_name, exp_off) in &input.export_syms {
+        if exp_name == "main" {
+            continue;
+        }
+        let strx = push_str_with_underscore(&mut strtab, exp_name);
+        emit_nlist64(&mut symtab, strx, N_SECT | N_EXT, 1, 0, *exp_off);
+        next_sym += 1;
+    }
     for name in &input.extern_syms {
         if sym_indices.contains_key(name.as_str()) {
             continue;

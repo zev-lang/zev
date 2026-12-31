@@ -66,6 +66,7 @@ pub struct IrModule {
 #[derive(Debug, Clone)]
 pub struct IrFunc {
     pub name: String,
+    pub export_name: Option<String>,
     pub params: Vec<(IrType, SlotId)>,
     pub ret_ty: IrType,
     /// Size in 8-byte words of each stack slot (index = SlotId.0).
