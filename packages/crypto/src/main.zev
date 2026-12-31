@@ -1052,19 +1052,19 @@ fn sha512_init_k(k: mut Vec[i64]) {
     k.push(0x6c44198c) k.push(0x4a475817)
 }
 
-fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+fn sha512_core(data: ref Vec[i64], is_384: bool, digest: mut Vec[i64]) {
     region wr {
         var k_words = Vec[i64].with_cap(wr, 160)
         sha512_init_k(mut k_words)
 
-        var h0: u64 = u64_from_hi_lo(0x6a09e667, 0xf3bcc908)
-        var h1: u64 = u64_from_hi_lo(0xbb67ae85, 0x84caa73b)
-        var h2: u64 = u64_from_hi_lo(0x3c6ef372, 0xfe94f82b)
-        var h3: u64 = u64_from_hi_lo(0xa54ff53a, 0x5f1d36f1)
-        var h4: u64 = u64_from_hi_lo(0x510e527f, 0xade682d1)
-        var h5: u64 = u64_from_hi_lo(0x9b05688c, 0x2b3e6c1f)
-        var h6: u64 = u64_from_hi_lo(0x1f83d9ab, 0xfb41bd6b)
-        var h7: u64 = u64_from_hi_lo(0x5be0cd19, 0x137e2179)
+        var h0: u64 = if is_384 { u64_from_hi_lo(0xcbbb9d5d, 0xc1059ed8) } else { u64_from_hi_lo(0x6a09e667, 0xf3bcc908) }
+        var h1: u64 = if is_384 { u64_from_hi_lo(0x629a292a, 0x367cd507) } else { u64_from_hi_lo(0xbb67ae85, 0x84caa73b) }
+        var h2: u64 = if is_384 { u64_from_hi_lo(0x9159015a, 0x3070dd17) } else { u64_from_hi_lo(0x3c6ef372, 0xfe94f82b) }
+        var h3: u64 = if is_384 { u64_from_hi_lo(0x152fecd8, 0xf70e5939) } else { u64_from_hi_lo(0xa54ff53a, 0x5f1d36f1) }
+        var h4: u64 = if is_384 { u64_from_hi_lo(0x67332667, 0xffc00b31) } else { u64_from_hi_lo(0x510e527f, 0xade682d1) }
+        var h5: u64 = if is_384 { u64_from_hi_lo(0x8eb44a87, 0x68581511) } else { u64_from_hi_lo(0x9b05688c, 0x2b3e6c1f) }
+        var h6: u64 = if is_384 { u64_from_hi_lo(0xdb0c2e0d, 0x64f98fa7) } else { u64_from_hi_lo(0x1f83d9ab, 0xfb41bd6b) }
+        var h7: u64 = if is_384 { u64_from_hi_lo(0x47b5481d, 0xbefa4fa4) } else { u64_from_hi_lo(0x5be0cd19, 0x137e2179) }
 
         let msg_len = data.len()
         var padded_len = msg_len + 1 + 16
@@ -1174,8 +1174,9 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
         words.push(((h7 >> (32 as u64)) as i64) & 4294967295)
         words.push((h7 as i64) & 4294967295)
 
+        let nwords = if is_384 { 12 } else { 16 }
         var wi = 0
-        while wi < 16 {
+        while wi < nwords {
             let word = words[wi]
             digest.push((word >> 24) & 255)
             digest.push((word >> 16) & 255)
@@ -1184,6 +1185,46 @@ fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
             wi = wi + 1
         }
     }
+}
+
+fn sha512_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+    sha512_core(data, false, digest)
+}
+
+fn sha384_bytes_into(data: ref Vec[i64], digest: mut Vec[i64]) {
+    sha512_core(data, true, digest)
+}
+
+fn sha384_str_hex(s: str, out: mut StrBuf) {
+    region r {
+        var bytes = Vec[i64].with_cap(r, str_len(s) + 1)
+        var i = 0
+        while i < str_len(s) {
+            bytes.push(str_byte_at(s, i) & 255)
+            i = i + 1
+        }
+        var dig = Vec[i64].with_cap(r, 48)
+        sha384_bytes_into(ref bytes, mut dig)
+        i = 0
+        while i < 48 {
+            push_hex_byte(dig[i], mut out)
+            i = i + 1
+        }
+    }
+}
+
+@test
+fn test_sha384_fips180_4_abc() -> i64 {
+    region r {
+        var out = StrBuf.with_cap(r, 128)
+        sha384_str_hex("abc", mut out)
+        let expected = "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+        if !str_eq(out.as_str(), expected) {
+            return 1
+        }
+        return 0
+    }
+    return 1
 }
 
 fn sha512_str_hex(s: str, out: mut StrBuf) {
