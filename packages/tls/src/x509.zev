@@ -616,6 +616,121 @@ fn x509_verify_leaf_against_pem_bundle(leaf_der: ref Vec[i64], pem_bundle: str) 
     return false
 }
 
+// Verify `cert_der` against `issuer_der` using Ed25519 or ECDSA P-256.
+fn x509_verify_cert_against_issuer(cert_der: ref Vec[i64], issuer_der: ref Vec[i64]) -> bool {
+    if x509_verify_ed25519_cert_against_ca(cert_der, issuer_der) {
+        return true
+    }
+    return x509_verify_p256_cert_against_ca(cert_der, issuer_der)
+}
+
+// Walk a full TLS 1.3 Certificate message (RFC 8446 §4.4.2):
+// verify every adjacent pair cert[i] -> cert[i+1], and verify cert[last] against `pem_bundle`.
+fn tls_verify_cert_chain_against_pem(
+    msg: ref Vec[i64],
+    body_off: i64,
+    body_len: i64,
+    pem_bundle: str,
+) -> bool {
+    if body_len < 4 || body_off + body_len > vec_len(msg) {
+        return false
+    }
+    let ctx_len = msg[body_off] & 255
+    let list_off = body_off + 1 + ctx_len
+    if list_off + 3 > body_off + body_len {
+        return false
+    }
+    let list_len = ((msg[list_off] & 255) << 16)
+        | ((msg[list_off + 1] & 255) << 8)
+        | (msg[list_off + 2] & 255)
+    var p = list_off + 3
+    let end = p + list_len
+    if list_len < 3 || end > body_off + body_len {
+        return false
+    }
+    region r {
+        var prev = Vec[i64].with_cap(r, 4096)
+        var cur = Vec[i64].with_cap(r, 4096)
+        var count = 0
+        while p + 3 <= end {
+            let clen = ((msg[p] & 255) << 16) | ((msg[p + 1] & 255) << 8) | (msg[p + 2] & 255)
+            p += 3
+            if clen <= 0 || p + clen + 2 > end {
+                return false
+            }
+            vec_clear(mut cur)
+            var i = 0
+            while i < clen {
+                vec_push(mut cur, msg[p + i] & 255)
+                i += 1
+            }
+            p += clen
+            let ext_len = ((msg[p] & 255) << 8) | (msg[p + 1] & 255)
+            p += 2 + ext_len
+            if p > end {
+                return false
+            }
+            if count > 0 {
+                if !x509_verify_cert_against_issuer(ref prev, ref cur) {
+                    return false
+                }
+            }
+            // Move cur -> prev
+            vec_clear(mut prev)
+            var k = 0
+            while k < vec_len(ref cur) {
+                vec_push(mut prev, cur[k])
+                k += 1
+            }
+            count += 1
+            // Early accept if `prev` is already signed by a trusted root in `pem_bundle`
+            if x509_verify_leaf_against_pem_bundle(ref prev, pem_bundle) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+@test
+fn test_tls_cert_chain_verify() -> i64 {
+    let root_pem = "-----BEGIN CERTIFICATE-----\nMIIBezCCASGgAwIBAgIUda5oEHNbdYute8yzuDcbsZ1NWFYwCgYIKoZIzj0EAwIw\nEzERMA8GA1UEAwwIemV2LXJvb3QwHhcNMjYxMjMxMDI1OTA0WhcNMzYxMjI4MDI1\nOTA0WjATMREwDwYDVQQDDAh6ZXYtcm9vdDBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABGt3IgTpDw4RsZCf2wZIMHBXz+i27YyvHYgTU9VHm6n3//F4tvJf3qT+5o20\ntJyusp6teSECfNfJIPlE/nIJ6PGjUzBRMB0GA1UdDgQWBBR3fUQBP+z/2BawKcYv\niCANB3oy+TAfBgNVHSMEGDAWgBR3fUQBP+z/2BawKcYviCANB3oy+TAPBgNVHRMB\nAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIG44GHMGyT3QE7SZyQvjPGjCJKPg\nFx+WQVpn45xVzJtMAiEA3r/IP9U/E0aXC6QEmx/JPunmwavnjtB91h7Qc8hcwgc=\n-----END CERTIFICATE-----\n"
+    let leaf_pem = "-----BEGIN CERTIFICATE-----\nMIIBazCCARCgAwIBAgIUSg3OZ5Y+Sx15FYeHXt/Br7YafN8wCgYIKoZIzj0EAwIw\nEzERMA8GA1UEAwwIemV2LXJvb3QwHhcNMjYxMjMxMDI1OTA0WhcNMjcxMjMxMDI1\nOTA0WjATMREwDwYDVQQDDAh6ZXYtbGVhZjBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABPKo5aqW24Wifx+CgbNXgkRITh9jgFRom92iDkAhhOmFHGtIhdt979NBgJUb\nZHs1mLNgq0hfhclnx+t4ImuYaXWjQjBAMB0GA1UdDgQWBBR97wzr70s5F11OUmdd\nuoOClTxfszAfBgNVHSMEGDAWgBR3fUQBP+z/2BawKcYviCANB3oy+TAKBggqhkjO\nPQQDAgNJADBGAiEAtjtJnTxzui1VuwTP3EQZyZuijGipcCqmL29RSZJuRckCIQDH\nF7CJcWItoYtMunlXSzF71yqJod1LiD2RVizV3KgJqw==\n-----END CERTIFICATE-----\n"
+    region r {
+        var leaf_der = Vec[i64].with_cap(r, 1024)
+        if pem_decode_block(leaf_pem, 0, mut leaf_der) < 0 { return 1 }
+        // Build TLS 1.3 Certificate message with single leaf entry (signed by root_pem)
+        let llen = vec_len(ref leaf_der)
+        let entry_len = 3 + llen + 2
+        var msg = Vec[i64].with_cap(r, 4 + entry_len)
+        vec_push(mut msg, 0) // context len
+        vec_push(mut msg, (entry_len >> 16) & 255)
+        vec_push(mut msg, (entry_len >> 8) & 255)
+        vec_push(mut msg, entry_len & 255)
+        vec_push(mut msg, (llen >> 16) & 255)
+        vec_push(mut msg, (llen >> 8) & 255)
+        vec_push(mut msg, llen & 255)
+        var i = 0
+        while i < llen { vec_push(mut msg, leaf_der[i]); i += 1 }
+        vec_push(mut msg, 0) // ext len hi
+        vec_push(mut msg, 0) // ext len lo
+
+        if !tls_verify_cert_chain_against_pem(ref msg, 0, vec_len(ref msg), root_pem) {
+            return 2
+        }
+        // Wrong CA (leaf cannot verify itself) -> must reject
+        if tls_verify_cert_chain_against_pem(ref msg, 0, vec_len(ref msg), leaf_pem) {
+            return 3
+        }
+        // Tamper leaf byte inside message -> must reject
+        msg[30] = msg[30] ^ 1
+        if tls_verify_cert_chain_against_pem(ref msg, 0, vec_len(ref msg), root_pem) {
+            return 4
+        }
+    }
+    return 0
+}
+
 @test
 fn test_x509_p256_ca_verify() -> i64 {
     let test_p256_pem = "-----BEGIN CERTIFICATE-----\nMIIBijCCATGgAwIBAgIUGFfq9VKaGQAGfNNKrUqhv7kfTOowCgYIKoZIzj0EAwIw\nGzEZMBcGA1UEAwwQemV2LXAyNTYtdGVzdC1jYTAeFw0yNjEyMzEwMjU3NDdaFw0z\nNjEyMjgwMjU3NDdaMBsxGTAXBgNVBAMMEHpldi1wMjU2LXRlc3QtY2EwWTATBgcq\nhkjOPQIBBggqhkjOPQMBBwNCAAQAE2dg5pvjwWlRJ1pfXIHMRe4y3vEry9bE0cRo\nfeUs2G2LhkGcwNgdKoGhykeprXxDTUkE6PZys6tA8O7ZuSXWo1MwUTAdBgNVHQ4E\nFgQUYjFhR0JzONsowDYj6LXjHpG3P9swHwYDVR0jBBgwFoAUYjFhR0JzONsowDYj\n6LXjHpG3P9swDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiAagyWN\na2YG+paPvHxgTsj3pwGYblCXp8DfBnEO7BmkLgIgBVg2pxVV2QVmB2qF5FklvOC0\nx5XjnfrP/4i0kcvBR8M=\n-----END CERTIFICATE-----\n"
