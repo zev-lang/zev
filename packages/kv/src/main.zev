@@ -37,11 +37,11 @@ val: str,
     if prev >= 0 {
         alive[prev] = 0
     }
-    let k_start = str_len(sbuf_as_str(ref arena))
+    let k_start = arena.len()
     arena.push_str(key)
-    let k_end = str_len(sbuf_as_str(ref arena))
+    let k_end = arena.len()
     arena.push_str(val)
-    let v_end = str_len(sbuf_as_str(ref arena))
+    let v_end = arena.len()
     ks.push(k_start)
     ke.push(k_end)
     vs.push(k_end)
