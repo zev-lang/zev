@@ -13,6 +13,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
         diags: Vec::new(),
     };
     let mut imports = Vec::new();
+    let mut consts = Vec::new();
     let mut structs = Vec::new();
     let mut enums = Vec::new();
     let mut traits = Vec::new();
@@ -33,6 +34,10 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
         match next_kind.as_ref() {
             Some(TokenKind::Import) if !is_pub => match p.parse_import() {
                 Ok(imp) => imports.push(imp),
+                Err(()) => p.sync_to_top(),
+            },
+            Some(TokenKind::Const) => match p.parse_const() {
+                Ok(c) => consts.push(c),
                 Err(()) => p.sync_to_top(),
             },
             Some(TokenKind::Struct) => match p.parse_struct() {
@@ -97,6 +102,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, Vec<Diagnostic>> {
     if p.diags.is_empty() {
         Ok(Program {
             imports,
+            consts,
             structs,
             enums,
             traits,
@@ -180,6 +186,7 @@ impl Parser {
             if matches!(
                 self.peek_kind(),
                 TokenKind::Pub
+                    | TokenKind::Const
                     | TokenKind::Fn
                     | TokenKind::Struct
                     | TokenKind::Enum

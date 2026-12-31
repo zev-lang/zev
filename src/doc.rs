@@ -70,13 +70,19 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
             pending_doc.clear();
             continue;
         }
-        if decl.starts_with("struct ") || decl.starts_with("enum ") || decl.starts_with("trait ") {
+        if decl.starts_with("struct ")
+            || decl.starts_with("enum ")
+            || decl.starts_with("trait ")
+            || decl.starts_with("const ")
+        {
             let kind = if decl.starts_with("struct ") {
                 "struct"
             } else if decl.starts_with("enum ") {
                 "enum"
-            } else {
+            } else if decl.starts_with("trait ") {
                 "trait"
+            } else {
+                "const"
             };
             let sig = line.split('{').next().unwrap_or(line).trim().to_string();
             let name = sig
@@ -86,7 +92,7 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
                 .strip_prefix(kind)
                 .unwrap_or("")
                 .trim()
-                .split(['[', ':', '{'])
+                .split(['[', ':', '{', '='])
                 .next()
                 .unwrap_or("")
                 .trim()

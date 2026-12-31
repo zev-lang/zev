@@ -1,6 +1,7 @@
 pub(crate) mod ast;
 pub(crate) mod backend;
 pub(crate) mod builtins;
+pub(crate) mod consts;
 pub(crate) mod derive;
 pub mod diag;
 pub mod doc;
@@ -66,6 +67,7 @@ pub fn check_source_with(source: &str, opts: CompileOptions) -> Result<IrModule,
     let tokens = lexer::lex(source)?;
     let mut ast = parser::parse(tokens)?;
     derive::expand_derives(&mut ast);
+    consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);
@@ -98,6 +100,7 @@ pub fn is_library_path(path: &Path) -> bool {
 pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Vec<Diagnostic>> {
     let mut ast = loader::load_program(path)?;
     derive::expand_derives(&mut ast);
+    consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
     let has_main = ast.functions.iter().any(|f| f.name == "main");
     let has_tests = ast.functions.iter().any(|f| f.is_test);
@@ -115,6 +118,7 @@ pub(crate) fn compile_program_owned(
     opts: CompileOptions,
 ) -> Result<CompiledBinary, Vec<Diagnostic>> {
     derive::expand_derives(&mut ast);
+    consts::expand_consts(&mut ast)?;
     mono::monomorphize(&mut ast)?;
     let sema_res = sema::check(&ast)?;
     let mut ir = ir_lower::lower(&ast, &sema_res, opts.check_overflow);

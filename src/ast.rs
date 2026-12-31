@@ -209,8 +209,19 @@ pub struct TraitImpl {
 }
 
 #[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: Type,
+    pub value: Expr,
+    pub span: Span,
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
+    pub consts: Vec<ConstDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub traits: Vec<TraitDecl>,

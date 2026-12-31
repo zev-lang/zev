@@ -1,0 +1,27 @@
+const BASE: i64 = 10
+pub const DOUBLE: i64 = BASE * 2
+const LABEL: str = "zev"
+const MASK: u32 = 255 as u32
+const HALF: f64 = 0.5
+
+@test
+fn test_module_consts() -> i64 {
+    if BASE != 10 || DOUBLE != 20 {
+        return 1
+    }
+    if !str_eq(LABEL, "zev") {
+        return 2
+    }
+    if (MASK as i64) != 255 {
+        return 3
+    }
+    if HALF + HALF != 1.0 {
+        return 4
+    }
+    // Shadowing must prefer local binding.
+    let BASE = 99
+    if BASE != 99 {
+        return 5
+    }
+    return 0
+}

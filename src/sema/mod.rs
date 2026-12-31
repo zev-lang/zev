@@ -665,6 +665,27 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
         }
     }
 
+    for c in &program.consts {
+        checker.current_file = c.file.clone();
+        checker.push_scope();
+        let expected = checker.norm_ty(&c.ty);
+        if let Some(actual) = checker.check_expr(&c.value)
+            && !expr::types_match(&expected, &actual)
+        {
+            checker.diags.push(Diagnostic::new(
+                "Z1005",
+                format!(
+                    "const '{}' expects '{}', found '{}'",
+                    c.name,
+                    expected.name(),
+                    actual.name()
+                ),
+                c.value.span,
+            ));
+        }
+        checker.pop_scope();
+    }
+
     for f in &program.functions {
         let prev = checker.diags.len();
         checker.check_func(f);

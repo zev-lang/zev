@@ -14,6 +14,26 @@ impl Parser {
         }
     }
 
+    pub(super) fn parse_const(&mut self) -> Result<ConstDecl, ()> {
+        let (is_pub, pub_span) = self.parse_pub();
+        let kw = self.expect(&TokenKind::Const, "'const'")?;
+        let start_span = pub_span.unwrap_or(kw.span);
+        let (name, _) = self.expect_ident("constant name")?;
+        self.expect(&TokenKind::Colon, "':'")?;
+        let ty = self.parse_type()?;
+        self.expect(&TokenKind::Eq, "'='")?;
+        let value = self.parse_expr(0)?;
+        let end_span = value.span;
+        Ok(ConstDecl {
+            is_pub,
+            name,
+            ty,
+            value,
+            span: start_span.merge(end_span),
+            file: None,
+        })
+    }
+
     pub(super) fn parse_trait(&mut self) -> Result<TraitDecl, ()> {
         let (is_pub, pub_span) = self.parse_pub();
         let kw = self.expect(&TokenKind::Trait, "'trait'")?;

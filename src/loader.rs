@@ -13,6 +13,7 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
         visiting: HashSet::new(),
         visiting_stack: Vec::new(),
         visited: HashSet::new(),
+        consts: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
         traits: Vec::new(),
@@ -23,6 +24,7 @@ pub fn load_program(root_path: &Path) -> Result<Program, Vec<Diagnostic>> {
     loader.load_file(root_path, Span::new(0, 0))?;
     Ok(Program {
         imports: Vec::new(),
+        consts: loader.consts,
         structs: loader.structs,
         enums: loader.enums,
         traits: loader.traits,
@@ -36,6 +38,7 @@ struct Loader {
     visiting: HashSet<PathBuf>,
     visiting_stack: Vec<PathBuf>,
     visited: HashSet<PathBuf>,
+    consts: Vec<crate::ast::ConstDecl>,
     structs: Vec<crate::ast::StructDecl>,
     enums: Vec<crate::ast::EnumDecl>,
     traits: Vec<crate::ast::TraitDecl>,
@@ -151,6 +154,12 @@ impl Loader {
                 e.file = Some(canonical_label.clone());
             }
             self.enums.push(e);
+        }
+        for mut c in prog.consts {
+            if c.file.is_none() {
+                c.file = Some(canonical_label.clone());
+            }
+            self.consts.push(c);
         }
         for mut t in prog.traits {
             if t.file.is_none() {

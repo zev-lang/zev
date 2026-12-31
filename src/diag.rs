@@ -509,7 +509,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - `StrBuf`: `StrBuf.with_cap(r, cap)`, `sb.push_str(s)`, `sb.push_byte(b)`, `sb.as_str()`, `sb.len()`, `sb.clear()`
 - `str`: `s.len()`, `s.byte_at(i)`, `s.slice(start, end)`, `str_eq(a, b)`
 - Control flow: `if cond { ... } else { ... }`, `if c { a } else { b }`, `while cond { ... }`, `for i in 0..n { ... }`, `match x { ... }`
-- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*`/`str_raw_ptr` require `unsafe { ... }` (`Z2007`); `sys_thread_*` is low-level (no data-race checker yet); no capturing closures or module-level `const` yet.
+- Known pitfalls: `as` binds tighter than unary `-`; `ptr_read_*`/`ptr_write_*`/`str_raw_ptr` require `unsafe { ... }` (`Z2007`); `sys_thread_*` is low-level (no data-race checker yet); no capturing closures yet.
 
 ## Import Resolution Order
 1. Local project (`./<name>.zev`)
