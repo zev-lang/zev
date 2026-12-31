@@ -144,3 +144,178 @@ fn main() -> i64 {
     let errs2 = check_source(interp_src).unwrap_err();
     assert!(errs2.iter().any(|d| d.code == "Z2003"));
 }
+
+#[test]
+fn negative_pub_private_items_fields_and_methods_rejected() {
+    use std::env;
+    use std::fs;
+    use std::sync::atomic::Ordering;
+    let id = common::COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = env::temp_dir().join(format!("zev_vis_{}_{}", std::process::id(), id));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("secret.zev"),
+        r#"
+fn hidden_fn() -> i64 { return 7 }
+struct HiddenStruct { x: i64 }
+pub struct Vault {
+    secret: i64
+    pub open: i64
+}
+impl Vault {
+    fn hidden_method(self: ref Vault) -> i64 { return self.secret }
+    pub fn reveal(self: ref Vault) -> i64 { return self.secret }
+}
+pub fn make_vault(s: i64, o: i64) -> Vault {
+    return Vault { secret: s, open: o }
+}
+"#,
+    )
+    .unwrap();
+    let main_path = dir.join("main.zev");
+    fs::write(
+        &main_path,
+        r#"
+import secret
+fn main() -> i64 {
+    let _a = hidden_fn()
+    let _b = HiddenStruct { x: 1 }
+    let v = make_vault(10, 20)
+    let _c = v.secret
+    let _d = v.hidden_method()
+    return v.open + v.reveal()
+}
+"#,
+    )
+    .unwrap();
+    let errs = zev::check_file(&main_path).unwrap_err();
+    let _ = fs::remove_dir_all(&dir);
+    let z1013_count = errs.iter().filter(|d| d.code == "Z1013").count();
+    assert!(
+        z1013_count >= 4,
+        "expected >=4 Z1013 errors for hidden fn/struct/field/method, got {}: {:?}",
+        z1013_count,
+        errs
+    );
+}
+
+#[test]
+fn e2e_generic_impl_multiple_instantiations() {
+    let src = r#"
+pub struct Holder[T] {
+    pub val: T
+}
+
+impl[T] Holder[T] {
+    pub fn get(self: ref Holder[T]) -> T {
+        return self.val
+    }
+    pub fn set(self: mut Holder[T], v: T) {
+        self.val = v
+    }
+}
+
+fn main() -> i64 {
+    var hi = Holder[i64] { val: 10 }
+    var hb = Holder[bool] { val: false }
+    if hi.get() != 10 { return 1 }
+    hi.set(42)
+    if hi.get() != 42 { return 2 }
+    if hb.get() { return 3 }
+    hb.set(true)
+    if !hb.get() { return 4 }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
+fn e2e_vec_from_and_helpers_on_u8_and_clear_reuse() {
+    let src = r#"
+fn main() -> i64 {
+    region r {
+        var b = Vec[u8].from(r, [65 as u8, 66 as u8, 67 as u8])
+        if b.is_empty() { return 1 }
+        if b.len() != 3 { return 2 }
+        if (unwrap_or(b.first(), 0 as u8) as i64) != 65 { return 3 }
+        if (unwrap_or(b.last(), 0 as u8) as i64) != 67 { return 4 }
+        if (unwrap_or(b.get(1), 0 as u8) as i64) != 66 { return 5 }
+        if is_some(b.get(-1)) { return 6 }
+        if is_some(b.get(3)) { return 7 }
+
+        b.clear()
+        if !b.is_empty() { return 8 }
+        if is_some(b.first()) { return 9 }
+        if is_some(b.last()) { return 10 }
+
+        b.push(90 as u8)
+        if b.len() != 1 { return 11 }
+        if (unwrap_or(b.first(), 0 as u8) as i64) != 90 { return 12 }
+        if (unwrap_or(b.last(), 0 as u8) as i64) != 90 { return 13 }
+        return 0
+    }
+    return 99
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
+fn e2e_derive_bool_and_single_field_struct() {
+    let src = r#"
+trait Eq { fn eq(self: Self, other: Self) -> bool }
+trait Hash { fn hash(self: Self) -> i64 }
+impl Eq for i64 { fn eq(self: i64, other: i64) -> bool { return self == other } }
+impl Eq for bool { fn eq(self: bool, other: bool) -> bool { return self == other } }
+impl Hash for i64 { fn hash(self: i64) -> i64 { return self } }
+impl Hash for bool { fn hash(self: bool) -> i64 { return if self { 1 } else { 0 } } }
+
+@derive(Eq, Hash)
+struct Flag {
+    on: bool
+    id: i64
+}
+
+@derive(Eq, Hash)
+struct Single {
+    n: i64
+}
+
+fn main() -> i64 {
+    let f1 = Flag { on: true, id: 7 }
+    let f2 = Flag { on: true, id: 7 }
+    let f3 = Flag { on: false, id: 7 }
+    if !f1.eq(f2) { return 1 }
+    if f1.eq(f3) { return 2 }
+    if f1.hash() != f2.hash() { return 3 }
+    if f1.hash() == f3.hash() { return 4 }
+
+    let s1 = Single { n: 99 }
+    let s2 = Single { n: 99 }
+    let s3 = Single { n: 100 }
+    if !s1.eq(s2) { return 5 }
+    if s1.eq(s3) { return 6 }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
+fn e2e_str_dot_methods_edge_cases() {
+    let src = r#"
+fn main() -> i64 {
+    let empty = ""
+    if !empty.is_empty() { return 1 }
+    if empty.len() != 0 { return 2 }
+    let s = "zev!"
+    if s.is_empty() { return 3 }
+    if s.len() != 4 { return 4 }
+    if s.byte_at(0) != 122 { return 5 }
+    if s.byte_at(3) != 33 { return 6 }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}

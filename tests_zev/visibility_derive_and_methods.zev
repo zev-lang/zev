@@ -1,0 +1,130 @@
+import std.core
+import std.map
+import std.set
+
+@derive(Eq, Hash, Show)
+pub struct KeyPair {
+    pub a: i64
+    pub b: i64
+}
+
+pub struct Counter[T] {
+    pub value: T
+}
+
+impl[T] Counter[T] {
+    pub fn read(self: ref Counter[T]) -> T {
+        return self.value
+    }
+    pub fn write(self: mut Counter[T], next: T) {
+        self.value = next
+    }
+}
+
+@test
+fn test_vec_from_and_option_helpers() -> i64 {
+    region r {
+        var v = Vec[i64].from(r, [5, 10, 15, 20])
+        if v.is_empty() { return 1 }
+        if v.len() != 4 { return 2 }
+        if unwrap_or(v.first(), -1) != 5 { return 3 }
+        if unwrap_or(v.last(), -1) != 20 { return 4 }
+        if unwrap_or(v.get(2), -1) != 15 { return 5 }
+        if is_some(v.get(-1)) { return 6 }
+        if is_some(v.get(4)) { return 7 }
+
+        let p = v.pop()
+        if p != 20 { return 8 }
+        if unwrap_or(v.last(), -1) != 15 { return 9 }
+
+        v.clear()
+        if !v.is_empty() { return 10 }
+        if is_some(v.first()) { return 11 }
+        if is_some(v.last()) { return 12 }
+        return 0
+    }
+    return 99
+}
+
+@test
+fn test_str_and_sbuf_dot_methods() -> i64 {
+    let e = ""
+    if !e.is_empty() { return 1 }
+    let s = "hello"
+    if s.is_empty() { return 2 }
+    if s.len() != 5 { return 3 }
+    if s.byte_at(0) != 104 { return 4 }
+    if s.byte_at(4) != 111 { return 5 }
+
+    region r {
+        var sb = StrBuf.with_cap(r, 32)
+        sb.push_str(s)
+        sb.push_byte(33)
+        if !str_eq(sb.as_str(), "hello!") { return 6 }
+        if sb.len() != 6 { return 7 }
+        sb.clear()
+        if sb.len() != 0 { return 8 }
+        return 0
+    }
+    return 99
+}
+
+@test
+fn test_derive_keypair_and_generic_impl() -> i64 {
+    let k1 = KeyPair { a: 1, b: 2 }
+    let k2 = KeyPair { a: 1, b: 2 }
+    let k3 = KeyPair { a: 2, b: 1 }
+    if !k1.eq(k2) { return 1 }
+    if k1.eq(k3) { return 2 }
+    if k1.hash() != k2.hash() { return 3 }
+
+    region r {
+        var sb = StrBuf.with_cap(r, 64)
+        k1.show(mut sb)
+        if !str_eq(sb.as_str(), "KeyPair { a: 1, b: 2 }") { return 4 }
+    }
+
+    var c = Counter[i64] { value: 7 }
+    if c.read() != 7 { return 5 }
+    c.write(42)
+    if c.read() != 42 { return 6 }
+    return 0
+}
+
+@test
+fn test_map_and_set_impl_edge_cases() -> i64 {
+    region r {
+        var m = Map[i64, i64] {
+            keys: Vec[i64].filled(r, 16, 0),
+            vals: Vec[i64].filled(r, 16, 0),
+            states: Vec[i64].filled(r, 16, 0),
+        }
+        // Delete missing key
+        if m.remove(999) { return 1 }
+        // Colliding keys mod 16: 3, 19, 35
+        if !m.insert(3, 30) { return 2 }
+        if !m.insert(19, 190) { return 3 }
+        if !m.insert(35, 350) { return 4 }
+        // Remove middle of probe chain; lookup after tombstone must still succeed
+        if !m.remove(19) { return 5 }
+        if is_some(m.get(19)) { return 6 }
+        if unwrap_or(m.get(35), -1) != 350 { return 7 }
+        // Re-insert into tombstone slot
+        if !m.insert(51, 510) { return 8 }
+        if unwrap_or(m.get(51), -1) != 510 { return 9 }
+
+        var s = Set[i64] {
+            keys: Vec[i64].filled(r, 16, 0),
+            states: Vec[i64].filled(r, 16, 0),
+        }
+        if s.count() != 0 { return 10 }
+        if !s.insert(1) { return 11 }
+        if !s.insert(17) { return 12 }
+        if !s.remove(1) { return 13 }
+        if !s.contains(17) { return 14 }
+        if s.contains(1) { return 15 }
+        if s.count() != 1 { return 16 }
+        return 0
+    }
+    return 99
+}

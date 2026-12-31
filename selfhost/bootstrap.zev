@@ -1435,3 +1435,9 @@ fn main() -> i64 {
     }
     return rc
 }
+
+@test
+fn test_selfhost_dot_methods_compile() -> i64 {
+    let prog = "fn check_str(s: str) -> i64 { if s.is_empty() { return 1 } let n = s.len() let b = s.byte_at(0) return n + b } fn main() -> i64 { region r { var v = vec_new[i64](r, 4) v.push(10) v.push(20) if v.is_empty() { return 9 } var sb = StrBuf.with_cap(r, 16) let msg = \"hi\" sb.push_str(msg) sb.push_byte(33) return check_str(\"ok\") + v.len() } return 99 }"
+    return compile_mini_program_to_elf(prog, "/tmp/zev_selfhost_dot_out")
+}
