@@ -533,6 +533,17 @@ fn p256_ecdsa_verify_sha256(pub_xy: ref Vec[i64], sig_rs: ref Vec[i64], msg: ref
     return false
 }
 
+// Per FIPS 186-4, when hash output (48 bytes SHA-384) > curve bit length (32 bytes P-256),
+// use the leftmost 32 bytes of the SHA-384 digest.
+fn p256_ecdsa_verify_sha384(pub_xy: ref Vec[i64], sig_rs: ref Vec[i64], msg: ref Vec[i64]) -> bool {
+    region r {
+        var h = Vec[i64].with_cap(r, 48)
+        sha384_bytes_into(ref msg, mut h)
+        return p256_ecdsa_verify_hash(ref pub_xy, ref sig_rs, ref h)
+    }
+    return false
+}
+
 // Parse ASN.1 DER ECDSA signature SEQUENCE { INTEGER r, INTEGER s } into 64-byte r||s.
 fn p256_der_sig_to_rs(der: ref Vec[i64], off: i64, dlen: i64, out_rs: mut Vec[i64]) -> bool {
     if dlen < 8 || off + dlen > vec_len(der) { return false }
