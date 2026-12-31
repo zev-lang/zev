@@ -10,7 +10,7 @@ pub struct Set[T] {
 }
 
 impl[T: Hash + Eq] Set[T] {
-    pub fn insert(self: mut Set[T], key: T) -> bool {
+    pub fn insert(mut self, key: T) -> bool {
         var keys = self.keys
         var states = self.states
         let cap = states.len()
@@ -46,7 +46,7 @@ impl[T: Hash + Eq] Set[T] {
         return false
     }
 
-    pub fn contains(self: ref Set[T], key: T) -> bool {
+    pub fn contains(ref self, key: T) -> bool {
         let keys = self.keys
         let states = self.states
         let cap = states.len()
@@ -67,7 +67,7 @@ impl[T: Hash + Eq] Set[T] {
         return false
     }
 
-    pub fn remove(self: mut Set[T], key: T) -> bool {
+    pub fn remove(mut self, key: T) -> bool {
         var keys = self.keys
         var states = self.states
         let cap = states.len()
@@ -89,7 +89,7 @@ impl[T: Hash + Eq] Set[T] {
         return false
     }
 
-    pub fn count(self: ref Set[T]) -> i64 {
+    pub fn count(ref self) -> i64 {
         let states = self.states
         let n = states.len()
         var count = 0
@@ -101,7 +101,7 @@ impl[T: Hash + Eq] Set[T] {
         return count
     }
 
-    pub fn rehash(self: ref Set[T], dst: mut Set[T]) {
+    pub fn rehash(ref self, dst: mut Set[T]) {
         let keys = self.keys
         let states = self.states
         let n = states.len()

@@ -44,8 +44,14 @@ Every syntax choice in Zev optimizes for **unambiguous parsing (LL(1))**, **clea
 ## Attributes
 - `@entry` — marks program entry point (or default `fn main() -> i64`).
 - `@test` — marks inline unit test function run by compiler test mode.
+- `@derive(Eq, Hash, Show)` — generates `Struct__method` and `TraitImpl` entries for structs.
 - `@inline` / `@noinline` — optimizer hints.
 - `@syscall` — restricted to audited `std.sys` for direct OS calls.
+
+## Module Visibility
+- Items (`fn`, `struct`, `enum`, `trait`, `extern fn`) and struct fields are **private by default**.
+- Mark exported APIs with `pub`; accessing a private item or field from another module is rejected with **`Z1013`**.
+- Methods inside `impl Trait for Type` automatically inherit the visibility of their `Trait` (matching Rust).
 
 ## Canonical Example
 ```zev
@@ -85,11 +91,12 @@ fn main() -> i64 {
 ```
 
 ## Grammar Checklist for Lexer & Parser
-- Keywords: `fn`, `let`, `var`, `struct`, `enum`, `trait`, `impl`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `region`, `ref`, `mut`, `move`, `requires`, `ensures`, `unsafe`, `import`, `extern`, `as`, `true`, `false`
+- Keywords: `pub`, `fn`, `let`, `var`, `struct`, `enum`, `trait`, `impl`, `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `region`, `ref`, `mut`, `move`, `requires`, `ensures`, `unsafe`, `import`, `extern`, `as`, `true`, `false`
 - Operators: `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `~` (bitwise NOT), `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `?`
 - Indexing: `v[i]`, `v[i] = x`, `v[i] op= x` (desugars to `vec_get`/`vec_set`)
 - Explicit `return` statements (no implicit last-expression returns — keeps diffs and AI generation unambiguous).
-- Methods & static traits: `impl Type { ... }` and `impl Trait for Type { ... }` lowered to `Type__method`, generic bounds `[T: Trait]` (no `dyn Trait` / vtables, no free-form extension methods).
+- Methods & static traits: `impl Type { ... }`, `impl[T: Trait] Type[T] { ... }`, and `impl Trait for Type { ... }` lowered to `Type__method` (with generic `impl` monomorphization), `ref self` / `mut self` / `self` receiver shorthand + `Self` alias, user-defined associated functions (`Type.fn(...)`), and generic bounds `[T: Trait]` (no `dyn Trait` / vtables).
+- Built-in dot methods: `Vec[T]` (`.len()`, `.cap()`, `.is_empty()`, `.push()`, `.pop()`, `.clear()`, `.first()`, `.last()`, `.get(i)`), `StrBuf` (`.len()`, `.clear()`, `.as_str()`, `.push_str()`, `.push_byte()`), `str` (`.len()`, `.is_empty()`, `.byte_at(i)`).
 - Comments: `//` line comments, `/* ... */` nestable block comments
 - Every AST node carries a `Span { start: u32, end: u32 }` for clear, source-accurate diagnostics.
 - Parse errors must include exact line/column, expected token, found token, and a concise fix hint.

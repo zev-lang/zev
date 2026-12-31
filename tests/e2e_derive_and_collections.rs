@@ -319,3 +319,47 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn e2e_impl_self_shorthand_and_associated_constructors() {
+    let src = r#"
+pub struct Point {
+    pub x: i64
+    pub y: i64
+}
+
+impl Point {
+    pub fn origin() -> Self {
+        return Point { x: 0, y: 0 }
+    }
+    pub fn new(x: i64, y: i64) -> Self {
+        return Point { x: x, y: y }
+    }
+    pub fn manhattan(ref self) -> i64 {
+        let ax = if self.x < 0 { -self.x } else { self.x }
+        let ay = if self.y < 0 { -self.y } else { self.y }
+        return ax + ay
+    }
+    pub fn shift(mut self, dx: i64, dy: i64) {
+        self.x += dx
+        self.y += dy
+    }
+    pub fn sum(self) -> i64 {
+        return self.x + self.y
+    }
+}
+
+fn main() -> i64 {
+    let o = Point.origin()
+    if o.manhattan() != 0 { return 1 }
+    var p = Point.new(3, -4)
+    if p.manhattan() != 7 { return 2 }
+    p.shift(-5, 10)
+    if p.x != -2 || p.y != 6 { return 3 }
+    if p.manhattan() != 8 { return 4 }
+    if p.sum() != 4 { return 5 }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}

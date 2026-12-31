@@ -4,29 +4,29 @@ import std.str
 // Core static monomorphized traits (explicitly imported via `import std.core`).
 
 pub trait Eq {
-    fn eq(self: Self, other: Self) -> bool
+    fn eq(self, other: Self) -> bool
 }
 
 pub trait Ord {
-    fn cmp(self: Self, other: Self) -> i64
+    fn cmp(self, other: Self) -> i64
 }
 
 pub trait Hash {
-    fn hash(self: Self) -> i64
+    fn hash(self) -> i64
 }
 
 pub trait Show {
-    fn show(self: Self, out: mut StrBuf)
+    fn show(self, out: mut StrBuf)
 }
 
 impl Eq for i64 {
-    fn eq(self: i64, other: i64) -> bool {
+    fn eq(self, other: Self) -> bool {
         return self == other
     }
 }
 
 impl Ord for i64 {
-    fn cmp(self: i64, other: i64) -> i64 {
+    fn cmp(self, other: Self) -> i64 {
         if self < other { return -1 }
         if self > other { return 1 }
         return 0
@@ -34,31 +34,31 @@ impl Ord for i64 {
 }
 
 impl Hash for i64 {
-    fn hash(self: i64) -> i64 {
+    fn hash(self) -> i64 {
         return hash_i64(self)
     }
 }
 
 impl Show for i64 {
-    fn show(self: i64, out: mut StrBuf) {
+    fn show(self, out: mut StrBuf) {
         sbuf_push_i64(out, self)
     }
 }
 
 impl Eq for bool {
-    fn eq(self: bool, other: bool) -> bool {
+    fn eq(self, other: Self) -> bool {
         return self == other
     }
 }
 
 impl Hash for bool {
-    fn hash(self: bool) -> i64 {
+    fn hash(self) -> i64 {
         return hash_bool(self)
     }
 }
 
 impl Show for bool {
-    fn show(self: bool, out: mut StrBuf) {
+    fn show(self, out: mut StrBuf) {
         if self {
             out.push_str("true")
         } else {
@@ -68,19 +68,19 @@ impl Show for bool {
 }
 
 impl Eq for str {
-    fn eq(self: str, other: str) -> bool {
+    fn eq(self, other: Self) -> bool {
         return str_eq(self, other)
     }
 }
 
 impl Hash for str {
-    fn hash(self: str) -> i64 {
+    fn hash(self) -> i64 {
         return hash_str(self)
     }
 }
 
 impl Show for str {
-    fn show(self: str, out: mut StrBuf) {
+    fn show(self, out: mut StrBuf) {
         out.push_str(self)
     }
 }

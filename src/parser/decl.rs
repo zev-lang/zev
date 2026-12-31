@@ -27,9 +27,28 @@ impl Parser {
             self.expect(&TokenKind::LParen, "'('")?;
             let mut params = Vec::new();
             while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                let _ = self.expect_ident("parameter name")?;
-                self.expect(&TokenKind::Colon, "':'")?;
-                let pty = self.parse_type()?;
+                let pty = if matches!(self.peek_kind(), TokenKind::Ref)
+                    && matches!(self.peek_at(1), Some(TokenKind::Ident(n)) if n == "self")
+                {
+                    self.advance();
+                    self.advance();
+                    Type::Ref(Box::new(Type::Struct("Self".to_string())))
+                } else if matches!(self.peek_kind(), TokenKind::Mut)
+                    && matches!(self.peek_at(1), Some(TokenKind::Ident(n)) if n == "self")
+                {
+                    self.advance();
+                    self.advance();
+                    Type::Mut(Box::new(Type::Struct("Self".to_string())))
+                } else if matches!(self.peek_kind(), TokenKind::Ident(n) if n == "self")
+                    && matches!(self.peek_at(1), Some(TokenKind::Comma | TokenKind::RParen))
+                {
+                    self.advance();
+                    Type::Struct("Self".to_string())
+                } else {
+                    let _ = self.expect_ident("parameter name")?;
+                    self.expect(&TokenKind::Colon, "':'")?;
+                    self.parse_type()?
+                };
                 params.push(pty);
                 if matches!(self.peek_kind(), TokenKind::Comma) {
                     self.advance();
@@ -133,10 +152,29 @@ impl Parser {
             (None, first)
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
+        let self_ty = if !impl_type_params.is_empty() {
+            Type::Struct(format!("{}__{}", type_name, impl_type_params.join("_")))
+        } else {
+            match type_name.as_str() {
+                "i64" => Type::I64,
+                "i32" => Type::I32,
+                "u64" => Type::U64,
+                "u8" => Type::U8,
+                "f64" => Type::F64,
+                "bool" => Type::Bool,
+                "str" => Type::Str,
+                "StrBuf" => Type::StrBuf,
+                other => Type::Struct(other.to_string()),
+            }
+        };
         let mut methods = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RBrace | TokenKind::Eof) {
             let mut f = self.parse_func()?;
             f.name = format!("{}__{}", type_name, f.name);
+            for p in &mut f.params {
+                p.ty = subst_self_type(&p.ty, &self_ty);
+            }
+            f.ret_ty = subst_self_type(&f.ret_ty, &self_ty);
             if !impl_type_params.is_empty() {
                 let mut combined_params = impl_type_params.clone();
                 combined_params.extend(f.type_params);
@@ -599,14 +637,46 @@ impl Parser {
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
         while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-            let (pname, pspan) = self.expect_ident("parameter name")?;
-            self.expect(&TokenKind::Colon, "':'")?;
-            let pty = self.parse_type()?;
-            params.push(Param {
-                name: pname,
-                ty: pty,
-                span: pspan,
-            });
+            // Shorthand receivers inside `impl` blocks: `ref self`, `mut self`, `self`
+            if matches!(self.peek_kind(), TokenKind::Ref)
+                && matches!(self.peek_at(1), Some(TokenKind::Ident(n)) if n == "self")
+            {
+                let rtok = self.advance();
+                let stok = self.advance();
+                params.push(Param {
+                    name: "self".to_string(),
+                    ty: Type::Ref(Box::new(Type::Struct("Self".to_string()))),
+                    span: rtok.span.merge(stok.span),
+                });
+            } else if matches!(self.peek_kind(), TokenKind::Mut)
+                && matches!(self.peek_at(1), Some(TokenKind::Ident(n)) if n == "self")
+            {
+                let mtok = self.advance();
+                let stok = self.advance();
+                params.push(Param {
+                    name: "self".to_string(),
+                    ty: Type::Mut(Box::new(Type::Struct("Self".to_string()))),
+                    span: mtok.span.merge(stok.span),
+                });
+            } else if matches!(self.peek_kind(), TokenKind::Ident(n) if n == "self")
+                && matches!(self.peek_at(1), Some(TokenKind::Comma | TokenKind::RParen))
+            {
+                let stok = self.advance();
+                params.push(Param {
+                    name: "self".to_string(),
+                    ty: Type::Struct("Self".to_string()),
+                    span: stok.span,
+                });
+            } else {
+                let (pname, pspan) = self.expect_ident("parameter name")?;
+                self.expect(&TokenKind::Colon, "':'")?;
+                let pty = self.parse_type()?;
+                params.push(Param {
+                    name: pname,
+                    ty: pty,
+                    span: pspan,
+                });
+            }
             if matches!(self.peek_kind(), TokenKind::Comma) {
                 self.advance();
             } else {
@@ -663,4 +733,23 @@ impl Parser {
         })
     }
 
+}
+
+fn subst_self_type(ty: &Type, self_ty: &Type) -> Type {
+    match ty {
+        Type::Struct(n) if n == "Self" => self_ty.clone(),
+        Type::Ref(inner) => Type::Ref(Box::new(subst_self_type(inner, self_ty))),
+        Type::Mut(inner) => Type::Mut(Box::new(subst_self_type(inner, self_ty))),
+        Type::Vec(inner) => Type::Vec(Box::new(subst_self_type(inner, self_ty))),
+        Type::Option(inner) => Type::Option(Box::new(subst_self_type(inner, self_ty))),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(subst_self_type(ok, self_ty)),
+            Box::new(subst_self_type(err, self_ty)),
+        ),
+        Type::Fn(ps, r) => Type::Fn(
+            ps.iter().map(|p| subst_self_type(p, self_ty)).collect(),
+            Box::new(subst_self_type(r, self_ty)),
+        ),
+        other => other.clone(),
+    }
 }
