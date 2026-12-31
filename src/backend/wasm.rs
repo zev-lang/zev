@@ -86,6 +86,34 @@ fn emit_gset(c: &mut Vec<u8>, idx: u32) {
     push_uleb(c, idx as u64);
 }
 
+/// Ensure linear memory covers `[0, end_i32)` bytes, calling `memory.grow` if needed.
+/// Preserves `end_i32` on the local stack (`tmp_i32` is NOT clobbered; uses `mem_tmp_i32`).
+fn emit_ensure_heap(c: &mut Vec<u8>, need_end_local: u32, cur_pages_local: u32) {
+    // if (need_end_local as u32) > (memory.size * 65536) {
+    emit_lget(c, need_end_local);
+    c.extend_from_slice(&[0x3F, 0x00]); // memory.size (mem 0)
+    emit_i32_const(c, 16);
+    c.push(0x74); // i32.shl (* 65536)
+    c.push(0x4B); // i32.gt_u
+    c.extend_from_slice(&[0x04, 0x40]); // if
+    // target_pages = ((need_end_local + 65535) >> 16)
+    emit_lget(c, need_end_local);
+    emit_i32_const(c, 65535);
+    c.push(0x6A); // i32.add
+    emit_i32_const(c, 16);
+    c.push(0x76); // i32.shr_u
+    emit_lset(c, cur_pages_local);
+    // delta = target_pages - memory.size
+    emit_lget(c, cur_pages_local);
+    c.extend_from_slice(&[0x3F, 0x00]); // memory.size
+    c.push(0x6B); // i32.sub
+    c.extend_from_slice(&[0x40, 0x00]); // memory.grow (mem 0)
+    emit_i32_const(c, -1);
+    c.push(0x46); // i32.eq (OOM -> unreachable)
+    c.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]);
+    c.push(0x0B); // end if
+}
+
 /// Convert an `i64` byte-address local to a 32-bit effective address with `offset` added.
 fn emit_addr(c: &mut Vec<u8>, ptr_local: u32, offset: i32) {
     emit_lget(c, ptr_local);
@@ -251,7 +279,9 @@ fn emit_func(
     let pc_local = vreg_base + n_vregs;
     let frame_base_local = pc_local + 1;
     let tmp_i32 = frame_base_local + 1;
-    let tmp_local = tmp_i32 + 1;
+    let mem_end_i32 = tmp_i32 + 1;
+    let mem_tmp_i32 = mem_end_i32 + 1;
+    let tmp_local = mem_tmp_i32 + 1;
     let tmp2_local = tmp_local + 1;
 
     let slot_loc = |s: SlotId| slot_base + s.0;
@@ -284,6 +314,9 @@ fn emit_func(
         emit_gget(&mut c, 0);
         emit_i32_const(&mut c, (frame_bytes + 7) & !7);
         c.push(0x6A); // i32.add
+        emit_lset(&mut c, mem_end_i32);
+        emit_ensure_heap(&mut c, mem_end_i32, mem_tmp_i32);
+        emit_lget(&mut c, mem_end_i32);
         emit_gset(&mut c, 0);
     }
 
@@ -600,6 +633,9 @@ fn emit_func(
                         emit_gget(c, 0);
                         emit_i32_const(c, aligned);
                         c.push(0x6A);
+                        emit_lset(c, mem_end_i32);
+                        emit_ensure_heap(c, mem_end_i32, mem_tmp_i32);
+                        emit_lget(c, mem_end_i32);
                         emit_gset(c, 0);
                     }
                     Inst::RegionExit { state_slot } => {
@@ -627,6 +663,11 @@ fn emit_func(
                         if let Some(d) = dst {
                             emit_lset(c, vreg_loc(*d));
                         }
+                    }
+                    Inst::PtrReadU8 { dst, ptr } => {
+                        emit_addr(c, vreg_loc(*ptr), 0);
+                        c.extend_from_slice(&[0x31, 0x00, 0x00]); // i64.load8_u align=1 offset=0
+                        emit_lset(c, vreg_loc(*dst));
                     }
                     Inst::BoundsCheck { idx, len } => {
                         emit_lget(c, vreg_loc(*idx));
@@ -657,6 +698,9 @@ fn emit_func(
                         c.push(0x6A);
                         emit_i32_const(c, !7);
                         c.push(0x71);
+                        emit_lset(c, mem_end_i32);
+                        emit_ensure_heap(c, mem_end_i32, mem_tmp_i32);
+                        emit_lget(c, mem_end_i32);
                         emit_gset(c, 0);
                         emit_addr(c, vreg_loc(*dst), 0);
                         emit_lget(c, tmp_i32);
@@ -724,6 +768,9 @@ fn emit_func(
                         c.push(0x6A);
                         emit_i32_const(c, !7);
                         c.push(0x71);
+                        emit_lset(c, mem_end_i32);
+                        emit_ensure_heap(c, mem_end_i32, mem_tmp_i32);
+                        emit_lget(c, mem_end_i32);
                         emit_gset(c, 0);
                         emit_addr(c, vreg_loc(*vec_ptr), 16);
                         emit_lget(c, tmp2_local);
@@ -1142,7 +1189,7 @@ fn emit_func(
     if n_i64_vars > 0 {
         groups.push((n_i64_vars, VAL_I64));
     }
-    groups.push((3, VAL_I32)); // pc_local, frame_base_local, tmp_i32
+    groups.push((5, VAL_I32)); // pc_local, frame_base_local, tmp_i32, mem_end_i32, mem_tmp_i32
     groups.push((2, VAL_I64)); // tmp_local, tmp2_local
     push_uleb(&mut locals, groups.len() as u64);
     for (cnt, vt) in groups {
