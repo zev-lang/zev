@@ -52,6 +52,7 @@ impl Default for CompileOptions {
 pub struct ObjectOptions {
     pub emit_obj: bool,
     pub freestanding: bool,
+    pub wasm_max_pages: Option<u32>,
 }
 
 pub struct CompiledBinary {
@@ -139,6 +140,9 @@ pub fn emit_c_header_file(path: &Path) -> Result<String, Vec<Diagnostic>> {
         }
     }
     for ef in &ast.externs {
+        if ef.abi != "C" {
+            continue;
+        }
         if let Some(ret) = c_abi_type(&ef.ret_ty, &sema_res.structs) {
             let mut params = Vec::new();
             let mut ok = true;
@@ -384,7 +388,7 @@ pub(crate) fn compile_program_owned_mode(
         check_freestanding_ir(&ir)?;
     }
     if opts.target == Target::Wasm32 {
-        let bytes = backend::wasm::compile_module_wasm(&ir)?;
+        let bytes = backend::wasm::compile_module_wasm_with_opts(&ir, mode.wasm_max_pages)?;
         return Ok(CompiledBinary {
             ir,
             code: Vec::new(),
@@ -392,6 +396,24 @@ pub(crate) fn compile_program_owned_mode(
             bytes,
             is_object: false,
         });
+    }
+    let bad_abi: Vec<Diagnostic> = ir
+        .extern_imports
+        .iter()
+        .filter(|imp| imp.module != "C")
+        .map(|imp| {
+            Diagnostic::new(
+                "Z3003",
+                format!(
+                    "extern ABI '{}' on '{}' is only supported on target wasm32",
+                    imp.module, imp.name
+                ),
+                Span::new(0, 0),
+            )
+        })
+        .collect();
+    if !bad_abi.is_empty() {
+        return Err(bad_abi);
     }
     if mode.emit_obj
         || mode.freestanding

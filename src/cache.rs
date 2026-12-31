@@ -518,6 +518,8 @@ pub fn compute_fn_cache_plan(program: &Program) -> FnCachePlan {
     for ef in &program.externs {
         ih.update(b"X");
         ih.update(&[ef.is_pub as u8]);
+        ih.update(ef.abi.as_bytes());
+        ih.update(&[0]);
         ih.update(ef.name.as_bytes());
         ih.update(&[0]);
         for p in &ef.params {

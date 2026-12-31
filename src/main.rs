@@ -365,6 +365,7 @@ fn main() {
     let mut symbols = false;
     let mut emit_obj = false;
     let mut freestanding = false;
+    let mut wasm_max_pages: Option<u32> = None;
     let mut fmt_stdout = false;
     let mut fmt_check = false;
     let mut error_format = ErrorFormat::Human;
@@ -406,6 +407,30 @@ fn main() {
             "--freestanding" => {
                 freestanding = true;
                 emit_obj = true;
+            }
+            "--wasm-max-pages" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing page count after --wasm-max-pages");
+                    process::exit(2);
+                }
+                match args[i].parse::<u32>() {
+                    Ok(n) => wasm_max_pages = Some(n),
+                    Err(_) => {
+                        eprintln!("error: invalid page count '{}' for --wasm-max-pages", args[i]);
+                        process::exit(2);
+                    }
+                }
+            }
+            flag if flag.starts_with("--wasm-max-pages=") => {
+                let raw = &flag["--wasm-max-pages=".len()..];
+                match raw.parse::<u32>() {
+                    Ok(n) => wasm_max_pages = Some(n),
+                    Err(_) => {
+                        eprintln!("error: invalid page count '{}' for --wasm-max-pages", raw);
+                        process::exit(2);
+                    }
+                }
             }
             "--link" => {
                 i += 1;
@@ -763,6 +788,7 @@ fn main() {
             let mode = ObjectOptions {
                 emit_obj,
                 freestanding,
+                wasm_max_pages,
             };
             match compile_file_with_flags_and_mode(path, opts, trace, symbols, mode) {
                 Ok(bin) => {
@@ -1427,7 +1453,7 @@ fn print_usage() {
         "  zev show      [--sig|--callers] [--json] <sym> [path]  (inspect definitions & call sites)"
     );
     eprintln!(
-        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--emit-obj] [--freestanding] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--trace] [--symbols] [--dump-ir] [--dump-asm] [--json]"
+        "  zev build     [file.zev] [-o <out>] [--target <triple>] [--emit-obj] [--freestanding] [--wasm-max-pages <N>] [--link <lib|obj>] [--emit-header <out.h>] [--release] [--trace] [--symbols] [--dump-ir] [--dump-asm] [--json]"
     );
     eprintln!(
         "  zev run       [file.zev] [--target <triple>] [--link <lib|obj>] [--release] [--trace] [--symbols] [--dump-ir] [--dump-asm] [--json] [-- <args...>]"

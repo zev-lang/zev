@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zev::target::Target;
-use zev::{CompileOptions, compile_file};
+use zev::{CompileOptions, ObjectOptions, compile_file_with_flags_and_mode, compile_source};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -31,6 +31,16 @@ fn find_node() -> Option<PathBuf> {
 }
 
 fn compile_and_eval_wasm(src: &str, optimize: bool, js_check: &str) {
+    compile_and_eval_wasm_with_mode(src, optimize, ObjectOptions::default(), "{}", js_check);
+}
+
+fn compile_and_eval_wasm_with_mode(
+    src: &str,
+    optimize: bool,
+    mode: ObjectOptions,
+    imports_js: &str,
+    js_check: &str,
+) {
     let Some(node) = find_node() else {
         eprintln!("skipping wasm runtime check: node not found");
         return;
@@ -46,10 +56,12 @@ fn compile_and_eval_wasm(src: &str, optimize: bool, js_check: &str) {
         optimize,
         target: Target::Wasm32,
     };
-    let bin = compile_file(&zev_path, opts).unwrap_or_else(|diags| {
-        let _ = fs::remove_file(&zev_path);
-        panic!("wasm32 compile failed: {:?}", diags);
-    });
+    let bin = compile_file_with_flags_and_mode(&zev_path, opts, false, false, mode).unwrap_or_else(
+        |diags| {
+            let _ = fs::remove_file(&zev_path);
+            panic!("wasm32 compile failed: {:?}", diags);
+        },
+    );
     assert!(!bin.is_object);
     assert!(bin.bytes.starts_with(b"\0asm\x01\0\0\0"));
     fs::write(&wasm_path, &bin.bytes).expect("write temp wasm");
@@ -57,11 +69,12 @@ fn compile_and_eval_wasm(src: &str, optimize: bool, js_check: &str) {
     let script = format!(
         r#"const fs = require("fs");
 const bytes = fs.readFileSync({:?});
-WebAssembly.instantiate(bytes).then(({{ instance }}) => {{
-  const e = instance.exports;
-  {}
-}}).catch(err => {{ console.error(err); process.exit(1); }});"#,
-        wasm_path, js_check
+const mod = new WebAssembly.Module(bytes);
+const imports = {};
+const instance = new WebAssembly.Instance(mod, imports);
+const e = instance.exports;
+{}"#,
+        wasm_path, imports_js, js_check
     );
     let out = Command::new(node)
         .args(["-e", &script])
@@ -333,6 +346,150 @@ if (BigInt.asUintN(64, e.u64_rem_op(MAX, 7n)) !== 1n) {
   throw new Error("u64_rem_op MAX%7 failed: " + BigInt.asUintN(64, e.u64_rem_op(MAX, 7n)));
 }
 if (e.vol_rw() !== 77n) throw new Error("vol_rw=" + e.vol_rw());
+"#;
+    compile_and_eval_wasm(src, true, check);
+    compile_and_eval_wasm(src, false, check);
+}
+
+#[test]
+fn wasm32_zevos_custom_imports_typed_exports_and_max_pages() {
+    let src = r#"
+extern "zevos" fn chan_send(cap: i32, ptr: i32, len: i32, transfer_cap: i32) -> i32
+extern "zevos" fn cell_spawn(wasm_cap: i32, init_cap: i32, fuel: i64) -> i32
+extern "zevos" fn cell_yield()
+
+@export("cell_main")
+fn cell_main(init_cap: i32) -> i32 {
+    let s = chan_send(init_cap, 128 as i32, 16 as i32, 3 as i32)
+    let c = cell_spawn(9 as i32, init_cap, 50000)
+    cell_yield()
+    return s + c
+}
+"#;
+    let imports_js = r#"{
+  zevos: {
+    chan_send(cap, ptr, len, transfer_cap) {
+      if (typeof cap !== "number" || typeof ptr !== "number" || typeof len !== "number" || typeof transfer_cap !== "number") {
+        throw new Error("expected i32 numbers for chan_send");
+      }
+      return cap + ptr + len + transfer_cap;
+    },
+    cell_spawn(wasm_cap, init_cap, fuel) {
+      if (typeof wasm_cap !== "number" || typeof init_cap !== "number" || typeof fuel !== "bigint") {
+        throw new Error("expected (i32, i32, i64) for cell_spawn");
+      }
+      if (fuel !== 50000n) throw new Error("fuel=" + fuel);
+      return wasm_cap + init_cap;
+    },
+    cell_yield() {
+      globalThis.__yielded = (globalThis.__yielded || 0) + 1;
+    }
+  }
+}"#;
+    let check = r#"
+const imps = WebAssembly.Module.imports(mod);
+if (imps.length !== 3) throw new Error("expected 3 imports, got " + JSON.stringify(imps));
+for (const imp of imps) {
+  if (imp.module !== "zevos") throw new Error("unexpected import module " + imp.module);
+}
+const got = e.cell_main(7);
+if (typeof got !== "number" || got !== (7 + 128 + 16 + 3 + 9 + 7)) {
+  throw new Error("cell_main=" + got + " typeof=" + typeof got);
+}
+if (globalThis.__yielded !== 1) throw new Error("cell_yield not called");
+e.memory.grow(16); // 16 -> 32 pages succeeds
+let threw = false;
+try { e.memory.grow(1); } catch (_) { threw = true; }
+if (!threw) throw new Error("expected memory.grow past max_pages=32 to fail");
+"#;
+    let mode = ObjectOptions {
+        emit_obj: false,
+        freestanding: true,
+        wasm_max_pages: Some(32),
+    };
+    compile_and_eval_wasm_with_mode(src, true, mode, imports_js, check);
+
+    // Native target must reject non-"C" extern ABI cleanly.
+    let native_src = format!("{}\nfn main() -> i64 {{ return 0 }}\n", src);
+    let err = compile_source(&native_src, CompileOptions::default())
+        .err()
+        .expect("expected native rejection for extern \"zevos\"");
+    assert!(err.iter().any(|d| d.code == "Z3003"), "got {:?}", err);
+}
+
+#[test]
+fn wasm32_multiword_strings_sbuf_and_closures() {
+    let src = r#"
+fn maybe_pos(x: i64) -> Option[i64] {
+    if x > 0 {
+        return Some(x * 2)
+    }
+    return None
+}
+
+fn check_word(s: str) -> Result[str, i64] {
+    if s == "zevos" {
+        return Ok(str_slice(s, 0, 3))
+    }
+    return Err(str_len(s))
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+fn double(x: i64) -> i64 {
+    return x * 2
+}
+
+@export("run_all")
+fn run_all() -> i64 {
+    var acc: i64 = 0
+    match maybe_pos(21) {
+        Some(v) => { acc = acc + v }
+        None => { return -1 }
+    }
+    match maybe_pos(-5) {
+        Some(_) => { return -2 }
+        None => { acc = acc + 1 }
+    }
+    match check_word("zevos") {
+        Ok(p) => {
+            if p != "zev" { return -3 }
+            acc = acc + str_byte_at(p, 0)
+        }
+        Err(_) => { return -4 }
+    }
+    match check_word("no") {
+        Ok(_) => { return -5 }
+        Err(n) => { acc = acc + n }
+    }
+    region r {
+        var b = sbuf_new(r, 4)
+        sbuf_push_str(mut b, "hello")
+        sbuf_push_byte(mut b, 32)
+        sbuf_push_str(mut b, "zevos")
+        let full = sbuf_as_str(ref b)
+        if full != "hello zevos" { return -6 }
+        acc = acc + str_len(full)
+        sbuf_clear(mut b)
+        if sbuf_len(ref b) != 0 { return -7 }
+    }
+    let scale: i64 = 3
+    let mul = |x: i64| x * scale + 1
+    acc = acc + apply(double, 5) + apply(mul, 4)
+    return acc
+}
+
+fn main() -> i64 {
+    return run_all()
+}
+"#;
+    // 42 + 1 + 90('z'?) wait: 'z' is 122! 42 + 1 + 122 + 2 + 11 + 10 + 13 = 201
+    let check = r#"
+const got = e.run_all();
+if (got !== 201n) throw new Error("run_all=" + got);
+if (e.main() !== 201n) throw new Error("main=" + e.main());
 "#;
     compile_and_eval_wasm(src, true, check);
     compile_and_eval_wasm(src, false, check);

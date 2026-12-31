@@ -99,6 +99,7 @@ fn kmain(n: i64) -> i64 {
     let mode = ObjectOptions {
         emit_obj: true,
         freestanding: true,
+        wasm_max_pages: None,
     };
 
     for (target, expected_machine) in [
@@ -148,6 +149,7 @@ fn freestanding_rejects_os_syscalls() {
     let mode = ObjectOptions {
         emit_obj: true,
         freestanding: true,
+        wasm_max_pages: None,
     };
     let opts = CompileOptions::default();
     for bad in [
@@ -238,6 +240,7 @@ int main(void) {
     let mode = ObjectOptions {
         emit_obj: true,
         freestanding: true,
+        wasm_max_pages: None,
     };
     let opts = CompileOptions {
         check_overflow: false,

@@ -413,16 +413,18 @@ impl Parser {
         let (is_pub, pub_span) = self.parse_pub();
         let ext_start = self.advance().span; // consume `extern`
         let start = pub_span.unwrap_or(ext_start);
-        if let TokenKind::Str(abi) = self.peek_kind().clone() {
-            if abi != "C" {
+        let mut abi = "C".to_string();
+        if let TokenKind::Str(raw_abi) = self.peek_kind().clone() {
+            if raw_abi.is_empty() {
                 let sp = self.peek().span;
                 self.error(
                     "Z0105",
-                    format!("unsupported extern ABI '{}'; only \"C\" is supported", abi),
+                    "extern ABI/module name cannot be empty (use \"C\" or a Wasm module name like \"zevos\")",
                     sp,
                 );
                 return Err(());
             }
+            abi = raw_abi;
             self.advance();
         }
         self.expect(&TokenKind::Fn, "'fn'")?;
@@ -453,6 +455,7 @@ impl Parser {
         };
         Ok(ExternFuncDecl {
             is_pub,
+            abi,
             name,
             params,
             ret_ty,

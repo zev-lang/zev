@@ -274,6 +274,7 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub struct ExternFuncDecl {
     pub is_pub: bool,
+    pub abi: String,
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Type,

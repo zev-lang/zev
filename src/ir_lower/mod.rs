@@ -99,6 +99,8 @@ pub fn lower_with_lines(
                 file: f.file.clone(),
                 line: f.line,
                 params: Vec::new(),
+                wasm_params: f.params.iter().filter_map(|p| wasm_abi_type(&p.ty)).collect(),
+                wasm_ret: wasm_abi_type(&f.ret_ty),
                 ret_ty: match &f.ret_ty {
                     Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
                     Type::Struct(_) => IrType::Void,
@@ -258,10 +260,39 @@ pub fn lower_with_lines(
         funcs.push(lb.func);
     }
     let externs = program.externs.iter().map(|e| e.name.clone()).collect();
+    let extern_imports = program
+        .externs
+        .iter()
+        .map(|e| IrExternImport {
+            module: e.abi.clone(),
+            name: e.name.clone(),
+            params: e.params.iter().filter_map(|p| wasm_abi_type(&p.ty)).collect(),
+            ret: wasm_abi_type(&e.ret_ty),
+        })
+        .collect();
     IrModule {
         strings,
         externs,
+        extern_imports,
         funcs,
+    }
+}
+
+fn wasm_abi_type(ty: &Type) -> Option<WasmAbiType> {
+    match ty {
+        Type::Unit => None,
+        Type::I8 | Type::I16 | Type::I32 => Some(WasmAbiType {
+            is_i32: true,
+            is_signed: true,
+        }),
+        Type::U8 | Type::U16 | Type::U32 | Type::Bool => Some(WasmAbiType {
+            is_i32: true,
+            is_signed: false,
+        }),
+        _ => Some(WasmAbiType {
+            is_i32: false,
+            is_signed: true,
+        }),
     }
 }
 

@@ -56,10 +56,25 @@ pub enum TrapKind {
     Contract,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WasmAbiType {
+    pub is_i32: bool,
+    pub is_signed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrExternImport {
+    pub module: String,
+    pub name: String,
+    pub params: Vec<WasmAbiType>,
+    pub ret: Option<WasmAbiType>,
+}
+
 #[derive(Debug, Clone)]
 pub struct IrModule {
     pub strings: Vec<Vec<u8>>,
     pub externs: Vec<String>,
+    pub extern_imports: Vec<IrExternImport>,
     pub funcs: Vec<IrFunc>,
 }
 
@@ -70,6 +85,8 @@ pub struct IrFunc {
     pub file: Option<String>,
     pub line: u32,
     pub params: Vec<(IrType, SlotId)>,
+    pub wasm_params: Vec<WasmAbiType>,
+    pub wasm_ret: Option<WasmAbiType>,
     pub ret_ty: IrType,
     /// Size in 8-byte words of each stack slot (index = SlotId.0).
     pub slot_words: Vec<u32>,

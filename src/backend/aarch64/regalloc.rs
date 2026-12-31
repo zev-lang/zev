@@ -35,6 +35,11 @@ mod tests {
             file: None,
             line: 0,
             params: Vec::new(),
+            wasm_params: Vec::new(),
+            wasm_ret: Some(WasmAbiType {
+                is_i32: false,
+                is_signed: true,
+            }),
             ret_ty: IrType::I64,
             slot_words: vec![1, 1, 2, 1],
             next_vreg: 4,
