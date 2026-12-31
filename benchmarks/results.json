@@ -14,7 +14,7 @@
     "lists": {
       "sha256": "f4aa7b1e6f8084468dd1ecebb9b55bfb6a6584c4da5cf9d00ac0744ab351ee16",
       "median_ms": {
-        "zev": 573.017,
+        "zev": 631.358,
         "foundation": 548.721,
         "zig": 2528.771,
         "c": 417.757,
@@ -22,7 +22,7 @@
         "blood": 556.18
       },
       "bytes": {
-        "zev": 5529,
+        "zev": 1573,
         "foundation": 134384,
         "zig": 4023160,
         "c": 16048,
@@ -30,7 +30,7 @@
         "blood": 149840
       },
       "build_ms": {
-        "zev": 1.5,
+        "zev": 1.7,
         "foundation": 10.0,
         "zig": 15102.9,
         "c": 52.4,
@@ -41,7 +41,7 @@
     "floyd": {
       "sha256": "d6c2df4805ec33f39f3593992eb08265f2996ac53ca5bc05f059211b99593456",
       "median_ms": {
-        "zev": 300.52,
+        "zev": 312.783,
         "foundation": 193.865,
         "zig": 152.277,
         "c": 254.258,
@@ -49,7 +49,7 @@
         "blood": 190.41
       },
       "bytes": {
-        "zev": 5961,
+        "zev": 1948,
         "foundation": 139328,
         "zig": 4022720,
         "c": 16048,
@@ -57,7 +57,7 @@
         "blood": 149840
       },
       "build_ms": {
-        "zev": 1.4,
+        "zev": 1.5,
         "foundation": 10.2,
         "zig": 15158.0,
         "c": 57.1,
@@ -68,7 +68,7 @@
     "trees": {
       "sha256": "b5bce9856c859059385fb26a6bccb39a439fec2d9b31a6e617259b6aeda96578",
       "median_ms": {
-        "zev": 310.069,
+        "zev": 242.658,
         "foundation": 253.083,
         "zig": 427.766,
         "c": 833.65,
@@ -76,7 +76,7 @@
         "blood": 300.324
       },
       "bytes": {
-        "zev": 7202,
+        "zev": 2848,
         "foundation": 134328,
         "zig": 4040008,
         "c": 24528,
@@ -84,7 +84,7 @@
         "blood": 149840
       },
       "build_ms": {
-        "zev": 1.4,
+        "zev": 1.5,
         "foundation": 7.2,
         "zig": 14513.2,
         "c": 170.3,
@@ -95,7 +95,7 @@
     "mandelbrot": {
       "sha256": "69da17628b067e79a51cb2f5b74de6cb0b2cce60b8f0388f2c1cf92ddcf012b0",
       "median_ms": {
-        "zev": 367.43,
+        "zev": 315.346,
         "foundation": 147.75,
         "zig": 255.444,
         "c": 247.093,
@@ -103,7 +103,7 @@
         "blood": 236.646
       },
       "bytes": {
-        "zev": 4762,
+        "zev": 832,
         "foundation": 133112,
         "zig": 1027208,
         "c": 15968,
@@ -111,7 +111,7 @@
         "blood": 133456
       },
       "build_ms": {
-        "zev": 1.2,
+        "zev": 1.4,
         "foundation": 5.8,
         "zig": 243.9,
         "c": 46.2,
@@ -122,7 +122,7 @@
     "vecsum": {
       "sha256": "8d6ce6e813d4fca1b55abee037b146076577997ee92f4f56819b1b17a6f00d01",
       "median_ms": {
-        "zev": 54.865,
+        "zev": 55.549,
         "foundation": 81.213,
         "zig": 153.934,
         "c": 71.497,
@@ -130,7 +130,7 @@
         "blood": 145.768
       },
       "bytes": {
-        "zev": 5579,
+        "zev": 1664,
         "foundation": 134160,
         "zig": 4022080,
         "c": 16048,
@@ -138,7 +138,7 @@
         "blood": 145744
       },
       "build_ms": {
-        "zev": 1.2,
+        "zev": 1.3,
         "foundation": 7.6,
         "zig": 14472.5,
         "c": 54.1,
@@ -149,7 +149,7 @@
     "sha256": {
       "sha256": "13ac9c9e6ea079b9f2a6745a0c56d5e0d19f0b539262ded312325c532c3f4cbf",
       "median_ms": {
-        "zev": 451.292,
+        "zev": 287.032,
         "foundation": 165.213,
         "zig": 119.945,
         "c": 134.818,
@@ -157,7 +157,7 @@
         "blood": 176.968
       },
       "bytes": {
-        "zev": 13340,
+        "zev": 8752,
         "foundation": 215632,
         "zig": 4028368,
         "c": 16128,
@@ -165,7 +165,7 @@
         "blood": 153936
       },
       "build_ms": {
-        "zev": 1.9,
+        "zev": 2.4,
         "foundation": 24.3,
         "zig": 14497.7,
         "c": 102.6,
@@ -176,7 +176,7 @@
     "collatz": {
       "sha256": "c6a919f7edac82ffc5ce1152c6a06cc1eec0697feb1e9e8ba7e84ece4c325cc9",
       "median_ms": {
-        "zev": 252.702,
+        "zev": 140.382,
         "foundation": 172.283,
         "zig": 109.292,
         "c": 131.451,
@@ -184,7 +184,7 @@
         "blood": 152.185
       },
       "bytes": {
-        "zev": 4478,
+        "zev": 541,
         "foundation": 132544,
         "zig": 1025432,
         "c": 15960,
@@ -192,7 +192,7 @@
         "blood": 133456
       },
       "build_ms": {
-        "zev": 1.2,
+        "zev": 1.3,
         "foundation": 6.6,
         "zig": 250.7,
         "c": 55.9,
@@ -203,7 +203,7 @@
     "sieve": {
       "sha256": "b51bd593ed64c69010c4ccf0525a0a429a1543d3afa8a02bf0dbeac667036ade",
       "median_ms": {
-        "zev": 526.468,
+        "zev": 479.455,
         "foundation": 381.685,
         "zig": 378.666,
         "c": 359.406,
@@ -211,7 +211,7 @@
         "blood": 392.627
       },
       "bytes": {
-        "zev": 5700,
+        "zev": 1731,
         "foundation": 133496,
         "zig": 4020960,
         "c": 16088,
@@ -219,7 +219,7 @@
         "blood": 137552
       },
       "build_ms": {
-        "zev": 1.2,
+        "zev": 1.4,
         "foundation": 9.2,
         "zig": 14509.6,
         "c": 74.3,
@@ -230,7 +230,7 @@
     "quicksort": {
       "sha256": "6f8ef582198c6769f4ee32123611dc979fe7a875915cb00c459494a3983f96d4",
       "median_ms": {
-        "zev": 191.177,
+        "zev": 185.255,
         "foundation": 162.944,
         "zig": 147.202,
         "c": 154.606,
@@ -238,7 +238,7 @@
         "blood": 157.794
       },
       "bytes": {
-        "zev": 6230,
+        "zev": 2136,
         "foundation": 139152,
         "zig": 4024432,
         "c": 16080,
@@ -246,7 +246,7 @@
         "blood": 149840
       },
       "build_ms": {
-        "zev": 1.3,
+        "zev": 1.5,
         "foundation": 11.4,
         "zig": 14432.0,
         "c": 65.2,
@@ -257,7 +257,7 @@
     "lru-cache": {
       "sha256": "b3e9526c7953d5c5d89a36cd0faaec393a7ecb5cd90e1ec54f521b59c9a25dbc",
       "median_ms": {
-        "zev": 261.55,
+        "zev": 242.386,
         "foundation": 156.841,
         "zig": 74.726,
         "c": 79.565,
@@ -265,7 +265,7 @@
         "blood": 75.586
       },
       "bytes": {
-        "zev": 9632,
+        "zev": 5912,
         "foundation": 160232,
         "zig": 1032152,
         "c": 16056,
@@ -273,7 +273,7 @@
         "blood": 145744
       },
       "build_ms": {
-        "zev": 1.8,
+        "zev": 2.3,
         "foundation": 31.1,
         "zig": 274.6,
         "c": 70.7,
@@ -284,7 +284,7 @@
     "n-queens": {
       "sha256": "18e132866a3ad47449be20308705f97d0f0fd6ee6523aae377cf5d7e362a1238",
       "median_ms": {
-        "zev": 35.78,
+        "zev": 34.19,
         "foundation": 31.908,
         "zig": 29.498,
         "c": 34.657,
@@ -292,7 +292,7 @@
         "blood": 36.435
       },
       "bytes": {
-        "zev": 4581,
+        "zev": 664,
         "foundation": 133072,
         "zig": 1025728,
         "c": 16008,
@@ -300,7 +300,7 @@
         "blood": 133456
       },
       "build_ms": {
-        "zev": 1.1,
+        "zev": 1.3,
         "foundation": 6.7,
         "zig": 235.3,
         "c": 80.6,
@@ -311,7 +311,7 @@
     "loop": {
       "sha256": "b91af1c2faa3446f41cb7f8b4c337e750716e83e7801808b821fbf9bdb14b163",
       "median_ms": {
-        "zev": 56.314,
+        "zev": 56.793,
         "foundation": 1.7,
         "zig": 3.62,
         "c": 59.834,
@@ -319,7 +319,7 @@
         "blood": 13.019
       },
       "bytes": {
-        "zev": 4381,
+        "zev": 469,
         "foundation": 132384,
         "zig": 1024832,
         "c": 15960,
@@ -327,7 +327,7 @@
         "blood": 133456
       },
       "build_ms": {
-        "zev": 1.1,
+        "zev": 1.4,
         "foundation": 5.7,
         "zig": 269.5,
         "c": 41.1,
