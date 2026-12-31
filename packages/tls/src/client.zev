@@ -268,6 +268,8 @@ out_body: mut StrBuf,
         var got_ed25519_pk = false
         var leaf_p256_pk = Vec[i64].with_cap(r, 64)
         var got_p256_pk = false
+        var leaf_rsa_mod = Vec[i64].with_cap(r, 512)
+        var leaf_rsa_exp = 0
         var verified_cv = false
         while !got_finished {
             var erec = Vec[i64].with_cap(r, 16640)
@@ -319,6 +321,8 @@ out_body: mut StrBuf,
                     got_ed25519_pk = x509_extract_ed25519_pubkey(ref leaf, mut leaf_pk)
                     vec_clear(mut leaf_p256_pk)
                     got_p256_pk = x509_extract_p256_pubkey(ref leaf, mut leaf_p256_pk)
+                    vec_clear(mut leaf_rsa_mod)
+                    leaf_rsa_exp = x509_extract_rsa_pubkey(ref leaf, mut leaf_rsa_mod)
                 }
                 if mt == 15 {
                     // RFC 8446 §4.4.3 CertificateVerify: verify Ed25519 signature over
@@ -386,6 +390,30 @@ out_body: mut StrBuf,
                             return Err(51)
                         }
                         verified_cv = true
+                    } else if sig_alg == 2052 && sig_len == vec_len(ref leaf_rsa_mod) && mlen >= 4 + sig_len && leaf_rsa_exp > 0 {
+                        // RFC 8446 §4.4.3 rsa_pss_rsae_sha256 (0x0804)
+                        var cv_sig = Vec[i64].with_cap(r, sig_len)
+                        var si = 0
+                        while si < sig_len {
+                            vec_push(mut cv_sig, hs_buf[hs_off + 8 + si] & 255)
+                            si = si + 1
+                        }
+                        var thash = Vec[i64].with_cap(r, 32)
+                        sha256_bytes_into(ref transcript, mut thash)
+                        var cv_msg = Vec[i64].with_cap(r, 130)
+                        var sp = 0
+                        while sp < 64 { vec_push(mut cv_msg, 32); sp = sp + 1 }
+                        let ctx = "TLS 1.3, server CertificateVerify"
+                        var ci = 0
+                        while ci < str_len(ctx) { vec_push(mut cv_msg, str_byte_at(ctx, ci) & 255); ci = ci + 1 }
+                        vec_push(mut cv_msg, 0)
+                        var hi = 0
+                        while hi < 32 { vec_push(mut cv_msg, thash[hi] & 255); hi = hi + 1 }
+                        if !rsa_pss_verify_sha256(ref leaf_rsa_mod, leaf_rsa_exp, ref cv_sig, ref cv_msg) {
+                            sys_close(fd)
+                            return Err(51)
+                        }
+                        verified_cv = true
                     }
                 }
                 if mt == 20 {
@@ -394,8 +422,8 @@ out_body: mut StrBuf,
                         sys_close(fd)
                         return Err(50)
                     }
-                    // Reject Ed25519 or P-256 certs that didn't present a verified CertificateVerify.
-                    if (got_ed25519_pk || got_p256_pk) && !verified_cv {
+                    // Reject Ed25519, P-256, or RSA certs that didn't present a verified CertificateVerify.
+                    if (got_ed25519_pk || got_p256_pk || leaf_rsa_exp > 0) && !verified_cv {
                         sys_close(fd)
                         return Err(51)
                     }
@@ -730,6 +758,8 @@ rbuf: mut Vec[i64],
         var got_ed25519_pk = false
         var leaf_p256_pk = Vec[i64].with_cap(r, 64)
         var got_p256_pk = false
+        var leaf_rsa_mod = Vec[i64].with_cap(r, 512)
+        var leaf_rsa_exp = 0
         var verified_cv = false
         var rec = Vec[i64].with_cap(r, 16640)
         var pt = Vec[i64].with_cap(r, 16384)
@@ -775,8 +805,10 @@ rbuf: mut Vec[i64],
                         got_ed25519_pk = x509_extract_ed25519_pubkey(ref leaf, mut leaf_pk)
                         vec_clear(mut leaf_p256_pk)
                         got_p256_pk = x509_extract_p256_pubkey(ref leaf, mut leaf_p256_pk)
+                        vec_clear(mut leaf_rsa_mod)
+                        leaf_rsa_exp = x509_extract_rsa_pubkey(ref leaf, mut leaf_rsa_mod)
                     }
-                    if htype == 15 && (got_ed25519_pk || got_p256_pk) {
+                    if htype == 15 && (got_ed25519_pk || got_p256_pk || leaf_rsa_exp > 0) {
                         if hlen < 4 {
                             sys_close(fd)
                             return Err(51)
@@ -837,6 +869,29 @@ rbuf: mut Vec[i64],
                                 return Err(51)
                             }
                             verified_cv = true
+                        } else if scheme == 2052 && sig_len == vec_len(ref leaf_rsa_mod) && hlen >= 4 + sig_len && leaf_rsa_exp > 0 {
+                            var cv_sig = Vec[i64].with_cap(r, sig_len)
+                            var si = 0
+                            while si < sig_len {
+                                vec_push(mut cv_sig, hs_buf[hp + 8 + si] & 255)
+                                si = si + 1
+                            }
+                            var thash = Vec[i64].with_cap(r, 32)
+                            sha256_bytes_into(ref transcript, mut thash)
+                            var cv_msg = Vec[i64].with_cap(r, 130)
+                            var sp = 0
+                            while sp < 64 { vec_push(mut cv_msg, 32); sp = sp + 1 }
+                            let ctx = "TLS 1.3, server CertificateVerify"
+                            var ci = 0
+                            while ci < str_len(ctx) { vec_push(mut cv_msg, str_byte_at(ctx, ci) & 255); ci = ci + 1 }
+                            vec_push(mut cv_msg, 0)
+                            var hi = 0
+                            while hi < 32 { vec_push(mut cv_msg, thash[hi] & 255); hi = hi + 1 }
+                            if !rsa_pss_verify_sha256(ref leaf_rsa_mod, leaf_rsa_exp, ref cv_sig, ref cv_msg) {
+                                sys_close(fd)
+                                return Err(51)
+                            }
+                            verified_cv = true
                         }
                     }
                     if htype == 20 {
@@ -844,7 +899,7 @@ rbuf: mut Vec[i64],
                             sys_close(fd)
                             return Err(50)
                         }
-                        if (got_ed25519_pk || got_p256_pk) && !verified_cv {
+                        if (got_ed25519_pk || got_p256_pk || leaf_rsa_exp > 0) && !verified_cv {
                             sys_close(fd)
                             return Err(51)
                         }

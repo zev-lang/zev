@@ -246,6 +246,142 @@ fn rsa_push_hex(hex: str, out: mut Vec[i64]) {
     }
 }
 
+// RFC 8017 §B.2.1 MGF1 with SHA-256: fills `out` with `mask_len` bytes.
+fn mgf1_sha256(seed: ref Vec[i64], mask_len: i64, out: mut Vec[i64]) {
+    region r {
+        var buf = Vec[i64].with_cap(r, vec_len(seed) + 4)
+        var d = Vec[i64].with_cap(r, 32)
+        var counter = 0
+        var produced = 0
+        while produced < mask_len {
+            vec_clear(mut buf)
+            var i = 0
+            while i < vec_len(seed) { vec_push(mut buf, seed[i] & 255); i += 1 }
+            vec_push(mut buf, (counter >> 24) & 255)
+            vec_push(mut buf, (counter >> 16) & 255)
+            vec_push(mut buf, (counter >> 8) & 255)
+            vec_push(mut buf, counter & 255)
+            vec_clear(mut d)
+            sha256_bytes_into(ref buf, mut d)
+            var j = 0
+            while j < 32 && produced < mask_len {
+                vec_push(out, d[j] & 255)
+                produced += 1
+                j += 1
+            }
+            counter += 1
+        }
+    }
+}
+
+// Verify RFC 8017 §8.1.2 / §9.1.2 RSASSA-PSS with SHA-256 and MGF1-SHA256 (salt_len = 32).
+// Used by TLS 1.3 CertificateVerify `rsa_pss_rsae_sha256` (0x0804).
+fn rsa_pss_verify_sha256(mod_be: ref Vec[i64], exp: i64, sig_be: ref Vec[i64], msg: ref Vec[i64]) -> bool {
+    let klen = vec_len(mod_be)
+    let hlen = 32
+    let slen = 32
+    if klen < hlen + slen + 2 || klen > 512 || vec_len(sig_be) != klen {
+        return false
+    }
+    let nlimbs = (klen + 3) >> 2
+    region r {
+        var mod_l = Vec[i64].filled(r, nlimbs, 0)
+        var sig_l = Vec[i64].filled(r, nlimbs, 0)
+        var em_l = Vec[i64].filled(r, nlimbs, 0)
+        bi_load_be(mod_be, mut mod_l, nlimbs)
+        bi_load_be(sig_be, mut sig_l, nlimbs)
+        if bi_cmp_n(ref sig_l, ref mod_l, nlimbs) >= 0 {
+            return false
+        }
+        bi_mod_pow_u64(ref sig_l, exp, ref mod_l, mut em_l, nlimbs)
+        var em = Vec[i64].filled(r, klen, 0)
+        bi_store_be(ref em_l, mut em, klen)
+
+        // Check trailer byte 0xBC
+        if em[klen - 1] != 0xBC { return false }
+        let db_len = klen - hlen - 1
+        var h_val = Vec[i64].with_cap(r, hlen)
+        var hi = 0
+        while hi < hlen {
+            vec_push(mut h_val, em[db_len + hi] & 255)
+            hi += 1
+        }
+        // Top bit of em[0] must be 0 for byte-aligned modulus (emBits = klen*8 - 1)
+        if (em[0] & 0x80) != 0 { return false }
+
+        var mask = Vec[i64].with_cap(r, db_len)
+        mgf1_sha256(ref h_val, db_len, mut mask)
+
+        var db = Vec[i64].with_cap(r, db_len)
+        var di = 0
+        while di < db_len {
+            vec_push(mut db, (em[di] ^ mask[di]) & 255)
+            di += 1
+        }
+        db[0] = db[0] & 0x7F
+
+        let ps_end = db_len - slen - 1
+        var pi = 0
+        while pi < ps_end {
+            if db[pi] != 0x00 { return false }
+            pi += 1
+        }
+        if db[ps_end] != 0x01 { return false }
+
+        var m_hash = Vec[i64].with_cap(r, 32)
+        sha256_bytes_into(ref msg, mut m_hash)
+
+        // M' = 00*8 || mHash || salt
+        var m_prime = Vec[i64].with_cap(r, 8 + hlen + slen)
+        var z = 0
+        while z < 8 { vec_push(mut m_prime, 0); z += 1 }
+        var mi = 0
+        while mi < hlen { vec_push(mut m_prime, m_hash[mi] & 255); mi += 1 }
+        var si = 0
+        while si < slen { vec_push(mut m_prime, db[ps_end + 1 + si] & 255); si += 1 }
+
+        var h_prime = Vec[i64].with_cap(r, 32)
+        sha256_bytes_into(ref m_prime, mut h_prime)
+        var ci = 0
+        while ci < 32 {
+            if (h_prime[ci] & 255) != (h_val[ci] & 255) { return false }
+            ci += 1
+        }
+        return true
+    }
+    return false
+}
+
+@test
+fn test_rsa2048_pss_verify() -> i64 {
+    region r {
+        var mod_be = Vec[i64].with_cap(r, 256)
+        rsa_push_hex("DE540F43C8B484BD56EA0757FF942280E8F909380BAF9AEB6D0FBA9414D339D1DB1A10C20C268E3D38C5F9049BB030E87B3902084C0A521B782CFD7A0BCBDD618E3589BEA679728B1642F9D68DA376291D212608EDCC3D4CFA87367F735401F0DDE886EA1FF72641F0C0742F3A757B6BDADA2F3ABD2A5DC4B30462D82BBB48E256DB266C7AB656D25D4344D399778F95F4863A54E849B7BF2BAD11918A3115C25949B823C52B3B5DB0E4CD683F92802DC2063816DEE8E7C55222E9294F90F69EB8A0E2EFC1E8E37B5EB70A78ADA02CF3AC6D91B7FF2973F7B2B51CE7145C8C00171CF9B59D615F92F5159AE872DEA1B0E6462C98D654DECDFEB2F564AD62B12F", mut mod_be)
+
+        var sig_be = Vec[i64].with_cap(r, 256)
+        rsa_push_hex("6E0DB72B1152F6FE8EDFBEBBC357FDAF308295A04304CAF11CD3F2726CCC57AC6827FF398381A5A4DBBFF258B33D5ADA9DCA445CB48C624FE9D5D26D1CCE659521A431ECC6CDC65EFD784A8B9A9D084719F3F58A43005E0741117DFB139D45530DCF72E0A5BA5C601AA24BC2EE5F029F2E86B2AAF8784ED3F5BA658AD130D23277410E4548B71415FE5F6B97B9D0C133055EDF8146E76254711E8B3B65C148E6F63127DD7229BB09377FB9030F2CB255184776DA46E44574F41B6E181F2D97D1F982189E63016FE683A86B81B7E4D6E6CED62CE798C4EDC2EC6DA5CDF6BDFC1B2174CF8C71688E24FE1841B85ED072F12D19DAEF68697F6B37DB500B6AD20924", mut sig_be)
+
+        var msg = Vec[i64].with_cap(r, 16)
+        let s = "zev-pss-test"
+        var i = 0
+        while i < s.len() { vec_push(mut msg, str_byte_at(s, i) & 255); i += 1 }
+
+        if !rsa_pss_verify_sha256(ref mod_be, 65537, ref sig_be, ref msg) {
+            return 1
+        }
+        sig_be[10] = sig_be[10] ^ 1
+        if rsa_pss_verify_sha256(ref mod_be, 65537, ref sig_be, ref msg) {
+            return 2
+        }
+        sig_be[10] = sig_be[10] ^ 1
+        msg[0] = msg[0] ^ 1
+        if rsa_pss_verify_sha256(ref mod_be, 65537, ref sig_be, ref msg) {
+            return 3
+        }
+    }
+    return 0
+}
+
 @test
 fn test_rsa2048_pkcs1_v15_verify() -> i64 {
     region r {
