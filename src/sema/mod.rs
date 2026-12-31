@@ -263,14 +263,26 @@ fn warn_walk_block(
 }
 
 pub fn check(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
-    check_with_main(program, true)
+    check_with_main(program, true, None)
 }
 
 pub fn check_lib(program: &Program) -> Result<SemaResult, Vec<Diagnostic>> {
-    check_with_main(program, false)
+    check_with_main(program, false, None)
 }
 
-fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, Vec<Diagnostic>> {
+pub(crate) fn check_incremental(
+    program: &Program,
+    require_main: bool,
+    only_funcs: &HashSet<String>,
+) -> Result<SemaResult, Vec<Diagnostic>> {
+    check_with_main(program, require_main, Some(only_funcs))
+}
+
+fn check_with_main(
+    program: &Program,
+    require_main: bool,
+    only_funcs: Option<&HashSet<String>>,
+) -> Result<SemaResult, Vec<Diagnostic>> {
     let mut checker = Checker {
         structs: HashMap::new(),
         enums: HashMap::new(),
@@ -790,6 +802,11 @@ fn check_with_main(program: &Program, require_main: bool) -> Result<SemaResult, 
     }
 
     for f in &program.functions {
+        if let Some(filter) = only_funcs
+            && !filter.contains(&f.name)
+        {
+            continue;
+        }
         let prev = checker.diags.len();
         checker.check_func(f);
         if let Some(ref file) = f.file {

@@ -219,8 +219,9 @@ pub fn check_file_with(path: &Path, opts: CompileOptions) -> Result<IrModule, Ve
     Ok(ir)
 }
 
-/// Check `path` using the persistent content-hashed cache when clean and unchanged.
-/// Returns `Ok(true)` on cache hit, `Ok(false)` on freshly checked clean pass.
+/// Check `path` using the persistent content-hashed file cache (`check_cache_v1`)
+/// and per-function signature-hash early-cutoff cache (`fn_cache_v1`) when clean.
+/// Returns `Ok(true)` on whole-file cache hit, `Ok(false)` on freshly checked clean pass.
 pub fn check_file_cached(path: &Path, opts: CompileOptions) -> Result<bool, Vec<Diagnostic>> {
     if cache::is_check_cached(path, opts) {
         return Ok(true);
@@ -232,14 +233,27 @@ pub fn check_file_cached(path: &Path, opts: CompileOptions) -> Result<bool, Vec<
     closures::expand_closures(&mut ast)?;
     let has_main = ast.functions.iter().any(|f| f.name == "main");
     let has_tests = ast.functions.iter().any(|f| f.is_test);
-    let _sema_res = if is_library_path(path) || (!has_main && has_tests) {
-        sema::check_lib(&ast)?
-    } else {
+    let require_main = !(is_library_path(path) || (!has_main && has_tests));
+    let plan = cache::compute_fn_cache_plan(&ast);
+    let changed = cache::diff_fn_cache(path, opts, &plan);
+    let _sema_res = if let Some(ref only_fns) = changed {
+        if !only_fns.is_empty() {
+            sema::check_incremental(&ast, require_main, only_fns)?
+        } else {
+            sema::SemaResult {
+                structs: std::collections::HashMap::new(),
+                enums: std::collections::HashMap::new(),
+            }
+        }
+    } else if require_main {
         sema::check(&ast)?
+    } else {
+        sema::check_lib(&ast)?
     };
     let warns = sema::collect_warnings(&ast);
     if warns.is_empty() {
         cache::store_check_cache(path, opts, &deps);
+        cache::store_fn_cache(path, opts, &plan);
     }
     Ok(false)
 }
