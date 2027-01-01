@@ -175,6 +175,9 @@ impl Inst {
             | Inst::SysMkdir {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysRmdir {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysStat {
                 dst_tag, dst_val, ..
             }
@@ -383,6 +386,9 @@ impl Inst {
             | Inst::SysMkdir {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysRmdir {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysStat {
                 dst_tag, dst_val, ..
             }
@@ -578,6 +584,9 @@ impl Inst {
                 path_ptr, path_len, ..
             }
             | Inst::SysMkdir {
+                path_ptr, path_len, ..
+            }
+            | Inst::SysRmdir {
                 path_ptr, path_len, ..
             }
             | Inst::SysStat {
@@ -926,6 +935,9 @@ impl Inst {
                 path_ptr, path_len, ..
             }
             | Inst::SysMkdir {
+                path_ptr, path_len, ..
+            }
+            | Inst::SysRmdir {
                 path_ptr, path_len, ..
             }
             | Inst::SysStat {

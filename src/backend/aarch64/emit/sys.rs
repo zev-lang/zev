@@ -723,6 +723,19 @@ impl<'a> EmitCtx<'a> {
                 self.store_vreg(X0, *dst_tag);
                 self.store_vreg(X1, *dst_val);
             }
+            Inst::SysRmdir {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+            } => {
+                self.load_vreg(X0, *path_ptr);
+                self.load_vreg(X1, *path_len);
+                self.enc
+                    .emit_bl_fixup(FixupTarget::Func("__zev_rmdir".to_string()));
+                self.store_vreg(X0, *dst_tag);
+                self.store_vreg(X1, *dst_val);
+            }
             Inst::SysStat {
                 dst_tag, dst_val, ..
             }

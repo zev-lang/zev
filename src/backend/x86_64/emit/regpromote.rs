@@ -23,6 +23,7 @@ pub(super) fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysRename { .. }
                     | Inst::SysChmod { .. }
                     | Inst::SysMkdir { .. }
+                    | Inst::SysRmdir { .. }
                     | Inst::SysStat { .. }
                     | Inst::SysReaddir { .. }
                     | Inst::SysSpawn { .. }

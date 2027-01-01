@@ -102,6 +102,7 @@ pub(super) struct SysAbi {
     pub(super) sys_rename: u32,
     pub(super) sys_chmod: u32,
     pub(super) sys_mkdir: u32,
+    pub(super) sys_rmdir: u32,
     pub(super) o_nonblock: u32,
     pub(super) sol_socket: u32,
     pub(super) so_reuseaddr: u32,
@@ -137,6 +138,7 @@ impl SysAbi {
                 sys_rename: 0x200_0080,
                 sys_chmod: 0x200_000F,
                 sys_mkdir: 0x200_0088,
+                sys_rmdir: 0x200_0089,
                 o_nonblock: 0x0004,
                 sol_socket: 0xFFFF,
                 so_reuseaddr: 0x0004,
@@ -171,6 +173,7 @@ impl SysAbi {
                 sys_rename: 82,
                 sys_chmod: 90,
                 sys_mkdir: 83,
+                sys_rmdir: 84,
                 o_nonblock: 0x0800,
                 sol_socket: 1,
                 so_reuseaddr: 2,
@@ -314,6 +317,7 @@ pub fn compile_module_for_target_with_opts(
     let mut needs_rename = false;
     let mut needs_chmod = false;
     let mut needs_mkdir = false;
+    let mut needs_rmdir = false;
     let mut needs_stat = false;
     let mut needs_readdir = false;
     let mut needs_spawn = false;
@@ -340,6 +344,7 @@ pub fn compile_module_for_target_with_opts(
                     Inst::SysRename { .. } => needs_rename = true,
                     Inst::SysChmod { .. } => needs_chmod = true,
                     Inst::SysMkdir { .. } => needs_mkdir = true,
+                    Inst::SysRmdir { .. } => needs_rmdir = true,
                     Inst::SysStat { .. } => needs_stat = true,
                     Inst::SysReaddir { .. } => needs_readdir = true,
                     Inst::SysSpawn { .. } => needs_spawn = true,
@@ -397,6 +402,10 @@ pub fn compile_module_for_target_with_opts(
     if needs_mkdir {
         func_offsets.insert("__zev_mkdir".to_string(), enc.len());
         emit_path_syscall_helper(&mut enc, abi, abi.sys_mkdir, 0o755);
+    }
+    if needs_rmdir {
+        func_offsets.insert("__zev_rmdir".to_string(), enc.len());
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_rmdir, 0);
     }
     if needs_stat {
         func_offsets.insert("__zev_stat".to_string(), enc.len());
@@ -661,6 +670,7 @@ fn compile_module_object_inner(
     let mut needs_rename = false;
     let mut needs_chmod = false;
     let mut needs_mkdir = false;
+    let mut needs_rmdir = false;
     let mut needs_stat = false;
     let mut needs_readdir = false;
     let mut needs_spawn = false;
@@ -686,6 +696,7 @@ fn compile_module_object_inner(
                     Inst::SysRename { .. } => needs_rename = true,
                     Inst::SysChmod { .. } => needs_chmod = true,
                     Inst::SysMkdir { .. } => needs_mkdir = true,
+                    Inst::SysRmdir { .. } => needs_rmdir = true,
                     Inst::SysStat { .. } => needs_stat = true,
                     Inst::SysReaddir { .. } => needs_readdir = true,
                     Inst::SysSpawn { .. } => needs_spawn = true,
@@ -768,6 +779,10 @@ fn compile_module_object_inner(
     if needs_mkdir {
         func_offsets.insert("__zev_mkdir".to_string(), enc.len());
         emit_path_syscall_helper(&mut enc, abi, abi.sys_mkdir, 0o755);
+    }
+    if needs_rmdir {
+        func_offsets.insert("__zev_rmdir".to_string(), enc.len());
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_rmdir, 0);
     }
     if needs_stat {
         func_offsets.insert("__zev_stat".to_string(), enc.len());

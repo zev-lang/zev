@@ -254,6 +254,7 @@ fn check_freestanding_ir(module: &IrModule) -> Result<(), Vec<Diagnostic>> {
                     | Inst::SysRename { .. }
                     | Inst::SysChmod { .. }
                     | Inst::SysMkdir { .. }
+                    | Inst::SysRmdir { .. }
                     | Inst::SysStat { .. }
                     | Inst::SysReaddir { .. }
                     | Inst::SysSpawn { .. }

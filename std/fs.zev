@@ -41,6 +41,10 @@ pub fn create_dir(path: str) -> Result[i64, i64] {
     return sys_mkdir(path)
 }
 
+pub fn remove_dir(path: str) -> Result[i64, i64] {
+    return sys_rmdir(path)
+}
+
 pub fn hard_link(old_path: str, new_path: str) -> Result[i64, i64] {
     return sys_link(old_path, new_path)
 }

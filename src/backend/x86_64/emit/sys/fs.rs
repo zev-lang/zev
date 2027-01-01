@@ -253,6 +253,20 @@ impl<'a> EmitCtx<'a> {
                     .emit_call_fixup(FixupTarget::Func("__zev_mkdir".to_string()));
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
+            Inst::SysRmdir {
+                dst_tag,
+                dst_val,
+                path_ptr,
+                path_len,
+            } => {
+                let p_loc = self.resolve(*path_ptr);
+                let l_loc = self.resolve(*path_len);
+                self.load_into(Reg::Rdi, p_loc);
+                self.load_into(Reg::Rsi, l_loc);
+                self.enc
+                    .emit_call_fixup(FixupTarget::Func("__zev_rmdir".to_string()));
+                self.emit_store_pair(*dst_tag, *dst_val, false);
+            }
             Inst::SysStat {
                 dst_tag,
                 dst_val,

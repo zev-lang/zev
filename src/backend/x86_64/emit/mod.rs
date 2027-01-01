@@ -1051,6 +1051,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysRename { .. }
             | Inst::SysChmod { .. }
             | Inst::SysMkdir { .. }
+            | Inst::SysRmdir { .. }
             | Inst::SysStat { .. }
             | Inst::SysReaddir { .. }
             | Inst::SysReadByte { .. }
@@ -1528,6 +1529,9 @@ fn compute_vreg_spills(
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysMkdir {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysRmdir {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysStat {

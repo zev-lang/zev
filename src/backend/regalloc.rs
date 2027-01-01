@@ -210,6 +210,7 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                     | Inst::SysRename { .. }
                     | Inst::SysChmod { .. }
                     | Inst::SysMkdir { .. }
+                    | Inst::SysRmdir { .. }
                     | Inst::SysStat { .. }
                     | Inst::SysReaddir { .. }
                     | Inst::SysReadByte { .. }

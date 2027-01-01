@@ -88,6 +88,7 @@ pub(super) struct SysAbi {
     pub(super) sys_poll: u64,
     pub(super) sys_unlink: u64,
     pub(super) sys_mkdir: u64,
+    pub(super) sys_rmdir: u64,
     pub(super) o_nonblock: u64,
     pub(super) sol_socket: u64,
     pub(super) so_reuseaddr: u64,
@@ -120,6 +121,7 @@ impl SysAbi {
                 sys_poll: 230, // poll(fds, nfds, timeout_ms)
                 sys_unlink: 10,
                 sys_mkdir: 136,
+                sys_rmdir: 137,
                 o_nonblock: 0x0004,
                 sol_socket: 0xFFFF,
                 so_reuseaddr: 0x0004,
@@ -149,6 +151,7 @@ impl SysAbi {
                 sys_poll: 73,   // ppoll(fds, nfds, tmo_p, sigmask, sigsetsize)
                 sys_unlink: 35, // SYS_unlinkat(AT_FDCWD, path, 0)
                 sys_mkdir: 34,  // SYS_mkdirat(AT_FDCWD, path, mode)
+                sys_rmdir: 35,  // SYS_unlinkat(AT_FDCWD, path, AT_REMOVEDIR=0x200)
                 o_nonblock: 0x0800,
                 sol_socket: 1,
                 so_reuseaddr: 2,
@@ -327,6 +330,7 @@ fn compile_module_inner(
     let mut needs_open_write = false;
     let mut needs_unlink = false;
     let mut needs_mkdir = false;
+    let mut needs_rmdir = false;
     let mut needs_region = false;
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
@@ -342,6 +346,7 @@ fn compile_module_inner(
                     Inst::SysOpenWrite { .. } => needs_open_write = true,
                     Inst::SysUnlink { .. } => needs_unlink = true,
                     Inst::SysMkdir { .. } => needs_mkdir = true,
+                    Inst::SysRmdir { .. } => needs_rmdir = true,
                     Inst::RegionEnter { .. } => needs_region = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
@@ -379,6 +384,11 @@ fn compile_module_inner(
     if needs_mkdir {
         func_offsets.insert("__zev_mkdir".to_string(), enc.byte_len());
         emit_path_syscall_helper(&mut enc, abi, abi.sys_mkdir, 0o755);
+    }
+    if needs_rmdir {
+        func_offsets.insert("__zev_rmdir".to_string(), enc.byte_len());
+        let rmdir_flags = if abi.is_macos { 0 } else { 0x200 }; // AT_REMOVEDIR
+        emit_path_syscall_helper(&mut enc, abi, abi.sys_rmdir, rmdir_flags);
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.byte_len());

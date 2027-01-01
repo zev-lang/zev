@@ -344,6 +344,12 @@ pub enum Inst {
         path_ptr: VReg,
         path_len: VReg,
     },
+    SysRmdir {
+        dst_tag: VReg,
+        dst_val: VReg,
+        path_ptr: VReg,
+        path_len: VReg,
+    },
     /// Call `stat(path)` -> `(tag, st_size_or_is_dir_or_errno)`.
     SysStat {
         dst_tag: VReg,

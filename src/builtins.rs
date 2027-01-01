@@ -539,6 +539,12 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::ResultI64I64),
     },
     BuiltinDef {
+        name: "sys_rmdir",
+        signature: "fn sys_rmdir(path: str) -> Result[i64, i64]",
+        params: Some(P_STR),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
         name: "sys_stat_size",
         signature: "fn sys_stat_size(path: str) -> Result[i64, i64]",
         params: Some(P_STR),
