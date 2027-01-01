@@ -260,6 +260,8 @@ fn check_freestanding_ir(module: &IrModule) -> Result<(), Vec<Diagnostic>> {
                     | Inst::SysEnvGet { .. }
                     | Inst::SysTimeNs { .. }
                     | Inst::SysTimeWallMs { .. }
+                    | Inst::SysTrapStop { .. }
+                    | Inst::SysStopFlag { .. }
                     | Inst::SysGetRandom { .. }
                     | Inst::SysSleepMs { .. } => Some("OS syscall builtin"),
                     _ => None,

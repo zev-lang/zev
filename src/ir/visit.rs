@@ -60,6 +60,8 @@ impl Inst {
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
             | Inst::SysTimeWallMs { dst }
+            | Inst::SysTrapStop { dst }
+            | Inst::SysStopFlag { dst }
             | Inst::SysAtomicLoad { dst, .. }
             | Inst::SysAtomicAdd { dst, .. }
             | Inst::SysAtomicCas { dst, .. }
@@ -266,6 +268,8 @@ impl Inst {
             | Inst::Argc { dst }
             | Inst::SysTimeNs { dst }
             | Inst::SysTimeWallMs { dst }
+            | Inst::SysTrapStop { dst }
+            | Inst::SysStopFlag { dst }
             | Inst::SysAtomicLoad { dst, .. }
             | Inst::SysAtomicAdd { dst, .. }
             | Inst::SysAtomicCas { dst, .. }
@@ -793,6 +797,8 @@ impl Inst {
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
             | Inst::SysTimeWallMs { .. }
+            | Inst::SysTrapStop { .. }
+            | Inst::SysStopFlag { .. }
             | Inst::SysGetRandom { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }
@@ -1139,6 +1145,8 @@ impl Inst {
             | Inst::Argc { .. }
             | Inst::SysTimeNs { .. }
             | Inst::SysTimeWallMs { .. }
+            | Inst::SysTrapStop { .. }
+            | Inst::SysStopFlag { .. }
             | Inst::SysGetRandom { .. }
             | Inst::RegionEnter { .. }
             | Inst::RegionAlloc { .. }

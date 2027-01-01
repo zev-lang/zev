@@ -1087,6 +1087,10 @@ impl<'a> EmitCtx<'a> {
                 }
                 self.store_vreg(X0, *dst);
             }
+            Inst::SysTrapStop { dst } | Inst::SysStopFlag { dst } => {
+                self.enc.emit_mov_imm64(X0, 0);
+                self.store_vreg(X0, *dst);
+            }
             Inst::SysSleepMs { dst, ms } => {
                 if !self.abi.is_macos {
                     self.load_vreg(X9, *ms);

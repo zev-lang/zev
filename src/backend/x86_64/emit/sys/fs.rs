@@ -2,7 +2,7 @@ use crate::Target;
 use crate::format::pe;
 use crate::ir::*;
 
-use super::super::super::FixupTarget;
+use super::super::super::{Fixup, FixupTarget};
 use super::super::super::encoder::Reg;
 use super::super::EmitCtx;
 
@@ -565,6 +565,61 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
                 } else {
                     self.enc.emit(&[0x31, 0xC0]); // xor eax, eax
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::SysTrapStop { dst } => {
+                if self.abi.target == Target::LinuxX86_64 {
+                    // Build Linux x86-64 struct sigaction (32 bytes) on stack:
+                    //   [rsp+0]  = sa_handler (&__zev_sig_stop_handler)
+                    //   [rsp+8]  = sa_flags   (SA_RESTORER = 0x0400_0000)
+                    //   [rsp+16] = sa_restorer (&__zev_sig_restorer)
+                    //   [rsp+24] = sa_mask    (0)
+                    self.enc.emit(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32
+                    self.enc.emit(&[0x48, 0x8D, 0x05, 0, 0, 0, 0]); // lea rax, [rip + handler]
+                    self.enc.fixups.push(Fixup {
+                        patch_offset: self.enc.len() - 4,
+                        is_abs64: false,
+                        target: FixupTarget::Func("__zev_sig_stop_handler".to_string()),
+                    });
+                    self.enc.emit(&[0x48, 0x89, 0x04, 0x24]); // mov [rsp], rax
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00, 0x04]); // SA_RESTORER
+                    self.enc.emit(&[0x48, 0x8D, 0x05, 0, 0, 0, 0]); // lea rax, [rip + restorer]
+                    self.enc.fixups.push(Fixup {
+                        patch_offset: self.enc.len() - 4,
+                        is_abs64: false,
+                        target: FixupTarget::Func("__zev_sig_restorer".to_string()),
+                    });
+                    self.enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x10]); // mov [rsp+16], rax
+                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x18, 0, 0, 0, 0]); // sa_mask = 0
+                    // rt_sigaction(SIGINT=2, rsp, NULL, 8)
+                    self.enc.emit_mov_edi_imm32(2);
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit_xor_edx_edx();
+                    self.enc.emit(&[0x41, 0xBA, 8, 0, 0, 0]); // mov r10d, 8
+                    self.enc.emit_mov_eax_imm32(13); // SYS_rt_sigaction
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x49, 0x89, 0xC0]); // mov r8, rax (preserved across syscall)
+                    // rt_sigaction(SIGTERM=15, rsp, NULL, 8)
+                    self.enc.emit_mov_edi_imm32(15);
+                    self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
+                    self.enc.emit_xor_edx_edx();
+                    self.enc.emit(&[0x41, 0xBA, 8, 0, 0, 0]); // mov r10d, 8
+                    self.enc.emit_mov_eax_imm32(13); // SYS_rt_sigaction
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x4C, 0x09, 0xC0]); // or rax, r8 (0 iff both succeeded)
+                    self.enc.emit(&[0x48, 0x83, 0xC4, 0x20]); // add rsp, 32
+                } else {
+                    self.enc.emit(&[0x31, 0xC0]);
+                }
+                self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
+            }
+            Inst::SysStopFlag { dst } => {
+                if self.abi.target == Target::LinuxX86_64 {
+                    self.enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
+                    self.enc.emit(&[0x48, 0x8B, 0x40, 0x40]); // mov rax, [rax + 64]
+                } else {
+                    self.enc.emit(&[0x31, 0xC0]);
                 }
                 self.store_rax_if_needed(*dst, bb, inst_idx, inst_count);
             }

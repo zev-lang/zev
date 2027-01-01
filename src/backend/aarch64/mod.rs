@@ -57,6 +57,7 @@ pub(super) const COND_EQ: u32 = 0x0;
 pub(super) const COND_NE: u32 = 0x1;
 pub(super) const COND_CS: u32 = 0x2; // unsigned >= (HS)
 pub(super) const COND_CC: u32 = 0x3; // unsigned < (LO)
+pub(super) const COND_MI: u32 = 0x4; // negative / N==1 (IEEE-754 float <)
 pub(super) const COND_VS: u32 = 0x6; // overflow
 pub(super) const COND_HI: u32 = 0x8; // unsigned >
 pub(super) const COND_LS: u32 = 0x9; // unsigned <=

@@ -556,3 +556,16 @@ pub(in crate::backend::x86_64) fn emit_thread_join_helper(enc: &mut Encoder, abi
     enc.emit(&[0x41, 0x5C]); // pop r12
     enc.emit_ret();
 }
+
+/// Emit async-signal-safe SIGINT/SIGTERM stop handler (`__zev_bss[64] = 1`).
+pub(in crate::backend::x86_64) fn emit_sig_stop_handler_helper(enc: &mut Encoder) {
+    enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
+    enc.emit(&[0x48, 0xC7, 0x40, 0x40, 1, 0, 0, 0]); // mov qword ptr [rax + 64], 1
+    enc.emit_ret();
+}
+
+/// Emit Linux x86-64 `SA_RESTORER` trampoline calling `rt_sigreturn` (syscall 15).
+pub(in crate::backend::x86_64) fn emit_sig_restorer_helper(enc: &mut Encoder) {
+    enc.emit_mov_eax_imm32(15); // SYS_rt_sigreturn
+    enc.emit_syscall();
+}

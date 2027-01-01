@@ -416,6 +416,14 @@ pub enum Inst {
     SysTimeWallMs {
         dst: VReg,
     },
+    /// Install async-signal-safe SIGINT/SIGTERM stop flag handler (returns 0 on ok, -errno on err).
+    SysTrapStop {
+        dst: VReg,
+    },
+    /// Read the process stop flag set by SIGINT/SIGTERM (0 or 1).
+    SysStopFlag {
+        dst: VReg,
+    },
     /// 8 cryptographically secure random bytes (`getrandom`).
     SysGetRandom {
         dst: VReg,

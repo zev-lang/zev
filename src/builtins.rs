@@ -3,6 +3,7 @@ use crate::ast::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinParam {
     I64,
+    F64,
     Str,
     RefStrBuf,
     MutStrBuf,
@@ -14,6 +15,7 @@ impl BuiltinParam {
     pub fn to_ast_type(self) -> Type {
         match self {
             Self::I64 => Type::I64,
+            Self::F64 => Type::F64,
             Self::Str => Type::Str,
             Self::RefStrBuf => Type::Ref(Box::new(Type::StrBuf)),
             Self::MutStrBuf => Type::Mut(Box::new(Type::StrBuf)),
@@ -27,6 +29,7 @@ impl BuiltinParam {
 pub enum BuiltinRet {
     Unit,
     I64,
+    F64,
     Bool,
     Str,
     StrBuf,
@@ -39,6 +42,7 @@ impl BuiltinRet {
         match self {
             Self::Unit => Type::Unit,
             Self::I64 => Type::I64,
+            Self::F64 => Type::F64,
             Self::Bool => Type::Bool,
             Self::Str => Type::Str,
             Self::StrBuf => Type::StrBuf,
@@ -58,6 +62,7 @@ pub struct BuiltinDef {
 
 const P_EMPTY: &[BuiltinParam] = &[];
 const P_I64: &[BuiltinParam] = &[BuiltinParam::I64];
+const P_F64: &[BuiltinParam] = &[BuiltinParam::F64];
 const P_I64_I64: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64];
 const P_I64_I64_I64: &[BuiltinParam] = &[BuiltinParam::I64, BuiltinParam::I64, BuiltinParam::I64];
 const P_STR: &[BuiltinParam] = &[BuiltinParam::Str];
@@ -572,6 +577,30 @@ pub const ALL: &[BuiltinDef] = &[
     BuiltinDef {
         name: "sys_time_wall_ms",
         signature: "fn sys_time_wall_ms() -> i64",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "f64_to_bits",
+        signature: "fn f64_to_bits(x: f64) -> i64",
+        params: Some(P_F64),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "bits_to_f64",
+        signature: "fn bits_to_f64(bits: i64) -> f64",
+        params: Some(P_I64),
+        ret: Some(BuiltinRet::F64),
+    },
+    BuiltinDef {
+        name: "sys_trap_stop",
+        signature: "fn sys_trap_stop() -> i64",
+        params: Some(P_EMPTY),
+        ret: Some(BuiltinRet::I64),
+    },
+    BuiltinDef {
+        name: "sys_stop_flag",
+        signature: "fn sys_stop_flag() -> i64",
         params: Some(P_EMPTY),
         ret: Some(BuiltinRet::I64),
     },

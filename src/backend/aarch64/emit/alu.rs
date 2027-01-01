@@ -313,7 +313,14 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_u32(0x9E67_0000 | (X9 << 5)); // fmov d0, x9
                 self.enc.emit_u32(0x9E67_0000 | (X10 << 5) | 1); // fmov d1, x10
                 self.enc.emit_u32(0x1E61_2000); // fcmp d0, d1
-                self.enc.emit_cset(X9, cmp_to_cond(*op));
+                // On AArch64 fcmp, NaN sets NZCV=0011 (N=0, Z=0, C=1, V=1).
+                // Use MI (N==1) for `<` and LS (C==0 || Z==1) for `<=` so NaN yields false.
+                let cond = match op {
+                    CmpOp::Lt => COND_MI,
+                    CmpOp::LtEq => COND_LS,
+                    _ => cmp_to_cond(*op),
+                };
+                self.enc.emit_cset(X9, cond);
                 self.store_vreg(X9, *dst);
             }
             Inst::Cast { dst, kind, src } => {

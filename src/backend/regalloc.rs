@@ -220,6 +220,8 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                     | Inst::SysUdpExchange { .. }
                     | Inst::SysTimeNs { .. }
                     | Inst::SysTimeWallMs { .. }
+                    | Inst::SysTrapStop { .. }
+                    | Inst::SysStopFlag { .. }
                     | Inst::SysGetRandom { .. }
                     | Inst::SysSleepMs { .. }
                     | Inst::ArgAt { .. }

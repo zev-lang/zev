@@ -805,6 +805,26 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::SysTimeWallMs { dst });
                     return dst;
                 }
+                if callee == "f64_to_bits" || callee == "bits_to_f64" {
+                    let src = self.lower_expr(&args[0]);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::Cast {
+                        dst,
+                        kind: CastKind::Identity,
+                        src,
+                    });
+                    return dst;
+                }
+                if callee == "sys_trap_stop" {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysTrapStop { dst });
+                    return dst;
+                }
+                if callee == "sys_stop_flag" {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::SysStopFlag { dst });
+                    return dst;
+                }
                 if callee == "sys_getrandom" {
                     let dst = self.new_vreg();
                     self.emit(Inst::SysGetRandom { dst });
