@@ -703,6 +703,9 @@ fn main() {
         });
 
     let path = Path::new(&file_path);
+    if matches!(cmd, "check" | "build" | "run" | "test") {
+        enforce_enclosing_sdk(path);
+    }
     let source = fs::read_to_string(path).unwrap_or_default();
 
     match cmd {
@@ -1099,6 +1102,28 @@ fn default_out_path(input: &str) -> PathBuf {
     let p = Path::new(input);
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("a.out");
     PathBuf::from("build").join(stem)
+}
+
+fn enforce_enclosing_sdk(source_path: &Path) {
+    let abs = fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
+    let start = if abs.is_dir() {
+        Some(abs.as_path())
+    } else {
+        abs.parent()
+    };
+    let mut dir = start;
+    while let Some(d) = dir {
+        if d.join("zev.toml").is_file() {
+            if let Ok(m) = zev::manifest::Manifest::load(d)
+                && let Err(e) = m.check_sdk(env!("CARGO_PKG_VERSION"))
+            {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        dir = d.parent();
+    }
 }
 
 fn find_enclosing_manifest(source_path: &Path) -> Option<(PathBuf, zev::manifest::Manifest)> {

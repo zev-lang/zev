@@ -304,6 +304,9 @@ pub fn resolve_local_lock(dir: &Path, manifest: &Manifest) -> Result<LockFile, S
             )
         })?;
         let pkg_manifest = Manifest::load(&pkg_dir).unwrap_or_default();
+        if let Err(e) = pkg_manifest.check_sdk(env!("CARGO_PKG_VERSION")) {
+            return Err(format!("dependency '{}': {}", name, e));
+        }
         let pkg_ver = pkg_manifest
             .version
             .clone()
