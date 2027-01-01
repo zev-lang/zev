@@ -17,6 +17,7 @@ use helpers::{
     emit_path_syscall_helper, emit_path2_syscall_helper, emit_print_i64_helper,
     emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
     emit_sbuf_grow_helper, emit_sig_restorer_helper, emit_sig_stop_handler_helper,
+    emit_vdso_clock_gettime_helper,
     emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
     emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
     emit_thread_join_helper, emit_thread_spawn_helper, emit_udp_exchange_helper,
@@ -323,6 +324,7 @@ pub fn compile_module_for_target_with_opts(
     let mut needs_spawn = false;
     let mut needs_thread = false;
     let mut needs_sig_stop = false;
+    let mut needs_vdso_time = false;
     let mut needs_env_get = false;
     let mut needs_str_eq = false;
     let mut needs_tcp_listen = false;
@@ -350,6 +352,7 @@ pub fn compile_module_for_target_with_opts(
                     Inst::SysSpawn { .. } => needs_spawn = true,
                     Inst::SysThreadSpawn { .. } | Inst::SysThreadJoin { .. } => needs_thread = true,
                     Inst::SysTrapStop { .. } => needs_sig_stop = true,
+                    Inst::SysTimeNs { .. } | Inst::SysTimeWallMs { .. } => needs_vdso_time = true,
                     Inst::SysEnvGet { .. } => needs_env_get = true,
                     Inst::StrEq { .. } => needs_str_eq = true,
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
@@ -468,6 +471,10 @@ pub fn compile_module_for_target_with_opts(
         emit_sig_stop_handler_helper(&mut enc);
         func_offsets.insert("__zev_sig_restorer".to_string(), enc.len());
         emit_sig_restorer_helper(&mut enc);
+    }
+    if needs_vdso_time {
+        func_offsets.insert("__zev_vdso_clock_gettime".to_string(), enc.len());
+        emit_vdso_clock_gettime_helper(&mut enc, abi);
     }
 
     // Append .rodata string literals right after .text inside the same PT_LOAD segment
@@ -676,6 +683,7 @@ fn compile_module_object_inner(
     let mut needs_spawn = false;
     let mut needs_thread = false;
     let mut needs_sig_stop = false;
+    let mut needs_vdso_time = false;
     for func in &module.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -702,6 +710,7 @@ fn compile_module_object_inner(
                     Inst::SysSpawn { .. } => needs_spawn = true,
                     Inst::SysThreadSpawn { .. } | Inst::SysThreadJoin { .. } => needs_thread = true,
                     Inst::SysTrapStop { .. } => needs_sig_stop = true,
+                    Inst::SysTimeNs { .. } | Inst::SysTimeWallMs { .. } => needs_vdso_time = true,
                     _ => {}
                 }
             }
@@ -807,6 +816,10 @@ fn compile_module_object_inner(
         emit_sig_stop_handler_helper(&mut enc);
         func_offsets.insert("__zev_sig_restorer".to_string(), enc.len());
         emit_sig_restorer_helper(&mut enc);
+    }
+    if needs_vdso_time {
+        func_offsets.insert("__zev_vdso_clock_gettime".to_string(), enc.len());
+        emit_vdso_clock_gettime_helper(&mut enc, abi);
     }
     if needs_region {
         func_offsets.insert("__zev_region_grow".to_string(), enc.len());

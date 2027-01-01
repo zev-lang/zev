@@ -569,3 +569,265 @@ pub(in crate::backend::x86_64) fn emit_sig_restorer_helper(enc: &mut Encoder) {
     enc.emit_mov_eax_imm32(15); // SYS_rt_sigreturn
     enc.emit_syscall();
 }
+
+/// Emit `__zev_vdso_clock_gettime(edi: clk_id, rsi: *timespec) -> eax` for Linux x86-64.
+/// Lazily resolves `__vdso_clock_gettime` from `AT_SYSINFO_EHDR` (auxv) via `envp` saved at
+/// `BSS_VADDR + 0x10`, caches it at `BSS_VADDR + 0x80`, and falls back to `SYS_clock_gettime (228)`.
+pub(in crate::backend::x86_64) fn emit_vdso_clock_gettime_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target != Target::LinuxX86_64 {
+        enc.emit(&[0x31, 0xC0]);
+        enc.emit_ret();
+        return;
+    }
+
+    // Fast path: check cached fn pointer at [__zev_bss + 0x80]
+    enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
+    enc.emit(&[0x48, 0x8B, 0x80, 0x80, 0x00, 0x00, 0x00]); // mov rax, [rax + 0x80]
+    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
+    enc.emit(&[0x7E, 0x00]); // jle .not_cached
+    let jle_nc = enc.len() - 1;
+    enc.emit(&[0xFF, 0xE0]); // jmp rax (tail call into kernel vDSO)
+
+    // .not_cached: if rax < 0 (-1), jump straight to syscall fallback
+    let nc_lbl = enc.len();
+    enc.code[jle_nc] = ((nc_lbl as isize) - ((jle_nc + 1) as isize)) as u8;
+    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
+    enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]); // js .syscall_fb (rel32)
+    let js_fb_patch = enc.len() - 4;
+
+    // Save callee-saved + args + 32 bytes scratch (16-byte aligned)
+    enc.emit(&[0x55]); // push rbp
+    enc.emit(&[0x48, 0x89, 0xE5]); // mov rbp, rsp
+    enc.emit(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+    enc.emit(&[0x53]); // push rbx
+    enc.emit(&[0x41, 0x54]); // push r12
+    enc.emit(&[0x41, 0x55]); // push r13
+    enc.emit(&[0x41, 0x56]); // push r14
+    enc.emit(&[0x41, 0x57]); // push r15
+    enc.emit(&[0x57]); // push rdi (clk_id)
+    enc.emit(&[0x56]); // push rsi (timespec*)
+    enc.emit(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 ([rsp+0]=strtab, [rsp+8]=symtab, [rsp+16]=nchain)
+    enc.emit(&[0x48, 0xC7, 0x04, 0x24, 0, 0, 0, 0]);
+    enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x08, 0, 0, 0, 0]);
+    enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x10, 32, 0, 0, 0]);
+
+    // r8 = envp ([__zev_bss + 0x10])
+    enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
+    enc.emit(&[0x4C, 0x8B, 0x40, 0x10]); // mov r8, [rax + 0x10]
+    enc.emit(&[0x4D, 0x85, 0xC0]); // test r8, r8
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]); // je .fail
+    let mut fail_patches: Vec<usize> = vec![enc.len() - 4];
+
+    // Skip envp entries until NULL
+    let env_loop = enc.len();
+    enc.emit(&[0x49, 0x8B, 0x00]); // mov rax, [r8]
+    enc.emit(&[0x49, 0x83, 0xC0, 0x08]); // add r8, 8
+    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
+    let jnz_rel = (env_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0x75, jnz_rel as u8]);
+
+    // Walk auxv for AT_SYSINFO_EHDR (33)
+    let aux_loop = enc.len();
+    enc.emit(&[0x49, 0x8B, 0x00]); // mov rax, [r8]
+    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]); // je .fail
+    fail_patches.push(enc.len() - 4);
+    enc.emit(&[0x48, 0x83, 0xF8, 33]); // cmp rax, 33
+    enc.emit(&[0x74, 0x00]); // je .found_ehdr
+    let je_ehdr = enc.len() - 1;
+    enc.emit(&[0x49, 0x83, 0xC0, 0x10]); // add r8, 16
+    let jmp_aux = (aux_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_aux as u8]);
+
+    let ehdr_lbl = enc.len();
+    enc.code[je_ehdr] = ((ehdr_lbl as isize) - ((je_ehdr + 1) as isize)) as u8;
+    enc.emit(&[0x4D, 0x8B, 0x60, 0x08]); // mov r12, [r8 + 8] (ehdr)
+    enc.emit(&[0x4D, 0x85, 0xE4]); // test r12, r12
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]); // je .fail
+    fail_patches.push(enc.len() - 4);
+    enc.emit(&[0x41, 0x81, 0x3C, 0x24, 0x7F, 0x45, 0x4C, 0x46]); // cmp dword [r12], "\x7fELF"
+    enc.emit(&[0x0F, 0x85, 0, 0, 0, 0]); // jne .fail
+    fail_patches.push(enc.len() - 4);
+
+    // Parse program headers
+    enc.emit(&[0x4D, 0x8B, 0x6C, 0x24, 0x20]); // mov r13, [r12 + 0x20] (e_phoff)
+    enc.emit(&[0x4D, 0x01, 0xE5]); // add r13, r12
+    enc.emit(&[0x41, 0x0F, 0xB7, 0x54, 0x24, 0x36]); // movzx edx, word [r12 + 0x36]
+    enc.emit(&[0x41, 0x0F, 0xB7, 0x4C, 0x24, 0x38]); // movzx ecx, word [r12 + 0x38]
+    enc.emit(&[0x31, 0xDB]); // has_load = 0
+    enc.emit(&[0x45, 0x31, 0xF6]); // load_bias = 0
+    enc.emit(&[0x45, 0x31, 0xFF]); // dyn = 0
+
+    let ph_loop = enc.len();
+    enc.emit(&[0x85, 0xC9]); // test ecx, ecx
+    enc.emit(&[0x74, 0x00]); // je .ph_done
+    let je_ph_done = enc.len() - 1;
+    enc.emit(&[0x41, 0x8B, 0x45, 0x00]); // mov eax, [r13] (p_type)
+    enc.emit(&[0x83, 0xF8, 0x01]); // cmp eax, PT_LOAD (1)
+    enc.emit(&[0x75, 0x00]); // jne .chk_dyn
+    let jne_cd = enc.len() - 1;
+    enc.emit(&[0x85, 0xDB]); // test ebx, ebx
+    enc.emit(&[0x75, 0x00]); // jne .ph_next
+    let jne_pn1 = enc.len() - 1;
+    enc.emit(&[0x4D, 0x89, 0xE6]); // mov r14, r12
+    enc.emit(&[0x4D, 0x2B, 0x75, 0x10]); // sub r14, [r13 + 0x10] (ehdr - p_vaddr)
+    enc.emit(&[0xBB, 0x01, 0x00, 0x00, 0x00]); // mov ebx, 1
+    enc.emit(&[0xEB, 0x00]); // jmp .ph_next
+    let jmp_pn = enc.len() - 1;
+
+    let cd_lbl = enc.len();
+    enc.code[jne_cd] = ((cd_lbl as isize) - ((jne_cd + 1) as isize)) as u8;
+    enc.emit(&[0x83, 0xF8, 0x02]); // cmp eax, PT_DYNAMIC (2)
+    enc.emit(&[0x75, 0x00]); // jne .ph_next
+    let jne_pn2 = enc.len() - 1;
+    enc.emit(&[0x4D, 0x8B, 0x7D, 0x08]); // mov r15, [r13 + 0x08] (p_offset)
+    enc.emit(&[0x4D, 0x01, 0xE7]); // add r15, r12
+
+    let pn_lbl = enc.len();
+    enc.code[jne_pn1] = ((pn_lbl as isize) - ((jne_pn1 + 1) as isize)) as u8;
+    enc.code[jmp_pn] = ((pn_lbl as isize) - ((jmp_pn + 1) as isize)) as u8;
+    enc.code[jne_pn2] = ((pn_lbl as isize) - ((jne_pn2 + 1) as isize)) as u8;
+    enc.emit(&[0x49, 0x01, 0xD5]); // add r13, rdx
+    enc.emit(&[0xFF, 0xC9]); // dec ecx
+    let jmp_ph = (ph_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_ph as u8]);
+
+    let ph_done = enc.len();
+    enc.code[je_ph_done] = ((ph_done as isize) - ((je_ph_done + 1) as isize)) as u8;
+    enc.emit(&[0x85, 0xDB]);
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]);
+    fail_patches.push(enc.len() - 4);
+    enc.emit(&[0x4D, 0x85, 0xFF]);
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]);
+    fail_patches.push(enc.len() - 4);
+
+    // Walk Elf64_Dyn entries at r15
+    let dyn_loop = enc.len();
+    enc.emit(&[0x49, 0x8B, 0x07]); // mov rax, [r15] (d_tag)
+    enc.emit(&[0x48, 0x85, 0xC0]); // test rax, rax
+    enc.emit(&[0x74, 0x00]); // je .dyn_done
+    let je_dd = enc.len() - 1;
+    enc.emit(&[0x49, 0x8B, 0x4F, 0x08]); // mov rcx, [r15 + 8] (d_val)
+    enc.emit(&[0x4C, 0x01, 0xF1]); // add rcx, r14 (load_bias)
+    enc.emit(&[0x48, 0x83, 0xF8, 0x05]); // DT_STRTAB (5)
+    enc.emit(&[0x75, 0x00]);
+    let jne_d5 = enc.len() - 1;
+    enc.emit(&[0x48, 0x89, 0x0C, 0x24]); // mov [rsp+0], rcx
+    enc.emit(&[0xEB, 0x00]);
+    let jmp_dn1 = enc.len() - 1;
+    let d6_lbl = enc.len();
+    enc.code[jne_d5] = ((d6_lbl as isize) - ((jne_d5 + 1) as isize)) as u8;
+    enc.emit(&[0x48, 0x83, 0xF8, 0x06]); // DT_SYMTAB (6)
+    enc.emit(&[0x75, 0x00]);
+    let jne_d6 = enc.len() - 1;
+    enc.emit(&[0x48, 0x89, 0x4C, 0x24, 0x08]); // mov [rsp+8], rcx
+    enc.emit(&[0xEB, 0x00]);
+    let jmp_dn2 = enc.len() - 1;
+    let d4_lbl = enc.len();
+    enc.code[jne_d6] = ((d4_lbl as isize) - ((jne_d6 + 1) as isize)) as u8;
+    enc.emit(&[0x48, 0x83, 0xF8, 0x04]); // DT_HASH (4)
+    enc.emit(&[0x75, 0x00]);
+    let jne_d4 = enc.len() - 1;
+    enc.emit(&[0x8B, 0x41, 0x04]); // mov eax, [rcx + 4] (nchain)
+    enc.emit(&[0x48, 0x89, 0x44, 0x24, 0x10]); // mov [rsp+16], rax
+    let dn_lbl = enc.len();
+    enc.code[jmp_dn1] = ((dn_lbl as isize) - ((jmp_dn1 + 1) as isize)) as u8;
+    enc.code[jmp_dn2] = ((dn_lbl as isize) - ((jmp_dn2 + 1) as isize)) as u8;
+    enc.code[jne_d4] = ((dn_lbl as isize) - ((jne_d4 + 1) as isize)) as u8;
+    enc.emit(&[0x49, 0x83, 0xC7, 0x10]); // add r15, 16
+    let jmp_dl = (dyn_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_dl as u8]);
+
+    let dd_lbl = enc.len();
+    enc.code[je_dd] = ((dd_lbl as isize) - ((je_dd + 1) as isize)) as u8;
+    enc.emit(&[0x48, 0x8B, 0x1C, 0x24]); // mov rbx, [rsp+0] (strtab)
+    enc.emit(&[0x4C, 0x8B, 0x6C, 0x24, 0x08]); // mov r13, [rsp+8] (symtab)
+    enc.emit(&[0x48, 0x8B, 0x4C, 0x24, 0x10]); // mov rcx, [rsp+16] (nchain)
+    enc.emit(&[0x48, 0x85, 0xDB]);
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]);
+    fail_patches.push(enc.len() - 4);
+    enc.emit(&[0x4D, 0x85, 0xED]);
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]);
+    fail_patches.push(enc.len() - 4);
+
+    // Search symtab for "__vdso_clock_gettime\0"
+    let w0 = u64::from_le_bytes(*b"__vdso_c") as i64;
+    let w1 = u64::from_le_bytes(*b"lock_get") as i64;
+    let w2 = u32::from_le_bytes(*b"time");
+    enc.emit_mov_r_imm64(Reg::R8, w0);
+    enc.emit_mov_r_imm64(Reg::R9, w1);
+
+    let sym_loop = enc.len();
+    enc.emit(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+    enc.emit(&[0x0F, 0x84, 0, 0, 0, 0]); // je .fail
+    fail_patches.push(enc.len() - 4);
+    enc.emit(&[0x41, 0x8B, 0x45, 0x00]); // mov eax, [r13] (st_name)
+    enc.emit(&[0x48, 0x8D, 0x34, 0x03]); // lea rsi, [rbx + rax]
+    enc.emit(&[0x4C, 0x39, 0x06]); // cmp [rsi], r8
+    enc.emit(&[0x75, 0x00]);
+    let jne_s0 = enc.len() - 1;
+    enc.emit(&[0x4C, 0x39, 0x4E, 0x08]); // cmp [rsi + 8], r9
+    enc.emit(&[0x75, 0x00]);
+    let jne_s1 = enc.len() - 1;
+    enc.emit(&[0x81, 0x7E, 0x10]); // cmp dword [rsi + 16], "time"
+    enc.emit(&w2.to_le_bytes());
+    enc.emit(&[0x75, 0x00]);
+    let jne_s2 = enc.len() - 1;
+    enc.emit(&[0x80, 0x7E, 0x14, 0x00]); // cmp byte [rsi + 20], 0
+    enc.emit(&[0x75, 0x00]);
+    let jne_s3 = enc.len() - 1;
+
+    // Found! rax = sym.st_value + load_bias
+    enc.emit(&[0x49, 0x8B, 0x45, 0x08]); // mov rax, [r13 + 8]
+    enc.emit(&[0x4C, 0x01, 0xF0]); // add rax, r14
+    enc.emit_mov_reg_pe_bss_fixup(Reg::Rdx);
+    enc.emit(&[0x48, 0x89, 0x82, 0x80, 0x00, 0x00, 0x00]); // mov [rdx + 0x80], rax
+    enc.emit(&[0x48, 0x83, 0xC4, 0x20]);
+    enc.emit(&[0x5E]);
+    enc.emit(&[0x5F]);
+    enc.emit(&[0x41, 0x5F]);
+    enc.emit(&[0x41, 0x5E]);
+    enc.emit(&[0x41, 0x5D]);
+    enc.emit(&[0x41, 0x5C]);
+    enc.emit(&[0x5B]);
+    enc.emit(&[0x48, 0x89, 0xEC]);
+    enc.emit(&[0x5D]);
+    enc.emit(&[0xFF, 0xE0]); // jmp rax
+
+    let sn_lbl = enc.len();
+    enc.code[jne_s0] = ((sn_lbl as isize) - ((jne_s0 + 1) as isize)) as u8;
+    enc.code[jne_s1] = ((sn_lbl as isize) - ((jne_s1 + 1) as isize)) as u8;
+    enc.code[jne_s2] = ((sn_lbl as isize) - ((jne_s2 + 1) as isize)) as u8;
+    enc.code[jne_s3] = ((sn_lbl as isize) - ((jne_s3 + 1) as isize)) as u8;
+    enc.emit(&[0x49, 0x83, 0xC5, 0x18]); // add r13, 24
+    enc.emit(&[0x48, 0xFF, 0xC9]); // dec rcx
+    let jmp_sl = (sym_loop as isize) - ((enc.len() + 2) as isize);
+    enc.emit(&[0xEB, jmp_sl as u8]);
+
+    // .fail: cache -1 and restore before syscall fallback
+    let fail_lbl = enc.len();
+    for p in fail_patches {
+        let rel = (fail_lbl as isize) - ((p + 4) as isize);
+        enc.code[p..p + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+    }
+    enc.emit_mov_reg_pe_bss_fixup(Reg::Rax);
+    enc.emit(&[0x48, 0xC7, 0x80, 0x80, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF]); // mov qword [rax + 0x80], -1
+    enc.emit(&[0x48, 0x83, 0xC4, 0x20]);
+    enc.emit(&[0x5E]);
+    enc.emit(&[0x5F]);
+    enc.emit(&[0x41, 0x5F]);
+    enc.emit(&[0x41, 0x5E]);
+    enc.emit(&[0x41, 0x5D]);
+    enc.emit(&[0x41, 0x5C]);
+    enc.emit(&[0x5B]);
+    enc.emit(&[0x48, 0x89, 0xEC]);
+    enc.emit(&[0x5D]);
+
+    // .syscall_fb
+    let fb_lbl = enc.len();
+    let js_rel = (fb_lbl as isize) - ((js_fb_patch + 4) as isize);
+    enc.code[js_fb_patch..js_fb_patch + 4].copy_from_slice(&(js_rel as i32).to_le_bytes());
+    enc.emit_mov_eax_imm32(228); // SYS_clock_gettime
+    enc.emit_syscall();
+    enc.emit_ret();
+}

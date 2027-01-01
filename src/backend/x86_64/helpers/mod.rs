@@ -19,5 +19,5 @@ pub(super) use net::{
 pub(super) use proc::{
     emit_env_get_helper, emit_env_get_helper_object, emit_sig_restorer_helper,
     emit_sig_stop_handler_helper, emit_spawn_helper, emit_thread_join_helper,
-    emit_thread_spawn_helper, emit_win_init_args_helper,
+    emit_thread_spawn_helper, emit_vdso_clock_gettime_helper, emit_win_init_args_helper,
 };

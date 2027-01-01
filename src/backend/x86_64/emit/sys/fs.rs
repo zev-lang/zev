@@ -546,12 +546,11 @@ impl<'a> EmitCtx<'a> {
             }
             Inst::SysTimeNs { dst } => {
                 if self.abi.target == Target::LinuxX86_64 {
-                    // sub rsp, 16; clock_gettime(CLOCK_MONOTONIC=1, rsp)
+                    // sub rsp, 16; __zev_vdso_clock_gettime(CLOCK_MONOTONIC=1, rsp)
                     self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
-                    self.enc.emit(&[0xB8, 0xE4, 0x00, 0x00, 0x00]); // mov eax, 228
                     self.enc.emit(&[0xBF, 0x01, 0x00, 0x00, 0x00]); // mov edi, 1
                     self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
-                    self.enc.emit(&[0x0F, 0x05]); // syscall
+                    self.enc.emit_call_fixup(FixupTarget::Func("__zev_vdso_clock_gettime".to_string()));
                     self.enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp]
                     self.enc.emit(&[0x48, 0x69, 0xC0, 0x00, 0xCA, 0x9A, 0x3B]); // imul rax, rax, 1e9
                     self.enc.emit(&[0x48, 0x03, 0x44, 0x24, 0x08]); // add rax, [rsp+8]
@@ -563,12 +562,11 @@ impl<'a> EmitCtx<'a> {
             }
             Inst::SysTimeWallMs { dst } => {
                 if self.abi.target == Target::LinuxX86_64 {
-                    // sub rsp, 16; clock_gettime(CLOCK_REALTIME=0, rsp)
+                    // sub rsp, 16; __zev_vdso_clock_gettime(CLOCK_REALTIME=0, rsp)
                     self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
-                    self.enc.emit(&[0xB8, 0xE4, 0x00, 0x00, 0x00]); // mov eax, 228
                     self.enc.emit(&[0x31, 0xFF]); // xor edi, edi (CLOCK_REALTIME=0)
                     self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
-                    self.enc.emit(&[0x0F, 0x05]); // syscall
+                    self.enc.emit_call_fixup(FixupTarget::Func("__zev_vdso_clock_gettime".to_string()));
                     self.enc.emit(&[0x48, 0x8B, 0x44, 0x24, 0x08]); // mov rax, [rsp+8] (tv_nsec)
                     self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
                     self.enc.emit(&[0xB9, 0x40, 0x42, 0x0F, 0x00]); // mov ecx, 1_000_000
