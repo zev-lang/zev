@@ -196,6 +196,9 @@ impl Inst {
             | Inst::SysTcpConnectIp {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysTcpConnectIpNb {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysUdpExchange {
                 dst_tag, dst_val, ..
             }
@@ -407,6 +410,9 @@ impl Inst {
             | Inst::SysTcpConnectIp {
                 dst_tag, dst_val, ..
             }
+            | Inst::SysTcpConnectIpNb {
+                dst_tag, dst_val, ..
+            }
             | Inst::SysUdpExchange {
                 dst_tag, dst_val, ..
             }
@@ -505,7 +511,8 @@ impl Inst {
             Inst::SysClose { fd, .. } => f(*fd),
             Inst::SysReadEcho { fd, .. } => f(*fd),
             Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(*port),
-            Inst::SysTcpConnectIp { ip_le, port, .. } => {
+            Inst::SysTcpConnectIp { ip_le, port, .. }
+            | Inst::SysTcpConnectIpNb { ip_le, port, .. } => {
                 f(*ip_le);
                 f(*port);
             }
@@ -856,7 +863,8 @@ impl Inst {
             Inst::SysClose { fd, .. } => f(fd),
             Inst::SysReadEcho { fd, .. } => f(fd),
             Inst::SysTcpListen { port, .. } | Inst::SysTcpConnect { port, .. } => f(port),
-            Inst::SysTcpConnectIp { ip_le, port, .. } => {
+            Inst::SysTcpConnectIp { ip_le, port, .. }
+            | Inst::SysTcpConnectIpNb { ip_le, port, .. } => {
                 f(ip_le);
                 f(port);
             }

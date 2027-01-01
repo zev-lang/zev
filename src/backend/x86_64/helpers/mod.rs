@@ -13,8 +13,8 @@ pub(super) use mem::{
     emit_str_eq_helper, emit_vec_grow_helper,
 };
 pub(super) use net::{
-    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
-    emit_udp_exchange_helper,
+    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_connect_ip_nb_helper,
+    emit_tcp_listen_helper, emit_udp_exchange_helper,
 };
 pub(super) use proc::{
     emit_env_get_helper, emit_env_get_helper_object, emit_sig_restorer_helper,

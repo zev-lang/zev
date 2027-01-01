@@ -234,6 +234,7 @@ fn check_freestanding_ir(module: &IrModule) -> Result<(), Vec<Diagnostic>> {
                     | Inst::SysTcpAccept { .. }
                     | Inst::SysTcpConnect { .. }
                     | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysTcpConnectIpNb { .. }
                     | Inst::SysUdpExchange { .. }
                     | Inst::SysSetNonblock { .. }
                     | Inst::SysPollRead { .. }

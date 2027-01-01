@@ -19,7 +19,8 @@ use helpers::{
     emit_sbuf_grow_helper, emit_sig_restorer_helper, emit_sig_stop_handler_helper,
     emit_vdso_clock_gettime_helper,
     emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
-    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_listen_helper,
+    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_connect_ip_nb_helper,
+    emit_tcp_listen_helper,
     emit_thread_join_helper, emit_thread_spawn_helper, emit_udp_exchange_helper,
     emit_vec_grow_helper, emit_win_init_args_helper,
 };
@@ -330,6 +331,7 @@ pub fn compile_module_for_target_with_opts(
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
     let mut needs_tcp_connect_ip = false;
+    let mut needs_tcp_connect_ip_nb = false;
     let mut needs_udp_exchange = false;
     let mut needs_region = false;
     for func in &module.funcs {
@@ -358,6 +360,7 @@ pub fn compile_module_for_target_with_opts(
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
                     Inst::SysTcpConnectIp { .. } => needs_tcp_connect_ip = true,
+                    Inst::SysTcpConnectIpNb { .. } => needs_tcp_connect_ip_nb = true,
                     Inst::SysUdpExchange { .. } => needs_udp_exchange = true,
                     Inst::RegionEnter { .. } => needs_region = true,
                     _ => {}
@@ -441,6 +444,10 @@ pub fn compile_module_for_target_with_opts(
     if needs_tcp_connect_ip {
         func_offsets.insert("__zev_tcp_connect_ip".to_string(), enc.len());
         emit_tcp_connect_ip_helper(&mut enc, abi);
+    }
+    if needs_tcp_connect_ip_nb {
+        func_offsets.insert("__zev_tcp_connect_ip_nb".to_string(), enc.len());
+        emit_tcp_connect_ip_nb_helper(&mut enc, abi);
     }
     if needs_udp_exchange {
         func_offsets.insert("__zev_udp_exchange".to_string(), enc.len());
@@ -667,6 +674,7 @@ fn compile_module_object_inner(
     let mut needs_tcp_listen = false;
     let mut needs_tcp_connect = false;
     let mut needs_tcp_connect_ip = false;
+    let mut needs_tcp_connect_ip_nb = false;
     let mut needs_udp_exchange = false;
     let mut needs_env_get = false;
     let mut needs_open_read = false;
@@ -694,6 +702,7 @@ fn compile_module_object_inner(
                     Inst::SysTcpListen { .. } => needs_tcp_listen = true,
                     Inst::SysTcpConnect { .. } => needs_tcp_connect = true,
                     Inst::SysTcpConnectIp { .. } => needs_tcp_connect_ip = true,
+                    Inst::SysTcpConnectIpNb { .. } => needs_tcp_connect_ip_nb = true,
                     Inst::SysUdpExchange { .. } => needs_udp_exchange = true,
                     Inst::SysEnvGet { .. } => needs_env_get = true,
                     Inst::SysOpenRead { .. } => needs_open_read = true,
@@ -735,6 +744,10 @@ fn compile_module_object_inner(
     if needs_tcp_connect_ip {
         func_offsets.insert("__zev_tcp_connect_ip".to_string(), enc.len());
         emit_tcp_connect_ip_helper(&mut enc, abi);
+    }
+    if needs_tcp_connect_ip_nb {
+        func_offsets.insert("__zev_tcp_connect_ip_nb".to_string(), enc.len());
+        emit_tcp_connect_ip_nb_helper(&mut enc, abi);
     }
     if needs_udp_exchange {
         func_offsets.insert("__zev_udp_exchange".to_string(), enc.len());

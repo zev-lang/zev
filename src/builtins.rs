@@ -437,6 +437,12 @@ pub const ALL: &[BuiltinDef] = &[
         ret: Some(BuiltinRet::ResultI64I64),
     },
     BuiltinDef {
+        name: "sys_tcp_connect_ip_nb",
+        signature: "fn sys_tcp_connect_ip_nb(ip_le: i64, port: i64) -> Result[i64, i64]",
+        params: Some(P_I64_I64),
+        ret: Some(BuiltinRet::ResultI64I64),
+    },
+    BuiltinDef {
         name: "sys_udp_exchange",
         signature: "fn sys_udp_exchange(ip_le: i64, port: i64, req: str, out: mut StrBuf) -> Result[i64, i64]",
         params: Some(P_UDP_EXCHANGE),

@@ -111,6 +111,20 @@ pub(in crate::backend::x86_64) fn emit_tcp_listen_helper(enc: &mut Encoder, abi:
 /// Emit `__zev_tcp_connect_ip(rdi: ip_le, rsi: port) -> (rax: tag, rdx: fd_or_errno)`.
 /// Connects to any IPv4 address (network-byte-order u32 in `rdi`) and `port` in `rsi`.
 pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, abi: SysAbi) {
+    emit_tcp_connect_ip_inner(enc, abi, false);
+}
+
+pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_nb_helper(enc: &mut Encoder, abi: SysAbi) {
+    if abi.target != Target::LinuxX86_64 {
+        enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+        enc.emit(&[0xBA, 38, 0, 0, 0]); // ENOSYS = 38
+        enc.emit_ret();
+        return;
+    }
+    emit_tcp_connect_ip_inner(enc, abi, true);
+}
+
+fn emit_tcp_connect_ip_inner(enc: &mut Encoder, abi: SysAbi, nonblock: bool) {
     enc.emit_push_rbp();
     enc.emit_mov_rbp_rsp();
     enc.emit(&[0x48, 0x83, 0xEC, 48]); // sub rsp, 48 (16-byte aligned; ip_le at [rbp-40])
@@ -118,9 +132,9 @@ pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, 
     enc.emit(&[0x48, 0x89, 0x75, 0xF8]); // mov [rbp - 8], rsi (sin_port)
     enc.emit(&[0x48, 0x89, 0x7D, 0xD8]); // mov [rbp - 40], rdi (ip_le, outside sockaddr [rbp-32..rbp-16])
 
-    // socket(AF_INET=2, SOCK_STREAM=1, 0)
+    // socket(AF_INET=2, SOCK_STREAM [| SOCK_NONBLOCK | SOCK_CLOEXEC], 0)
     enc.emit_mov_edi_imm32(2);
-    enc.emit_mov_esi_imm32(1);
+    enc.emit_mov_esi_imm32(if nonblock { 1 | 2048 | 524288 } else { 1 });
     enc.emit_xor_edx_edx();
     enc.emit_mov_eax_imm32(abi.sys_socket);
     enc.emit_syscall();
@@ -147,6 +161,44 @@ pub(in crate::backend::x86_64) fn emit_tcp_connect_ip_helper(enc: &mut Encoder, 
     enc.emit_mov_edx_imm32(16);
     enc.emit_mov_eax_imm32(abi.sys_connect);
     enc.emit_syscall();
+    if nonblock {
+        // Accept rax >= 0 OR rax == -EINPROGRESS (-115)
+        enc.emit_test_rax_rax();
+        enc.emit(&[0x79, 0x06]); // jns .ok (+6 skips cmp+je)
+        enc.emit(&[0x48, 0x83, 0xF8, 0x8D]); // cmp rax, -115
+        enc.emit(&[0x75, 0x00]); // jne err_close
+        let jne_err = enc.len() - 1;
+        // .ok
+        enc.emit(&[0x48, 0x8B, 0x55, 0xF0]);
+        enc.emit_mov_eax_imm32(1);
+        enc.emit_mov_rsp_rbp();
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+        let err_close = enc.len();
+        enc.code[jne_err] = (err_close as isize - (jne_err + 1) as isize) as u8;
+        enc.emit_neg_rax();
+        enc.emit(&[0x48, 0x89, 0x45, 0xF8]);
+        enc.emit(&[0x48, 0x8B, 0x7D, 0xF0]);
+        enc.emit_mov_eax_imm32(abi.sys_close);
+        enc.emit_syscall();
+        enc.emit(&[0x48, 0x8B, 0x55, 0xF8]);
+        enc.emit(&[0x31, 0xC0]);
+        enc.emit_mov_rsp_rbp();
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+
+        let err_no_close = enc.len();
+        enc.emit_neg_rax();
+        enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+        enc.emit(&[0x31, 0xC0]);
+        enc.emit_mov_rsp_rbp();
+        enc.emit_pop_rbp();
+        enc.emit_ret();
+
+        let rel = (err_no_close as isize - (js_err1 + 4) as isize) as i32;
+        enc.code[js_err1..js_err1 + 4].copy_from_slice(&rel.to_le_bytes());
+        return;
+    }
     enc.emit_test_rax_rax();
     enc.emit(&[0x0F, 0x88, 0, 0, 0, 0]);
     let js_err2 = enc.len() - 4;

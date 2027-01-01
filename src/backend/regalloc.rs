@@ -218,6 +218,7 @@ pub(super) fn linear_scan_vregs<R: Copy + Eq + Hash>(
                     | Inst::SysEnvGet { .. }
                     | Inst::SysTcpConnect { .. }
                     | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysTcpConnectIpNb { .. }
                     | Inst::SysUdpExchange { .. }
                     | Inst::SysTimeNs { .. }
                     | Inst::SysTimeWallMs { .. }

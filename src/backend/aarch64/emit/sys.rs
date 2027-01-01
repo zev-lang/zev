@@ -120,6 +120,9 @@ impl<'a> EmitCtx<'a> {
             }
             Inst::SysTcpConnectIp {
                 dst_tag, dst_val, ..
+            }
+            | Inst::SysTcpConnectIpNb {
+                dst_tag, dst_val, ..
             } => {
                 // Fallback ENOSYS on AArch64 for now.
                 self.enc.emit_mov_imm64(X0, 0);

@@ -1030,6 +1030,7 @@ impl<'a> EmitCtx<'a> {
             | Inst::SysTcpListen { .. }
             | Inst::SysTcpConnect { .. }
             | Inst::SysTcpConnectIp { .. }
+            | Inst::SysTcpConnectIpNb { .. }
             | Inst::SysUdpExchange { .. }
             | Inst::SysTcpAccept { .. }
             | Inst::SysSetNonblock { .. }
@@ -1550,6 +1551,9 @@ fn compute_vreg_spills(
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysTcpConnectIp {
+                    dst_tag, dst_val, ..
+                }
+                | Inst::SysTcpConnectIpNb {
                     dst_tag, dst_val, ..
                 }
                 | Inst::SysUdpExchange {

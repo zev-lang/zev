@@ -34,6 +34,7 @@ pub(super) fn func_has_call(func: &IrFunc) -> bool {
                     | Inst::SysTcpListen { .. }
                     | Inst::SysTcpConnect { .. }
                     | Inst::SysTcpConnectIp { .. }
+                    | Inst::SysTcpConnectIpNb { .. }
                     | Inst::SysUdpExchange { .. }
                     | Inst::RegionEnter { .. }
                     | Inst::RegionExit { .. }

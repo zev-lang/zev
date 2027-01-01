@@ -552,6 +552,19 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
+            ExprKind::Call { callee, args, .. } if callee == "sys_tcp_connect_ip_nb" => {
+                let ip_le = self.lower_expr(&args[0]);
+                let port = self.lower_expr(&args[1]);
+                let dst_tag = self.new_vreg();
+                let dst_val = self.new_vreg();
+                self.emit(Inst::SysTcpConnectIpNb {
+                    dst_tag,
+                    dst_val,
+                    ip_le,
+                    port,
+                });
+                (dst_tag, dst_val)
+            }
             ExprKind::Call { callee, args, .. }
                 if !self.func_param_tys.contains_key(callee)
                     && matches!(callee.as_str(), "first" | "last" | "get")

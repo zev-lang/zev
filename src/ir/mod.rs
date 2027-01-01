@@ -400,6 +400,13 @@ pub enum Inst {
         ip_le: VReg,
         port: VReg,
     },
+    /// Non-blocking TCP connect to IPv4 `ip_le`:`port` -> (tag, fd_or_errno); treats EINPROGRESS as Ok(fd).
+    SysTcpConnectIpNb {
+        dst_tag: VReg,
+        dst_val: VReg,
+        ip_le: VReg,
+        port: VReg,
+    },
     /// Send a UDP datagram to `(ip_le, port)` and receive one reply into `buf_ptr` (`StrBuf`).
     SysUdpExchange {
         dst_tag: VReg,
