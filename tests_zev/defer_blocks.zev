@@ -83,3 +83,59 @@ fn test_defer_on_break_and_continue() -> i64 {
         return 0
     }
 }
+
+fn fail_res() -> Result[i64, i64] {
+    return Err(7)
+}
+
+fn try_res_with_defers(log: mut Vec[i64]) -> Result[i64, i64] {
+    defer {
+        push_digit(mut log, 1)
+    }
+    region inner {
+        defer {
+            push_digit(mut log, 2)
+        }
+        let n = fail_res()?
+        return Ok(n)
+    }
+}
+
+fn fail_opt() -> Option[i64] {
+    return None
+}
+
+fn try_opt_with_defers(log: mut Vec[i64]) -> Option[i64] {
+    defer {
+        push_digit(mut log, 5)
+    }
+    let n = fail_opt()?
+    return Some(n)
+}
+
+@test
+fn test_defer_on_try_result_and_option() -> i64 {
+    region r {
+        var log = Vec[i64].with_cap(r, 8)
+        match try_res_with_defers(mut log) {
+            Ok(_) => { return 1 }
+            Err(e) => {
+                if e != 7 {
+                    return 2
+                }
+            }
+        }
+        // Inner defer (2) must run before outer defer (1).
+        if log.len() != 2 || log[0] != 2 || log[1] != 1 {
+            return 3
+        }
+        match try_opt_with_defers(mut log) {
+            Some(_) => { return 4 }
+            None => {}
+        }
+        if log.len() != 3 || log[2] != 5 {
+            return 5
+        }
+        return 0
+    }
+}
