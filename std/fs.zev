@@ -25,12 +25,7 @@ pub fn read_file(path: str, buf: mut StrBuf) -> Result[i64, i64] {
 }
 
 pub fn file_exists(path: str) -> bool {
-    let res = sys_open_read(path)
-    if !is_ok(res) {
-        return false
-    }
-    sys_close(unwrap_or(res, -1))
-    return true
+    return is_ok(sys_stat_is_dir(path))
 }
 
 pub fn remove_file(path: str) -> Result[i64, i64] {
