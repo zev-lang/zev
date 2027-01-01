@@ -659,8 +659,13 @@ impl<'a> EmitCtx<'a> {
                 self.emit_fbin(0x5E, *dst, *lhs, *rhs, bb, inst_idx, inst_count);
             }
             Inst::FCmp { dst, op, lhs, rhs } => {
-                let ll = self.resolve(*lhs);
-                let rl = self.resolve(*rhs);
+                let (a, b, eff_op) = match op {
+                    CmpOp::Lt => (*rhs, *lhs, CmpOp::Gt),
+                    CmpOp::LtEq => (*rhs, *lhs, CmpOp::GtEq),
+                    other => (*lhs, *rhs, *other),
+                };
+                let ll = self.resolve(a);
+                let rl = self.resolve(b);
                 if matches!(rl, ValLoc::Xmm(0)) {
                     self.enc.emit_movsd_xx(1, 0);
                     self.load_into_xmm(0, ll);
@@ -671,16 +676,24 @@ impl<'a> EmitCtx<'a> {
                     self.load_into_xmm(0, ll);
                     self.load_into_xmm(1, rl);
                 }
-                self.enc.emit(&[0x66, 0x0F, 0x2E, 0xC1]);
-                let cc = match op {
-                    CmpOp::Eq => 0x94,
-                    CmpOp::NotEq => 0x95,
-                    CmpOp::Lt => 0x92,
-                    CmpOp::LtEq => 0x96,
-                    CmpOp::Gt => 0x97,
-                    CmpOp::GtEq => 0x93,
-                };
-                self.enc.emit(&[0x0F, cc, 0xC0]);
+                self.enc.emit(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
+                match eff_op {
+                    CmpOp::Eq => {
+                        // ZF=1 && PF=0 (false on unordered NaN)
+                        self.enc.emit(&[0x0F, 0x94, 0xC0]); // sete al
+                        self.enc.emit(&[0x0F, 0x9B, 0xC1]); // setnp cl
+                        self.enc.emit(&[0x20, 0xC8]); // and al, cl
+                    }
+                    CmpOp::NotEq => {
+                        // ZF=0 || PF=1 (true on unordered NaN)
+                        self.enc.emit(&[0x0F, 0x95, 0xC0]); // setne al
+                        self.enc.emit(&[0x0F, 0x9A, 0xC1]); // setp cl
+                        self.enc.emit(&[0x08, 0xC8]); // or al, cl
+                    }
+                    CmpOp::Gt => self.enc.emit(&[0x0F, 0x97, 0xC0]), // seta al (CF=0 && ZF=0)
+                    CmpOp::GtEq => self.enc.emit(&[0x0F, 0x93, 0xC0]), // setae al (CF=0)
+                    CmpOp::Lt | CmpOp::LtEq => unreachable!(),
+                }
                 self.enc.emit_movzx_eax_al();
                 self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
             }
