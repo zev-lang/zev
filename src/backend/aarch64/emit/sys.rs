@@ -321,10 +321,18 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_str_uimm(XZR, SP, 1);
                     self.enc.emit_str_uimm(XZR, SP, 2);
                     self.enc.emit_str_uimm(XZR, SP, 3);
-                    // filter = EVFILT_READ (-1 = 0xFFFF), flags = (op==2 ? 2 : 5)
+                    // filter = (op >= 3 ? EVFILT_WRITE(-2) : EVFILT_READ(-1))
+                    // flags  = (op == 2 || op == 4 ? EV_DELETE(2) : EV_ADD|EV_ENABLE(5))
                     self.enc.emit_mov_imm64(X12, 0xFFFF);
+                    self.enc.emit_mov_imm64(X0, 3);
+                    self.enc.emit_cmp_rr(X10, X0);
+                    self.enc.emit_bcond_imm(COND_LT, 2);
+                    self.enc.emit_mov_imm64(X12, 0xFFFE);
                     self.enc.emit_mov_imm64(X13, 5); // EV_ADD | EV_ENABLE
                     self.enc.emit_mov_imm64(X0, 2);
+                    self.enc.emit_cmp_rr(X10, X0);
+                    self.enc.emit_bcond_imm(COND_EQ, 4);
+                    self.enc.emit_mov_imm64(X0, 4);
                     self.enc.emit_cmp_rr(X10, X0);
                     self.enc.emit_bcond_imm(COND_NE, 2);
                     self.enc.emit_mov_imm64(X13, 2); // EV_DELETE
@@ -349,8 +357,18 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit_mov_imm64(X0, 0);
                 } else {
                     // Linux ARM64 struct epoll_event is 16-byte aligned: events@0, data@8
+                    // op: 1=ADD(IN), 2=DEL, 3=MOD(IN|OUT), 4=MOD(IN)
                     self.enc.emit_sub_sp(16);
                     self.enc.emit_mov_imm64(X12, 1); // EPOLLIN = 1
+                    self.enc.emit_mov_imm64(X0, 3);
+                    self.enc.emit_cmp_rr(X10, X0);
+                    self.enc.emit_bcond_imm(COND_NE, 3);
+                    self.enc.emit_mov_imm64(X12, 5); // EPOLLIN | EPOLLOUT
+                    self.enc.emit_b_imm(5);
+                    self.enc.emit_mov_imm64(X0, 4);
+                    self.enc.emit_cmp_rr(X10, X0);
+                    self.enc.emit_bcond_imm(COND_NE, 2);
+                    self.enc.emit_mov_imm64(X10, 3); // EPOLL_CTL_MOD
                     self.enc.emit_u32(0xB900_03E0 | X12); // str w12, [sp, #0]
                     self.enc.emit_str_uimm(X11, SP, 1); // str x11, [sp, #8] (data.u64 = fd)
                     self.enc.emit_mov_rr(X0, X9); // epfd

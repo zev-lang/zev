@@ -79,13 +79,37 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_mov_eax_imm32(self.abi.sys_accept);
                 self.enc.emit_syscall();
                 self.enc.emit_test_rax_rax();
-                self.enc.emit(&[0x79, 0x0A]); // jns +10
+                self.enc.emit(&[0x79, 0x00]); // jns .ok
+                let jns_ok = self.enc.len() - 1;
                 self.enc.emit_neg_rax();
                 self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
-                self.enc.emit(&[0x31, 0xC0]);
-                self.enc.emit(&[0xEB, 0x08]);
-                self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                self.enc.emit(&[0x31, 0xC0]); // tag = 0 (Err)
+                self.enc.emit(&[0xEB, 0x00]); // jmp .done
+                let jmp_done = self.enc.len() - 1;
+                let ok_lbl = self.enc.len();
+                if self.abi.target == Target::LinuxX86_64
+                    || self.abi.target == Target::MacosX86_64
+                {
+                    // Enable TCP_NODELAY on accepted sockets to avoid Nagle/delayed-ACK stalls.
+                    self.enc.emit_sub_rsp_imm32(16);
+                    self.enc.emit(&[0x48, 0x89, 0x04, 0x24]); // mov [rsp], rax (save cfd)
+                    self.enc.emit(&[0xC7, 0x44, 0x24, 0x08, 1, 0, 0, 0]); // one = 1
+                    self.enc.emit_mov_rr(Reg::Rdi, Reg::Rax);
+                    self.enc.emit_mov_esi_imm32(6); // IPPROTO_TCP
+                    self.enc.emit_mov_edx_imm32(1); // TCP_NODELAY
+                    self.enc.emit(&[0x4C, 0x8D, 0x54, 0x24, 0x08]); // lea r10, [rsp+8]
+                    self.enc.emit_mov_r8_imm64(4);
+                    self.enc.emit_mov_eax_imm32(self.abi.sys_setsockopt);
+                    self.enc.emit_syscall();
+                    self.enc.emit(&[0x48, 0x8B, 0x14, 0x24]); // mov rdx, [rsp]
+                    self.enc.emit_add_reg_imm32(Reg::Rsp, 16);
+                } else {
+                    self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
+                }
                 self.enc.emit_mov_eax_imm32(1);
+                let done_lbl = self.enc.len();
+                self.enc.code[jns_ok] = ((ok_lbl as isize) - ((jns_ok + 1) as isize)) as u8;
+                self.enc.code[jmp_done] = ((done_lbl as isize) - ((jmp_done + 1) as isize)) as u8;
                 self.emit_store_pair(*dst_tag, *dst_val, false);
             }
             Inst::SysSetNonblock {
@@ -236,11 +260,17 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x08, 0, 0, 0, 0]);
                     self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x10, 0, 0, 0, 0]);
                     self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x18, 0, 0, 0, 0]);
+                    // filter: op >= 3 => EVFILT_WRITE (-2 = 0xFFFE), else EVFILT_READ (-1 = 0xFFFF)
                     self.enc.emit(&[0x66, 0xC7, 0x44, 0x24, 0x08, 0xFF, 0xFF]); // EVFILT_READ = -1
-                    // flags = if op == 2 { EV_DELETE(2) } else { EV_ADD|EV_ENABLE(5) }
-                    self.enc.emit(&[0x48, 0x83, 0xF9, 0x02]); // cmp rcx, 2
+                    self.enc.emit(&[0x48, 0x83, 0xF9, 0x03]); // cmp rcx, 3
+                    self.enc.emit(&[0x7C, 0x07]); // jl +7
+                    self.enc.emit(&[0x66, 0xC7, 0x44, 0x24, 0x08, 0xFE, 0xFF]); // EVFILT_WRITE = -2
+                    // flags = if op == 2 || op == 4 { EV_DELETE(2) } else { EV_ADD|EV_ENABLE(5) }
                     self.enc.emit(&[0xB8, 0x05, 0x00, 0x00, 0x00]); // mov eax, 5
-                    self.enc.emit(&[0x75, 0x05]); // jne +5
+                    self.enc.emit(&[0x48, 0x83, 0xF9, 0x02]); // cmp rcx, 2
+                    self.enc.emit(&[0x74, 0x06]); // je .del (+6)
+                    self.enc.emit(&[0x48, 0x83, 0xF9, 0x04]); // cmp rcx, 4
+                    self.enc.emit(&[0x75, 0x05]); // jne .set_flags (+5)
                     self.enc.emit(&[0xB8, 0x02, 0x00, 0x00, 0x00]); // mov eax, 2
                     self.enc.emit(&[0x66, 0x89, 0x44, 0x24, 0x0A]); // mov [rsp+10], ax (flags)
                     // kevent(kq=rdi, changelist=rsp, nchanges=1, eventlist=0, nevents=0, timeout=0)
@@ -275,9 +305,26 @@ impl<'a> EmitCtx<'a> {
                     self.load_into(Reg::Rdi, ep_loc);
                     self.load_into(Reg::Rsi, op_loc);
                     self.load_into(Reg::Rdx, fd_loc);
+                    // op: 1=ADD(IN), 2=DEL, 3=MOD(IN|OUT), 4=MOD(IN)
+                    self.enc.emit(&[0x41, 0xB8, 1, 0, 0, 0]); // mov r8d, EPOLLIN (1)
+                    self.enc.emit(&[0x48, 0x83, 0xFE, 0x03]); // cmp rsi, 3
+                    self.enc.emit(&[0x75, 0x00]); // jne .chk4
+                    let jne_chk4 = self.enc.len() - 1;
+                    self.enc.emit(&[0x41, 0xB8, 5, 0, 0, 0]); // mov r8d, EPOLLIN|EPOLLOUT (5)
+                    self.enc.emit(&[0xEB, 0x00]); // jmp .do_ctl
+                    let jmp_do1 = self.enc.len() - 1;
+                    let chk4_lbl = self.enc.len();
+                    self.enc.emit(&[0x48, 0x83, 0xFE, 0x04]); // cmp rsi, 4
+                    self.enc.emit(&[0x75, 0x00]); // jne .do_ctl
+                    let jne_do2 = self.enc.len() - 1;
+                    self.enc.emit_mov_esi_imm32(3); // EPOLL_CTL_MOD
+                    let do_ctl_lbl = self.enc.len();
+                    self.enc.code[jne_chk4] = ((chk4_lbl as isize) - ((jne_chk4 + 1) as isize)) as u8;
+                    self.enc.code[jmp_do1] = ((do_ctl_lbl as isize) - ((jmp_do1 + 1) as isize)) as u8;
+                    self.enc.code[jne_do2] = ((do_ctl_lbl as isize) - ((jne_do2 + 1) as isize)) as u8;
                     // Packed Linux x86-64 struct epoll_event { u32 events; u64 data; } (12 bytes)
                     self.enc.emit_sub_rsp_imm32(16);
-                    self.enc.emit(&[0xC7, 0x04, 0x24, 1, 0, 0, 0]); // events = EPOLLIN (1)
+                    self.enc.emit(&[0x44, 0x89, 0x04, 0x24]); // mov [rsp], r8d (events)
                     self.enc.emit(&[0x48, 0x89, 0x54, 0x24, 0x04]); // data.u64 = fd
                     self.enc.emit(&[0x49, 0x89, 0xE2]); // mov r10, rsp
                     self.enc.emit_mov_eax_imm32(233); // SYS_epoll_ctl
