@@ -6,50 +6,66 @@ fn printI64(v: i64) void {
     _ = std.os.linux.write(1, s.ptr, s.len);
 }
 
-const Node = struct {
-    left: ?*Node,
-    right: ?*Node,
-};
-
-fn makeTree(alloc: std.mem.Allocator, depth: i64) !?*Node {
-    if (depth <= 0) return null;
-    const node = try alloc.create(Node);
-    node.left = try makeTree(alloc, depth - 1);
-    node.right = try makeTree(alloc, depth - 1);
-    return node;
+fn makeTree(alloc: std.mem.Allocator, depth: i64, lefts: *std.ArrayList(i64), rights: *std.ArrayList(i64)) !i64 {
+    if (depth <= 0) return -1;
+    const l = try makeTree(alloc, depth - 1, lefts, rights);
+    const r = try makeTree(alloc, depth - 1, lefts, rights);
+    const id: i64 = @intCast(lefts.items.len);
+    try lefts.append(alloc, l);
+    try rights.append(alloc, r);
+    return id;
 }
 
-fn checkTree(tree: ?*const Node) i64 {
-    const node = tree orelse return 1;
-    return 1 + checkTree(node.left) + checkTree(node.right);
+fn checkTree(id: i64, lefts: []const i64, rights: []const i64) i64 {
+    if (id < 0) return 1;
+    const u: usize = @intCast(id);
+    return 1 + checkTree(lefts[u], lefts, rights) + checkTree(rights[u], lefts, rights);
 }
 
 pub fn main() !void {
     const page = std.heap.page_allocator;
-    var top_arena = std.heap.ArenaAllocator.init(page);
-    defer top_arena.deinit();
     const least: i64 = 4;
     const most: i64 = 18;
-    var total = checkTree(try makeTree(top_arena.allocator(), most + 1));
-    _ = top_arena.reset(.retain_capacity);
+    var total: i64 = 0;
 
-    var kept_arena = std.heap.ArenaAllocator.init(page);
-    defer kept_arena.deinit();
-    const kept = try makeTree(kept_arena.allocator(), most);
-
-    var work_arena = std.heap.ArenaAllocator.init(page);
-    defer work_arena.deinit();
-
-    var depth = least;
-    while (depth <= most) : (depth += 2) {
-        const rounds = @as(i64, 1) << @intCast(most - depth + least);
-        var r: i64 = 0;
-        while (r < rounds) : (r += 1) {
-            const t = try makeTree(work_arena.allocator(), depth);
-            total += checkTree(t);
-            _ = work_arena.reset(.retain_capacity);
-        }
+    {
+        var arena = std.heap.ArenaAllocator.init(page);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tl = try std.ArrayList(i64).initCapacity(a, 524288);
+        var tr = try std.ArrayList(i64).initCapacity(a, 524288);
+        const top = try makeTree(a, most + 1, &tl, &tr);
+        total += checkTree(top, tl.items, tr.items);
     }
-    total += checkTree(kept);
+
+    {
+        var kept_arena = std.heap.ArenaAllocator.init(page);
+        defer kept_arena.deinit();
+        const ka = kept_arena.allocator();
+        var kl = try std.ArrayList(i64).initCapacity(ka, 262144);
+        var kr = try std.ArrayList(i64).initCapacity(ka, 262144);
+        const kept = try makeTree(ka, most, &kl, &kr);
+
+        var work_arena = std.heap.ArenaAllocator.init(page);
+        defer work_arena.deinit();
+
+        var depth = least;
+        while (depth <= most) : (depth += 2) {
+            const rounds = @as(i64, 1) << @intCast(most - depth + least);
+            const cap: usize = @as(usize, 1) << @intCast(depth);
+            var r: i64 = 0;
+            while (r < rounds) : (r += 1) {
+                const wa = work_arena.allocator();
+                var nl = try std.ArrayList(i64).initCapacity(wa, cap);
+                var nr = try std.ArrayList(i64).initCapacity(wa, cap);
+                const node = try makeTree(wa, depth, &nl, &nr);
+                total += checkTree(node, nl.items, nr.items);
+                _ = work_arena.reset(.retain_capacity);
+            }
+        }
+
+        total += checkTree(kept, kl.items, kr.items);
+    }
+
     printI64(total);
 }

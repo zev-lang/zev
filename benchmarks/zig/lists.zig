@@ -7,19 +7,20 @@ fn printI64(v: i64) void {
 }
 
 pub fn main() !void {
-    const alloc = std.heap.page_allocator;
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
     const n: usize = 1_000_000;
     var total: i64 = 0;
     var round: i64 = 0;
     while (round < 500) : (round += 1) {
-        const values = try alloc.alloc(i64, n);
-        defer alloc.free(values);
+        const values = try arena.allocator().alloc(i64, n);
         for (0..n) |i| {
             values[i] = @rem(@as(i64, @intCast(i)) * 17 + round, 997);
         }
         var sum: i64 = 0;
         for (values) |v| sum += v;
         total += sum;
+        _ = arena.reset(.retain_capacity);
     }
     printI64(total);
 }

@@ -1,30 +1,46 @@
 package main
 
+import std.array
 import std.format
 
-struct Node {
-    left Option<own Node>
-    right Option<own Node>
+fn makeTree(depth i64, &lefts array.Array<usize>, &rights array.Array<usize>) usize {
+    if depth <= 0 { return 0 }
+    const l = makeTree(depth - 1, &lefts, &rights)
+    const r = makeTree(depth - 1, &lefts, &rights)
+    const id = len(lefts) + 1
+    lefts.Push(l)
+    rights.Push(r)
+    id
 }
 
-fn makeTree(depth i64) Option<own Node> {
-    if depth <= 0 { return .None }
-    const left = makeTree(depth - 1)
-    const right = makeTree(depth - 1)
-    .Some(own Node { left = left right = right })
-}
-
-fn checkTree($tree Option<own Node>) i64 {
-    const node = tree else { return 1 }
-    const Node { left right } = node
-    1 + checkTree($left) + checkTree($right)
+fn checkTree(id usize, &lefts [usize], &rights [usize]) i64 {
+    if id == 0 { return 1 }
+    const u = id - 1
+    const l = lefts[u]
+    const r = rights[u]
+    const a = checkTree(l, &lefts, &rights)
+    const b = checkTree(r, &lefts, &rights)
+    1 + a + b
 }
 
 fn main() i32 {
     const least i64 = 4
     const most i64 = 18
-    var total = checkTree(makeTree(most + 1))
-    const kept = makeTree(most)
+    var total i64 = 0
+
+    var tl = array.New<usize>()
+    tl.Reserve(524288)
+    var tr = array.New<usize>()
+    tr.Reserve(524288)
+    const top = makeTree(most + 1, &tl, &tr)
+    total += checkTree(top, &tl, &tr)
+
+    var kl = array.New<usize>()
+    kl.Reserve(262144)
+    var kr = array.New<usize>()
+    kr.Reserve(262144)
+    const kept = makeTree(most, &kl, &kr)
+
     var depth = least
     while depth <= most {
         var rounds i64 = 1
@@ -33,13 +49,25 @@ fn main() i32 {
             rounds = rounds * 2
             k -= 1
         }
+        var cap usize = 1
+        var c = depth
+        while c > 0 {
+            cap = cap * 2
+            c -= 1
+        }
         while rounds > 0 {
-            total += checkTree(makeTree(depth))
+            var nl = array.New<usize>()
+            nl.Reserve(cap)
+            var nr = array.New<usize>()
+            nr.Reserve(cap)
+            const node = makeTree(depth, &nl, &nr)
+            total += checkTree(node, &nl, &nr)
             rounds -= 1
         }
         depth += 2
     }
-    total += checkTree($kept)
+
+    total += checkTree(kept, &kl, &kr)
     print(format.I64(total))
     0
 }

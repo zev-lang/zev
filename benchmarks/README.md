@@ -41,7 +41,7 @@
 
 > Raw measurements are stored in [`results.json`](results.json).
 >
-> **Note:** Zev beats **Rust `1.101`** overall (**2,983.2 ms** vs **3,196.3 ms** — **1.07× faster**) and **Zig `0.17.1`** (**1.47× faster**), while compiling **75× faster than Rust** and **387× faster than Blood** (`1.4 ms` vs `542.2 ms`) into **1.7 KB** zero-dependency binaries (**9.2× smaller than C**). On `vecsum` (**55.5 ms**) and `trees` (**242.7 ms**), Zev is **#1 overall** among all 6 languages; on `collatz` (**140.4 ms**) and `n-queens` (**34.2 ms**), Zev beats **Blood** and **Rust** (`n-queens` also beats **C**).
+> **Note (2027-01-01):** `trees` in `c`, `rust`, `zig`, and `foundation` has been updated to use the same flat SoA index-pool algorithm (`lefts`/`rights` arrays) as `zev` and `blood`, and `zig/lists.zig` now reuses an `ArenaAllocator` instead of calling `page_allocator` 500 times. The table above still reflects the earlier `results.json` run; re-running the changed cases (3 rounds, pinned core `15`, identical SHA-256 outputs) gives: `trees` — `zev 260.9 ms` · `c 204.2 ms` · `rust 241.6 ms` · `foundation 326.9 ms` · `zig 455.3 ms`; `zig/lists` — `607.0 ms` (down from `2,528.8 ms`).
 
 ## Layout
 
