@@ -325,7 +325,7 @@ fn direct_try_opt_str(ok: bool) -> Option[str] {
 }
 
 fn direct_try_len(ok: bool) -> Result[i64, i64] {
-    return Ok(str_len(get_res_str(ok)?))
+    return Ok(get_res_str(ok)?.len())
 }
 
 fn main() -> i64 {

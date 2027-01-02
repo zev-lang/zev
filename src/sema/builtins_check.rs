@@ -76,6 +76,23 @@ impl Checker {
                     }
                 }
                 ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
+                ExprKind::Try(inner) => match &inner.kind {
+                    ExprKind::Call {
+                        callee: fn_name, ..
+                    } => self.funcs.get(fn_name).and_then(|sig| match &sig.ret_ty {
+                        Type::Option(t) => Some((**t).clone()),
+                        Type::Result(t, _) => Some((**t).clone()),
+                        _ => None,
+                    }),
+                    ExprKind::Ident(name) | ExprKind::Borrow { name, .. } => {
+                        self.lookup_var(name).and_then(|v| match &v.ty {
+                            Type::Option(t) => Some((**t).clone()),
+                            Type::Result(t, _) => Some((**t).clone()),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                },
                 _ => None,
             };
             if let Some(Type::Vec(ref elem)) = recv_ty
