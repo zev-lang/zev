@@ -371,6 +371,7 @@ fn is_used_only_next(
         | Inst::LoadIdx {
             idx, base: vec_ptr, ..
         } => (*idx == d && *vec_ptr != d) || (*vec_ptr == d && *idx != d),
+        Inst::StoreIdx { base, idx, val, .. } => *val == d && *base != d && *idx != d,
         _ => false,
     }
 }
