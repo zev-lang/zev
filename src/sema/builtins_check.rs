@@ -340,12 +340,13 @@ impl Checker {
                             | Type::Option(_)
                             | Type::Result(_, _)
                             | Type::Enum(_)
+                            | Type::Struct(_)
                     )
                 {
                     self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "Vec[T] supports scalar (i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/bool) and 2-word (str, Option, Result, enum) types, found '{}'",
+                                    "Vec[T] supports scalar, 2-word (str, Option, Result, enum), and struct types, found '{}'",
                                     t.name()
                                 ),
                                 expr.span,

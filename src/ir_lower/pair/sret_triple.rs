@@ -147,6 +147,66 @@ impl<'a> FuncLowerer<'a> {
                     }
                 }
             }
+            ExprKind::Call { callee, args, .. } if callee == "vec_get" && matches!(ty, Type::Struct(_)) => {
+                let words = self.payload_words(ty);
+                let vec_ptr = self.lower_expr(&args[0]);
+                let idx = self.lower_expr(&args[1]);
+                let base_idx = self.emit_mul_words(idx, words);
+                for w in 0..words {
+                    let w_idx = if w == 0 {
+                        base_idx
+                    } else {
+                        let c = self.new_vreg();
+                        self.emit(Inst::ConstInt {
+                            dst: c,
+                            val: w as i64,
+                        });
+                        let sum = self.new_vreg();
+                        self.emit(Inst::Add {
+                            dst: sum,
+                            lhs: base_idx,
+                            rhs: c,
+                            check_overflow: false,
+                        });
+                        sum
+                    };
+                    let val = self.new_vreg();
+                    self.emit(Inst::VecGet {
+                        dst: val,
+                        vec_ptr,
+                        idx: w_idx,
+                        is_u8: false,
+                        checked: true,
+                    });
+                    self.emit(Inst::StoreMem {
+                        ptr: dst_ptr,
+                        offset: (w * 8) as i32,
+                        src: val,
+                    });
+                }
+            }
+            ExprKind::Call { callee, args, .. }
+                if (callee == "vec_pop"
+                    || (callee == "pop"
+                        && !self.func_param_tys.contains_key("pop")
+                        && args.len() == 1))
+                    && matches!(ty, Type::Struct(_)) => {
+                let words = self.payload_words(ty);
+                let vec_ptr = self.lower_expr(&args[0]);
+                for w in (0..words).rev() {
+                    let val = self.new_vreg();
+                    self.emit(Inst::VecPop {
+                        dst: val,
+                        vec_ptr,
+                        is_u8: false,
+                    });
+                    self.emit(Inst::StoreMem {
+                        ptr: dst_ptr,
+                        offset: (w * 8) as i32,
+                        src: val,
+                    });
+                }
+            }
             ExprKind::Call { callee, args, .. } => {
                 let (resolved, is_method) = self.resolve_call_target(callee, args);
                 let mut arg_regs = Vec::with_capacity(args.len() + 1);

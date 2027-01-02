@@ -5,6 +5,88 @@ use super::FuncLowerer;
 use super::expr::{is_pair_vec_ty, is_u8_vec_ty};
 
 impl<'a> FuncLowerer<'a> {
+    fn vec_struct_words(&self, vty: &Type) -> Option<u32> {
+        let inner = match vty {
+            Type::Ref(t) | Type::Mut(t) => t.as_ref(),
+            other => other,
+        };
+        if let Type::Vec(elem) = inner
+            && let Type::Struct(sname) = elem.as_ref()
+            && !self.enums.contains_key(sname)
+        {
+            return self
+                .structs
+                .get(sname)
+                .map(|l| (l.size as u32).div_ceil(8).max(1));
+        }
+        None
+    }
+
+    pub(super) fn emit_mul_words(&mut self, idx: VReg, words: u32) -> VReg {
+        if words == 1 {
+            return idx;
+        }
+        let w = self.new_vreg();
+        if words.is_power_of_two() {
+            self.emit(Inst::ConstInt {
+                dst: w,
+                val: words.trailing_zeros() as i64,
+            });
+            let dst = self.new_vreg();
+            self.emit(Inst::Shl {
+                dst,
+                lhs: idx,
+                rhs: w,
+            });
+            dst
+        } else {
+            self.emit(Inst::ConstInt {
+                dst: w,
+                val: words as i64,
+            });
+            let dst = self.new_vreg();
+            self.emit(Inst::Mul {
+                dst,
+                lhs: idx,
+                rhs: w,
+                check_overflow: false,
+            });
+            dst
+        }
+    }
+
+    fn emit_div_words(&mut self, raw: VReg, words: u32) -> VReg {
+        if words == 1 {
+            return raw;
+        }
+        let w = self.new_vreg();
+        if words.is_power_of_two() {
+            self.emit(Inst::ConstInt {
+                dst: w,
+                val: words.trailing_zeros() as i64,
+            });
+            let dst = self.new_vreg();
+            self.emit(Inst::Shr {
+                dst,
+                lhs: raw,
+                rhs: w,
+            });
+            dst
+        } else {
+            self.emit(Inst::ConstInt {
+                dst: w,
+                val: words as i64,
+            });
+            let dst = self.new_vreg();
+            self.emit(Inst::Div {
+                dst,
+                lhs: raw,
+                rhs: w,
+            });
+            dst
+        }
+    }
+
     pub(super) fn lower_collection_builtin(
         &mut self,
         callee: &str,
@@ -293,18 +375,23 @@ impl<'a> FuncLowerer<'a> {
                     Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
                 )
             });
+            let struct_words = type_args.first().and_then(|t| {
+                if let Type::Struct(sname) = t
+                    && !self.enums.contains_key(sname)
+                {
+                    self.structs
+                        .get(sname)
+                        .map(|l| (l.size as u32).div_ceil(8).max(1))
+                } else {
+                    None
+                }
+            });
             let count_v = self.lower_expr(&args[1]);
             let mut cap = count_v;
             if is_pair {
-                let one = self.new_vreg();
-                self.emit(Inst::ConstInt { dst: one, val: 1 });
-                let doubled = self.new_vreg();
-                self.emit(Inst::Shl {
-                    dst: doubled,
-                    lhs: cap,
-                    rhs: one,
-                });
-                cap = doubled;
+                cap = self.emit_mul_words(cap, 2);
+            } else if let Some(sw) = struct_words {
+                cap = self.emit_mul_words(cap, sw);
             }
             let is_u8 = type_args.first().is_some_and(|t| matches!(t, Type::U8));
             let dst = self.new_vreg();
@@ -440,9 +527,39 @@ impl<'a> FuncLowerer<'a> {
         if callee == "vec_push" {
             let vty = self.infer_expr_type(&args[0]);
             let is_pair = is_pair_vec_ty(&vty);
+            let struct_words = self.vec_struct_words(&vty);
             let is_u8 = is_u8_vec_ty(&vty);
             let vec_ptr = self.lower_expr(&args[0]);
-            if is_pair {
+            if let Some(words) = struct_words {
+                let elem_ty = match &vty {
+                    Type::Ref(t) | Type::Mut(t) => match t.as_ref() {
+                        Type::Vec(e) => e.as_ref().clone(),
+                        other => other.clone(),
+                    },
+                    Type::Vec(e) => e.as_ref().clone(),
+                    other => other.clone(),
+                };
+                let src_slot = self.new_slot(words);
+                let src_ptr = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: src_ptr,
+                    slot: src_slot,
+                });
+                self.lower_sret_into(src_ptr, &args[1], &elem_ty);
+                for w in 0..words {
+                    let val = self.new_vreg();
+                    self.emit(Inst::LoadMem {
+                        dst: val,
+                        ptr: src_ptr,
+                        offset: (w * 8) as i32,
+                    });
+                    self.emit(Inst::VecPush {
+                        vec_ptr,
+                        val,
+                        is_u8: false,
+                    });
+                }
+            } else if is_pair {
                 let (a, b) = self.lower_pair_expr(&args[1]);
                 self.emit(Inst::VecPush {
                     vec_ptr,
@@ -522,10 +639,60 @@ impl<'a> FuncLowerer<'a> {
         if callee == "vec_set" {
             let vty = self.infer_expr_type(&args[0]);
             let is_pair = is_pair_vec_ty(&vty);
+            let struct_words = self.vec_struct_words(&vty);
             let is_u8 = is_u8_vec_ty(&vty);
             let vec_ptr = self.lower_expr(&args[0]);
             let idx = self.lower_expr(&args[1]);
-            if is_pair {
+            if let Some(words) = struct_words {
+                let elem_ty = match &vty {
+                    Type::Ref(t) | Type::Mut(t) => match t.as_ref() {
+                        Type::Vec(e) => e.as_ref().clone(),
+                        other => other.clone(),
+                    },
+                    Type::Vec(e) => e.as_ref().clone(),
+                    other => other.clone(),
+                };
+                let src_slot = self.new_slot(words);
+                let src_ptr = self.new_vreg();
+                self.emit(Inst::AddrOfSlot {
+                    dst: src_ptr,
+                    slot: src_slot,
+                });
+                self.lower_sret_into(src_ptr, &args[2], &elem_ty);
+                let base_idx = self.emit_mul_words(idx, words);
+                for w in 0..words {
+                    let w_idx = if w == 0 {
+                        base_idx
+                    } else {
+                        let c = self.new_vreg();
+                        self.emit(Inst::ConstInt {
+                            dst: c,
+                            val: w as i64,
+                        });
+                        let sum = self.new_vreg();
+                        self.emit(Inst::Add {
+                            dst: sum,
+                            lhs: base_idx,
+                            rhs: c,
+                            check_overflow: false,
+                        });
+                        sum
+                    };
+                    let val = self.new_vreg();
+                    self.emit(Inst::LoadMem {
+                        dst: val,
+                        ptr: src_ptr,
+                        offset: (w * 8) as i32,
+                    });
+                    self.emit(Inst::VecSet {
+                        vec_ptr,
+                        idx: w_idx,
+                        val,
+                        is_u8: false,
+                        checked: true,
+                    });
+                }
+            } else if is_pair {
                 let (a, b) = self.lower_pair_expr(&args[2]);
                 let one = self.new_vreg();
                 self.emit(Inst::ConstInt { dst: one, val: 1 });
@@ -571,38 +738,32 @@ impl<'a> FuncLowerer<'a> {
             return Some(dummy);
         }
         if callee == "vec_len" {
-            let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
+            let vty = self.infer_expr_type(&args[0]);
+            let is_pair = is_pair_vec_ty(&vty);
+            let struct_words = self.vec_struct_words(&vty);
             let vec_ptr = self.lower_expr(&args[0]);
             let dst = self.new_vreg();
             self.emit(Inst::VecLen { dst, vec_ptr });
+            if let Some(words) = struct_words {
+                return Some(self.emit_div_words(dst, words));
+            }
             if is_pair {
-                let one = self.new_vreg();
-                self.emit(Inst::ConstInt { dst: one, val: 1 });
-                let half = self.new_vreg();
-                self.emit(Inst::Shr {
-                    dst: half,
-                    lhs: dst,
-                    rhs: one,
-                });
-                return Some(half);
+                return Some(self.emit_div_words(dst, 2));
             }
             return Some(dst);
         }
         if callee == "vec_cap" {
-            let is_pair = is_pair_vec_ty(&self.infer_expr_type(&args[0]));
+            let vty = self.infer_expr_type(&args[0]);
+            let is_pair = is_pair_vec_ty(&vty);
+            let struct_words = self.vec_struct_words(&vty);
             let vec_ptr = self.lower_expr(&args[0]);
             let dst = self.new_vreg();
             self.emit(Inst::VecCap { dst, vec_ptr });
+            if let Some(words) = struct_words {
+                return Some(self.emit_div_words(dst, words));
+            }
             if is_pair {
-                let one = self.new_vreg();
-                self.emit(Inst::ConstInt { dst: one, val: 1 });
-                let half = self.new_vreg();
-                self.emit(Inst::Shr {
-                    dst: half,
-                    lhs: dst,
-                    rhs: one,
-                });
-                return Some(half);
+                return Some(self.emit_div_words(dst, 2));
             }
             return Some(dst);
         }

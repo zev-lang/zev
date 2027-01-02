@@ -511,3 +511,38 @@ fn main() -> i64 {
     assert_eq!(code, 0);
     assert_eq!(stdout, "111,110,0\n");
 }
+
+#[test]
+fn bug_hunt_vec_struct() {
+    let src = r#"
+pub struct Item {
+    pub id: i64,
+    pub name: str,
+}
+
+fn item_score(it: Item) -> i64 {
+    return it.id + it.name.len()
+}
+
+fn main() -> i64 {
+    region r {
+        var items = Vec[Item].with_cap(r, 4)
+        let e0 = items.is_empty()
+        items.push(Item { id: 10, name: "alpha" })
+        items.push(Item { id: 20, name: "be" })
+        let l1 = items.len()
+        items[1] = Item { id: 30, name: "gamma" }
+        let s0 = item_score(items[0])
+        let s1 = item_score(items[1])
+        let p = items[0]
+        let popped = items.pop()
+        let l2 = items.len()
+        println("${e0},${l1},${s0},${s1},${p.name},${popped.id},${popped.name},${l2}")
+    }
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "true,2,15,35,alpha,30,gamma,1\n");
+}

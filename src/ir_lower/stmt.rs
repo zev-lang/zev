@@ -477,21 +477,10 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::AddrOfSlot { dst: ptr, slot });
                     self.lower_struct_fields_into(ptr, 0, sname, fields);
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
-                } else if matches!(
-                    &init.kind,
-                    ExprKind::Call { callee, .. }
-                        if matches!(
-                            self.func_ast_ret_tys.get(callee),
-                            Some(Type::Struct(sname)) if !self.enums.contains_key(sname)
-                        )
-                ) {
-                    let sname = match &init.kind {
-                        ExprKind::Call { callee, .. } => match self.func_ast_ret_tys.get(callee) {
-                            Some(Type::Struct(s)) => s.clone(),
-                            _ => unreachable!(),
-                        },
-                        _ => unreachable!(),
-                    };
+                } else if matches!(&init.kind, ExprKind::Call { .. })
+                    && let Type::Struct(sname) = self.infer_expr_type(init)
+                    && !self.enums.contains_key(&sname)
+                {
                     let pty = Type::Struct(sname);
                     let words = self.option_result_words(&pty);
                     let slot = self.new_slot(words);
