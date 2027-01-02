@@ -1774,3 +1774,46 @@ fn main() -> Result[i64, i64] {
 "#;
     assert_eq!(run_zev(err_zero_src), 1);
 }
+
+#[test]
+fn e2e_char_literals_and_match() {
+    let src = r#"
+fn classify(b: i64) -> i64 {
+    match b {
+        'a' => { return 1 }
+        '\n' => { return 2 }
+        '\'' => { return 3 }
+        '\x41' => { return 4 }
+        _ => { return 0 }
+    }
+}
+
+fn main() -> i64 {
+    if classify('a') != 1 { return 10 }
+    if classify('\n') != 2 { return 11 }
+    if classify('\'') != 3 { return 12 }
+    if classify('A') != 4 { return 13 }
+    if "hi!".byte_at(2) != '!' { return 14 }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}
+
+#[test]
+fn z1004_help_hints_for_renamed_helpers() {
+    let src = r#"
+fn main() -> i64 {
+    let _ = str_trim(" hi ")
+    return 0
+}
+"#;
+    let err = compile_source(src, CompileOptions::default())
+        .err()
+        .unwrap();
+    let d = err.iter().find(|d| d.code == "Z1004").expect("Z1004");
+    assert_eq!(
+        d.help.as_deref(),
+        Some("use `s.trim()` from `std.str` instead")
+    );
+}

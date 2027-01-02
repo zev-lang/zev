@@ -298,6 +298,110 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
             continue;
         }
 
+        // ASCII char/byte literal: `'a'`, `'\n'`, `'\''`, `'\x41'` -> `TokenKind::Int(byte)`
+        if b == b'\'' {
+            pos += 1;
+            if pos >= bytes.len() {
+                diags.push(Diagnostic::new(
+                    "Z0002",
+                    "unterminated char literal",
+                    Span::new(start, pos),
+                ));
+                continue;
+            }
+            let val: Option<u8> = if bytes[pos] == b'\\' {
+                pos += 1;
+                if pos >= bytes.len() {
+                    diags.push(Diagnostic::new(
+                        "Z0002",
+                        "unterminated char literal",
+                        Span::new(start, pos),
+                    ));
+                    continue;
+                }
+                let esc = bytes[pos];
+                pos += 1;
+                match esc {
+                    b'n' => Some(b'\n'),
+                    b'r' => Some(b'\r'),
+                    b't' => Some(b'\t'),
+                    b'\\' => Some(b'\\'),
+                    b'\'' => Some(b'\''),
+                    b'"' => Some(b'"'),
+                    b'0' => Some(0),
+                    b'x' => {
+                        if pos + 2 <= bytes.len() {
+                            let h1 = (bytes[pos] as char).to_digit(16);
+                            let h2 = (bytes[pos + 1] as char).to_digit(16);
+                            if let (Some(a), Some(b2)) = (h1, h2) {
+                                pos += 2;
+                                Some((a * 16 + b2) as u8)
+                            } else {
+                                diags.push(Diagnostic::new(
+                                    "Z0004",
+                                    "invalid '\\x' hex escape (expected two hex digits)",
+                                    Span::new(pos - 2, pos + 2),
+                                ));
+                                None
+                            }
+                        } else {
+                            diags.push(Diagnostic::new(
+                                "Z0004",
+                                "incomplete '\\x' hex escape (expected two hex digits)",
+                                Span::new(pos - 2, bytes.len()),
+                            ));
+                            None
+                        }
+                    }
+                    other => {
+                        diags.push(Diagnostic::new(
+                            "Z0004",
+                            format!("unknown escape sequence '\\{}'", other as char),
+                            Span::new(pos - 2, pos),
+                        ));
+                        None
+                    }
+                }
+            } else if bytes[pos] == b'\'' {
+                diags.push(Diagnostic::new(
+                    "Z0001",
+                    "empty char literal",
+                    Span::new(start, pos + 1),
+                ));
+                pos += 1;
+                continue;
+            } else if bytes[pos] < 0x80 {
+                let ch = bytes[pos];
+                pos += 1;
+                Some(ch)
+            } else {
+                let ch = source[pos..].chars().next().unwrap_or('\0');
+                pos += ch.len_utf8();
+                diags.push(Diagnostic::new(
+                    "Z0001",
+                    "char literals must be a single ASCII byte",
+                    Span::new(start, pos),
+                ));
+                None
+            };
+            if pos < bytes.len() && bytes[pos] == b'\'' {
+                pos += 1;
+                if let Some(byte) = val {
+                    tokens.push(Token {
+                        kind: TokenKind::Int(byte as i64),
+                        span: Span::new(start, pos),
+                    });
+                }
+            } else {
+                diags.push(Diagnostic::new(
+                    "Z0002",
+                    "unterminated char literal (expected closing '\\'')",
+                    Span::new(start, pos),
+                ));
+            }
+            continue;
+        }
+
         // String literal (with optional `$name` / `${expr}` interpolation)
         if b == b'"' {
             let (tok_kind, end) = lex_string(source, start, &mut diags);

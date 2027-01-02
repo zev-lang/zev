@@ -721,11 +721,15 @@ impl Checker {
                                 file: None,
                             },
                             _ => {
-                                self.diags.push(Diagnostic::new(
+                                let mut d = Diagnostic::new(
                                     "Z1004",
                                     format!("unknown function '{}'", callee),
                                     expr.span,
-                                ));
+                                );
+                                if let Some(hint) = unknown_fn_help(callee) {
+                                    d = d.with_help(hint);
+                                }
+                                self.diags.push(d);
                                 for a in args {
                                     self.check_expr(a);
                                 }
@@ -986,5 +990,23 @@ pub(super) fn types_match(expected: &Type, actual: &Type) -> bool {
         (Type::Option(a), Type::Option(b)) => types_match(a, b),
         (Type::Result(a1, a2), Type::Result(b1, b2)) => types_match(a1, b1) && types_match(a2, b2),
         _ => false,
+    }
+}
+
+fn unknown_fn_help(name: &str) -> Option<&'static str> {
+    match name {
+        "str_slice" => Some("use `s.slice(start, end)` instead"),
+        "str_trim" => Some("use `s.trim()` from `std.str` instead"),
+        "str_starts_with" => Some("use `s.starts_with(prefix)` from `std.str` instead"),
+        "str_ends_with" => Some("use `s.ends_with(suffix)` from `std.str` instead"),
+        "str_contains" => Some("use `s.contains(needle)` from `std.str` instead"),
+        "str_is_empty" => Some("use `s.is_empty()` instead"),
+        "str_eq" => Some("use `s.eq(other)` instead"),
+        "str_len" => Some("use `s.len()` instead"),
+        "sbuf_as_str" => Some("use `sb.as_str()` instead"),
+        "rename_path" => Some("renamed to `rename(old, new)` in `std.fs`"),
+        "chmod_path" => Some("renamed to `chmod(path, mode)` in `std.fs`"),
+        "vec_sort" => Some("use `sort_i64(mut v)` from `std.sort` instead"),
+        _ => None,
     }
 }
