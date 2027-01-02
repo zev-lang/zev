@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::ir::*;
 
-use super::{ActiveRegion, FuncLowerer, LoopTargets};
+use super::{ActiveRegion, FuncLowerer, LoopTargets, ValueRepr};
 
 impl<'a> FuncLowerer<'a> {
     pub(super) fn infer_expr_type(&self, expr: &Expr) -> Type {
@@ -512,51 +512,15 @@ impl<'a> FuncLowerer<'a> {
                         Type::Struct(n) if self.enums.contains_key(&n) => Type::Enum(n),
                         other => other,
                     };
-                    if pty.is_sret_ty() {
-                        let words = self.option_result_words(&pty);
-                        let slot = self.new_slot(words);
-                        let ptr = self.new_vreg();
-                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        self.lower_sret_into(ptr, init, &pty);
-                        self.define_var_ext(name.clone(), slot, pty, false);
-                    } else if pty.is_triple_ty() {
-                        let (tag, w1, w2) = self.lower_triple_expr(init);
-                        let slot = self.new_slot(3);
-                        let ptr = self.new_vreg();
-                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 0,
-                            src: tag,
-                        });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 8,
-                            src: w1,
-                        });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 16,
-                            src: w2,
-                        });
-                        self.define_var_ext(name.clone(), slot, pty, false);
-                    } else {
-                        let (tag, val) = self.lower_pair_expr(init);
-                        let slot = self.new_slot(2);
-                        let ptr = self.new_vreg();
-                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 0,
-                            src: tag,
-                        });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 8,
-                            src: val,
-                        });
-                        self.define_var_ext(name.clone(), slot, pty, false);
-                    }
+                    let words = match self.value_repr(&pty) {
+                        ValueRepr::Sret(w) => w,
+                        ValueRepr::Triple => 3,
+                        ValueRepr::Pair => 2,
+                        ValueRepr::Scalar => 1,
+                    };
+                    let slot = self.new_slot(words);
+                    self.store_expr_into_slot(slot, false, &pty, init);
+                    self.define_var_ext(name.clone(), slot, pty, false);
                 } else if let ExprKind::Call { callee, args, .. } = &init.kind {
                     if callee == "arena_new" {
                         let sname = match &args[1].kind {
@@ -609,64 +573,7 @@ impl<'a> FuncLowerer<'a> {
             Stmt::Assign { target, value, .. } => match target {
                 AssignTarget::Var(name) => {
                     let (slot, vty, is_indirect) = self.lookup_var_ext(name);
-                    if vty.is_sret_ty() {
-                        let ptr = self.new_vreg();
-                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        self.lower_sret_into(ptr, value, &vty);
-                    } else if let Type::Struct(ref sname) = vty
-                        && !self.enums.contains_key(sname)
-                    {
-                        let ptr = self.new_vreg();
-                        if is_indirect {
-                            self.emit(Inst::LoadSlot { dst: ptr, slot });
-                        } else {
-                            self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        }
-                        self.lower_sret_into(ptr, value, &vty);
-                    } else if vty.is_triple_ty() {
-                        let (t, w1, w2) = self.lower_triple_expr(value);
-                        let ptr = self.new_vreg();
-                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 0,
-                            src: t,
-                        });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 8,
-                            src: w1,
-                        });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 16,
-                            src: w2,
-                        });
-                    } else if matches!(
-                        vty,
-                        Type::Str
-                            | Type::Slice(_)
-                            | Type::Option(_)
-                            | Type::Result(_, _)
-                            | Type::Enum(_)
-                    ) {
-                        let (a, b) = self.lower_pair_expr(value);
-                        let ptr = self.new_vreg();
-                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 0,
-                            src: a,
-                        });
-                        self.emit(Inst::StoreMem {
-                            ptr,
-                            offset: 8,
-                            src: b,
-                        });
-                    } else {
-                        let val = self.lower_expr(value);
-                        self.emit(Inst::StoreSlot { slot, src: val });
-                    }
+                    self.store_expr_into_slot(slot, is_indirect, &vty, value);
                 }
                 AssignTarget::Field { base, field } => {
                     let val = self.lower_expr(value);

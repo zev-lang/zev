@@ -76,10 +76,7 @@ impl<'a> FuncLowerer<'a> {
             }
             _ => {
                 let bty = self.infer_expr_type(expr);
-                if let Type::Struct(ref sname) = bty
-                    && !self.enums.contains_key(sname)
-                {
-                    let words = self.option_result_words(&bty);
+                if let super::ValueRepr::Sret(words) = self.value_repr(&bty) {
                     let slot = self.new_slot(words);
                     let ptr = self.new_vreg();
                     self.emit(Inst::AddrOfSlot { dst: ptr, slot });

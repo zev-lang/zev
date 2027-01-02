@@ -386,6 +386,14 @@ fn wasm_abi_type(ty: &Type) -> Option<WasmAbiType> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueRepr {
+    Scalar,
+    Pair,
+    Triple,
+    Sret(u32),
+}
+
 pub(super) fn lower_type(ty: &Type) -> IrType {
     match ty {
         Type::I64
@@ -498,6 +506,70 @@ impl<'a> FuncLowerer<'a> {
             let off = span.start as usize;
             let idx = starts.partition_point(|&s| s <= off);
             self.cur_line = idx.max(1) as u32;
+        }
+    }
+
+    pub(super) fn value_repr(&self, ty: &Type) -> ValueRepr {
+        match ty {
+            Type::Struct(n) if self.enums.contains_key(n) => ValueRepr::Pair,
+            Type::Struct(_) => ValueRepr::Sret(self.option_result_words(ty)),
+            t if t.is_sret_ty() => ValueRepr::Sret(self.option_result_words(t)),
+            t if t.is_triple_ty() => ValueRepr::Triple,
+            Type::Str | Type::Slice(_) | Type::Option(_) | Type::Result(_, _) | Type::Enum(_) => {
+                ValueRepr::Pair
+            }
+            _ => ValueRepr::Scalar,
+        }
+    }
+
+    pub(super) fn slot_addr_or_load(&mut self, slot: SlotId, is_indirect: bool) -> VReg {
+        let ptr = self.new_vreg();
+        if is_indirect {
+            self.emit(Inst::LoadSlot { dst: ptr, slot });
+        } else {
+            self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+        }
+        ptr
+    }
+
+    pub(super) fn emit_store_words(&mut self, ptr: VReg, words: &[VReg]) {
+        for (i, &src) in words.iter().enumerate() {
+            self.emit(Inst::StoreMem {
+                ptr,
+                offset: (i * 8) as i32,
+                src,
+            });
+        }
+    }
+
+    pub(super) fn store_expr_into_slot(
+        &mut self,
+        slot: SlotId,
+        is_indirect: bool,
+        ty: &Type,
+        expr: &Expr,
+    ) {
+        match self.value_repr(ty) {
+            ValueRepr::Sret(_) => {
+                let ptr = self.slot_addr_or_load(slot, is_indirect);
+                self.lower_sret_into(ptr, expr, ty);
+            }
+            ValueRepr::Triple => {
+                let (w0, w1, w2) = self.lower_triple_expr(expr);
+                let ptr = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                self.emit_store_words(ptr, &[w0, w1, w2]);
+            }
+            ValueRepr::Pair => {
+                let (w0, w1) = self.lower_pair_expr(expr);
+                let ptr = self.new_vreg();
+                self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                self.emit_store_words(ptr, &[w0, w1]);
+            }
+            ValueRepr::Scalar => {
+                let val = self.lower_expr(expr);
+                self.emit(Inst::StoreSlot { slot, src: val });
+            }
         }
     }
 
