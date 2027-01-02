@@ -101,8 +101,7 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0xEB, 0x00]); // jmp .done
                 let jmp_done = self.enc.len() - 1;
                 let ok_lbl = self.enc.len();
-                if self.abi.target == Target::LinuxX86_64
-                    || self.abi.target == Target::MacosX86_64
+                if self.abi.target == Target::LinuxX86_64 || self.abi.target == Target::MacosX86_64
                 {
                     // Enable TCP_NODELAY on accepted sockets to avoid Nagle/delayed-ACK stalls.
                     self.enc.emit_sub_rsp_imm32(16);
@@ -333,9 +332,12 @@ impl<'a> EmitCtx<'a> {
                     let jne_do2 = self.enc.len() - 1;
                     self.enc.emit_mov_esi_imm32(3); // EPOLL_CTL_MOD
                     let do_ctl_lbl = self.enc.len();
-                    self.enc.code[jne_chk4] = ((chk4_lbl as isize) - ((jne_chk4 + 1) as isize)) as u8;
-                    self.enc.code[jmp_do1] = ((do_ctl_lbl as isize) - ((jmp_do1 + 1) as isize)) as u8;
-                    self.enc.code[jne_do2] = ((do_ctl_lbl as isize) - ((jne_do2 + 1) as isize)) as u8;
+                    self.enc.code[jne_chk4] =
+                        ((chk4_lbl as isize) - ((jne_chk4 + 1) as isize)) as u8;
+                    self.enc.code[jmp_do1] =
+                        ((do_ctl_lbl as isize) - ((jmp_do1 + 1) as isize)) as u8;
+                    self.enc.code[jne_do2] =
+                        ((do_ctl_lbl as isize) - ((jne_do2 + 1) as isize)) as u8;
                     // Packed Linux x86-64 struct epoll_event { u32 events; u64 data; } (12 bytes)
                     self.enc.emit_sub_rsp_imm32(16);
                     self.enc.emit(&[0x44, 0x89, 0x04, 0x24]); // mov [rsp], r8d (events)

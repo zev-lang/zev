@@ -346,10 +346,18 @@ mod tests {
         assert_eq!(u16::from_le_bytes([obj[60], obj[61]]), 9);
         let shoff = u64::from_le_bytes(obj[40..48].try_into().unwrap()) as usize;
         // Section 7 is .bss (offset 7 * 64), sh_size is at +32.
-        let bss_sz = u64::from_le_bytes(obj[shoff + 7 * 64 + 32..shoff + 7 * 64 + 40].try_into().unwrap());
+        let bss_sz = u64::from_le_bytes(
+            obj[shoff + 7 * 64 + 32..shoff + 7 * 64 + 40]
+                .try_into()
+                .unwrap(),
+        );
         assert_eq!(bss_sz, 4096);
         // Section 8 is .data, sh_size is at +32.
-        let data_sz = u64::from_le_bytes(obj[shoff + 8 * 64 + 32..shoff + 8 * 64 + 40].try_into().unwrap());
+        let data_sz = u64::from_le_bytes(
+            obj[shoff + 8 * 64 + 32..shoff + 8 * 64 + 40]
+                .try_into()
+                .unwrap(),
+        );
         assert_eq!(data_sz, 8);
     }
 }

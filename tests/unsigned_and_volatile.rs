@@ -33,10 +33,25 @@ fn main() -> i64 {
         optimize: true,
         target: Target::LinuxX86_64,
     };
-    let ir_text = format!("{}", check_source_with(src, opts).expect("check_source_with"));
-    assert!(ir_text.contains("UCmp"), "expected UCmp in IR:\n{}", ir_text);
-    assert!(ir_text.contains("UDiv"), "expected UDiv in IR:\n{}", ir_text);
-    assert!(ir_text.contains("URem"), "expected URem in IR:\n{}", ir_text);
+    let ir_text = format!(
+        "{}",
+        check_source_with(src, opts).expect("check_source_with")
+    );
+    assert!(
+        ir_text.contains("UCmp"),
+        "expected UCmp in IR:\n{}",
+        ir_text
+    );
+    assert!(
+        ir_text.contains("UDiv"),
+        "expected UDiv in IR:\n{}",
+        ir_text
+    );
+    assert!(
+        ir_text.contains("URem"),
+        "expected URem in IR:\n{}",
+        ir_text
+    );
     assert!(
         ir_text.contains("VolatileLoad"),
         "expected VolatileLoad in IR:\n{}",

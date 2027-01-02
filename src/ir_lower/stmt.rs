@@ -234,16 +234,16 @@ impl<'a> FuncLowerer<'a> {
                     .get(&resolved)
                     .cloned()
                     .or_else(|| {
-                    self.scopes
-                        .iter()
-                        .rev()
-                        .find_map(|s| s.get(callee))
-                        .and_then(|b| match &b.ty {
-                            Type::Fn(_, ret) => Some((**ret).clone()),
-                            _ => None,
-                        })
-                })
-                .unwrap_or(Type::I64)
+                        self.scopes
+                            .iter()
+                            .rev()
+                            .find_map(|s| s.get(callee))
+                            .and_then(|b| match &b.ty {
+                                Type::Fn(_, ret) => Some((**ret).clone()),
+                                _ => None,
+                            })
+                    })
+                    .unwrap_or(Type::I64)
             }
         }
     }

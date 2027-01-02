@@ -1205,27 +1205,40 @@ impl<'a> EmitCtx<'a> {
                             });
                             enc.emit_i32(0);
                         };
-                        let emit_fbranch = |enc: &mut Encoder, c: CmpOp, negate: bool, f_idx: usize, b_id: BlockId| {
-                            match (c, negate) {
-                                // Gt: true iff CF=0 && ZF=0 (ja); false iff CF=1 || ZF=1 (jbe, catches NaN)
-                                (CmpOp::Gt, false) => emit_fjcc_raw(enc, 0x87, FixupTarget::Block(f_idx, b_id)),
-                                (CmpOp::Gt, true) => emit_fjcc_raw(enc, 0x86, FixupTarget::Block(f_idx, b_id)),
-                                // GtEq: true iff CF=0 (jae); false iff CF=1 (jb, catches NaN)
-                                (CmpOp::GtEq, false) => emit_fjcc_raw(enc, 0x83, FixupTarget::Block(f_idx, b_id)),
-                                (CmpOp::GtEq, true) => emit_fjcc_raw(enc, 0x82, FixupTarget::Block(f_idx, b_id)),
-                                // Eq: true iff ZF=1 && PF=0; false iff ZF=0 || PF=1
-                                (CmpOp::Eq, false) | (CmpOp::NotEq, true) => {
-                                    enc.emit(&[0x7A, 0x06]); // jp +6 (skip je rel32 on NaN)
-                                    emit_fjcc_raw(enc, 0x84, FixupTarget::Block(f_idx, b_id)); // je tgt
+                        let emit_fbranch =
+                            |enc: &mut Encoder,
+                             c: CmpOp,
+                             negate: bool,
+                             f_idx: usize,
+                             b_id: BlockId| {
+                                match (c, negate) {
+                                    // Gt: true iff CF=0 && ZF=0 (ja); false iff CF=1 || ZF=1 (jbe, catches NaN)
+                                    (CmpOp::Gt, false) => {
+                                        emit_fjcc_raw(enc, 0x87, FixupTarget::Block(f_idx, b_id))
+                                    }
+                                    (CmpOp::Gt, true) => {
+                                        emit_fjcc_raw(enc, 0x86, FixupTarget::Block(f_idx, b_id))
+                                    }
+                                    // GtEq: true iff CF=0 (jae); false iff CF=1 (jb, catches NaN)
+                                    (CmpOp::GtEq, false) => {
+                                        emit_fjcc_raw(enc, 0x83, FixupTarget::Block(f_idx, b_id))
+                                    }
+                                    (CmpOp::GtEq, true) => {
+                                        emit_fjcc_raw(enc, 0x82, FixupTarget::Block(f_idx, b_id))
+                                    }
+                                    // Eq: true iff ZF=1 && PF=0; false iff ZF=0 || PF=1
+                                    (CmpOp::Eq, false) | (CmpOp::NotEq, true) => {
+                                        enc.emit(&[0x7A, 0x06]); // jp +6 (skip je rel32 on NaN)
+                                        emit_fjcc_raw(enc, 0x84, FixupTarget::Block(f_idx, b_id)); // je tgt
+                                    }
+                                    // NotEq: true iff ZF=0 || PF=1; false iff ZF=1 && PF=0
+                                    (CmpOp::NotEq, false) | (CmpOp::Eq, true) => {
+                                        emit_fjcc_raw(enc, 0x8A, FixupTarget::Block(f_idx, b_id)); // jp tgt (NaN)
+                                        emit_fjcc_raw(enc, 0x85, FixupTarget::Block(f_idx, b_id)); // jne tgt
+                                    }
+                                    (CmpOp::Lt | CmpOp::LtEq, _) => unreachable!(),
                                 }
-                                // NotEq: true iff ZF=0 || PF=1; false iff ZF=1 && PF=0
-                                (CmpOp::NotEq, false) | (CmpOp::Eq, true) => {
-                                    emit_fjcc_raw(enc, 0x8A, FixupTarget::Block(f_idx, b_id)); // jp tgt (NaN)
-                                    emit_fjcc_raw(enc, 0x85, FixupTarget::Block(f_idx, b_id)); // jne tgt
-                                }
-                                (CmpOp::Lt | CmpOp::LtEq, _) => unreachable!(),
-                            }
-                        };
+                            };
                         if next_bb_id == Some(*then_bb) {
                             emit_fbranch(self.enc, eff_op, true, func_idx, *else_bb);
                         } else if next_bb_id == Some(*else_bb) {

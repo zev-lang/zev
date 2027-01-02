@@ -46,8 +46,8 @@ fn parse_elf64_sym_names(obj: &[u8]) -> (Vec<String>, u64) {
             .iter()
             .position(|&c| c == 0)
             .unwrap();
-        let name = std::str::from_utf8(&obj[shstr_off + name_off..shstr_off + name_off + end])
-            .unwrap();
+        let name =
+            std::str::from_utf8(&obj[shstr_off + name_off..shstr_off + name_off + end]).unwrap();
         let sh_type = read_u32_le(obj, base + 4);
         let sh_offset = read_u64_le(obj, base + 24) as usize;
         let sh_size = read_u64_le(obj, base + 32);
@@ -116,7 +116,11 @@ fn kmain(n: i64) -> i64 {
         assert_eq!(read_u16_le(&bin.bytes, 18), expected_machine);
         let (syms, bss_size) = parse_elf64_sym_names(&bin.bytes);
         assert!(syms.contains(&"kmain".to_string()), "syms={:?}", syms);
-        assert!(!syms.contains(&"main".to_string()), "unexpected main in {:?}", syms);
+        assert!(
+            !syms.contains(&"main".to_string()),
+            "unexpected main in {:?}",
+            syms
+        );
         assert!(
             syms.contains(&"__zev_alloc_pages".to_string()),
             "missing __zev_alloc_pages in {:?}",
@@ -136,8 +140,10 @@ fn kmain(n: i64) -> i64 {
         } else {
             assert!(
                 !bin.code
-                    .chunks_exact(4)
-                    .any(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) == 0xD400_0001),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|&c| u32::from_le_bytes(c) == 0xD400_0001),
                 "freestanding aarch64 code must not contain svc #0 instruction"
             );
         }

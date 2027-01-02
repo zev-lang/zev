@@ -417,7 +417,10 @@ fn main() {
                 match args[i].parse::<u32>() {
                     Ok(n) => wasm_max_pages = Some(n),
                     Err(_) => {
-                        eprintln!("error: invalid page count '{}' for --wasm-max-pages", args[i]);
+                        eprintln!(
+                            "error: invalid page count '{}' for --wasm-max-pages",
+                            args[i]
+                        );
                         process::exit(2);
                     }
                 }
@@ -805,7 +808,11 @@ fn main() {
                                     let _ = fs::create_dir_all(parent);
                                 }
                                 if let Err(e) = fs::write(hpath, hdr) {
-                                    eprintln!("error: failed to write '{}': {}", hpath.display(), e);
+                                    eprintln!(
+                                        "error: failed to write '{}': {}",
+                                        hpath.display(),
+                                        e
+                                    );
                                     process::exit(1);
                                 }
                             }

@@ -103,8 +103,8 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             }
         }
 
-        let only_one_call = call_counts.get(&f.name).copied().unwrap_or(0) == 1
-            && f.export_name.is_none();
+        let only_one_call =
+            call_counts.get(&f.name).copied().unwrap_or(0) == 1 && f.export_name.is_none();
         if f.blocks.len() >= 2
             && ((f.blocks.len() <= 10 && total_insts <= 96)
                 || (only_one_call && f.blocks.len() <= 20 && total_insts <= 180))

@@ -406,7 +406,12 @@ impl<'a> FuncLowerer<'a> {
                             })
                         }
                     }
-                    BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                    BinaryOp::Eq
+                    | BinaryOp::NotEq
+                    | BinaryOp::Lt
+                    | BinaryOp::LtEq
+                    | BinaryOp::Gt
+                    | BinaryOp::GtEq => {
                         let cmp_op = match op {
                             BinaryOp::Eq => CmpOp::Eq,
                             BinaryOp::NotEq => CmpOp::NotEq,
@@ -664,11 +669,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_read_u8" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::VolatileLoad {
-                        dst,
-                        ptr,
-                        width: 1,
-                    });
+                    self.emit(Inst::VolatileLoad { dst, ptr, width: 1 });
                     return dst;
                 }
                 if callee == "ptr_write_u8" {
@@ -688,11 +689,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_write_u8" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
-                    self.emit(Inst::VolatileStore {
-                        ptr,
-                        src,
-                        width: 1,
-                    });
+                    self.emit(Inst::VolatileStore { ptr, src, width: 1 });
                     let dst = self.new_vreg();
                     self.emit(Inst::ConstInt { dst, val: 0 });
                     return dst;
@@ -713,11 +710,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_read_u32" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::VolatileLoad {
-                        dst,
-                        ptr,
-                        width: 4,
-                    });
+                    self.emit(Inst::VolatileLoad { dst, ptr, width: 4 });
                     return dst;
                 }
                 if callee == "ptr_write_u32" {
@@ -737,11 +730,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_write_u32" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
-                    self.emit(Inst::VolatileStore {
-                        ptr,
-                        src,
-                        width: 4,
-                    });
+                    self.emit(Inst::VolatileStore { ptr, src, width: 4 });
                     let dst = self.new_vreg();
                     self.emit(Inst::ConstInt { dst, val: 0 });
                     return dst;
@@ -759,11 +748,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_read_u64" {
                     let ptr = self.lower_expr(&args[0]);
                     let dst = self.new_vreg();
-                    self.emit(Inst::VolatileLoad {
-                        dst,
-                        ptr,
-                        width: 8,
-                    });
+                    self.emit(Inst::VolatileLoad { dst, ptr, width: 8 });
                     return dst;
                 }
                 if callee == "ptr_write_i64" {
@@ -781,11 +766,7 @@ impl<'a> FuncLowerer<'a> {
                 if callee == "volatile_write_u64" {
                     let ptr = self.lower_expr(&args[0]);
                     let src = self.lower_expr(&args[1]);
-                    self.emit(Inst::VolatileStore {
-                        ptr,
-                        src,
-                        width: 8,
-                    });
+                    self.emit(Inst::VolatileStore { ptr, src, width: 8 });
                     let dst = self.new_vreg();
                     self.emit(Inst::ConstInt { dst, val: 0 });
                     return dst;

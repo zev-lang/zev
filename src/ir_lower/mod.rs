@@ -110,7 +110,11 @@ pub fn lower_with_lines(
                 file: f.file.clone(),
                 line: f.line,
                 params: Vec::new(),
-                wasm_params: f.params.iter().filter_map(|p| wasm_abi_type(&p.ty)).collect(),
+                wasm_params: f
+                    .params
+                    .iter()
+                    .filter_map(|p| wasm_abi_type(&p.ty))
+                    .collect(),
                 wasm_ret: wasm_abi_type(&f.ret_ty),
                 ret_ty: match &f.ret_ty {
                     Type::Struct(n) if sema.enums.contains_key(n) => IrType::Pair,
@@ -271,7 +275,11 @@ pub fn lower_with_lines(
         .map(|e| IrExternImport {
             module: e.abi.clone(),
             name: e.name.clone(),
-            params: e.params.iter().filter_map(|p| wasm_abi_type(&p.ty)).collect(),
+            params: e
+                .params
+                .iter()
+                .filter_map(|p| wasm_abi_type(&p.ty))
+                .collect(),
             ret: wasm_abi_type(&e.ret_ty),
         })
         .collect();

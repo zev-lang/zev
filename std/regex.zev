@@ -76,8 +76,8 @@ impl Regex {
             var start = start_at
             while start <= tlen {
                 let end_p = rx_nfa_match_from(
-                    self.pattern, text, start, frag.start,
-                    ref states, mut cur, mut nxt, mut seen, mut work, mut gen_box
+                self.pattern, text, start, frag.start,
+                ref states, mut cur, mut nxt, mut seen, mut work, mut gen_box
                 )
                 if end_p >= 0 {
                     return Some(Match { start: start, end: end_p })
@@ -239,8 +239,8 @@ fn rx_compile_seq(pat: str, pos: mut Vec[i64], stop_rparen: bool, states: mut Ve
 }
 
 fn rx_add_eps(
-    states: ref Vec[State], text_len: i64, ti: i64,
-    list: mut Vec[i64], seen: mut Vec[i64], gen: i64, sid: i64, work: mut Vec[i64]
+states: ref Vec[State], text_len: i64, ti: i64,
+list: mut Vec[i64], seen: mut Vec[i64], gen: i64, sid: i64, work: mut Vec[i64]
 ) {
     if sid < 0 { return }
     work.clear()
@@ -266,10 +266,10 @@ fn rx_add_eps(
 }
 
 fn rx_nfa_match_from(
-    pat: str, text: str, start_pos: i64, start_state: i64,
-    states: ref Vec[State],
-    cur: mut Vec[i64], nxt: mut Vec[i64], seen: mut Vec[i64], work: mut Vec[i64],
-    gen_box: mut Vec[i64]
+pat: str, text: str, start_pos: i64, start_state: i64,
+states: ref Vec[State],
+cur: mut Vec[i64], nxt: mut Vec[i64], seen: mut Vec[i64], work: mut Vec[i64],
+gen_box: mut Vec[i64]
 ) -> i64 {
     let tlen = text.len()
     var gen = gen_box[0] + 1

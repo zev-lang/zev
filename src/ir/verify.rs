@@ -20,7 +20,10 @@ pub fn verify_ir(module: &IrModule) -> Result<(), String> {
 /// Verify a single `IrFunc` against the owning module's string table length.
 pub fn verify_func(func: &IrFunc, n_strings: usize) -> Result<(), String> {
     if func.blocks.is_empty() {
-        return Err(format!("ir verify [{}]: function has no basic blocks", func.name));
+        return Err(format!(
+            "ir verify [{}]: function has no basic blocks",
+            func.name
+        ));
     }
 
     let n_slots = func.slot_words.len();

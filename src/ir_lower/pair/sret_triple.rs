@@ -22,7 +22,9 @@ impl<'a> FuncLowerer<'a> {
                     let fty = fty.clone();
                     let off = off as i32;
                     if matches!(fty, Type::Str | Type::Enum(_) | Type::Slice(_))
-                        || (matches!(fty, Type::Option(_) | Type::Result(_, _)) && !fty.is_triple_ty() && !fty.is_sret_ty())
+                        || (matches!(fty, Type::Option(_) | Type::Result(_, _))
+                            && !fty.is_triple_ty()
+                            && !fty.is_sret_ty())
                     {
                         let (a, b) = self.lower_pair_expr(fexpr);
                         self.emit(Inst::StoreMem {
@@ -151,7 +153,9 @@ impl<'a> FuncLowerer<'a> {
                     }
                 }
             }
-            ExprKind::Call { callee, args, .. } if callee == "vec_get" && matches!(ty, Type::Struct(_)) => {
+            ExprKind::Call { callee, args, .. }
+                if callee == "vec_get" && matches!(ty, Type::Struct(_)) =>
+            {
                 let words = self.payload_words(ty);
                 let a0_ty = self.infer_expr_type(&args[0]);
                 let base_ty = match &a0_ty {
@@ -227,7 +231,8 @@ impl<'a> FuncLowerer<'a> {
                     || (callee == "pop"
                         && !self.func_param_tys.contains_key("pop")
                         && args.len() == 1))
-                    && matches!(ty, Type::Struct(_)) => {
+                    && matches!(ty, Type::Struct(_)) =>
+            {
                 let words = self.payload_words(ty);
                 let vec_ptr = self.lower_expr(&args[0]);
                 for w in (0..words).rev() {

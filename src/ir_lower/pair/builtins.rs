@@ -541,7 +541,9 @@ impl<'a> FuncLowerer<'a> {
                 });
                 (dst_tag, dst_val)
             }
-            ExprKind::Call { callee, args, .. } if callee == "sys_mkdir" || callee == "sys_rmdir" => {
+            ExprKind::Call { callee, args, .. }
+                if callee == "sys_mkdir" || callee == "sys_rmdir" =>
+            {
                 let (path_ptr, path_len) = self.lower_pair_expr(&args[0]);
                 let dst_tag = self.new_vreg();
                 let dst_val = self.new_vreg();

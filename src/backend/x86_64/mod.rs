@@ -17,12 +17,10 @@ use helpers::{
     emit_path_syscall_helper, emit_path2_syscall_helper, emit_print_i64_helper,
     emit_read_echo_helper, emit_readdir_helper, emit_region_free_helper, emit_region_grow_helper,
     emit_sbuf_grow_helper, emit_sig_restorer_helper, emit_sig_stop_handler_helper,
-    emit_vdso_clock_gettime_helper,
-    emit_spawn_helper, emit_stat_helper, emit_str_eq_helper,
-    emit_tcp_connect_helper, emit_tcp_connect_ip_helper, emit_tcp_connect_ip_nb_helper,
-    emit_tcp_listen_helper,
+    emit_spawn_helper, emit_stat_helper, emit_str_eq_helper, emit_tcp_connect_helper,
+    emit_tcp_connect_ip_helper, emit_tcp_connect_ip_nb_helper, emit_tcp_listen_helper,
     emit_thread_join_helper, emit_thread_spawn_helper, emit_udp_exchange_helper,
-    emit_vec_grow_helper, emit_win_init_args_helper,
+    emit_vdso_clock_gettime_helper, emit_vec_grow_helper, emit_win_init_args_helper,
 };
 
 const VADDR_BASE: u64 = 0x0040_0000;
@@ -634,9 +632,11 @@ fn compile_module_object_inner(
     let mut block_offsets: HashMap<(usize, BlockId), usize> = HashMap::new();
 
     let needs_region_early = module.funcs.iter().any(|f| {
-        f.blocks
-            .iter()
-            .any(|bb| bb.insts.iter().any(|i| matches!(i, Inst::RegionEnter { .. })))
+        f.blocks.iter().any(|bb| {
+            bb.insts
+                .iter()
+                .any(|i| matches!(i, Inst::RegionEnter { .. }))
+        })
     });
     let mut extern_syms_set: std::collections::HashSet<String> =
         module.externs.iter().cloned().collect();

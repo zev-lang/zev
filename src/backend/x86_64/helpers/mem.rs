@@ -2,9 +2,7 @@ use crate::Target;
 use crate::format::pe;
 
 use super::super::encoder::{Encoder, Reg};
-use super::super::{
-    BSS_VADDR, FREESTANDING_REGION_BYTES, FixupTarget, REGION_BYTES, SysAbi,
-};
+use super::super::{BSS_VADDR, FREESTANDING_REGION_BYTES, FixupTarget, REGION_BYTES, SysAbi};
 
 pub(in crate::backend::x86_64) const REGION_CACHE_SLOTS: usize = 4;
 pub(in crate::backend::x86_64) const REGION_CACHE_STD: u64 = BSS_VADDR + 0x18; // 4 * 8 = 32 bytes

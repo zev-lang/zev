@@ -2,8 +2,8 @@ use crate::Target;
 use crate::format::pe;
 use crate::ir::*;
 
-use super::super::super::{Fixup, FixupTarget};
 use super::super::super::encoder::Reg;
+use super::super::super::{Fixup, FixupTarget};
 use super::super::EmitCtx;
 
 impl<'a> EmitCtx<'a> {
@@ -550,7 +550,8 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
                     self.enc.emit(&[0xBF, 0x01, 0x00, 0x00, 0x00]); // mov edi, 1
                     self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
-                    self.enc.emit_call_fixup(FixupTarget::Func("__zev_vdso_clock_gettime".to_string()));
+                    self.enc
+                        .emit_call_fixup(FixupTarget::Func("__zev_vdso_clock_gettime".to_string()));
                     self.enc.emit(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp]
                     self.enc.emit(&[0x48, 0x69, 0xC0, 0x00, 0xCA, 0x9A, 0x3B]); // imul rax, rax, 1e9
                     self.enc.emit(&[0x48, 0x03, 0x44, 0x24, 0x08]); // add rax, [rsp+8]
@@ -566,7 +567,8 @@ impl<'a> EmitCtx<'a> {
                     self.enc.emit(&[0x48, 0x83, 0xEC, 0x10]);
                     self.enc.emit(&[0x31, 0xFF]); // xor edi, edi (CLOCK_REALTIME=0)
                     self.enc.emit(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
-                    self.enc.emit_call_fixup(FixupTarget::Func("__zev_vdso_clock_gettime".to_string()));
+                    self.enc
+                        .emit_call_fixup(FixupTarget::Func("__zev_vdso_clock_gettime".to_string()));
                     self.enc.emit(&[0x48, 0x8B, 0x44, 0x24, 0x08]); // mov rax, [rsp+8] (tv_nsec)
                     self.enc.emit(&[0x31, 0xD2]); // xor edx, edx
                     self.enc.emit(&[0xB9, 0x40, 0x42, 0x0F, 0x00]); // mov ecx, 1_000_000
@@ -595,7 +597,8 @@ impl<'a> EmitCtx<'a> {
                         target: FixupTarget::Func("__zev_sig_stop_handler".to_string()),
                     });
                     self.enc.emit(&[0x48, 0x89, 0x04, 0x24]); // mov [rsp], rax
-                    self.enc.emit(&[0x48, 0xC7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00, 0x04]); // SA_RESTORER
+                    self.enc
+                        .emit(&[0x48, 0xC7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00, 0x04]); // SA_RESTORER
                     self.enc.emit(&[0x48, 0x8D, 0x05, 0, 0, 0, 0]); // lea rax, [rip + restorer]
                     self.enc.fixups.push(Fixup {
                         patch_offset: self.enc.len() - 4,
