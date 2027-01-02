@@ -1,113 +1,118 @@
-// Pure-Zev minimal TOML reader for config manifests (zev.toml, kax.toml).
+// Pure-Zev zero-copy minimal TOML reader for config manifests (zev.toml, kax.toml).
 // Zero external dependencies; ignores comments and blank lines.
 
 fn toml_ws(ch: i64) -> bool {
     return ch == 32 || ch == 9
 }
 
-// Find the raw value slice (from after `=` whitespace to end of line) for `key` inside `[section]`.
-fn toml_find_value(src: str, section: str, key: str) -> Option[str] {
-    let n = src.len()
-    var i = 0
-    var in_sec = section.is_empty()
-    while i < n {
-        var ls = i
-        while ls < n && toml_ws(src.byte_at(ls)) {
-            ls += 1
-        }
-        var le = ls
-        while le < n && src.byte_at(le) != 10 && src.byte_at(le) != 13 {
-            le += 1
-        }
-        if ls < le && src.byte_at(ls) != 35 {
-            if src.byte_at(ls) == 91 {
-                var re = ls + 1
-                while re < le && src.byte_at(re) != 93 {
-                    re += 1
-                }
-                in_sec = src.slice(ls + 1, re).eq(section)
-            } else if in_sec {
-                let klen = key.len()
-                if ls + klen <= le && src.slice(ls, ls + klen).eq(key) {
-                    var p = ls + klen
-                    while p < le && toml_ws(src.byte_at(p)) {
-                        p += 1
+pub struct Toml {
+    pub raw: str,
+}
+
+impl Toml {
+    pub fn new(raw: str) -> Toml {
+        return Toml { raw: raw }
+    }
+
+    // Find the raw value slice (after `=` whitespace to end of line) for `key` inside `[section]`.
+    fn find_value(self, section: str, key: str) -> Option[str] {
+        let src = self.raw
+        let n = src.len()
+        var i = 0
+        var in_sec = section.is_empty()
+        while i < n {
+            var ls = i
+            while ls < n && toml_ws(src.byte_at(ls)) {
+                ls += 1
+            }
+            var le = ls
+            while le < n && src.byte_at(le) != 10 && src.byte_at(le) != 13 {
+                le += 1
+            }
+            if ls < le && src.byte_at(ls) != 35 {
+                if src.byte_at(ls) == 91 {
+                    var re = ls + 1
+                    while re < le && src.byte_at(re) != 93 {
+                        re += 1
                     }
-                    if p < le && src.byte_at(p) == 61 {
-                        p += 1
+                    in_sec = src.slice(ls + 1, re).eq(section)
+                } else if in_sec {
+                    let klen = key.len()
+                    if ls + klen <= le && src.slice(ls, ls + klen).eq(key) {
+                        var p = ls + klen
                         while p < le && toml_ws(src.byte_at(p)) {
                             p += 1
                         }
-                        return Some(src.slice(p, le))
+                        if p < le && src.byte_at(p) == 61 {
+                            p += 1
+                            while p < le && toml_ws(src.byte_at(p)) {
+                                p += 1
+                            }
+                            return Some(src.slice(p, le))
+                        }
                     }
                 }
             }
+            i = le + 1
+            while i < n && (src.byte_at(i) == 10 || src.byte_at(i) == 13) {
+                i += 1
+            }
         }
-        i = le + 1
-        while i < n && (src.byte_at(i) == 10 || src.byte_at(i) == 13) {
-            i += 1
-        }
+        return None
     }
-    return None
-}
 
-// Look up `key` inside `[section]` and copy its string value (unquoted) into `out`.
-// Returns true if found.
-pub fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> bool {
-    match toml_find_value(src, section, key) {
-        Some(val) => {
-            if !val.is_empty() && val.byte_at(0) == 34 {
-                let n = val.len()
-                var ve = 1
-                while ve < n && val.byte_at(ve) != 34 {
-                    ve += 1
+    // Zero-copy lookup of a double-quoted string value inside `[section]`.
+    pub fn get_str(self, section: str, key: str) -> Option[str] {
+        match self.find_value(section, key) {
+            Some(val) => {
+                if !val.is_empty() && val.byte_at(0) == 34 {
+                    let n = val.len()
+                    var ve = 1
+                    while ve < n && val.byte_at(ve) != 34 {
+                        ve += 1
+                    }
+                    return Some(val.slice(1, ve))
                 }
-                out.push_str(val.slice(1, ve))
-                return true
+                return None
             }
-            return false
+            None => return None,
         }
-        None => return false,
     }
-}
 
-pub fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
-    match toml_find_value(src, section, key) {
-        Some(val) => {
-            let n = val.len()
-            if n >= 4 && val.slice(0, 4).eq("true") {
-                return Some(true)
+    pub fn get_bool(self, section: str, key: str) -> Option[bool] {
+        match self.find_value(section, key) {
+            Some(val) => {
+                let n = val.len()
+                if n >= 4 && val.slice(0, 4).eq("true") {
+                    return Some(true)
+                }
+                if n >= 5 && val.slice(0, 5).eq("false") {
+                    return Some(false)
+                }
+                return None
             }
-            if n >= 5 && val.slice(0, 5).eq("false") {
-                return Some(false)
-            }
-            return None
+            None => return None,
         }
-        None => return None,
     }
 }
 
 @test
 fn test_toml_reader() -> i64 {
-    let cfg = "# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n"
-    region r {
-        var name = StrBuf.with_cap(r, 64)
-        if !toml_get_string(cfg, "package", "name", mut name) || !name.as_str().eq("kax") {
-            return 1
-        }
-        var ver = StrBuf.with_cap(r, 64)
-        if !toml_get_string(cfg, "package", "version", mut ver) || !ver.as_str().eq("0.1.0") {
-            return 2
-        }
-        if !unwrap_or(toml_get_bool(cfg, "permissions", "net"), false) {
-            return 3
-        }
-        if unwrap_or(toml_get_bool(cfg, "permissions", "fs"), true) {
-            return 4
-        }
-        if is_some(toml_get_bool(cfg, "permissions", "env")) {
-            return 5
-        }
+    let cfg = Toml.new("# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n")
+    if !unwrap_or(cfg.get_str("package", "name"), "").eq("kax") {
+        return 1
+    }
+    if !unwrap_or(cfg.get_str("package", "version"), "").eq("0.1.0") {
+        return 2
+    }
+    if !unwrap_or(cfg.get_bool("permissions", "net"), false) {
+        return 3
+    }
+    if unwrap_or(cfg.get_bool("permissions", "fs"), true) {
+        return 4
+    }
+    if is_some(cfg.get_bool("permissions", "env")) {
+        return 5
     }
     return 0
 }

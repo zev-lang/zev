@@ -92,6 +92,10 @@ impl<'a> FuncLowerer<'a> {
                 };
                 match payload_ty {
                     Type::Struct(sname) => {
+                        if let ExprKind::StructInit { name, fields, .. } = &payload_expr.kind {
+                            self.lower_struct_fields_into(dst_ptr, 8, name, fields);
+                            return;
+                        }
                         let words = self
                             .structs
                             .get(&sname)

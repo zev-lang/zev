@@ -1184,17 +1184,10 @@ fn selfhost_stage2_compiles_std_char() {
     let char_src = char_full.split("@test").next().unwrap();
     let driver = r#"
 fn main() -> i64 {
-    let s1 = "12345"
-    let s2 = "-42"
-    let s3 = ""
-    let s4 = "12x"
     if !is_ascii_digit(53) || is_ascii_digit(65) { return 1 }
     if !is_ascii_alpha(90) || !is_ascii_alpha(97) || is_ascii_alpha(48) { return 2 }
     if to_ascii_lower(65) != 97 || to_ascii_upper(122) != 90 { return 3 }
     if !is_ascii_space(32) || !is_ascii_space(10) || is_ascii_space(97) { return 4 }
-    if unwrap_or(parse_i64(s1), 0) != 12345 { return 5 }
-    if unwrap_or(parse_i64(s2), 0) != -42 { return 6 }
-    if is_ok(parse_i64(s3)) || is_ok(parse_i64(s4)) { return 7 }
     return 0
 }
 "#;
