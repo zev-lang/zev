@@ -3,6 +3,20 @@ use std::collections::{HashMap, HashSet};
 use crate::ir::*;
 
 pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
+    let mut call_counts: HashMap<String, usize> = HashMap::new();
+    for func in &module.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let Inst::Call { callee, .. }
+                | Inst::Call2 { callee, .. }
+                | Inst::Call3 { callee, .. } = inst
+                {
+                    *call_counts.entry(callee.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
     let mut single_candidates: HashSet<String> = HashSet::new();
     let mut multi_candidates: HashSet<String> = HashSet::new();
 
@@ -89,7 +103,12 @@ pub(super) fn inline_tiny_leaves(module: &mut IrModule) {
             }
         }
 
-        if f.blocks.len() >= 2 && f.blocks.len() <= 10 && total_insts <= 96 {
+        let only_one_call = call_counts.get(&f.name).copied().unwrap_or(0) == 1
+            && f.export_name.is_none();
+        if f.blocks.len() >= 2
+            && ((f.blocks.len() <= 10 && total_insts <= 96)
+                || (only_one_call && f.blocks.len() <= 20 && total_insts <= 180))
+        {
             multi_candidates.insert(f.name.clone());
         }
     }
