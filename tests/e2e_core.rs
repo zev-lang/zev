@@ -1738,3 +1738,39 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 42);
 }
+
+#[test]
+fn e2e_main_returning_result() {
+    let ok_src = r#"
+fn step(ok: bool) -> Result[i64, i64] {
+    if ok { return Ok(42) }
+    return Err(7)
+}
+
+fn main() -> Result[i64, i64] {
+    let v = step(true)?
+    return Ok(v)
+}
+"#;
+    assert_eq!(run_zev(ok_src), 42);
+
+    let err_src = r#"
+fn step(ok: bool) -> Result[i64, i64] {
+    if ok { return Ok(0) }
+    return Err(7)
+}
+
+fn main() -> Result[i64, i64] {
+    let _ = step(false)?
+    return Ok(0)
+}
+"#;
+    assert_eq!(run_zev(err_src), 7);
+
+    let err_zero_src = r#"
+fn main() -> Result[i64, i64] {
+    return Err(0)
+}
+"#;
+    assert_eq!(run_zev(err_zero_src), 1);
+}

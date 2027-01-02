@@ -266,7 +266,84 @@ pub fn lower_with_lines(
             lb.set_term(Terminator::Ret(None));
         }
 
-        funcs.push(lb.func);
+        let is_result_main = f.name == "main"
+            && matches!(
+                &f.ret_ty,
+                Type::Result(ok, err) if **ok == Type::I64 && **err == Type::I64
+            );
+        if is_result_main {
+            let user_main_name = "__zev_user_main".to_string();
+            let mut user_main = lb.func;
+            user_main.name = user_main_name.clone();
+            funcs.push(user_main);
+
+            let wrap = IrFunc {
+                name: "main".to_string(),
+                export_name: f.export_name.clone(),
+                file: f.file.clone(),
+                line: f.line,
+                params: Vec::new(),
+                wasm_params: Vec::new(),
+                wasm_ret: Some(WasmAbiType {
+                    is_i32: false,
+                    is_signed: true,
+                }),
+                ret_ty: IrType::I64,
+                slot_words: Vec::new(),
+                next_vreg: 3,
+                blocks: vec![
+                    BasicBlock {
+                        id: BlockId(0),
+                        insts: vec![Inst::Call2 {
+                            dst_tag: VReg(0),
+                            dst_val: VReg(1),
+                            callee: user_main_name,
+                            args: Vec::new(),
+                        }],
+                        inst_lines: vec![f.line],
+                        term: Terminator::CondBr {
+                            cond: VReg(0),
+                            then_bb: BlockId(1),
+                            else_bb: BlockId(2),
+                        },
+                    },
+                    BasicBlock {
+                        id: BlockId(1),
+                        insts: Vec::new(),
+                        inst_lines: Vec::new(),
+                        term: Terminator::Ret(Some(VReg(1))),
+                    },
+                    BasicBlock {
+                        id: BlockId(2),
+                        insts: Vec::new(),
+                        inst_lines: Vec::new(),
+                        term: Terminator::CondBr {
+                            cond: VReg(1),
+                            then_bb: BlockId(3),
+                            else_bb: BlockId(4),
+                        },
+                    },
+                    BasicBlock {
+                        id: BlockId(3),
+                        insts: Vec::new(),
+                        inst_lines: Vec::new(),
+                        term: Terminator::Ret(Some(VReg(1))),
+                    },
+                    BasicBlock {
+                        id: BlockId(4),
+                        insts: vec![Inst::ConstInt {
+                            dst: VReg(2),
+                            val: 1,
+                        }],
+                        inst_lines: vec![f.line],
+                        term: Terminator::Ret(Some(VReg(2))),
+                    },
+                ],
+            };
+            funcs.push(wrap);
+        } else {
+            funcs.push(lb.func);
+        }
     }
     let externs = program.externs.iter().map(|e| e.name.clone()).collect();
     let extern_imports = program

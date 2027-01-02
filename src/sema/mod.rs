@@ -770,14 +770,19 @@ fn check_with_main(
             }
         }
         Some(sig) => {
-            if !sig.params.is_empty() || sig.ret_ty != Type::I64 {
+            let valid_ret = sig.ret_ty == Type::I64
+                || matches!(
+                    &sig.ret_ty,
+                    Type::Result(ok, err) if **ok == Type::I64 && **err == Type::I64
+                );
+            if !sig.params.is_empty() || !valid_ret {
                 checker.diags.push(
                     Diagnostic::new(
                         "Z1002",
-                        "'main' must have signature 'fn main() -> i64'",
+                        "'main' must have signature 'fn main() -> i64' or 'fn main() -> Result[i64, i64]'",
                         Span::new(0, 0),
                     )
-                    .with_help("change signature to `fn main() -> i64`"),
+                    .with_help("change signature to `fn main() -> i64` or `fn main() -> Result[i64, i64]`"),
                 );
             }
         }

@@ -1,3 +1,47 @@
+pub enum ErrorKind {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    NotADirectory,
+    IsADirectory,
+    InvalidInput,
+    StorageFull,
+    ReadOnlyFilesystem,
+    NotEmpty,
+    Unsupported,
+    Other,
+}
+
+pub fn error_kind(errno: i64) -> ErrorKind {
+    if errno == 2 { return ErrorKind.NotFound }
+    if errno == 1 || errno == 13 { return ErrorKind.PermissionDenied }
+    if errno == 17 { return ErrorKind.AlreadyExists }
+    if errno == 20 { return ErrorKind.NotADirectory }
+    if errno == 21 { return ErrorKind.IsADirectory }
+    if errno == 22 || errno == 36 { return ErrorKind.InvalidInput }
+    if errno == 28 { return ErrorKind.StorageFull }
+    if errno == 30 { return ErrorKind.ReadOnlyFilesystem }
+    if errno == 38 { return ErrorKind.Unsupported }
+    if errno == 39 { return ErrorKind.NotEmpty }
+    return ErrorKind.Other
+}
+
+pub fn error_msg(errno: i64) -> str {
+    if errno == 1 { return "operation not permitted" }
+    if errno == 2 { return "no such file or directory" }
+    if errno == 13 { return "permission denied" }
+    if errno == 17 { return "file exists" }
+    if errno == 20 { return "not a directory" }
+    if errno == 21 { return "is a directory" }
+    if errno == 22 { return "invalid argument" }
+    if errno == 28 { return "no space left on device" }
+    if errno == 30 { return "read-only file system" }
+    if errno == 36 { return "file name too long" }
+    if errno == 38 { return "operation not supported" }
+    if errno == 39 { return "directory not empty" }
+    return "os error"
+}
+
 pub fn write_file(path: str, content: str) -> Result[i64, i64] {
     let fd = sys_open_write(path)?
     let res = sys_write_fd(fd, content)
@@ -48,11 +92,11 @@ pub fn sym_link(target: str, link_path: str) -> Result[i64, i64] {
     return sys_symlink(target, link_path)
 }
 
-pub fn rename_path(old_path: str, new_path: str) -> Result[i64, i64] {
+pub fn rename(old_path: str, new_path: str) -> Result[i64, i64] {
     return sys_rename(old_path, new_path)
 }
 
-pub fn chmod_path(path: str, mode: i64) -> Result[i64, i64] {
+pub fn chmod(path: str, mode: i64) -> Result[i64, i64] {
     return sys_chmod(path, mode)
 }
 
@@ -71,12 +115,19 @@ fn test_std_fs_links_and_rename() -> i64 {
     if !file_exists(hl) { return 3 }
     if !is_ok(sym_link(base, sl)) { return 4 }
     if !file_exists(sl) { return 5 }
-    if !is_ok(chmod_path(base, 493)) { return 6 } // 0o755
-    if !is_ok(rename_path(hl, mv)) { return 7 }
+    if !is_ok(chmod(base, 493)) { return 6 } // 0o755
+    if !is_ok(rename(hl, mv)) { return 7 }
     if file_exists(hl) || !file_exists(mv) { return 8 }
     let _ = remove_file(sl)
     let _ = remove_file(mv)
     let _ = remove_file(base)
+    match remove_file("/tmp/zev_fs_definitely_missing_xyz") {
+        Ok(_) => { return 9 }
+        Err(e) => {
+            if error_kind(e) != ErrorKind.NotFound { return 10 }
+            if !error_msg(e).eq("no such file or directory") { return 11 }
+        }
+    }
     return 0
 }
 
