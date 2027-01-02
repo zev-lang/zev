@@ -248,108 +248,67 @@ impl<'a> FuncLowerer<'a> {
         }
     }
 
-    pub(super) fn emit_try_err_return(&mut self, tag: VReg, err_w1: VReg, err_w2: Option<VReg>) {
+    fn unwind_with_regs(&mut self, regs: &[VReg]) -> Vec<VReg> {
         let has_defers = self.defers.iter().any(|d| !d.is_empty());
-        if self.ret_ty.is_sret_ty() || matches!(self.ret_ty, Type::Struct(_)) {
-            let (tag, err_w1) = if has_defers {
-                let ts = self.new_slot(1);
-                let ws = self.new_slot(1);
-                self.emit(Inst::StoreSlot { slot: ts, src: tag });
-                self.emit(Inst::StoreSlot {
-                    slot: ws,
-                    src: err_w1,
-                });
-                self.run_defers_from(0);
-                let t2 = self.new_vreg();
-                let w2 = self.new_vreg();
-                self.emit(Inst::LoadSlot { dst: t2, slot: ts });
-                self.emit(Inst::LoadSlot { dst: w2, slot: ws });
-                (t2, w2)
-            } else {
-                (tag, err_w1)
-            };
-            let sret_slot = self.sret_slot.expect("sret hidden param");
-            let dst_ptr = self.new_vreg();
-            self.emit(Inst::LoadSlot {
-                dst: dst_ptr,
-                slot: sret_slot,
-            });
-            self.emit(Inst::StoreMem {
-                ptr: dst_ptr,
-                offset: 0,
-                src: tag,
-            });
-            self.emit(Inst::StoreMem {
-                ptr: dst_ptr,
-                offset: 8,
-                src: err_w1,
-            });
-            let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
-            for state_slot in active {
-                self.emit(Inst::RegionExit { state_slot });
-            }
-            self.set_term(Terminator::Ret(None));
-            return;
-        }
-        if self.ret_ty.is_triple_ty() {
-            let w2 = match err_w2 {
-                Some(v) => v,
-                None => {
-                    let z = self.new_vreg();
-                    self.emit(Inst::ConstInt { dst: z, val: 0 });
-                    z
-                }
-            };
-            let (tag, err_w1, w2) = if has_defers {
-                let ts = self.new_slot(1);
-                let w1s = self.new_slot(1);
-                let w2s = self.new_slot(1);
-                self.emit(Inst::StoreSlot { slot: ts, src: tag });
-                self.emit(Inst::StoreSlot {
-                    slot: w1s,
-                    src: err_w1,
-                });
-                self.emit(Inst::StoreSlot { slot: w2s, src: w2 });
-                self.run_defers_from(0);
-                let t2 = self.new_vreg();
-                let a2 = self.new_vreg();
-                let b2 = self.new_vreg();
-                self.emit(Inst::LoadSlot { dst: t2, slot: ts });
-                self.emit(Inst::LoadSlot { dst: a2, slot: w1s });
-                self.emit(Inst::LoadSlot { dst: b2, slot: w2s });
-                (t2, a2, b2)
-            } else {
-                (tag, err_w1, w2)
-            };
-            let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
-            for state_slot in active {
-                self.emit(Inst::RegionExit { state_slot });
-            }
-            self.set_term(Terminator::Ret3(tag, err_w1, w2));
-            return;
-        }
-        let (tag, err_w1) = if has_defers {
-            let ts = self.new_slot(1);
-            let vs = self.new_slot(1);
-            self.emit(Inst::StoreSlot { slot: ts, src: tag });
-            self.emit(Inst::StoreSlot {
-                slot: vs,
-                src: err_w1,
-            });
+        let out = if has_defers {
+            let slots: Vec<SlotId> = regs
+                .iter()
+                .map(|&src| {
+                    let slot = self.new_slot(1);
+                    self.emit(Inst::StoreSlot { slot, src });
+                    slot
+                })
+                .collect();
             self.run_defers_from(0);
-            let t2 = self.new_vreg();
-            let v2 = self.new_vreg();
-            self.emit(Inst::LoadSlot { dst: t2, slot: ts });
-            self.emit(Inst::LoadSlot { dst: v2, slot: vs });
-            (t2, v2)
+            slots
+                .into_iter()
+                .map(|slot| {
+                    let dst = self.new_vreg();
+                    self.emit(Inst::LoadSlot { dst, slot });
+                    dst
+                })
+                .collect()
         } else {
-            (tag, err_w1)
+            regs.to_vec()
         };
         let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
         for state_slot in active {
             self.emit(Inst::RegionExit { state_slot });
         }
-        self.set_term(Terminator::Ret2(tag, err_w1));
+        out
+    }
+
+    pub(super) fn emit_try_err_return(&mut self, tag: VReg, err_w1: VReg, err_w2: Option<VReg>) {
+        let rt = self.ret_ty.clone();
+        match self.value_repr(&rt) {
+            ValueRepr::Sret(_) => {
+                let saved = self.unwind_with_regs(&[tag, err_w1]);
+                let sret_slot = self.sret_slot.expect("sret hidden param");
+                let dst_ptr = self.new_vreg();
+                self.emit(Inst::LoadSlot {
+                    dst: dst_ptr,
+                    slot: sret_slot,
+                });
+                self.emit_store_words(dst_ptr, &saved);
+                self.set_term(Terminator::Ret(None));
+            }
+            ValueRepr::Triple => {
+                let w2 = match err_w2 {
+                    Some(v) => v,
+                    None => {
+                        let z = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: z, val: 0 });
+                        z
+                    }
+                };
+                let saved = self.unwind_with_regs(&[tag, err_w1, w2]);
+                self.set_term(Terminator::Ret3(saved[0], saved[1], saved[2]));
+            }
+            ValueRepr::Pair | ValueRepr::Scalar => {
+                let saved = self.unwind_with_regs(&[tag, err_w1]);
+                self.set_term(Terminator::Ret2(saved[0], saved[1]));
+            }
+        }
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
@@ -1100,87 +1059,36 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Return { value, .. } => {
-                if self.ret_ty.is_sret_ty() || matches!(self.ret_ty, Type::Struct(_)) {
-                    let expr = value.as_ref().expect("sema checked return value");
-                    let sret_slot = self.sret_slot.expect("sret hidden param");
-                    let dst_ptr = self.new_vreg();
-                    self.emit(Inst::LoadSlot {
-                        dst: dst_ptr,
-                        slot: sret_slot,
-                    });
-                    let rt = self.ret_ty.clone();
-                    self.lower_sret_into(dst_ptr, expr, &rt);
-                    self.run_defers_from(0);
-                    let active: Vec<SlotId> =
-                        self.regions.iter().rev().map(|r| r.state_slot).collect();
-                    for state_slot in active {
-                        self.emit(Inst::RegionExit { state_slot });
+                let rt = self.ret_ty.clone();
+                match self.value_repr(&rt) {
+                    ValueRepr::Sret(_) => {
+                        let expr = value.as_ref().expect("sema checked return value");
+                        let sret_slot = self.sret_slot.expect("sret hidden param");
+                        let dst_ptr = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: dst_ptr,
+                            slot: sret_slot,
+                        });
+                        self.lower_sret_into(dst_ptr, expr, &rt);
+                        self.unwind_with_regs(&[]);
+                        self.set_term(Terminator::Ret(None));
+                        return;
                     }
-                    self.set_term(Terminator::Ret(None));
-                    return;
-                }
-                if self.ret_ty.is_triple_ty() {
-                    let expr = value.as_ref().expect("sema checked return value");
-                    let (tag, w1, w2) = self.lower_triple_expr(expr);
-                    let ts = self.new_slot(1);
-                    let w1s = self.new_slot(1);
-                    let w2s = self.new_slot(1);
-                    let has_defers = self.defers.iter().any(|d| !d.is_empty());
-                    let (tag, w1, w2) = if has_defers {
-                        self.emit(Inst::StoreSlot { slot: ts, src: tag });
-                        self.emit(Inst::StoreSlot { slot: w1s, src: w1 });
-                        self.emit(Inst::StoreSlot { slot: w2s, src: w2 });
-                        self.run_defers_from(0);
-                        let t2 = self.new_vreg();
-                        let a2 = self.new_vreg();
-                        let b2 = self.new_vreg();
-                        self.emit(Inst::LoadSlot { dst: t2, slot: ts });
-                        self.emit(Inst::LoadSlot { dst: a2, slot: w1s });
-                        self.emit(Inst::LoadSlot { dst: b2, slot: w2s });
-                        (t2, a2, b2)
-                    } else {
-                        (tag, w1, w2)
-                    };
-                    let active: Vec<SlotId> =
-                        self.regions.iter().rev().map(|r| r.state_slot).collect();
-                    for state_slot in active {
-                        self.emit(Inst::RegionExit { state_slot });
+                    ValueRepr::Triple => {
+                        let expr = value.as_ref().expect("sema checked return value");
+                        let (tag, w1, w2) = self.lower_triple_expr(expr);
+                        let saved = self.unwind_with_regs(&[tag, w1, w2]);
+                        self.set_term(Terminator::Ret3(saved[0], saved[1], saved[2]));
+                        return;
                     }
-                    self.set_term(Terminator::Ret3(tag, w1, w2));
-                    return;
-                }
-                if matches!(
-                    self.ret_ty,
-                    Type::Option(_)
-                        | Type::Result(_, _)
-                        | Type::Enum(_)
-                        | Type::Str
-                        | Type::Slice(_)
-                ) {
-                    let expr = value.as_ref().expect("sema checked return value");
-                    let (tag, val) = self.lower_pair_expr(expr);
-                    let has_defers = self.defers.iter().any(|d| !d.is_empty());
-                    let (tag, val) = if has_defers {
-                        let ts = self.new_slot(1);
-                        let vs = self.new_slot(1);
-                        self.emit(Inst::StoreSlot { slot: ts, src: tag });
-                        self.emit(Inst::StoreSlot { slot: vs, src: val });
-                        self.run_defers_from(0);
-                        let t2 = self.new_vreg();
-                        let v2 = self.new_vreg();
-                        self.emit(Inst::LoadSlot { dst: t2, slot: ts });
-                        self.emit(Inst::LoadSlot { dst: v2, slot: vs });
-                        (t2, v2)
-                    } else {
-                        (tag, val)
-                    };
-                    let active: Vec<SlotId> =
-                        self.regions.iter().rev().map(|r| r.state_slot).collect();
-                    for state_slot in active {
-                        self.emit(Inst::RegionExit { state_slot });
+                    ValueRepr::Pair => {
+                        let expr = value.as_ref().expect("sema checked return value");
+                        let (tag, val) = self.lower_pair_expr(expr);
+                        let saved = self.unwind_with_regs(&[tag, val]);
+                        self.set_term(Terminator::Ret2(saved[0], saved[1]));
+                        return;
                     }
-                    self.set_term(Terminator::Ret2(tag, val));
-                    return;
+                    ValueRepr::Scalar => {}
                 }
                 let mut v = value.as_ref().map(|e| self.lower_expr(e));
                 if !self.ensures.is_empty() {
