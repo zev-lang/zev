@@ -702,12 +702,7 @@ impl Checker {
                     }
                     None => {
                         let method_hit = args.first().and_then(|a0| {
-                            let recv_ty = match &a0.kind {
-                                ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
-                                    self.lookup_var(name).map(|v| v.ty.clone())
-                                }
-                                _ => None,
-                            }?;
+                            let recv_ty = self.peek_recv_type(a0)?;
                             let tname = recv_ty.method_type_name()?;
                             let mangled = format!("{}__{}", tname, callee);
                             let s = self.funcs.get(&mangled)?.clone();

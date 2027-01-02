@@ -228,11 +228,12 @@ impl<'a> FuncLowerer<'a> {
                     unreachable!()
                 }
             }
-            ExprKind::Call { callee, .. } => self
-                .func_ast_ret_tys
-                .get(callee)
-                .cloned()
-                .or_else(|| {
+            ExprKind::Call { callee, args, .. } => {
+                let (resolved, _) = self.resolve_call_target(callee, args);
+                self.func_ast_ret_tys
+                    .get(&resolved)
+                    .cloned()
+                    .or_else(|| {
                     self.scopes
                         .iter()
                         .rev()
@@ -242,7 +243,8 @@ impl<'a> FuncLowerer<'a> {
                             _ => None,
                         })
                 })
-                .unwrap_or(Type::I64),
+                .unwrap_or(Type::I64)
+            }
         }
     }
 

@@ -116,8 +116,9 @@ impl<'a> FuncLowerer<'a> {
                     other => other,
                 }
             }
-            ExprKind::Call { callee, .. } => {
-                if let Some(rt) = self.func_ast_ret_tys.get(callee) {
+            ExprKind::Call { callee, args, .. } => {
+                let (resolved, _) = self.resolve_call_target(callee, args);
+                if let Some(rt) = self.func_ast_ret_tys.get(&resolved) {
                     rt.clone()
                 } else {
                     Type::I64

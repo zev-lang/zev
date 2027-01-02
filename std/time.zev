@@ -1,4 +1,4 @@
-// Built-in SDK module: monotonic clock & sleep helpers.
+// Built-in SDK module: monotonic clock, sleep, and civil calendar dates.
 pub fn time_now_ns() -> i64 {
     return sys_time_ns()
 }
@@ -7,10 +7,141 @@ pub fn time_sleep_ms(ms: i64) -> i64 {
     return sys_sleep_ms(ms)
 }
 
+pub fn is_leap_year(y: i64) -> bool {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+fn push_pad2(out: mut StrBuf, v: i64) {
+    out.push_byte(48 + (v / 10) % 10)
+    out.push_byte(48 + v % 10)
+}
+
+fn push_pad4(out: mut StrBuf, v: i64) {
+    out.push_byte(48 + (v / 1000) % 10)
+    out.push_byte(48 + (v / 100) % 10)
+    out.push_byte(48 + (v / 10) % 10)
+    out.push_byte(48 + v % 10)
+}
+
+fn parse_dec_slice(s: str, start: i64, end: i64) -> i64 {
+    var v = 0
+    for i in start..end {
+        v = v * 10 + (s.byte_at(i) - 48)
+    }
+    return v
+}
+
+pub struct Date {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+}
+
+impl Date {
+    pub fn new(year: i64, month: i64, day: i64) -> Date {
+        return Date { year: year, month: month, day: day }
+    }
+
+    // Days since Unix epoch (1970-01-01) using Howard Hinnant's algorithm.
+    pub fn to_epoch_days(ref self) -> i64 {
+        var yr = self.year
+        if self.month <= 2 {
+            yr -= 1
+        }
+        let era = if yr >= 0 { yr / 400 } else { (yr - 399) / 400 }
+        let yoe = yr - era * 400
+        let mp = if self.month <= 2 { self.month + 9 } else { self.month - 3 }
+        let doy = (153 * mp + 2) / 5 + self.day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+
+    // Construct a civil date from days since 1970-01-01.
+    pub fn from_epoch_days(days: i64) -> Date {
+        let z = days + 719468
+        let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        var y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = if mp >= 10 { mp - 9 } else { mp + 3 }
+        if m <= 2 {
+            y += 1
+        }
+        return Date { year: y, month: m, day: d }
+    }
+
+    // Parse `YYYY-MM-DD`.
+    pub fn parse(s: str) -> Option[Date] {
+        if s.len() != 10 || s.byte_at(4) != 45 || s.byte_at(7) != 45 {
+            return None
+        }
+        for i in 0..10 {
+            if i == 4 || i == 7 {
+                continue
+            }
+            let b = s.byte_at(i)
+            if b < 48 || b > 57 {
+                return None
+            }
+        }
+        let y = parse_dec_slice(s, 0, 4)
+        let m = parse_dec_slice(s, 5, 7)
+        let d = parse_dec_slice(s, 8, 10)
+        if m < 1 || m > 12 || d < 1 || d > 31 {
+            return None
+        }
+        return Some(Date { year: y, month: m, day: d })
+    }
+
+    // ISO weekday: Monday = 1 .. Sunday = 7.
+    pub fn iso_weekday(ref self) -> i64 {
+        let m = (self.to_epoch_days() + 3) % 7
+        let pos = if m < 0 { m + 7 } else { m }
+        return pos + 1
+    }
+
+    pub fn is_leap(ref self) -> bool {
+        return is_leap_year(self.year)
+    }
+
+    // Format as `YYYY-MM-DD` into `out`.
+    pub fn format(ref self, out: mut StrBuf) {
+        push_pad4(out, self.year)
+        out.push_byte(45)
+        push_pad2(out, self.month)
+        out.push_byte(45)
+        push_pad2(out, self.day)
+    }
+}
+
 @test
 fn test_std_time() -> i64 {
     let t0 = time_now_ns()
     let t1 = time_now_ns()
     if t1 < t0 { return 1 }
+    if !is_leap_year(2000) || is_leap_year(1900) || !is_leap_year(2024) || is_leap_year(2026) {
+        return 2
+    }
+    let epoch = Date.new(1970, 1, 1)
+    if epoch.to_epoch_days() != 0 { return 3 }
+    if epoch.iso_weekday() != 4 { return 4 } // 1970-01-01 was Thursday
+    match Date.parse("2026-12-31") {
+        Some(d) => {
+            if d.year != 2026 || d.month != 12 || d.day != 31 { return 5 }
+            if d.iso_weekday() != 4 { return 6 }
+            if d.is_leap() { return 7 }
+            let rt = Date.from_epoch_days(d.to_epoch_days())
+            if rt.year != 2026 || rt.month != 12 || rt.day != 31 { return 8 }
+            region r {
+                var sb = StrBuf.with_cap(r, 16)
+                d.format(mut sb)
+                if !sb.as_str().eq("2026-12-31") { return 9 }
+            }
+        }
+        None => { return 10 }
+    }
     return 0
 }

@@ -1184,6 +1184,13 @@ impl<'a> FuncLowerer<'a> {
                         }
                     }
                     arg_regs.push(dst);
+                } else if matches!(pt, Type::Struct(_)) {
+                    let words = self.payload_words(pt);
+                    let slot = self.new_slot(words);
+                    let dst = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst, slot });
+                    self.lower_sret_into(dst, a, pt);
+                    arg_regs.push(dst);
                 } else {
                     arg_regs.push(self.lower_expr(a));
                 }

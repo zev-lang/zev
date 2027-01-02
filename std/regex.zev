@@ -1,0 +1,356 @@
+// Pure-Zev linear-time Thompson NFA regex engine (zero dependencies, zero ReDoS).
+// Supports: literals, `.`, `^`, `$`, `*`, `+`, `?`, `|`, `(...)`, `[...]` classes/ranges/negation,
+// `\d`, `\w`, `\s`, `\D`, `\W`, `\S`, and backslash escapes.
+
+pub struct Match {
+    pub start: i64,
+    pub end: i64,
+}
+
+impl Match {
+    pub fn len(self) -> i64 {
+        return self.end - self.start
+    }
+
+    pub fn slice_of(self, text: str) -> str {
+        return text.slice(self.start, self.end)
+    }
+}
+
+pub struct Regex {
+    pub pattern: str,
+}
+
+impl Regex {
+    pub fn new(pattern: str) -> Regex {
+        return Regex { pattern: pattern }
+    }
+
+    pub fn is_match(self, text: str) -> bool {
+        match self.find(text) {
+            Some(_) => { return true }
+            None => { return false }
+        }
+    }
+
+    pub fn find(self, text: str) -> Option[Match] {
+        return self.find_from(text, 0)
+    }
+
+    pub fn find_from(self, text: str, start_at: i64) -> Option[Match] {
+        if self.pattern.len() == 0 {
+            return Some(Match { start: start_at, end: start_at })
+        }
+        region r {
+            var st_k = Vec[i64].with_cap(r, 64)
+            var st_a = Vec[i64].with_cap(r, 64)
+            var st_b = Vec[i64].with_cap(r, 64)
+            var st_o1 = Vec[i64].with_cap(r, 64)
+            var st_o2 = Vec[i64].with_cap(r, 64)
+            var pos = Vec[i64].with_cap(r, 2)
+            pos.push(0)
+            var pair = Vec[i64].with_cap(r, 2)
+            rx_compile_alt(self.pattern, mut pos, false, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut pair)
+            let acc = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 5, 0, 0, -1, -1)
+            st_o1[pair[1]] = acc
+
+            let tlen = text.len()
+            var start = start_at
+            while start <= tlen {
+                let end_p = rx_nfa_match_from(self.pattern, text, start, pair[0], ref st_k, ref st_a, ref st_b, ref st_o1, ref st_o2)
+                if end_p >= 0 {
+                    return Some(Match { start: start, end: end_p })
+                }
+                start += 1
+            }
+        }
+        return None
+    }
+}
+
+fn rx_is_digit(c: i64) -> bool { return c >= 48 && c <= 57 }
+fn rx_is_word(c: i64) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+fn rx_is_space(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13 }
+
+fn rx_match_escape(e: i64, c: i64) -> bool {
+    if e == 100 { return rx_is_digit(c) }
+    if e == 68  { return !rx_is_digit(c) }
+    if e == 119 { return rx_is_word(c) }
+    if e == 87  { return !rx_is_word(c) }
+    if e == 115 { return rx_is_space(c) }
+    if e == 83  { return !rx_is_space(c) }
+    if e == 110 { return c == 10 }
+    if e == 114 { return c == 13 }
+    if e == 116 { return c == 9 }
+    return c == e
+}
+
+fn rx_match_class(pat: str, cls_start: i64, cls_end: i64, t_ch: i64) -> bool {
+    var i = cls_start
+    var negate = false
+    if i < cls_end && (pat.byte_at(i) & 255) == 94 {
+        negate = true
+        i += 1
+    }
+    var matched = false
+    while i < cls_end {
+        var c = pat.byte_at(i) & 255
+        if c == 92 && i + 1 < cls_end {
+            i += 1
+            let e = pat.byte_at(i) & 255
+            if rx_match_escape(e, t_ch) { matched = true }
+            i += 1
+        } else if i + 2 < cls_end && (pat.byte_at(i + 1) & 255) == 45 {
+            let hi = pat.byte_at(i + 2) & 255
+            if t_ch >= c && t_ch <= hi { matched = true }
+            i += 3
+        } else {
+            if t_ch == c { matched = true }
+            i += 1
+        }
+    }
+    if negate { return !matched }
+    return matched
+}
+
+// NFA state kinds:
+//   0 = literal, 1 = any `.`, 2 = class `[start..end]`, 3 = escape,
+//   4 = split (epsilon -> out1, out2), 5 = accept, 6 = `^`, 7 = `$`, 8 = epsilon (-> out1)
+fn rx_add_state(
+    st_k: mut Vec[i64], st_a: mut Vec[i64], st_b: mut Vec[i64],
+    st_o1: mut Vec[i64], st_o2: mut Vec[i64],
+    k: i64, a: i64, b: i64, o1: i64, o2: i64
+) -> i64 {
+    let id = st_k.len()
+    st_k.push(k); st_a.push(a); st_b.push(b); st_o1.push(o1); st_o2.push(o2)
+    return id
+}
+
+fn rx_compile_alt(
+    pat: str, pos: mut Vec[i64], stop_rparen: bool,
+    st_k: mut Vec[i64], st_a: mut Vec[i64], st_b: mut Vec[i64],
+    st_o1: mut Vec[i64], st_o2: mut Vec[i64],
+    out_pair: mut Vec[i64]
+) {
+    region rr {
+        var p1 = Vec[i64].with_cap(rr, 2)
+        rx_compile_seq(pat, mut pos, stop_rparen, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut p1)
+        var start = p1[0]
+        var end = p1[1]
+        while pos[0] < pat.len() && (pat.byte_at(pos[0]) & 255) == 124 {
+            pos[0] = pos[0] + 1
+            var p2 = Vec[i64].with_cap(rr, 2)
+            rx_compile_seq(pat, mut pos, stop_rparen, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut p2)
+            let join = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
+            st_o1[end] = join
+            st_o1[p2[1]] = join
+            start = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, start, p2[0])
+            end = join
+        }
+        out_pair.clear()
+        out_pair.push(start)
+        out_pair.push(end)
+    }
+}
+
+fn rx_compile_seq(
+    pat: str, pos: mut Vec[i64], stop_rparen: bool,
+    st_k: mut Vec[i64], st_a: mut Vec[i64], st_b: mut Vec[i64],
+    st_o1: mut Vec[i64], st_o2: mut Vec[i64],
+    out_pair: mut Vec[i64]
+) {
+    let n = pat.len()
+    let head = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
+    var cur_end = head
+    region rr {
+        var atom = Vec[i64].with_cap(rr, 2)
+        while pos[0] < n {
+            let b = pat.byte_at(pos[0]) & 255
+            if b == 124 { break }
+            if stop_rparen && b == 41 { break }
+            var a_s = -1
+            var a_e = -1
+            if b == 40 {
+                pos[0] = pos[0] + 1
+                atom.clear()
+                rx_compile_alt(pat, mut pos, true, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut atom)
+                if pos[0] < n && (pat.byte_at(pos[0]) & 255) == 41 { pos[0] = pos[0] + 1 }
+                a_s = atom[0]
+                a_e = atom[1]
+            } else if b == 94 {
+                pos[0] = pos[0] + 1
+                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 6, 0, 0, -1, -1)
+                a_e = a_s
+            } else if b == 36 {
+                pos[0] = pos[0] + 1
+                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 7, 0, 0, -1, -1)
+                a_e = a_s
+            } else if b == 46 {
+                pos[0] = pos[0] + 1
+                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 1, 0, 0, -1, -1)
+                a_e = a_s
+            } else if b == 92 && pos[0] + 1 < n {
+                let e = pat.byte_at(pos[0] + 1) & 255
+                pos[0] = pos[0] + 2
+                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 3, e, 0, -1, -1)
+                a_e = a_s
+            } else if b == 91 {
+                let cs = pos[0] + 1
+                var ce = cs
+                if ce < n && (pat.byte_at(ce) & 255) == 94 { ce += 1 }
+                while ce < n && (pat.byte_at(ce) & 255) != 93 {
+                    if (pat.byte_at(ce) & 255) == 92 && ce + 1 < n { ce += 2 } else { ce += 1 }
+                }
+                pos[0] = if ce < n { ce + 1 } else { n }
+                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 2, cs, ce, -1, -1)
+                a_e = a_s
+            } else {
+                pos[0] = pos[0] + 1
+                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 0, b, 0, -1, -1)
+                a_e = a_s
+            }
+            if pos[0] < n {
+                let q = pat.byte_at(pos[0]) & 255
+                if q == 42 {
+                    pos[0] = pos[0] + 1
+                    let end_n = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
+                    let sp = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, a_s, end_n)
+                    st_o1[a_e] = sp
+                    a_s = sp
+                    a_e = end_n
+                } else if q == 43 {
+                    pos[0] = pos[0] + 1
+                    let end_n = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
+                    let sp = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, a_s, end_n)
+                    st_o1[a_e] = sp
+                    a_e = end_n
+                } else if q == 63 {
+                    pos[0] = pos[0] + 1
+                    let end_n = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
+                    let sp = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, a_s, end_n)
+                    st_o1[a_e] = end_n
+                    a_s = sp
+                    a_e = end_n
+                }
+            }
+            st_o1[cur_end] = a_s
+            cur_end = a_e
+        }
+    }
+    out_pair.clear()
+    out_pair.push(head)
+    out_pair.push(cur_end)
+}
+
+fn rx_add_eps(
+    st_k: ref Vec[i64], st_o1: ref Vec[i64], st_o2: ref Vec[i64],
+    text_len: i64, ti: i64,
+    list: mut Vec[i64], seen: mut Vec[i64], gen: i64, sid: i64,
+    work: mut Vec[i64]
+) {
+    if sid < 0 { return }
+    work.clear()
+    work.push(sid)
+    while work.len() > 0 {
+        let s = work.pop()
+        if s < 0 || seen[s] == gen { continue }
+        seen[s] = gen
+        let k = st_k[s]
+        if k == 4 {
+            work.push(st_o2[s])
+            work.push(st_o1[s])
+        } else if k == 8 {
+            work.push(st_o1[s])
+        } else if k == 6 {
+            if ti == 0 { work.push(st_o1[s]) }
+        } else if k == 7 {
+            if ti == text_len { work.push(st_o1[s]) }
+        } else {
+            list.push(s)
+        }
+    }
+}
+
+fn rx_nfa_match_from(
+    pat: str, text: str, start_pos: i64,
+    start_state: i64,
+    st_k: ref Vec[i64], st_a: ref Vec[i64], st_b: ref Vec[i64],
+    st_o1: ref Vec[i64], st_o2: ref Vec[i64]
+) -> i64 {
+    let nstates = st_k.len()
+    let tlen = text.len()
+    region r {
+        var cur = Vec[i64].with_cap(r, nstates + 4)
+        var nxt = Vec[i64].with_cap(r, nstates + 4)
+        var seen = Vec[i64].filled(r, nstates + 4, 0)
+        var work = Vec[i64].with_cap(r, nstates + 4)
+        var gen = 1
+        var last_end = -1
+        rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, start_pos, mut cur, mut seen, gen, start_state, mut work)
+        var ti = start_pos
+        while ti <= tlen {
+            var ci = 0
+            while ci < cur.len() {
+                if st_k[cur[ci]] == 5 { last_end = ti }
+                ci += 1
+            }
+            if ti == tlen || cur.len() == 0 { break }
+            let ch = text.byte_at(ti) & 255
+            gen += 1
+            nxt.clear()
+            ci = 0
+            while ci < cur.len() {
+                let s = cur[ci]
+                let k = st_k[s]
+                var hit = false
+                if k == 0 { hit = (ch == st_a[s]) }
+                else if k == 1 { hit = true }
+                else if k == 2 { hit = rx_match_class(pat, st_a[s], st_b[s], ch) }
+                else if k == 3 { hit = rx_match_escape(st_a[s], ch) }
+                if hit {
+                    rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, ti + 1, mut nxt, mut seen, gen, st_o1[s], mut work)
+                }
+                ci += 1
+            }
+            cur.clear()
+            var ni = 0
+            while ni < nxt.len() { cur.push(nxt[ni]); ni += 1 }
+            ti += 1
+        }
+        return last_end
+    }
+    return -1
+}
+
+@test
+fn test_std_regex() -> i64 {
+    if !Regex.new("^hello").is_match("hello world") { return 1 }
+    if Regex.new("^world").is_match("hello world") { return 2 }
+    if !Regex.new("world$").is_match("hello world") { return 3 }
+    if !Regex.new("a.c").is_match("xabc") { return 4 }
+    if !Regex.new("fo+bar").is_match("fooobar") { return 5 }
+    if Regex.new("fo+bar").is_match("fbar") { return 6 }
+    if !Regex.new("colou?r").is_match("color") { return 7 }
+    if !Regex.new("colou?r").is_match("colour") { return 8 }
+    if !Regex.new("^[0-9]+$").is_match("2026") { return 9 }
+    if Regex.new("^[0-9]+$").is_match("20a6") { return 10 }
+    if !Regex.new("^[a-zA-Z_][a-zA-Z0-9_]*$").is_match("zev_1") { return 11 }
+    if !Regex.new("^[^0-9]+$").is_match("abc") { return 12 }
+    if Regex.new("^[^0-9]+$").is_match("a1c") { return 13 }
+    if !Regex.new("^(foo|bar)+$").is_match("foobarfoo") { return 14 }
+    if !Regex.new("^\\d+-\\w+\\s+a\\.b$").is_match("42-zev   a.b") { return 15 }
+    // ReDoS regression
+    if Regex.new("^(a+)+$").is_match("aaaaaaaaaaaaaaaaaaaaaaaaaaaa!") { return 16 }
+    // Structured Match result
+    let text = "id=4209!"
+    match Regex.new("\\d+").find(text) {
+        Some(m) => {
+            if m.start != 3 || m.end != 7 || m.len() != 4 { return 17 }
+            if !m.slice_of(text).eq("4209") { return 18 }
+        }
+        None => { return 19 }
+    }
+    return 0
+}

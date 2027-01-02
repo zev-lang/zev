@@ -18,13 +18,31 @@ impl<'a> FuncLowerer<'a> {
             ExprKind::StructInit { name, fields, .. } => {
                 let layout = self.structs.get(name).expect("sema validated").clone();
                 for (fname, fexpr) in fields {
-                    let off = layout.field(fname).expect("sema validated").1;
-                    let val = self.lower_expr(fexpr);
-                    self.emit(Inst::StoreMem {
-                        ptr: dst_ptr,
-                        offset: off as i32,
-                        src: val,
-                    });
+                    let (fty, off) = layout.field(fname).expect("sema validated");
+                    let fty = fty.clone();
+                    let off = off as i32;
+                    if matches!(fty, Type::Str | Type::Enum(_) | Type::Slice(_))
+                        || (matches!(fty, Type::Option(_) | Type::Result(_, _)) && !fty.is_triple_ty() && !fty.is_sret_ty())
+                    {
+                        let (a, b) = self.lower_pair_expr(fexpr);
+                        self.emit(Inst::StoreMem {
+                            ptr: dst_ptr,
+                            offset: off,
+                            src: a,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr: dst_ptr,
+                            offset: off + 8,
+                            src: b,
+                        });
+                    } else {
+                        let val = self.lower_expr(fexpr);
+                        self.emit(Inst::StoreMem {
+                            ptr: dst_ptr,
+                            offset: off,
+                            src: val,
+                        });
+                    }
                 }
             }
             ExprKind::Ident(name) => {
@@ -130,37 +148,13 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             ExprKind::Call { callee, args, .. } => {
+                let (resolved, is_method) = self.resolve_call_target(callee, args);
                 let mut arg_regs = Vec::with_capacity(args.len() + 1);
                 arg_regs.push(dst_ptr); // hidden sret destination pointer
-                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
-                for (i, a) in args.iter().enumerate() {
-                    if let Some(pt) = param_tys.get(i) {
-                        if pt.is_triple_ty() {
-                            let (t, w1, w2) = self.lower_triple_expr(a);
-                            arg_regs.push(t);
-                            arg_regs.push(w1);
-                            arg_regs.push(w2);
-                        } else if matches!(
-                            pt,
-                            Type::Enum(_)
-                                | Type::Option(_)
-                                | Type::Result(_, _)
-                                | Type::Str
-                                | Type::Slice(_)
-                        ) {
-                            let (t, v) = self.lower_pair_expr(a);
-                            arg_regs.push(t);
-                            arg_regs.push(v);
-                        } else {
-                            arg_regs.push(self.lower_expr(a));
-                        }
-                    } else {
-                        arg_regs.push(self.lower_expr(a));
-                    }
-                }
+                arg_regs.extend(self.lower_call_args(&resolved, args, is_method));
                 self.emit(Inst::Call {
                     dst: None,
-                    callee: callee.clone(),
+                    callee: resolved,
                     args: arg_regs,
                 });
             }
@@ -263,33 +257,8 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             ExprKind::Call { callee, args, .. } => {
-                let mut arg_regs = Vec::with_capacity(args.len());
-                let param_tys = self.func_param_tys.get(callee).cloned().unwrap_or_default();
-                for (i, a) in args.iter().enumerate() {
-                    if let Some(pt) = param_tys.get(i) {
-                        if pt.is_triple_ty() {
-                            let (t, w1, w2) = self.lower_triple_expr(a);
-                            arg_regs.push(t);
-                            arg_regs.push(w1);
-                            arg_regs.push(w2);
-                        } else if matches!(
-                            pt,
-                            Type::Enum(_)
-                                | Type::Option(_)
-                                | Type::Result(_, _)
-                                | Type::Str
-                                | Type::Slice(_)
-                        ) {
-                            let (t, v) = self.lower_pair_expr(a);
-                            arg_regs.push(t);
-                            arg_regs.push(v);
-                        } else {
-                            arg_regs.push(self.lower_expr(a));
-                        }
-                    } else {
-                        arg_regs.push(self.lower_expr(a));
-                    }
-                }
+                let (resolved, is_method) = self.resolve_call_target(callee, args);
+                let arg_regs = self.lower_call_args(&resolved, args, is_method);
                 let dst_tag = self.new_vreg();
                 let dst_ptr = self.new_vreg();
                 let dst_len = self.new_vreg();
@@ -297,7 +266,7 @@ impl<'a> FuncLowerer<'a> {
                     dst_tag,
                     dst_ptr,
                     dst_len,
-                    callee: callee.clone(),
+                    callee: resolved,
                     args: arg_regs,
                 });
                 (dst_tag, dst_ptr, dst_len)

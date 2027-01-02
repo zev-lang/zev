@@ -8,6 +8,12 @@
 - **Wrapping 32-bit helpers in `std.bits`:** Added `wrap_add_u32`, `wrap_sub_u32`, `wrap_mul_u32`, `rotl32`, and `rotr32` with unit tests (`test_std_bits_u32`).
 - **`std.sha256`:** Added pure-Zev FIPS 180-4 SHA-256 (`sha256_bytes`, `sha256_str`) with empty-string and `"abc"` test vectors (`test_std_sha256_vectors`).
 - **Uniform `str` / `StrBuf` dot-methods:** Added `str.slice(start, end)`, `str.eq(other)`, `StrBuf.is_empty()`, and enabled dot-method chaining on call results returning `str`, `StrBuf`, `Vec`, or `Slice` (e.g. `b.as_str().len()`, `sbuf_as_str(ref b).slice(1, 4)`). Added `str_trim` and `str_parse_i64` to `std.str`. Added regression test `bug_hunt_str_and_sbuf_dot_methods` and unit test `test_std_str_trim_and_parse_i64`.
+- **`struct + impl` `std.csv`, `std.regex`, and `std.time`:** Promoted `packages/csv` and `packages/regex` into idiomatic `struct + impl` modules (`Csv`, `Regex`, `Match`) and added `Date` to `std/time.zev` (`test_std_csv`, `test_std_regex`, `test_std_time` passing).
+- **Rvalue/chained `impl` method resolution & `sret` struct fixes:**
+  - Added `Checker::peek_recv_type` (`src/sema/checker.rs`) and reused it in `sema/expr.rs` and `sema/builtins_check.rs` so `Regex.new("...").is_match(...)` and `m.slice_of(text).eq(...)` typecheck cleanly.
+  - Resolved mangled `Type__method` targets in `infer_expr_type`, `infer_pair_type`, `lower_sret_into`, and `lower_triple_expr`, reusing `lower_call_args`.
+  - Fixed `lower_sret_into` for `ExprKind::StructInit` so 2-word fields (`str`, `enum`, `Slice`) store both words instead of truncating to 1 word.
+  - Handled rvalue `Type::Struct(_)` arguments in `lower_call_args` via temp `sret` slot so constructor calls pass cleanly by value.
 
 ### Fixes
 

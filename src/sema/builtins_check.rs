@@ -49,68 +49,7 @@ impl Checker {
         let (callee, dot_vec_sugar) = if !self.funcs.contains_key(callee)
             && let Some(a0) = args.first()
         {
-            let recv_ty = match &a0.kind {
-                ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
-                    self.lookup_var(name).map(|v| match &v.ty {
-                        Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
-                        other => other.clone(),
-                    })
-                }
-                ExprKind::Field { base, field } => {
-                    let base_ty = match &base.kind {
-                        ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
-                            self.lookup_var(name).map(|v| match &v.ty {
-                                Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
-                                other => other.clone(),
-                            })
-                        }
-                        _ => None,
-                    };
-                    if let Some(Type::Struct(sname)) = base_ty {
-                        self.structs
-                            .get(&sname)
-                            .and_then(|l| l.field(field))
-                            .map(|(ty, _)| ty.clone())
-                    } else {
-                        None
-                    }
-                }
-                ExprKind::Call { callee: fn_name, args: fargs, .. } => {
-                    if let Some(sig) = self.funcs.get(fn_name) {
-                        Some(match &sig.ret_ty {
-                            Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
-                            other => other.clone(),
-                        })
-                    } else if let Some(rt) = crate::builtins::return_type(fn_name) {
-                        Some(rt)
-                    } else if fn_name == "as_str" && fargs.len() == 1 {
-                        Some(Type::Str)
-                    } else if fn_name == "slice" && fargs.len() == 3 {
-                        self.check_expr(&fargs[0])
-                    } else {
-                        None
-                    }
-                }
-                ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
-                ExprKind::Try(inner) => match &inner.kind {
-                    ExprKind::Call {
-                        callee: fn_name, ..
-                    } => self.funcs.get(fn_name).and_then(|sig| match &sig.ret_ty {
-                        Type::Option(t) => Some((**t).clone()),
-                        Type::Result(t, _) => Some((**t).clone()),
-                        _ => None,
-                    }),
-                    ExprKind::Ident(name) | ExprKind::Borrow { name, .. } => {
-                        self.lookup_var(name).and_then(|v| match &v.ty {
-                            Type::Option(t) => Some((**t).clone()),
-                            Type::Result(t, _) => Some((**t).clone()),
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
+            let recv_ty = self.peek_recv_type(a0);
             if let Some(Type::Vec(ref elem)) = recv_ty
                 && matches!(
                     callee,

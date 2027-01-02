@@ -51,6 +51,65 @@ impl Checker {
             );
         }
     }
+    pub(super) fn peek_recv_type(&self, expr: &Expr) -> Option<Type> {
+        match &expr.kind {
+            ExprKind::Borrow { name, .. } | ExprKind::Ident(name) => {
+                self.lookup_var(name).map(|v| match &v.ty {
+                    Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                    other => other.clone(),
+                })
+            }
+            ExprKind::StructInit { name, .. } => Some(self.norm_ty(&Type::Struct(name.clone()))),
+            ExprKind::Field { base, field } => {
+                if let Some(Type::Struct(sname)) = self.peek_recv_type(base) {
+                    self.structs
+                        .get(&sname)
+                        .and_then(|l| l.field(field))
+                        .map(|(ty, _)| ty.clone())
+                } else {
+                    None
+                }
+            }
+            ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
+            ExprKind::Try(inner) => match self.peek_recv_type(inner)? {
+                Type::Option(t) => Some(*t),
+                Type::Result(t, _) => Some(*t),
+                _ => None,
+            },
+            ExprKind::Call { callee, args, .. } => {
+                if let Some(sig) = self.funcs.get(callee) {
+                    return Some(match &sig.ret_ty {
+                        Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                        other => other.clone(),
+                    });
+                }
+                if let Some(rt) = crate::builtins::return_type(callee) {
+                    return Some(rt);
+                }
+                if callee == "as_str" && args.len() == 1 {
+                    return Some(Type::Str);
+                }
+                if callee == "slice" && args.len() == 3 {
+                    return self.peek_recv_type(&args[0]);
+                }
+                if let Some(a0) = args.first()
+                    && let Some(rty) = self.peek_recv_type(a0)
+                    && let Some(tname) = rty.method_type_name()
+                {
+                    let mangled = format!("{}__{}", tname, callee);
+                    if let Some(sig) = self.funcs.get(&mangled) {
+                        return Some(match &sig.ret_ty {
+                            Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                            other => other.clone(),
+                        });
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn norm_ty(&self, ty: &Type) -> Type {
         match ty {
             Type::Struct(n) if self.enums.contains_key(n) => Type::Enum(n.clone()),
