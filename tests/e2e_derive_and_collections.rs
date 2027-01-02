@@ -369,6 +369,7 @@ fn test_index_method_call() {
     let src = r#"
 pub struct Item {
     pub id: i64,
+    pub label: str,
     pub bonus: i64,
 }
 
@@ -383,18 +384,22 @@ fn sum_slice(xs: Slice[Item]) -> i64 {
     for i in 0..xs.len() {
         acc += xs[i].total()
     }
+    if xs[1].id != 2 { return -1 }
+    if !xs[1].label.eq("two") { return -2 }
     return acc
 }
 
 fn main() -> i64 {
     region r {
         var items = Vec[Item].from(r, [
-            Item { id: 1, bonus: 2 },
-            Item { id: 2, bonus: 3 },
-            Item { id: 3, bonus: 4 },
+            Item { id: 1, label: "one", bonus: 2 },
+            Item { id: 2, label: "two", bonus: 3 },
+            Item { id: 3, label: "three", bonus: 4 },
         ])
         if items[0].total() != 12 { return 1 }
         if items[2].total() != 34 { return 2 }
+        if items[1].id != 2 { return 4 }
+        if !items[1].label.eq("two") { return 5 }
         if sum_slice(items.slice(0, 3)) != 69 { return 3 }
     }
     return 0

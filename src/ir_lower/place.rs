@@ -76,6 +76,16 @@ impl<'a> FuncLowerer<'a> {
             }
             _ => {
                 let bty = self.infer_expr_type(expr);
+                if let Type::Struct(ref sname) = bty
+                    && !self.enums.contains_key(sname)
+                {
+                    let words = self.option_result_words(&bty);
+                    let slot = self.new_slot(words);
+                    let ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                    self.lower_sret_into(ptr, expr, &bty);
+                    return (ptr, 0, bty);
+                }
                 let ptr = self.lower_expr(expr);
                 (ptr, 0, bty)
             }
