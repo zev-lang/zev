@@ -19,6 +19,22 @@ impl Match {
     }
 }
 
+// NFA state kinds:
+//   0 = literal, 1 = any `.`, 2 = class `[a..b]`, 3 = escape (`a`),
+//   4 = split (epsilon -> o1, o2), 5 = accept, 6 = `^`, 7 = `$`, 8 = epsilon (-> o1)
+struct State {
+    k: i64,
+    a: i64,
+    b: i64,
+    o1: i64,
+    o2: i64,
+}
+
+struct Frag {
+    start: i64,
+    end: i64,
+}
+
 pub struct Regex {
     pub pattern: str,
 }
@@ -44,20 +60,14 @@ impl Regex {
             return Some(Match { start: start_at, end: start_at })
         }
         region r {
-            var st_k = Vec[i64].with_cap(r, 64)
-            var st_a = Vec[i64].with_cap(r, 64)
-            var st_b = Vec[i64].with_cap(r, 64)
-            var st_o1 = Vec[i64].with_cap(r, 64)
-            var st_o2 = Vec[i64].with_cap(r, 64)
-            var pos = Vec[i64].with_cap(r, 2)
-            pos.push(0)
-            var pair = Vec[i64].with_cap(r, 2)
-            rx_compile_alt(self.pattern, mut pos, false, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut pair)
-            let acc = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 5, 0, 0, -1, -1)
-            st_o1[pair[1]] = acc
+            var states = Vec[State].with_cap(r, 64)
+            var pos = Vec[i64].from(r, [0])
+            let frag = rx_compile_alt(self.pattern, mut pos, false, mut states)
+            let acc = rx_add_state(mut states, 5, 0, 0, -1, -1)
+            rx_patch_o1(mut states, frag.end, acc)
 
             let tlen = text.len()
-            let nstates = st_k.len()
+            let nstates = states.len()
             var cur = Vec[i64].with_cap(r, nstates + 4)
             var nxt = Vec[i64].with_cap(r, nstates + 4)
             var seen = Vec[i64].filled(r, nstates + 4, 0)
@@ -66,9 +76,8 @@ impl Regex {
             var start = start_at
             while start <= tlen {
                 let end_p = rx_nfa_match_from(
-                    self.pattern, text, start, pair[0],
-                    ref st_k, ref st_a, ref st_b, ref st_o1, ref st_o2,
-                    mut cur, mut nxt, mut seen, mut work, mut gen_box
+                    self.pattern, text, start, frag.start,
+                    ref states, mut cur, mut nxt, mut seen, mut work, mut gen_box
                 )
                 if end_p >= 0 {
                     return Some(Match { start: start, end: end_p })
@@ -109,8 +118,7 @@ fn rx_match_class(pat: str, cls_start: i64, cls_end: i64, t_ch: i64) -> bool {
         var c = pat.byte_at(i) & 255
         if c == 92 && i + 1 < cls_end {
             i += 1
-            let e = pat.byte_at(i) & 255
-            if rx_match_escape(e, t_ch) { matched = true }
+            if rx_match_escape(pat.byte_at(i) & 255, t_ch) { matched = true }
             i += 1
         } else if i + 2 < cls_end && (pat.byte_at(i + 1) & 255) == 45 {
             let hi = pat.byte_at(i + 2) & 255
@@ -125,140 +133,114 @@ fn rx_match_class(pat: str, cls_start: i64, cls_end: i64, t_ch: i64) -> bool {
     return matched
 }
 
-// NFA state kinds:
-//   0 = literal, 1 = any `.`, 2 = class `[start..end]`, 3 = escape,
-//   4 = split (epsilon -> out1, out2), 5 = accept, 6 = `^`, 7 = `$`, 8 = epsilon (-> out1)
-fn rx_add_state(
-    st_k: mut Vec[i64], st_a: mut Vec[i64], st_b: mut Vec[i64],
-    st_o1: mut Vec[i64], st_o2: mut Vec[i64],
-    k: i64, a: i64, b: i64, o1: i64, o2: i64
-) -> i64 {
-    let id = st_k.len()
-    st_k.push(k); st_a.push(a); st_b.push(b); st_o1.push(o1); st_o2.push(o2)
+fn rx_add_state(states: mut Vec[State], k: i64, a: i64, b: i64, o1: i64, o2: i64) -> i64 {
+    let id = states.len()
+    states.push(State { k: k, a: a, b: b, o1: o1, o2: o2 })
     return id
 }
 
-fn rx_compile_alt(
-    pat: str, pos: mut Vec[i64], stop_rparen: bool,
-    st_k: mut Vec[i64], st_a: mut Vec[i64], st_b: mut Vec[i64],
-    st_o1: mut Vec[i64], st_o2: mut Vec[i64],
-    out_pair: mut Vec[i64]
-) {
-    region rr {
-        var p1 = Vec[i64].with_cap(rr, 2)
-        rx_compile_seq(pat, mut pos, stop_rparen, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut p1)
-        var start = p1[0]
-        var end = p1[1]
-        while pos[0] < pat.len() && (pat.byte_at(pos[0]) & 255) == 124 {
-            pos[0] = pos[0] + 1
-            var p2 = Vec[i64].with_cap(rr, 2)
-            rx_compile_seq(pat, mut pos, stop_rparen, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut p2)
-            let join = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
-            st_o1[end] = join
-            st_o1[p2[1]] = join
-            start = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, start, p2[0])
-            end = join
-        }
-        out_pair.clear()
-        out_pair.push(start)
-        out_pair.push(end)
-    }
+fn rx_patch_o1(states: mut Vec[State], id: i64, target: i64) {
+    let s = states[id]
+    states[id] = State { k: s.k, a: s.a, b: s.b, o1: target, o2: s.o2 }
 }
 
-fn rx_compile_seq(
-    pat: str, pos: mut Vec[i64], stop_rparen: bool,
-    st_k: mut Vec[i64], st_a: mut Vec[i64], st_b: mut Vec[i64],
-    st_o1: mut Vec[i64], st_o2: mut Vec[i64],
-    out_pair: mut Vec[i64]
-) {
-    let n = pat.len()
-    let head = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
-    var cur_end = head
-    region rr {
-        var atom = Vec[i64].with_cap(rr, 2)
-        while pos[0] < n {
-            let b = pat.byte_at(pos[0]) & 255
-            if b == 124 { break }
-            if stop_rparen && b == 41 { break }
-            var a_s = -1
-            var a_e = -1
-            if b == 40 {
-                pos[0] = pos[0] + 1
-                atom.clear()
-                rx_compile_alt(pat, mut pos, true, mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, mut atom)
-                if pos[0] < n && (pat.byte_at(pos[0]) & 255) == 41 { pos[0] = pos[0] + 1 }
-                a_s = atom[0]
-                a_e = atom[1]
-            } else if b == 94 {
-                pos[0] = pos[0] + 1
-                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 6, 0, 0, -1, -1)
-                a_e = a_s
-            } else if b == 36 {
-                pos[0] = pos[0] + 1
-                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 7, 0, 0, -1, -1)
-                a_e = a_s
-            } else if b == 46 {
-                pos[0] = pos[0] + 1
-                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 1, 0, 0, -1, -1)
-                a_e = a_s
-            } else if b == 92 && pos[0] + 1 < n {
-                let e = pat.byte_at(pos[0] + 1) & 255
-                pos[0] = pos[0] + 2
-                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 3, e, 0, -1, -1)
-                a_e = a_s
-            } else if b == 91 {
-                let cs = pos[0] + 1
-                var ce = cs
-                if ce < n && (pat.byte_at(ce) & 255) == 94 { ce += 1 }
-                while ce < n && (pat.byte_at(ce) & 255) != 93 {
-                    if (pat.byte_at(ce) & 255) == 92 && ce + 1 < n { ce += 2 } else { ce += 1 }
-                }
-                pos[0] = if ce < n { ce + 1 } else { n }
-                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 2, cs, ce, -1, -1)
-                a_e = a_s
-            } else {
-                pos[0] = pos[0] + 1
-                a_s = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 0, b, 0, -1, -1)
-                a_e = a_s
-            }
-            if pos[0] < n {
-                let q = pat.byte_at(pos[0]) & 255
-                if q == 42 {
-                    pos[0] = pos[0] + 1
-                    let end_n = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
-                    let sp = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, a_s, end_n)
-                    st_o1[a_e] = sp
-                    a_s = sp
-                    a_e = end_n
-                } else if q == 43 {
-                    pos[0] = pos[0] + 1
-                    let end_n = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
-                    let sp = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, a_s, end_n)
-                    st_o1[a_e] = sp
-                    a_e = end_n
-                } else if q == 63 {
-                    pos[0] = pos[0] + 1
-                    let end_n = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 8, 0, 0, -1, -1)
-                    let sp = rx_add_state(mut st_k, mut st_a, mut st_b, mut st_o1, mut st_o2, 4, 0, 0, a_s, end_n)
-                    st_o1[a_e] = end_n
-                    a_s = sp
-                    a_e = end_n
-                }
-            }
-            st_o1[cur_end] = a_s
-            cur_end = a_e
-        }
+fn rx_compile_alt(pat: str, pos: mut Vec[i64], stop_rparen: bool, states: mut Vec[State]) -> Frag {
+    let first = rx_compile_seq(pat, pos, stop_rparen, states)
+    var start = first.start
+    var end = first.end
+    while pos[0] < pat.len() && (pat.byte_at(pos[0]) & 255) == 124 {
+        pos[0] = pos[0] + 1
+        let rhs = rx_compile_seq(pat, pos, stop_rparen, states)
+        let join = rx_add_state(states, 8, 0, 0, -1, -1)
+        rx_patch_o1(states, end, join)
+        rx_patch_o1(states, rhs.end, join)
+        start = rx_add_state(states, 4, 0, 0, start, rhs.start)
+        end = join
     }
-    out_pair.clear()
-    out_pair.push(head)
-    out_pair.push(cur_end)
+    return Frag { start: start, end: end }
+}
+
+fn rx_compile_seq(pat: str, pos: mut Vec[i64], stop_rparen: bool, states: mut Vec[State]) -> Frag {
+    let n = pat.len()
+    let head = rx_add_state(states, 8, 0, 0, -1, -1)
+    var cur_end = head
+    while pos[0] < n {
+        let b = pat.byte_at(pos[0]) & 255
+        if b == 124 { break }
+        if stop_rparen && b == 41 { break }
+        var a_s = -1
+        var a_e = -1
+        if b == 40 {
+            pos[0] = pos[0] + 1
+            let inner = rx_compile_alt(pat, pos, true, states)
+            if pos[0] < n && (pat.byte_at(pos[0]) & 255) == 41 { pos[0] = pos[0] + 1 }
+            a_s = inner.start
+            a_e = inner.end
+        } else if b == 94 {
+            pos[0] = pos[0] + 1
+            a_s = rx_add_state(states, 6, 0, 0, -1, -1)
+            a_e = a_s
+        } else if b == 36 {
+            pos[0] = pos[0] + 1
+            a_s = rx_add_state(states, 7, 0, 0, -1, -1)
+            a_e = a_s
+        } else if b == 46 {
+            pos[0] = pos[0] + 1
+            a_s = rx_add_state(states, 1, 0, 0, -1, -1)
+            a_e = a_s
+        } else if b == 92 && pos[0] + 1 < n {
+            let e = pat.byte_at(pos[0] + 1) & 255
+            pos[0] = pos[0] + 2
+            a_s = rx_add_state(states, 3, e, 0, -1, -1)
+            a_e = a_s
+        } else if b == 91 {
+            let cs = pos[0] + 1
+            var ce = cs
+            if ce < n && (pat.byte_at(ce) & 255) == 94 { ce += 1 }
+            while ce < n && (pat.byte_at(ce) & 255) != 93 {
+                if (pat.byte_at(ce) & 255) == 92 && ce + 1 < n { ce += 2 } else { ce += 1 }
+            }
+            pos[0] = if ce < n { ce + 1 } else { n }
+            a_s = rx_add_state(states, 2, cs, ce, -1, -1)
+            a_e = a_s
+        } else {
+            pos[0] = pos[0] + 1
+            a_s = rx_add_state(states, 0, b, 0, -1, -1)
+            a_e = a_s
+        }
+        if pos[0] < n {
+            let q = pat.byte_at(pos[0]) & 255
+            if q == 42 {
+                pos[0] = pos[0] + 1
+                let end_n = rx_add_state(states, 8, 0, 0, -1, -1)
+                let sp = rx_add_state(states, 4, 0, 0, a_s, end_n)
+                rx_patch_o1(states, a_e, sp)
+                a_s = sp
+                a_e = end_n
+            } else if q == 43 {
+                pos[0] = pos[0] + 1
+                let end_n = rx_add_state(states, 8, 0, 0, -1, -1)
+                let sp = rx_add_state(states, 4, 0, 0, a_s, end_n)
+                rx_patch_o1(states, a_e, sp)
+                a_e = end_n
+            } else if q == 63 {
+                pos[0] = pos[0] + 1
+                let end_n = rx_add_state(states, 8, 0, 0, -1, -1)
+                let sp = rx_add_state(states, 4, 0, 0, a_s, end_n)
+                rx_patch_o1(states, a_e, end_n)
+                a_s = sp
+                a_e = end_n
+            }
+        }
+        rx_patch_o1(states, cur_end, a_s)
+        cur_end = a_e
+    }
+    return Frag { start: head, end: cur_end }
 }
 
 fn rx_add_eps(
-    st_k: ref Vec[i64], st_o1: ref Vec[i64], st_o2: ref Vec[i64],
-    text_len: i64, ti: i64,
-    list: mut Vec[i64], seen: mut Vec[i64], gen: i64, sid: i64,
-    work: mut Vec[i64]
+    states: ref Vec[State], text_len: i64, ti: i64,
+    list: mut Vec[i64], seen: mut Vec[i64], gen: i64, sid: i64, work: mut Vec[i64]
 ) {
     if sid < 0 { return }
     work.clear()
@@ -267,16 +249,16 @@ fn rx_add_eps(
         let s = work.pop()
         if s < 0 || seen[s] == gen { continue }
         seen[s] = gen
-        let k = st_k[s]
-        if k == 4 {
-            work.push(st_o2[s])
-            work.push(st_o1[s])
-        } else if k == 8 {
-            work.push(st_o1[s])
-        } else if k == 6 {
-            if ti == 0 { work.push(st_o1[s]) }
-        } else if k == 7 {
-            if ti == text_len { work.push(st_o1[s]) }
+        let st = states[s]
+        if st.k == 4 {
+            work.push(st.o2)
+            work.push(st.o1)
+        } else if st.k == 8 {
+            work.push(st.o1)
+        } else if st.k == 6 {
+            if ti == 0 { work.push(st.o1) }
+        } else if st.k == 7 {
+            if ti == text_len { work.push(st.o1) }
         } else {
             list.push(s)
         }
@@ -284,10 +266,8 @@ fn rx_add_eps(
 }
 
 fn rx_nfa_match_from(
-    pat: str, text: str, start_pos: i64,
-    start_state: i64,
-    st_k: ref Vec[i64], st_a: ref Vec[i64], st_b: ref Vec[i64],
-    st_o1: ref Vec[i64], st_o2: ref Vec[i64],
+    pat: str, text: str, start_pos: i64, start_state: i64,
+    states: ref Vec[State],
     cur: mut Vec[i64], nxt: mut Vec[i64], seen: mut Vec[i64], work: mut Vec[i64],
     gen_box: mut Vec[i64]
 ) -> i64 {
@@ -295,12 +275,13 @@ fn rx_nfa_match_from(
     var gen = gen_box[0] + 1
     var last_end = -1
     cur.clear()
-    rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, start_pos, cur, seen, gen, start_state, work)
+    rx_add_eps(states, tlen, start_pos, cur, seen, gen, start_state, work)
     var ti = start_pos
     while ti <= tlen {
         var ci = 0
         while ci < cur.len() {
-            if st_k[cur[ci]] == 5 { last_end = ti }
+            let st = states[cur[ci]]
+            if st.k == 5 { last_end = ti }
             ci += 1
         }
         if ti == tlen || cur.len() == 0 { break }
@@ -309,15 +290,14 @@ fn rx_nfa_match_from(
         nxt.clear()
         ci = 0
         while ci < cur.len() {
-            let s = cur[ci]
-            let k = st_k[s]
+            let st = states[cur[ci]]
             var hit = false
-            if k == 0 { hit = (ch == st_a[s]) }
-            else if k == 1 { hit = true }
-            else if k == 2 { hit = rx_match_class(pat, st_a[s], st_b[s], ch) }
-            else if k == 3 { hit = rx_match_escape(st_a[s], ch) }
+            if st.k == 0 { hit = (ch == st.a) }
+            else if st.k == 1 { hit = true }
+            else if st.k == 2 { hit = rx_match_class(pat, st.a, st.b, ch) }
+            else if st.k == 3 { hit = rx_match_escape(st.a, ch) }
             if hit {
-                rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, ti + 1, nxt, seen, gen, st_o1[s], work)
+                rx_add_eps(states, tlen, ti + 1, nxt, seen, gen, st.o1, work)
             }
             ci += 1
         }
