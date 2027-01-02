@@ -363,3 +363,42 @@ fn main() -> i64 {
 "#;
     assert_eq!(run_zev(src), 0);
 }
+
+#[test]
+fn test_index_method_call() {
+    let src = r#"
+pub struct Item {
+    pub id: i64,
+    pub bonus: i64,
+}
+
+impl Item {
+    pub fn total(self) -> i64 {
+        return self.id * 10 + self.bonus
+    }
+}
+
+fn sum_slice(xs: Slice[Item]) -> i64 {
+    var acc = 0
+    for i in 0..xs.len() {
+        acc += xs[i].total()
+    }
+    return acc
+}
+
+fn main() -> i64 {
+    region r {
+        var items = Vec[Item].from(r, [
+            Item { id: 1, bonus: 2 },
+            Item { id: 2, bonus: 3 },
+            Item { id: 3, bonus: 4 },
+        ])
+        if items[0].total() != 12 { return 1 }
+        if items[2].total() != 34 { return 2 }
+        if sum_slice(items.slice(0, 3)) != 69 { return 3 }
+    }
+    return 0
+}
+"#;
+    assert_eq!(run_zev(src), 0);
+}

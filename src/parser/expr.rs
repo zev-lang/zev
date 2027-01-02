@@ -191,7 +191,7 @@ impl Parser {
         Ok(expr)
     }
 
-    pub(super) fn looks_like_generic_args(&self) -> bool {
+    pub(super) fn looks_like_generic_args(&self, allow_dot: bool) -> bool {
         if self.peek_kind() != &TokenKind::LBracket {
             return false;
         }
@@ -204,7 +204,8 @@ impl Parser {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         return match self.peek_at(offset + 1) {
-                            Some(TokenKind::LParen | TokenKind::Dot) => true,
+                            Some(TokenKind::LParen) => true,
+                            Some(TokenKind::Dot) => allow_dot,
                             Some(TokenKind::LBrace) => {
                                 matches!(self.peek_at(offset + 2), Some(TokenKind::RBrace))
                                     || (matches!(
@@ -319,7 +320,10 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 // Generic call `name[T, U](args...)` OR generic struct init `Name[T, U] { ... }`
-                if self.looks_like_generic_args() {
+                // Only treat `name[T].member` as generic args when `name` is a type name (starts uppercase);
+                // otherwise `xs[i].method()` / `xs[i].field` is index postfix access.
+                let is_type_name = name.starts_with(|c: char| c.is_ascii_uppercase());
+                if self.looks_like_generic_args(is_type_name) {
                     self.advance();
                     let mut type_args = Vec::new();
                     while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
