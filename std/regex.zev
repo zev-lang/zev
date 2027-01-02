@@ -87,6 +87,24 @@ impl Regex {
         }
         return None
     }
+
+    // Collects all non-overlapping matches in `text` into `out` and returns the match count.
+    pub fn find_all(self, text: str, out: mut Vec[Match]) -> i64 {
+        let tlen = text.len()
+        var pos = 0
+        var count = 0
+        while pos <= tlen {
+            match self.find_from(text, pos) {
+                Some(m) => {
+                    out.push(m)
+                    count += 1
+                    pos = if m.end > m.start { m.end } else { m.start + 1 }
+                }
+                None => { break }
+            }
+        }
+        return count
+    }
 }
 
 fn rx_is_word(c: i64) -> bool {
@@ -337,6 +355,14 @@ fn test_std_regex() -> i64 {
             if !m.slice_of(text).eq("4209") { return 18 }
         }
         None => { return 19 }
+    }
+    region mr {
+        var matches = Vec[Match].with_cap(mr, 8)
+        let n = Regex.new("\\d+").find_all("a1 b22 c333", mut matches)
+        if n != 3 || matches.len() != 3 { return 20 }
+        if !matches[0].slice_of("a1 b22 c333").eq("1") { return 21 }
+        if !matches[1].slice_of("a1 b22 c333").eq("22") { return 22 }
+        if !matches[2].slice_of("a1 b22 c333").eq("333") { return 23 }
     }
     return 0
 }

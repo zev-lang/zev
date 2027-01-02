@@ -135,33 +135,224 @@ fn json_skip_ws(src: str, pos: i64) -> i64 {
     return i
 }
 
-// Finds `"key":` in a JSON object and returns the index right after `:`, or -1 if absent.
+// Skip a JSON string starting at opening quote `pos`, returning index right after closing quote.
+fn json_skip_str(src: str, pos: i64) -> i64 {
+    let n = src.len()
+    var j = pos + 1
+    while j < n {
+        let b = src.byte_at(j)
+        if b == 92 {
+            j += 2
+        } else if b == 34 {
+            return j + 1
+        } else {
+            j += 1
+        }
+    }
+    return n
+}
+
+// Return index right after the JSON value starting at `pos` (string, object, array, or scalar).
+fn json_span_end(src: str, pos: i64) -> i64 {
+    let n = src.len()
+    if pos >= n {
+        return n
+    }
+    let first = src.byte_at(pos)
+    if first == 34 {
+        return json_skip_str(src, pos)
+    }
+    if first == 123 || first == 91 {
+        var depth = 0
+        var i = pos
+        while i < n {
+            let b = src.byte_at(i)
+            if b == 34 {
+                i = json_skip_str(src, i)
+                continue
+            }
+            if b == 123 || b == 91 {
+                depth += 1
+            } else if b == 125 || b == 93 {
+                depth -= 1
+                if depth == 0 {
+                    return i + 1
+                }
+            }
+            i += 1
+        }
+        return n
+    }
+    var i = pos
+    while i < n {
+        let b = src.byte_at(i)
+        if b == 44 || b == 125 || b == 93 || b == 32 || b == 9 || b == 10 || b == 13 {
+            break
+        }
+        i += 1
+    }
+    return i
+}
+
+// Finds top-level `"key":` in a JSON object and returns the index right after `:`, or -1 if absent.
 fn json_find_value_pos(src: str, key: str) -> i64 {
     let n = src.len()
-    var i = 0
+    var i = json_skip_ws(src, 0)
+    if i < n && src.byte_at(i) == 123 {
+        i += 1
+    }
+    var depth = 0
     while i < n {
-        if src.byte_at(i) == 34 {
+        let b = src.byte_at(i)
+        if b == 34 {
             let kstart = i + 1
-            var j = kstart
-            while j < n && src.byte_at(j) != 34 {
-                if src.byte_at(j) == 92 {
-                    j += 2
-                } else {
-                    j += 1
+            let kend = json_skip_str(src, i)
+            let j = kend - 1
+            if depth == 0 {
+                let after_key = json_skip_ws(src, kend)
+                if after_key < n && src.byte_at(after_key) == 58 {
+                    if src.slice(kstart, j).eq(key) {
+                        return json_skip_ws(src, after_key + 1)
+                    }
                 }
             }
-            let after_key = json_skip_ws(src, j + 1)
-            if after_key < n && src.byte_at(after_key) == 58 {
-                if src.slice(kstart, j).eq(key) {
-                    return json_skip_ws(src, after_key + 1)
-                }
+            i = kend
+        } else if b == 123 || b == 91 {
+            depth += 1
+            i += 1
+        } else if b == 125 || b == 93 {
+            if depth == 0 {
+                break
             }
-            i = j + 1
+            depth -= 1
+            i += 1
         } else {
             i += 1
         }
     }
     return -1
+}
+
+pub struct JsonArray {
+    pub raw: str,
+}
+
+impl JsonArray {
+    pub fn new(raw: str) -> JsonArray {
+        return JsonArray { raw: raw }
+    }
+
+    pub fn get_raw(self, idx: i64) -> Option[str] {
+        let n = self.raw.len()
+        var i = json_skip_ws(self.raw, 0)
+        if i >= n || self.raw.byte_at(i) != 91 {
+            return None
+        }
+        i = json_skip_ws(self.raw, i + 1)
+        var cur = 0
+        while i < n && self.raw.byte_at(i) != 93 {
+            let end = json_span_end(self.raw, i)
+            if cur == idx {
+                return Some(self.raw.slice(i, end))
+            }
+            cur += 1
+            i = json_skip_ws(self.raw, end)
+            if i < n && self.raw.byte_at(i) == 44 {
+                i = json_skip_ws(self.raw, i + 1)
+            } else {
+                break
+            }
+        }
+        return None
+    }
+
+    pub fn len(self) -> i64 {
+        let n = self.raw.len()
+        var i = json_skip_ws(self.raw, 0)
+        if i >= n || self.raw.byte_at(i) != 91 {
+            return 0
+        }
+        i = json_skip_ws(self.raw, i + 1)
+        var count = 0
+        while i < n && self.raw.byte_at(i) != 93 {
+            let end = json_span_end(self.raw, i)
+            if end <= i {
+                break
+            }
+            count += 1
+            i = json_skip_ws(self.raw, end)
+            if i < n && self.raw.byte_at(i) == 44 {
+                i = json_skip_ws(self.raw, i + 1)
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    pub fn get_str(self, idx: i64) -> Option[str] {
+        match self.get_raw(idx) {
+            Some(elem) => {
+                if elem.len() >= 2 && elem.byte_at(0) == 34 {
+                    return Some(elem.slice(1, elem.len() - 1))
+                }
+                return None
+            }
+            None => { return None }
+        }
+    }
+
+    pub fn get_i64(self, idx: i64) -> Option[i64] {
+        match self.get_raw(idx) {
+            Some(elem) => { return json_parse_i64_at(elem, 0) }
+            None => { return None }
+        }
+    }
+
+    pub fn get_obj(self, idx: i64) -> Option[JsonObj] {
+        match self.get_raw(idx) {
+            Some(elem) => {
+                if elem.len() >= 2 && elem.byte_at(0) == 123 {
+                    return Some(JsonObj { raw: elem })
+                }
+                return None
+            }
+            None => { return None }
+        }
+    }
+}
+
+fn json_parse_i64_at(src: str, vpos: i64) -> Option[i64] {
+    let n = src.len()
+    if vpos < 0 || vpos >= n {
+        return None
+    }
+    var i = vpos
+    var neg = false
+    if src.byte_at(i) == 45 {
+        neg = true
+        i += 1
+    }
+    if i >= n {
+        return None
+    }
+    let d0 = src.byte_at(i)
+    if d0 < 48 || d0 > 57 {
+        return None
+    }
+    var acc = 0
+    while i < n {
+        let b = src.byte_at(i)
+        if b < 48 || b > 57 {
+            break
+        }
+        acc = acc * 10 + (b - 48)
+        i += 1
+    }
+    if neg {
+        return Some(0 - acc)
+    }
+    return Some(acc)
 }
 
 pub struct JsonObj {
@@ -195,36 +386,29 @@ impl JsonObj {
     // Parses a signed integer value for `key`, returning `None` if absent / invalid.
     pub fn get_i64(self, key: str) -> Option[i64] {
         let vpos = json_find_value_pos(self.raw, key)
+        return json_parse_i64_at(self.raw, vpos)
+    }
+
+    // Returns a nested object view for `key`, or `None` if missing / not an object.
+    pub fn get_obj(self, key: str) -> Option[JsonObj] {
+        let vpos = json_find_value_pos(self.raw, key)
         let n = self.raw.len()
-        if vpos < 0 || vpos >= n {
+        if vpos < 0 || vpos >= n || self.raw.byte_at(vpos) != 123 {
             return None
         }
-        var i = vpos
-        var neg = false
-        if self.raw.byte_at(i) == 45 {
-            neg = true
-            i += 1
-        }
-        if i >= n {
+        let end = json_span_end(self.raw, vpos)
+        return Some(JsonObj { raw: self.raw.slice(vpos, end) })
+    }
+
+    // Returns a nested array view for `key`, or `None` if missing / not an array.
+    pub fn get_array(self, key: str) -> Option[JsonArray] {
+        let vpos = json_find_value_pos(self.raw, key)
+        let n = self.raw.len()
+        if vpos < 0 || vpos >= n || self.raw.byte_at(vpos) != 91 {
             return None
         }
-        let d0 = self.raw.byte_at(i)
-        if d0 < 48 || d0 > 57 {
-            return None
-        }
-        var acc = 0
-        while i < n {
-            let b = self.raw.byte_at(i)
-            if b < 48 || b > 57 {
-                break
-            }
-            acc = acc * 10 + (b - 48)
-            i += 1
-        }
-        if neg {
-            return Some(0 - acc)
-        }
-        return Some(acc)
+        let end = json_span_end(self.raw, vpos)
+        return Some(JsonArray { raw: self.raw.slice(vpos, end) })
     }
 
     // Parses a boolean value for `key`, returning `None` if absent / invalid.
@@ -278,6 +462,29 @@ fn test_std_json() -> i64 {
         }
         if is_some(j.get_i64("missing")) {
             return 7
+        }
+        let nested = JsonObj.new("{\"user\":{\"name\":\"zev\",\"id\":7},\"tags\":[\"fast\",\"safe\"],\"nums\":[10,20,30]}")
+        match nested.get_obj("user") {
+            Some(u) => {
+                if !unwrap_or(u.get_str("name"), "").eq("zev") { return 9 }
+                if unwrap_or(u.get_i64("id"), 0) != 7 { return 10 }
+            }
+            None => { return 11 }
+        }
+        match nested.get_array("tags") {
+            Some(tags) => {
+                if tags.len() != 2 { return 12 }
+                if !unwrap_or(tags.get_str(0), "").eq("fast") { return 13 }
+                if !unwrap_or(tags.get_str(1), "").eq("safe") { return 14 }
+            }
+            None => { return 15 }
+        }
+        match nested.get_array("nums") {
+            Some(nums) => {
+                if nums.len() != 3 { return 16 }
+                if unwrap_or(nums.get_i64(2), 0) != 30 { return 17 }
+            }
+            None => { return 18 }
         }
         return 0
     }
