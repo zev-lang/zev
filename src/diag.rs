@@ -92,7 +92,6 @@ impl Diagnostic {
         self
     }
 
-    #[allow(dead_code)]
     pub fn with_note(mut self, file: Option<String>, span: Span, label: impl Into<String>) -> Self {
         self.notes.push(DiagNote {
             file,
@@ -102,7 +101,6 @@ impl Diagnostic {
         self
     }
 
-    #[allow(dead_code)]
     pub fn with_fix(
         mut self,
         file: Option<String>,

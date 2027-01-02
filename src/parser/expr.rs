@@ -226,6 +226,85 @@ impl Parser {
         false
     }
 
+    fn parse_hash_with_cap(
+        &mut self,
+        name: String,
+        type_args: Vec<Type>,
+        start: crate::Span,
+        is_map: bool,
+    ) -> Result<Expr, ()> {
+        self.expect(&TokenKind::LParen, "'('")?;
+        let mut args = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+            args.push(self.parse_expr(0)?);
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(&TokenKind::RParen, "')'")?;
+        let span = start.merge(close.span);
+        let default_count = if is_map { 2 } else { 1 };
+        let defaults = if args.len() == 2 + default_count {
+            Some(args[2..].to_vec())
+        } else if args.len() == 2 {
+            type_args
+                .iter()
+                .map(|t| Self::default_expr_for_type(t, span))
+                .collect::<Option<Vec<_>>>()
+        } else {
+            None
+        };
+        if let Some(defs) = defaults {
+            let r = args[0].clone();
+            let cap = args[1].clone();
+            let mk_filled = |ty: Type, fill: Expr| Expr {
+                kind: ExprKind::Call {
+                    callee: "vec_filled".to_string(),
+                    type_args: vec![ty],
+                    args: vec![r.clone(), cap.clone(), fill],
+                },
+                span,
+            };
+            let mut fields = vec![(
+                "keys".to_string(),
+                mk_filled(type_args[0].clone(), defs[0].clone()),
+            )];
+            if is_map {
+                fields.push((
+                    "vals".to_string(),
+                    mk_filled(type_args[1].clone(), defs[1].clone()),
+                ));
+            }
+            fields.push((
+                "states".to_string(),
+                mk_filled(
+                    Type::I64,
+                    Expr {
+                        kind: ExprKind::Int(0),
+                        span,
+                    },
+                ),
+            ));
+            return Ok(Expr {
+                kind: ExprKind::StructInit {
+                    name,
+                    type_args,
+                    fields,
+                },
+                span,
+            });
+        }
+        let msg = if is_map {
+            "Map.with_cap(r, cap) requires primitive/str key and value types; pass explicit defaults Map[K, V].with_cap(r, cap, empty_k, empty_v)"
+        } else {
+            "Set.with_cap(r, cap) requires a primitive/str element type; pass an explicit default Set[T].with_cap(r, cap, empty_t)"
+        };
+        self.error("Z0105", msg, span);
+        Err(())
+    }
+
     fn default_expr_for_type(ty: &Type, span: crate::Span) -> Option<Expr> {
         let kind = match ty {
             Type::Str => ExprKind::Str(String::new()),
@@ -447,147 +526,12 @@ impl Parser {
                                 span: tok.span.merge(close.span),
                             });
                         }
-                        if name == "Map" && variant == "with_cap" && type_args.len() == 2 {
-                            self.expect(&TokenKind::LParen, "'('")?;
-                            let mut args = Vec::new();
-                            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                                args.push(self.parse_expr(0)?);
-                                if matches!(self.peek_kind(), TokenKind::Comma) {
-                                    self.advance();
-                                } else {
-                                    break;
-                                }
-                            }
-                            let close = self.expect(&TokenKind::RParen, "')'")?;
-                            let span = tok.span.merge(close.span);
-                            let (k_def, v_def) = if args.len() == 4 {
-                                (Some(args[2].clone()), Some(args[3].clone()))
-                            } else if args.len() == 2 {
-                                (
-                                    Self::default_expr_for_type(&type_args[0], span),
-                                    Self::default_expr_for_type(&type_args[1], span),
-                                )
-                            } else {
-                                (None, None)
-                            };
-                            if let (Some(kd), Some(vd)) = (k_def, v_def) {
-                                let r = args[0].clone();
-                                let cap = args[1].clone();
-                                let keys = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: "vec_filled".to_string(),
-                                        type_args: vec![type_args[0].clone()],
-                                        args: vec![r.clone(), cap.clone(), kd],
-                                    },
-                                    span,
-                                };
-                                let vals = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: "vec_filled".to_string(),
-                                        type_args: vec![type_args[1].clone()],
-                                        args: vec![r.clone(), cap.clone(), vd],
-                                    },
-                                    span,
-                                };
-                                let states = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: "vec_filled".to_string(),
-                                        type_args: vec![Type::I64],
-                                        args: vec![
-                                            r,
-                                            cap,
-                                            Expr {
-                                                kind: ExprKind::Int(0),
-                                                span,
-                                            },
-                                        ],
-                                    },
-                                    span,
-                                };
-                                return Ok(Expr {
-                                    kind: ExprKind::StructInit {
-                                        name,
-                                        type_args,
-                                        fields: vec![
-                                            ("keys".to_string(), keys),
-                                            ("vals".to_string(), vals),
-                                            ("states".to_string(), states),
-                                        ],
-                                    },
-                                    span,
-                                });
-                            }
-                            self.error(
-                                "Z0105",
-                                "Map.with_cap(r, cap) requires primitive/str key and value types; pass explicit defaults Map[K, V].with_cap(r, cap, empty_k, empty_v)",
-                                span,
-                            );
-                            return Err(());
-                        }
-                        if name == "Set" && variant == "with_cap" && type_args.len() == 1 {
-                            self.expect(&TokenKind::LParen, "'('")?;
-                            let mut args = Vec::new();
-                            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
-                                args.push(self.parse_expr(0)?);
-                                if matches!(self.peek_kind(), TokenKind::Comma) {
-                                    self.advance();
-                                } else {
-                                    break;
-                                }
-                            }
-                            let close = self.expect(&TokenKind::RParen, "')'")?;
-                            let span = tok.span.merge(close.span);
-                            let k_def = if args.len() == 3 {
-                                Some(args[2].clone())
-                            } else if args.len() == 2 {
-                                Self::default_expr_for_type(&type_args[0], span)
-                            } else {
-                                None
-                            };
-                            if let Some(kd) = k_def {
-                                let r = args[0].clone();
-                                let cap = args[1].clone();
-                                let keys = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: "vec_filled".to_string(),
-                                        type_args: vec![type_args[0].clone()],
-                                        args: vec![r.clone(), cap.clone(), kd],
-                                    },
-                                    span,
-                                };
-                                let states = Expr {
-                                    kind: ExprKind::Call {
-                                        callee: "vec_filled".to_string(),
-                                        type_args: vec![Type::I64],
-                                        args: vec![
-                                            r,
-                                            cap,
-                                            Expr {
-                                                kind: ExprKind::Int(0),
-                                                span,
-                                            },
-                                        ],
-                                    },
-                                    span,
-                                };
-                                return Ok(Expr {
-                                    kind: ExprKind::StructInit {
-                                        name,
-                                        type_args,
-                                        fields: vec![
-                                            ("keys".to_string(), keys),
-                                            ("states".to_string(), states),
-                                        ],
-                                    },
-                                    span,
-                                });
-                            }
-                            self.error(
-                                "Z0105",
-                                "Set.with_cap(r, cap) requires a primitive/str element type; pass an explicit default Set[T].with_cap(r, cap, empty_t)",
-                                span,
-                            );
-                            return Err(());
+                        if variant == "with_cap"
+                            && ((name == "Map" && type_args.len() == 2)
+                                || (name == "Set" && type_args.len() == 1))
+                        {
+                            let is_map = name == "Map";
+                            return self.parse_hash_with_cap(name, type_args, tok.span, is_map);
                         }
                         // User-defined associated function: `Point.new(3, 4)` (lowercase member name + '(')
                         if variant

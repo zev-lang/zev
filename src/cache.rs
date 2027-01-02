@@ -38,11 +38,6 @@ pub(crate) fn cache_dir_for(ns: &str) -> Option<PathBuf> {
     None
 }
 
-#[allow(dead_code)]
-pub(crate) fn cache_dir() -> Option<PathBuf> {
-    cache_dir_for("check_cache_v1")
-}
-
 fn entry_path(dir: &Path, canonical: &Path, opts: CompileOptions) -> PathBuf {
     let key = format!(
         "{}\0{}\0{}\0{}\0{}",

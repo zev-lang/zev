@@ -19,7 +19,6 @@ pub struct StructLayout {
     #[allow(dead_code)]
     pub repr: StructRepr,
     /// Exact C ABI layout `(field_offsets, total_size, align)` when `repr` is `C` or `Packed`.
-    #[allow(dead_code)]
     pub c_layout: Option<CStructLayout>,
     pub is_pub: bool,
     pub file: Option<String>,
@@ -27,7 +26,6 @@ pub struct StructLayout {
 
 impl StructLayout {
     /// Emit a C11 struct declaration for `@repr(C)` / `@repr(packed)` structs.
-    #[allow(dead_code)]
     pub fn emit_c_decl(&self) -> Option<String> {
         let (c_fields, _, _) = self.c_layout.as_ref()?;
         let mut out = String::new();
