@@ -171,3 +171,43 @@ fn main() -> i64 {
         "Z2004",
     );
 }
+
+#[test]
+fn bug_hunt_pure_leaf_r11_not_double_allocated() {
+    // Regression test from scripts/diff_fuzz.py (seed=47936369):
+    // In a pure leaf function, linear_scan_vregs could assign VReg(61) to r11,
+    // and linear_scan_caller_saved_blocks reused r11 for overlapping VReg(64).
+    let src = r#"
+fn run_case() -> i64 {
+    var a: i64 = 104
+    var b: i64 = -118
+    var c: i64 = -176
+    var d: i64 = 163
+    var i: i64 = 0
+    if (((c) % -25)) < (-781) {
+        c = ((((a) - (d))) - ((if (a) <= (c) { 1 } else { 0 })))
+    } else {
+        a = (((if (-671) == (-723) { 1 } else { 0 })) - ((if (a) <= (957) { 1 } else { 0 })))
+    }
+    i = 0
+    while i < 6 {
+        c = ((a) * 86)
+        i = i + 1
+    }
+    i = 0
+    while i < 5 {
+        d = c
+        i = i + 1
+    }
+    c = ((((d) % 32)) - (a))
+    return (a ^ b) + (c ^ d)
+}
+fn main() -> i64 {
+    println(run_case())
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "182\n");
+}

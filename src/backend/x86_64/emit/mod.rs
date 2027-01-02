@@ -431,7 +431,11 @@ pub(super) fn compile_func(
     let has_div = func_has_div_rem(func);
     let block_caller_regs: Vec<Reg> = [Reg::R9, Reg::R10, Reg::R11]
         .into_iter()
-        .filter(|r| !(*r == Reg::R9 && has_div) && !slot_regs.values().any(|sr| sr == r))
+        .filter(|r| {
+            !(*r == Reg::R9 && has_div)
+                && !slot_regs.values().any(|sr| sr == r)
+                && !vreg_regs.values().any(|vr| vr == r)
+        })
         .collect();
     crate::backend::regalloc::linear_scan_caller_saved_blocks(
         func,
@@ -443,7 +447,9 @@ pub(super) fn compile_func(
     // Also reuse `rdx` and `rsi` for short single-block scalar intervals that do not cross any
     // clobbering op (calls, div/rem, indexed memory ops, bounds checks).
     for scratch in [Reg::Rdx, Reg::Rsi] {
-        if !slot_regs.values().any(|sr| *sr == scratch) {
+        if !slot_regs.values().any(|sr| *sr == scratch)
+            && !vreg_regs.values().any(|vr| *vr == scratch)
+        {
             crate::backend::regalloc::linear_scan_scratch_reg(
                 func,
                 &cross_block_vregs,

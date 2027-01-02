@@ -17,6 +17,7 @@ Hard rules distilled from real bugs in this repository. Before changing a subsys
 
 ## x86-64 Backend (`src/backend/x86_64/`)
 - **`div`/`rem` clobbers (`547f5cf`):** Exclude `r9` from caller-saved block allocation when a function contains `div`/`rem`.
+- **Pure-leaf `r9`–`r11` / scratch reuse:** Exclude registers already present in `vreg_regs` from `block_caller_regs` and `linear_scan_scratch_reg` (`rdx`/`rsi`) so overlapping VRegs cannot double-allocate the same register (`seed=47936369`).
 - **IEEE-754 `FCmp` NaN handling (`96f9564`):** Respect the unordered parity flag (`PF`) in `FCmp` and fused `CondBr` lowering.
 - **Cross-block `LoadSlot` forwarding (`150fad4`):** Never skip a cross-block `LoadSlot` in `val_cache` `rax` forwarding.
 - **Region emission (`src/backend/x86_64/emit/mem.rs`):** Keep `RegionEnter`, `RegionAlloc`, and `RegionExit` header layout (`[base+0] = prev`, `[base+8] = chunk_size`, cursor at `base + 16`) consistent with `__zev_region_grow` and `__zev_region_free`.
