@@ -509,3 +509,97 @@ fn main() -> i64 {
     assert_eq!(code, 0);
     assert_eq!(stdout, "0,42,1,123456789\n0,8,111\n");
 }
+
+#[test]
+fn adversarial_slice_borrow_prevents_vec_mutation_and_rebind() {
+    // v.push while a Slice[T] derived from v is still live must be rejected.
+    assert_rejected(
+        "vec_push_while_slice_live",
+        r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 2)
+        v.push(1)
+        v.push(2)
+        let s = v.slice(0, 2)
+        v.push(3)
+        return s[0]
+    }
+}
+"#,
+        "Z2004",
+    );
+
+    // Transitive sub-slice must still block v.pop and v.clear.
+    assert_rejected(
+        "vec_pop_while_subslice_live",
+        r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(10)
+        v.push(20)
+        let s = v.slice(0, 2)
+        let sub = s.slice(0, 1)
+        let _ = v.pop()
+        return sub[0]
+    }
+}
+"#,
+        "Z2004",
+    );
+
+    assert_rejected(
+        "vec_clear_while_slice_live",
+        r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(10)
+        let s = v.slice(0, 1)
+        v.clear()
+        return s[0]
+    }
+}
+"#,
+        "Z2004",
+    );
+
+    // Rebinding v while a Slice[T] derived from v is still live must be rejected.
+    assert_rejected(
+        "vec_rebind_while_slice_live",
+        r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 2)
+        v.push(10)
+        let s = v.slice(0, 1)
+        v = Vec[i64].with_cap(r, 2)
+        return s[0]
+    }
+}
+"#,
+        "Z2004",
+    );
+
+    // Positive case: once the inner block holding the slice ends, mutating v is allowed.
+    let ok_src = r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 2)
+        v.push(10)
+        var first: i64 = 0
+        if true {
+            let s = v.slice(0, 1)
+            first = s[0]
+        }
+        v.push(20)
+        return first + v[1]
+    }
+}
+"#;
+    assert!(
+        check_source(ok_src).is_ok(),
+        "mutating Vec after slice scope ends must succeed"
+    );
+}

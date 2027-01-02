@@ -102,6 +102,9 @@ pub(super) struct VarInfo {
     pub(super) decl_region_depth: usize,
     pub(super) decl_span: Option<Span>,
     pub(super) is_let: bool,
+    /// When this binding holds a `Slice[T]` view derived from a `Vec` local,
+    /// records the source `Vec` variable name so mutation/rebinding is rejected.
+    pub(super) slice_source: Option<String>,
 }
 
 use checker::Checker;

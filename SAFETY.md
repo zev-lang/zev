@@ -11,7 +11,7 @@ Compile-time safety diagnostics (`zev explain <code>` prints full details):
 | `Z2001` | Cannot assign to an immutable `let` binding. |
 | `Z2002` | Cannot store `ref` / `mut` borrows inside structs. |
 | `Z2003` | Cannot return a borrow pointing to a local binding. |
-| `Z2004` | Aliasing exclusivity across arguments in the same call. |
+| `Z2004` | Aliasing exclusivity across arguments in the same call, and rejecting `Vec` mutation (`push`/`pop`/`clear`) or rebinding while a `Slice[T]` derived from it is live. |
 | `Z2005` | Cannot take a `mut` borrow of an immutable `let` binding. |
 | `Z2006` | Region-backed values and `Slice[T]` views cannot escape their `region`. |
 | `Z2007` | Sub-word raw pointer ops and volatile MMIO require `unsafe { ... }`. |
@@ -38,9 +38,7 @@ Inside `unsafe { ... }`, the caller is responsible for:
 
 We track known gaps openly so users and reviewers know what still needs hardening:
 
-- **`Vec` mutation while `Slice[T]` is live:** Reallocating operations (`push`, `clear`, `pop`) are not yet fully rejected while a `Slice[T]` view derived from that `Vec` is still in scope.
-- **Rebinding a borrowed local:** Reassigning a `var` binding while a `ref`/`mut` borrow or `Slice[T]` derived from it is still live needs dedicated checks and regression tests.
-- **Aliasing beyond same-call arguments (`Z2004`):** Exclusivity checking currently focuses on arguments within a single call; closure captures and re-entrant outer bindings need broader analysis.
+- **Aliasing beyond same-call arguments and `Vec`/`Slice` (`Z2004`):** Exclusivity checking for closure captures and re-entrant outer bindings still needs broader analysis.
 - **Nested `region` escapes:** More negative tests and fuzzing are needed for escapes through generics, `Option`/`Result`, and `match` arms.
 
 If you find a soundness bug or miscompilation, please open an issue with a minimal reproducer (see [issue #2](https://github.com/zev-lang/zev/issues/2) for a great example).

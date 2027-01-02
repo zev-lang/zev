@@ -85,6 +85,40 @@ impl Checker {
         None
     }
 
+    pub(super) fn expr_root_var(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            ExprKind::Borrow { name, .. } => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn expr_slice_source(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) | ExprKind::Borrow { name, .. } => {
+                self.lookup_var(name).and_then(|v| v.slice_source.clone())
+            }
+            ExprKind::Call { callee, args, .. } if callee == "slice" && !args.is_empty() => {
+                if let Some(src) = self.expr_slice_source(&args[0]) {
+                    return Some(src);
+                }
+                self.expr_root_var(&args[0])
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn find_live_slice_of(&self, vec_name: &str) -> Option<(String, Option<Span>)> {
+        for scope in self.scopes.iter().rev() {
+            for (name, info) in scope {
+                if info.slice_source.as_deref() == Some(vec_name) {
+                    return Some((name.clone(), info.decl_span));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn expr_region_origin(&self, expr: &Expr) -> Option<usize> {
         match &expr.kind {
             ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
@@ -150,6 +184,7 @@ impl Checker {
                         decl_region_depth: 0,
                         decl_span: Some(p.span),
                         is_let: false,
+                        slice_source: None,
                     },
                 );
             }
@@ -179,6 +214,7 @@ impl Checker {
                         decl_region_depth: 0,
                         decl_span: None,
                         is_let: false,
+                        slice_source: None,
                     },
                 );
             }
@@ -270,6 +306,11 @@ impl Checker {
                     ));
                 }
                 let origin = self.expr_region_origin(init);
+                let slice_source = if matches!(final_ty, Type::Slice(_)) {
+                    self.expr_slice_source(init)
+                } else {
+                    None
+                };
                 let decl_depth = self.regions.len();
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.insert(
@@ -281,6 +322,7 @@ impl Checker {
                             decl_region_depth: decl_depth,
                             decl_span: Some(*span),
                             is_let: !*mutable,
+                            slice_source,
                         },
                     );
                 }
@@ -300,6 +342,27 @@ impl Checker {
                             *span,
                         )),
                         Some(info) => {
+                            if let Some((slice_name, slice_span)) = self.find_live_slice_of(name) {
+                                let mut d = Diagnostic::new(
+                                    "Z2004",
+                                    format!(
+                                        "cannot reassign '{}' while slice '{}' is borrowed from it",
+                                        name, slice_name
+                                    ),
+                                    *span,
+                                )
+                                .with_help(
+                                    "finish using the slice in a narrower block before reassigning the Vec",
+                                );
+                                if let Some(sp) = slice_span {
+                                    d = d.with_note(
+                                        None,
+                                        sp,
+                                        format!("slice '{}' borrows '{}' here", slice_name, name),
+                                    );
+                                }
+                                self.diags.push(d);
+                            }
                             if let Some(val_region) = self.expr_region_origin(value)
                                 && val_region > info.decl_region_depth
                             {
@@ -549,6 +612,7 @@ impl Checker {
                             decl_region_depth: decl_depth,
                             decl_span: Some(*span),
                             is_let: false,
+                            slice_source: None,
                         },
                     );
                 }
@@ -725,6 +789,7 @@ impl Checker {
                                     decl_region_depth: decl_depth,
                                     decl_span: Some(arm.span),
                                     is_let: false,
+                                    slice_source: None,
                                 },
                             );
                         }
