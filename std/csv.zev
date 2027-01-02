@@ -1,6 +1,21 @@
 // Zero-copy RFC 4180 CSV reader and writer written in pure Zev.
 // Handles plain fields, double-quoted fields with `""` escapes, CRLF, and custom delimiters.
 
+pub struct Field {
+    pub start: i64,
+    pub end: i64,
+}
+
+impl Field {
+    pub fn len(self) -> i64 {
+        return self.end - self.start
+    }
+
+    pub fn slice_of(self, line: str) -> str {
+        return line.slice(self.start, self.end)
+    }
+}
+
 pub struct Csv {
     pub delim: i64,
 }
@@ -18,8 +33,8 @@ impl Csv {
         return Csv { delim: 9 } // '\t'
     }
 
-    // Parse one CSV line into field `(starts, ends)` byte spans. Returns field count.
-    pub fn parse_row(ref self, line: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    // Parse one CSV line into field byte spans. Returns field count.
+    pub fn parse_row(ref self, line: str, fields: mut Vec[Field]) -> i64 {
         var n = line.len()
         if n > 0 && (line.byte_at(n - 1) & 255) == 10 { n -= 1 }
         if n > 0 && (line.byte_at(n - 1) & 255) == 13 { n -= 1 }
@@ -41,13 +56,11 @@ impl Csv {
                 }
                 let end = pos
                 if pos < n { pos += 1 }
-                starts.push(start)
-                ends.push(end)
+                fields.push(Field { start: start, end: end })
                 if pos < n && (line.byte_at(pos) & 255) == self.delim {
                     pos += 1
                     if pos == n {
-                        starts.push(n)
-                        ends.push(n)
+                        fields.push(Field { start: n, end: n })
                         break
                     }
                 } else {
@@ -58,13 +71,11 @@ impl Csv {
                 while pos < n && (line.byte_at(pos) & 255) != self.delim {
                     pos += 1
                 }
-                starts.push(start)
-                ends.push(pos)
+                fields.push(Field { start: start, end: pos })
                 if pos < n && (line.byte_at(pos) & 255) == self.delim {
                     pos += 1
                     if pos == n {
-                        starts.push(n)
-                        ends.push(n)
+                        fields.push(Field { start: n, end: n })
                         break
                     }
                 } else {
@@ -72,15 +83,15 @@ impl Csv {
                 }
             }
         }
-        return starts.len()
+        return fields.len()
     }
 
     // Unescape a quoted CSV field span (`""` -> `"`) into `out`.
-    pub fn unescape_field(ref self, line: str, start: i64, end: i64, out: mut StrBuf) {
-        var i = start
-        while i < end {
+    pub fn unescape_field(ref self, line: str, field: Field, out: mut StrBuf) {
+        var i = field.start
+        while i < field.end {
             let b = line.byte_at(i) & 255
-            if b == 34 && i + 1 < end && (line.byte_at(i + 1) & 255) == 34 {
+            if b == 34 && i + 1 < field.end && (line.byte_at(i + 1) & 255) == 34 {
                 out.push_byte(34)
                 i += 2
             } else {
@@ -128,26 +139,23 @@ fn test_std_csv() -> i64 {
     let csv = Csv.default()
     let tsv = Csv.tsv()
     region arena {
-        var starts = Vec[i64].with_cap(arena, 16)
-        var ends = Vec[i64].with_cap(arena, 16)
+        var fields = Vec[Field].with_cap(arena, 16)
         let row = "zev,\"fast, \"\"safe\"\"\",2026\r\n"
-        if csv.parse_row(row, mut starts, mut ends) != 3 { return 1 }
-        if !row.slice(starts[0], ends[0]).eq("zev") { return 2 }
+        if csv.parse_row(row, mut fields) != 3 { return 1 }
+        if !fields[0].slice_of(row).eq("zev") { return 2 }
         var unesc = StrBuf.with_cap(arena, 64)
-        csv.unescape_field(row, starts[1], ends[1], mut unesc)
+        csv.unescape_field(row, fields[1], mut unesc)
         if !unesc.as_str().eq("fast, \"safe\"") { return 3 }
-        if !row.slice(starts[2], ends[2]).eq("2026") { return 4 }
+        if !fields[2].slice_of(row).eq("2026") { return 4 }
 
         // Trailing delimiter emits empty field
-        starts.clear()
-        ends.clear()
-        if csv.parse_row("a,b,", mut starts, mut ends) != 3 { return 5 }
-        if starts[2] != ends[2] { return 6 }
+        fields.clear()
+        if csv.parse_row("a,b,", mut fields) != 3 { return 5 }
+        if fields[2].len() != 0 { return 6 }
 
         // Custom delimiter (TSV)
-        starts.clear()
-        ends.clear()
-        if tsv.parse_row("x\ty\tz", mut starts, mut ends) != 3 { return 7 }
+        fields.clear()
+        if tsv.parse_row("x\ty\tz", mut fields) != 3 { return 7 }
 
         // Writer round-trip with comma and quotes
         var w = StrBuf.with_cap(arena, 64)

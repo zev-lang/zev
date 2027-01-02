@@ -298,9 +298,26 @@ impl<'a> FuncLowerer<'a> {
                     Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
                 )
             });
+            let struct_words = type_args.first().and_then(|t| {
+                if let Type::Struct(sname) = t
+                    && !self.enums.contains_key(sname)
+                {
+                    self.structs
+                        .get(sname)
+                        .map(|l| (l.size as u32).div_ceil(8).max(1))
+                } else {
+                    None
+                }
+            });
             let is_u8 = type_args.first().is_some_and(|t| matches!(t, Type::U8));
             let count = args.len() - 1;
-            let cap_words = if is_pair { count * 2 } else { count.max(1) };
+            let cap_words = if let Some(sw) = struct_words {
+                (count * sw as usize).max(sw as usize)
+            } else if is_pair {
+                count * 2
+            } else {
+                count.max(1)
+            };
             let cap = self.new_vreg();
             self.emit(Inst::ConstInt {
                 dst: cap,
@@ -319,7 +336,34 @@ impl<'a> FuncLowerer<'a> {
                 src: dst,
             });
             for elem in &args[1..] {
-                if is_pair {
+                if let Some(words) = struct_words {
+                    let elem_ty = type_args[0].clone();
+                    let src_slot = self.new_slot(words);
+                    let src_ptr = self.new_vreg();
+                    self.emit(Inst::AddrOfSlot {
+                        dst: src_ptr,
+                        slot: src_slot,
+                    });
+                    self.lower_sret_into(src_ptr, elem, &elem_ty);
+                    for w in 0..words {
+                        let val = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: val,
+                            ptr: src_ptr,
+                            offset: (w * 8) as i32,
+                        });
+                        let vp = self.new_vreg();
+                        self.emit(Inst::LoadSlot {
+                            dst: vp,
+                            slot: vec_slot,
+                        });
+                        self.emit(Inst::VecPush {
+                            vec_ptr: vp,
+                            val,
+                            is_u8: false,
+                        });
+                    }
+                } else if is_pair {
                     let (t, v) = self.lower_pair_expr(elem);
                     let vp1 = self.new_vreg();
                     self.emit(Inst::LoadSlot {

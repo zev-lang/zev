@@ -552,12 +552,14 @@ fn main() -> i64 {
         let p = items[0]
         let popped = items.pop()
         let l2 = items.len()
-        println("${e0},${l1},${s0},${s1},${sum},${tail_sum},${p.name},${popped.id},${popped.name},${l2}")
+        let lit = Vec[Item].from(r, [Item { id: 1, name: "x" }, Item { id: 2, name: "yz" }])
+        let lit_sum = item_score(lit[0]) + item_score(lit[1])
+        println("${e0},${l1},${s0},${s1},${sum},${tail_sum},${p.name},${popped.id},${popped.name},${l2},${lit_sum}")
     }
     return 0
 }
 "#;
     let (code, stdout) = run_zev_output(src);
     assert_eq!(code, 0);
-    assert_eq!(stdout, "true,2,15,35,50,35,alpha,30,gamma,1\n");
+    assert_eq!(stdout, "true,2,15,35,50,35,alpha,30,gamma,1,6\n");
 }
