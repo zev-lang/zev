@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Pre-alpha release — see Breaking Changes below.
+
+### Breaking Changes
+
+- `std.fs`: renamed `rename_path` → `rename`, `chmod_path` → `chmod`.
+- `std.str`: renamed `str_starts_with`/`str_ends_with`/`str_contains`/`str_trim` → `starts_with`/`ends_with`/`contains`/`trim`; removed `str_is_empty` (use `.is_empty()`).
+- `std.algo`: removed duplicate `vec_sort` (use `std.sort::sort_i64`).
+- `std.path`, `std.json`, `std.url`, `std.toml`: replaced flat getters with `Path`, `JsonObj`, `Url`, and `Toml` structs; consolidated `parse_i64` into `std.str`.
 
 ### Features
 
@@ -26,7 +35,13 @@
 - **UFCS `impl`-method priority & `std.str` cleanup (`528f7e4`):** Changed UFCS resolution in `src/sema/expr.rs` and `src/ir_lower/expr.rs` (`resolve_call_target`) to prefer `Type__method` over free functions of the same name. Renamed `str_starts_with`/`str_ends_with`/`str_contains`/`str_trim` to `starts_with`/`ends_with`/`contains`/`trim` (and removed unused `str_is_empty`).
 - **`std.algo` / `std.sort` deduplication (`fbc812f`):** Removed duplicate insertion-sort `vec_sort` from `std/algo.zev` in favor of `std.sort::sort_i64` (updated `test_std_algo` and the `e2e_opt_and_selfhost` fixture).
 - **`std.json` `JsonWriter` (`5318d37`):** Added `JsonWriter` (`new`, `begin`, `end`, `kv_str`, `kv_i64`, `kv_bool`) with automatic comma tracking (keeping `json_push_*`/`json_kv_*` compatible with `packages/http`).
-- **`ValueRepr` refactor in `ir_lower` (`f0162b8` + follow-up):** Added `ValueRepr` (`Scalar`, `Pair`, `Triple`, `Sret(u32)`), `value_repr`, `slot_addr_or_load`, `emit_store_words`, and `store_expr_into_slot` in `src/ir_lower/mod.rs`, plus `unwind_with_regs` in `src/ir_lower/stmt.rs`. Simplified `Stmt::Let`, `Stmt::Assign`, `lower_field_addr`, `emit_try_err_return`, and `Stmt::Return` (net `-120+` lines across `ir_lower/`).
+- **`ValueRepr` refactor in `ir_lower` (`f0162b8`, `f824019`):** Added `ValueRepr` (`Scalar`, `Pair`, `Triple`, `Sret(u32)`), `value_repr`, `slot_addr_or_load`, `emit_store_words`, and `store_expr_into_slot` in `src/ir_lower/mod.rs`, plus `unwind_with_regs` in `src/ir_lower/stmt.rs`. Simplified `Stmt::Let`, `Stmt::Assign`, `lower_field_addr`, `emit_try_err_return`, and `Stmt::Return` (net `-120+` lines across `ir_lower/`).
+- **Parser dedup & dead-code cleanup (`a1c4c11`):** Merged `Map.with_cap`/`Set.with_cap` sugar into `parse_hash_with_cap` (`src/parser/expr.rs`, `-56` lines), removed unused `cache_dir()` (`src/cache.rs`), and dropped 4 stale `#[allow(dead_code)]` attributes (`src/sema/mod.rs`, `src/diag.rs`).
+- **Embedded `zev llms` reference sync (`a0151d4`):** Documented `fn main() -> Result[i64, i64]`, `ErrorKind`/`error_kind`/`error_msg`, `Map`/`Set.with_cap`, `JsonWriter`, `str` UFCS (`trim`, `starts_with`, `ends_with`, `contains`), and `impl`-method UFCS priority in `src/diag.rs`.
+- **ASCII char literals & actionable `Z1004` hints (`f1bede9`):** Added `'a'`, `'\n'`, `'\r'`, `'\t'`, `'\\'`, `'\''`, `'"'`, `'\0'`, and `'\xHH'` literals in `src/lexer.rs` (lexing to `TokenKind::Int(byte as i64)` so they work in `match`, comparisons, and `push_byte`). Added `unknown_fn_help` (`help:` hints in human and `--json` diagnostics) for renamed/legacy helpers (`src/sema/expr.rs`). Added `e2e_char_literals_and_match` and `z1004_help_hints_for_renamed_helpers` (`tests/e2e_core.rs`).
+- **Nested JSON & `Regex.find_all` (`c428f81`):** Made `json_find_value_pos` nesting-aware in `std/json.zev`, added `JsonObj.get_obj`, `JsonObj.get_array`, and zero-copy `JsonArray` (`new`, `len`, `get_raw`, `get_str`, `get_i64`, `get_obj`). Added `Regex.find_all(text, out: mut Vec[Match]) -> i64` in `std/regex.zev`.
+- **Adversarial nested `region` escape tests (`1e07cf6`):** Added 4 tests in `tests/suite_adversarial_safety.rs` confirming `Z2006` catches escapes via `Option`, `Result`, `Slice`, and `StrBuf.as_str()` returns.
+- **x86-64 `StoreIdx` `rax` forwarding (`eb04693`):** Added `Inst::StoreIdx` to `is_used_only_next` (`src/backend/x86_64/emit/mod.rs`), eliminating 500M stack spill/reloads in `lists.zev` (`1277.1 ms` → `680.8 ms`, `1.88×` faster; `vecsum` `64.0 ms` vs C `64.4 ms`; `200/200` diff-fuzz matched `gcc`).
 
 ### Fixes
 
