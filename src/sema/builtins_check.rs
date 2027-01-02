@@ -153,31 +153,6 @@ impl Checker {
                         return Some(None);
                     }
                     _ => {
-                        if matches!(callee, "push" | "pop" | "clear")
-                            && let Some(vec_name) = self.expr_root_var(&args[0])
-                            && let Some((slice_name, slice_span)) =
-                                self.find_live_slice_of(&vec_name)
-                        {
-                            let mut d = Diagnostic::new(
-                                "Z2004",
-                                format!(
-                                    "cannot call '{}' on '{}' while slice '{}' is borrowed from it",
-                                    callee, vec_name, slice_name
-                                ),
-                                expr.span,
-                            )
-                            .with_help(
-                                "finish using the slice in a narrower block before mutating the Vec",
-                            );
-                            if let Some(sp) = slice_span {
-                                d = d.with_note(
-                                    None,
-                                    sp,
-                                    format!("slice '{}' borrows '{}' here", slice_name, vec_name),
-                                );
-                            }
-                            self.diags.push(d);
-                        }
                         let mapped = match callee {
                             "len" => "vec_len",
                             "cap" => "vec_cap",
@@ -482,6 +457,7 @@ impl Checker {
                 ));
                 return Some(Some(Type::Unit));
             }
+            self.check_vec_mut_not_sliced(callee, &args[0], expr.span);
             let vt = self.check_expr(&args[0]);
             let elem_ty = match vt {
                 Some(Type::Mut(ref inner)) => match inner.as_ref() {
@@ -653,6 +629,7 @@ impl Checker {
                 ));
                 return Some(Some(Type::Unit));
             }
+            self.check_vec_mut_not_sliced(callee, &args[0], expr.span);
             let vt = self.check_expr(&args[0]);
             let ok = matches!(vt, Some(Type::Mut(ref t)) if matches!(t.as_ref(), Type::Vec(_)))
                 || (dot_vec_sugar
@@ -676,6 +653,7 @@ impl Checker {
                 ));
                 return Some(None);
             }
+            self.check_vec_mut_not_sliced(callee, &args[0], expr.span);
             let vt = self.check_expr(&args[0]);
             let elem = match vt {
                 Some(Type::Mut(ref inner)) => match inner.as_ref() {

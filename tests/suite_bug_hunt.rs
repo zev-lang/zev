@@ -1,0 +1,173 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+mod common;
+
+use common::run_zev_output;
+use zev::check_source;
+
+fn assert_rejected(name: &str, src: &str, expected_code: &str) {
+    match check_source(src) {
+        Ok(_) => panic!(
+            "[{}] expected rejection ({}), but check_source succeeded!",
+            name, expected_code
+        ),
+        Err(diags) => {
+            assert!(
+                diags.iter().any(|d| d.code == expected_code),
+                "[{}] expected diagnostic '{}', got: {:?}",
+                name,
+                expected_code,
+                diags
+            );
+        }
+    }
+}
+
+#[test]
+fn bug_hunt_defer_runs_on_try_result_and_option_multi_frame() {
+    let src = r#"
+fn inner_err() -> Result[i64, i64] {
+    defer { println("inner_err_defer") }
+    return Err(9)
+}
+
+fn mid_try() -> Result[i64, i64] {
+    defer { println("mid_outer") }
+    region r {
+        defer { println("mid_inner") }
+        let v = inner_err()?
+        return Ok(v)
+    }
+}
+
+fn opt_none() -> Option[i64] {
+    defer { println("opt_none_defer") }
+    return None
+}
+
+fn opt_mid() -> Option[i64] {
+    defer { println("opt_mid_defer") }
+    let x = opt_none()?
+    return Some(x)
+}
+
+fn main() -> i64 {
+    match mid_try() {
+        Ok(_) => { return 1 }
+        Err(e) => { println("err=$e") }
+    }
+    match opt_mid() {
+        Some(_) => { return 2 }
+        None => { println("none") }
+    }
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout,
+        "inner_err_defer\nmid_inner\nmid_outer\nerr=9\nopt_none_defer\nopt_mid_defer\nnone\n"
+    );
+}
+
+#[test]
+fn bug_hunt_nan_and_float_condbr_consistency() {
+    let src = r#"
+fn classify(x: f64) -> i64 {
+    var mask: i64 = 0
+    if x == x { mask += 1 }
+    if x != x { mask += 2 }
+    if x < 1.0 { mask += 4 }
+    if x <= 1.0 { mask += 8 }
+    if x > 1.0 { mask += 16 }
+    if x >= 1.0 { mask += 32 }
+    return mask
+}
+
+fn main() -> i64 {
+    let z: f64 = 0.0
+    let nan: f64 = z / z
+    println("${classify(nan)},${classify(0.0)},${classify(1.0)},${classify(2.0)}")
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    // NaN: only != (2)
+    // 0.0: ==(1) + <(4) + <=(8) = 13
+    // 1.0: ==(1) + <=(8) + >=(32) = 41
+    // 2.0: ==(1) + >(16) + >=(32) = 49
+    assert_eq!(stdout, "2,13,41,49\n");
+}
+
+#[test]
+fn bug_hunt_safety_rejects_escape_and_aliasing_variants() {
+    // Escaping a Slice[T] via function return from a region.
+    assert_rejected(
+        "return_slice_from_region",
+        r#"
+fn bad() -> Slice[i64] {
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(1)
+        return v.slice(0, 1)
+    }
+}
+fn main() -> i64 { return 0 }
+"#,
+        "Z2006",
+    );
+
+    // Escaping a Vec[T] via Option::Some return from a region.
+    assert_rejected(
+        "return_option_vec_from_region",
+        r#"
+fn bad() -> Option[Vec[i64]] {
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(1)
+        return Some(v)
+    }
+}
+fn main() -> i64 { return 0 }
+"#,
+        "Z2006",
+    );
+
+    // Passing vec_push(mut v, ...) while a slice of v is live (function-call form).
+    assert_rejected(
+        "vec_push_fn_while_slice_live",
+        r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 2)
+        v.push(1)
+        let s = v.slice(0, 1)
+        vec_push(mut v, 2)
+        return s[0]
+    }
+}
+"#,
+        "Z2004",
+    );
+
+    // Rebinding a Vec via another variable alias is still caught via slice_source.
+    assert_rejected(
+        "subslice_blocks_vec_push",
+        r#"
+fn main() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(1)
+        v.push(2)
+        let a = v.slice(0, 2)
+        let b = a.slice(0, 1)
+        v.push(3)
+        return b[0]
+    }
+}
+"#,
+        "Z2004",
+    );
+}

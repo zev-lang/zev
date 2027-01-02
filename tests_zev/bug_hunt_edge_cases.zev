@@ -1,0 +1,224 @@
+fn record(log: mut Vec[i64], tag: i64) {
+    log.push(tag)
+}
+
+fn fail_inner(log: mut Vec[i64], code: i64) -> Result[i64, i64] {
+    defer {
+        record(mut log, 10)
+    }
+    return Err(code)
+}
+
+fn propagate_chain(log: mut Vec[i64], should_fail: bool) -> Result[i64, i64] {
+    defer {
+        record(mut log, 1)
+    }
+    region r1 {
+        defer {
+            record(mut log, 2)
+        }
+        if should_fail {
+            let x = fail_inner(mut log, 77)?
+            return Ok(x)
+        }
+        record(mut log, 3)
+        return Ok(42)
+    }
+}
+
+@test
+fn test_defer_try_chain_lifo_and_ok_path() -> i64 {
+    region r {
+        var log = Vec[i64].with_cap(r, 16)
+        match propagate_chain(mut log, true) {
+            Ok(_) => { return 1 }
+            Err(e) => {
+                if e != 77 {
+                    return 2
+                }
+            }
+        }
+        // fail_inner defer (10), then propagate_chain inner (2), then outer (1)
+        if log.len() != 3 || log[0] != 10 || log[1] != 2 || log[2] != 1 {
+            return 3
+        }
+        var ok_log = Vec[i64].with_cap(r, 16)
+        match propagate_chain(mut ok_log, false) {
+            Ok(v) => {
+                if v != 42 {
+                    return 4
+                }
+            }
+            Err(_) => { return 5 }
+        }
+        // body (3), inner defer (2), outer defer (1)
+        if ok_log.len() != 3 || ok_log[0] != 3 || ok_log[1] != 2 || ok_log[2] != 1 {
+            return 6
+        }
+        return 0
+    }
+}
+
+@test
+fn test_nan_and_negative_zero_comparisons() -> i64 {
+    let zero: f64 = 0.0
+    let neg_zero: f64 = -0.0
+    let nan: f64 = zero / zero
+
+    if !(zero == neg_zero) {
+        return 1
+    }
+    if zero != neg_zero {
+        return 2
+    }
+    // Every ordered comparison with NaN must be false; != must be true.
+    if nan == nan {
+        return 3
+    }
+    if !(nan != nan) {
+        return 4
+    }
+    if nan < 0.0 || nan <= 0.0 || nan > 0.0 || nan >= 0.0 {
+        return 5
+    }
+    if nan < nan || nan <= nan || nan > nan || nan >= nan {
+        return 6
+    }
+    var fired = 0
+    if !(nan < 1.0) {
+        fired += 1
+    }
+    if !(nan >= 1.0) {
+        fired += 1
+    }
+    if fired != 2 {
+        return 7
+    }
+    return 0
+}
+
+@test
+fn test_div_rem_under_register_pressure() -> i64 {
+    var i: i64 = 1
+    var acc: i64 = 0
+    while i <= 25 {
+        let a = i * 17 + 3
+        let b = i * 13 + 5
+        let c = i * 7 + 11
+        let d = i * 3 + 2
+        let q1 = a / d
+        let r1 = a % d
+        let q2 = b / (i + 1)
+        let r2 = b % (i + 1)
+        let q3 = c / (d + 1)
+        let r3 = c % (d + 1)
+        if q1 * d + r1 != a {
+            return 1
+        }
+        if q2 * (i + 1) + r2 != b {
+            return 2
+        }
+        if q3 * (d + 1) + r3 != c {
+            return 3
+        }
+        acc = acc + q1 + r1 + q2 + r2 + q3 + r3
+        i += 1
+    }
+    if acc <= 0 {
+        return 4
+    }
+    return 0
+}
+
+@test
+fn test_vec_growth_and_scoped_slices() -> i64 {
+    region r {
+        var v = Vec[i64].with_cap(r, 2)
+        var i: i64 = 0
+        while i < 64 {
+            v.push(i * 3)
+            i += 1
+        }
+        var snap: i64 = 0
+        if true {
+            let s = v.slice(10, 20)
+            let sub = s.slice(2, 5)
+            snap = sub[0] + sub[1] + sub[2]
+        }
+        // After slice scope ends, further growth must remain valid.
+        v.push(999)
+        if v.len() != 65 || v[64] != 999 {
+            return 1
+        }
+        // (12 + 13 + 14) * 3 = 117
+        if snap != 117 {
+            return 2
+        }
+        return 0
+    }
+}
+
+@test
+fn test_signed_unsigned_narrowing_casts() -> i64 {
+    let neg: i64 = -1
+    let as_u8: u64 = (neg as u8) as u64
+    let as_i8: i64 = (neg as i8) as i64
+    let as_u16: u64 = (neg as u16) as u64
+    let as_i16: i64 = (neg as i16) as i64
+    let as_u32: u64 = (neg as u32) as u64
+    let as_i32: i64 = (neg as i32) as i64
+
+    if as_u8 != 255 as u64 {
+        return 1
+    }
+    if as_i8 != -1 {
+        return 2
+    }
+    if as_u16 != 65535 as u64 {
+        return 3
+    }
+    if as_i16 != -1 {
+        return 4
+    }
+    if as_u32 != 4294967295 as u64 {
+        return 5
+    }
+    if as_i32 != -1 {
+        return 6
+    }
+    return 0
+}
+
+@test
+fn test_loop_defer_nested_continue_break() -> i64 {
+    region r {
+        var log = Vec[i64].with_cap(r, 32)
+        var i: i64 = 0
+        while i < 5 {
+            defer {
+                record(mut log, 100 + i)
+            }
+            if i == 1 {
+                i += 1
+                continue
+            }
+            if i == 3 {
+                i += 1
+                break
+            }
+            record(mut log, i)
+            i += 1
+        }
+        // i=0: push 0, defer 101
+        // i=1: i->2, continue, defer 102
+        // i=2: push 2, defer 103
+        // i=3: i->4, break, defer 104
+        if log.len() != 6 {
+            return 1
+        }
+        if log[0] != 0 || log[1] != 101 || log[2] != 102 || log[3] != 2 || log[4] != 103 || log[5] != 104 {
+            return 2
+        }
+        return 0
+    }
+}

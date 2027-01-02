@@ -119,6 +119,30 @@ impl Checker {
         None
     }
 
+    pub(super) fn check_vec_mut_not_sliced(&mut self, callee: &str, vec_arg: &Expr, span: Span) {
+        if let Some(vec_name) = self.expr_root_var(vec_arg)
+            && let Some((slice_name, slice_span)) = self.find_live_slice_of(&vec_name)
+        {
+            let mut d = Diagnostic::new(
+                "Z2004",
+                format!(
+                    "cannot call '{}' on '{}' while slice '{}' is borrowed from it",
+                    callee, vec_name, slice_name
+                ),
+                span,
+            )
+            .with_help("finish using the slice in a narrower block before mutating the Vec");
+            if let Some(sp) = slice_span {
+                d = d.with_note(
+                    None,
+                    sp,
+                    format!("slice '{}' borrows '{}' here", slice_name, vec_name),
+                );
+            }
+            self.diags.push(d);
+        }
+    }
+
     pub(super) fn expr_region_origin(&self, expr: &Expr) -> Option<usize> {
         match &expr.kind {
             ExprKind::Ident(name) => self.lookup_var(name).and_then(|v| v.region_depth),
@@ -155,7 +179,10 @@ impl Checker {
                 if callee == "sbuf_as_str"
                     || callee == "as_str"
                     || callee == "str_slice"
-                    || callee == "slice" =>
+                    || callee == "slice"
+                    || callee == "Some"
+                    || callee == "Ok"
+                    || callee == "Err" =>
             {
                 args.first().and_then(|a| self.expr_region_origin(a))
             }
