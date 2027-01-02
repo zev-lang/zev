@@ -62,6 +62,25 @@ impl<'a> FuncLowerer<'a> {
                 },
                 Type::StrBuf => match callee {
                     "len" => "sbuf_len",
+                    "is_empty" => {
+                        let buf_ptr = self.lower_expr(a0);
+                        let len = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: len,
+                            ptr: buf_ptr,
+                            offset: 8,
+                        });
+                        let zero = self.new_vreg();
+                        self.emit(Inst::ConstInt { dst: zero, val: 0 });
+                        let dst = self.new_vreg();
+                        self.emit(Inst::Cmp {
+                            dst,
+                            op: CmpOp::Eq,
+                            lhs: len,
+                            rhs: zero,
+                        });
+                        return Some(dst);
+                    }
                     "push_str" => "sbuf_push_str",
                     "push_byte" => "sbuf_push_byte",
                     "clear" => "sbuf_clear",
@@ -91,6 +110,19 @@ impl<'a> FuncLowerer<'a> {
                     "len" => {
                         let (_p, l) = self.lower_pair_expr(a0);
                         return Some(l);
+                    }
+                    "eq" => {
+                        let (a_ptr, a_len) = self.lower_pair_expr(a0);
+                        let (b_ptr, b_len) = self.lower_pair_expr(&args[1]);
+                        let dst = self.new_vreg();
+                        self.emit(Inst::StrEq {
+                            dst,
+                            a_ptr,
+                            a_len,
+                            b_ptr,
+                            b_len,
+                        });
+                        return Some(dst);
                     }
                     "is_empty" => {
                         let (_p, l) = self.lower_pair_expr(a0);

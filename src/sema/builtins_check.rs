@@ -75,6 +75,22 @@ impl Checker {
                         None
                     }
                 }
+                ExprKind::Call { callee: fn_name, args: fargs, .. } => {
+                    if let Some(sig) = self.funcs.get(fn_name) {
+                        Some(match &sig.ret_ty {
+                            Type::Ref(inner) | Type::Mut(inner) => inner.as_ref().clone(),
+                            other => other.clone(),
+                        })
+                    } else if let Some(rt) = crate::builtins::return_type(fn_name) {
+                        Some(rt)
+                    } else if fn_name == "as_str" && fargs.len() == 1 {
+                        Some(Type::Str)
+                    } else if fn_name == "slice" && fargs.len() == 3 {
+                        self.check_expr(&fargs[0])
+                    } else {
+                        None
+                    }
+                }
                 ExprKind::Str(_) | ExprKind::StrInterp(_) => Some(Type::Str),
                 ExprKind::Try(inner) => match &inner.kind {
                     ExprKind::Call {
@@ -216,12 +232,23 @@ impl Checker {
                     }
                 }
             } else if let Some(Type::Str) = recv_ty
-                && matches!(callee, "len" | "is_empty" | "byte_at")
+                && matches!(callee, "len" | "is_empty" | "byte_at" | "slice" | "eq")
             {
                 self.check_expr(&args[0]);
                 match callee {
                     "len" if args.len() == 1 => return Some(Some(Type::I64)),
                     "is_empty" if args.len() == 1 => return Some(Some(Type::Bool)),
+                    "eq" if args.len() == 2 => {
+                        let t = self.check_expr(&args[1]);
+                        if t != Some(Type::Str) {
+                            self.diags.push(Diagnostic::new(
+                                "Z1005",
+                                "'eq' on 'str' expects 'str'",
+                                args[1].span,
+                            ));
+                        }
+                        return Some(Some(Type::Bool));
+                    }
                     "byte_at" if args.len() == 2 => {
                         let t = self.check_expr(&args[1]);
                         if t != Some(Type::I64) {
@@ -232,6 +259,24 @@ impl Checker {
                             ));
                         }
                         return Some(Some(Type::I64));
+                    }
+                    "slice" if args.len() == 3 => {
+                        for (idx, a) in args[1..3].iter().enumerate() {
+                            if let Some(t) = self.check_expr(a)
+                                && t != Type::I64
+                            {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1005",
+                                    format!(
+                                        "'slice' bound {} must be 'i64', found '{}'",
+                                        idx + 1,
+                                        t.name()
+                                    ),
+                                    a.span,
+                                ));
+                            }
+                        }
+                        return Some(Some(Type::Str));
                     }
                     _ => {
                         self.diags.push(Diagnostic::new(
@@ -245,11 +290,12 @@ impl Checker {
             } else if let Some(Type::StrBuf) = recv_ty
                 && matches!(
                     callee,
-                    "len" | "clear" | "as_str" | "push_str" | "push_byte"
+                    "len" | "is_empty" | "clear" | "as_str" | "push_str" | "push_byte"
                 )
             {
                 let ret = match callee {
                     "len" if args.len() == 1 => Some(Type::I64),
+                    "is_empty" if args.len() == 1 => Some(Type::Bool),
                     "clear" if args.len() == 1 => Some(Type::Unit),
                     "as_str" if args.len() == 1 => Some(Type::Str),
                     "push_str" if args.len() == 2 => {

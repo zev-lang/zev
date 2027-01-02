@@ -50,6 +50,21 @@ impl<'a> FuncLowerer<'a> {
             {
                 Type::Str
             }
+            ExprKind::Call { callee, args, .. }
+                if callee == "as_str"
+                    && !self.func_param_tys.contains_key("as_str")
+                    && args.len() == 1 =>
+            {
+                Type::Str
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "slice"
+                    && !self.func_param_tys.contains_key("slice")
+                    && args.len() == 3
+                    && self.infer_pair_type(&args[0]) == Type::Str =>
+            {
+                Type::Str
+            }
             ExprKind::Call { callee, .. } if crate::builtins::return_type(callee).is_some() => {
                 crate::builtins::return_type(callee).unwrap()
             }

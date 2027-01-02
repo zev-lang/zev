@@ -35,6 +35,22 @@ impl<'a> FuncLowerer<'a> {
                         let (ptr, len) = self.lower_pair_expr(&args[0]);
                         (ptr, len, is_u8)
                     }
+                    Type::Str => {
+                        let (ptr, len) = self.lower_pair_expr(&args[0]);
+                        let start = self.lower_expr(&args[1]);
+                        let end = self.lower_expr(&args[2]);
+                        let dst_ptr = self.new_vreg();
+                        let dst_len = self.new_vreg();
+                        self.emit(Inst::StrSlice {
+                            dst_ptr,
+                            dst_len,
+                            ptr,
+                            len,
+                            start,
+                            end,
+                        });
+                        return Some((dst_ptr, dst_len));
+                    }
                     other => panic!("unexpected slice receiver type: {:?}", other),
                 };
                 let start = self.lower_expr(&args[1]);

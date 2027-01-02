@@ -7,6 +7,7 @@
 - **2-word `enum` payloads in `Option[T]` and `Result[T, E]`:** Added `Type::Enum(_)` to `is_option_result_payload()` and `is_triple_ty()` (`src/ast.rs`), updated `lower_triple_expr` (`src/ir_lower/pair/sret_triple.rs`) and `match` arm binding (`src/ir_lower/stmt.rs`), and fixed `infer_expr_type`/`infer_pair_type` for `vec_new`/`vec_get` on enum vectors (`src/ir_lower/stmt.rs`, `src/ir_lower/pair/mod.rs`). Extended `bug_hunt_norm_ty_enum_in_compound_types` to cover `Option[VmOp]` and `Result[VmOp, i64]`.
 - **Wrapping 32-bit helpers in `std.bits`:** Added `wrap_add_u32`, `wrap_sub_u32`, `wrap_mul_u32`, `rotl32`, and `rotr32` with unit tests (`test_std_bits_u32`).
 - **`std.sha256`:** Added pure-Zev FIPS 180-4 SHA-256 (`sha256_bytes`, `sha256_str`) with empty-string and `"abc"` test vectors (`test_std_sha256_vectors`).
+- **Uniform `str` / `StrBuf` dot-methods:** Added `str.slice(start, end)`, `str.eq(other)`, `StrBuf.is_empty()`, and enabled dot-method chaining on call results returning `str`, `StrBuf`, `Vec`, or `Slice` (e.g. `b.as_str().len()`, `sbuf_as_str(ref b).slice(1, 4)`). Added `str_trim` and `str_parse_i64` to `std.str`. Added regression test `bug_hunt_str_and_sbuf_dot_methods` and unit test `test_std_str_trim_and_parse_i64`.
 
 ### Fixes
 

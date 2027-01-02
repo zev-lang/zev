@@ -433,3 +433,30 @@ fn main() -> i64 {
     assert_eq!(code, 0);
     assert_eq!(stdout, "11,100,2,-1\n");
 }
+
+#[test]
+fn bug_hunt_str_and_sbuf_dot_methods() {
+    let src = r#"
+pub const BASE_OFFSET: i64 = 1
+
+fn main() -> i64 {
+    region r {
+        var b = StrBuf.with_cap(r, 32)
+        let e1 = b.is_empty()
+        b.push_str("hello")
+        let e2 = b.is_empty()
+        let l1 = b.as_str().len()
+        let l2 = sbuf_as_str(ref b).len()
+        let sub = sbuf_as_str(ref b).slice(BASE_OFFSET, 4)
+        let l3 = sub.len()
+        let eq = sub.eq("ell")
+        let ch = sub.slice(0, 2).byte_at(0)
+        println("${e1},${e2},${l1},${l2},${l3},${eq},${sub},${ch}")
+    }
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "1,0,5,5,3,1,ell,101\n");
+}

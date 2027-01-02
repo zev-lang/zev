@@ -152,11 +152,20 @@ impl<'a> FuncLowerer<'a> {
                 match self.infer_expr_type(&args[0]) {
                     Type::Ref(inner) | Type::Mut(inner) => match *inner {
                         Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem),
+                        Type::Str => Type::Str,
                         _ => Type::I64,
                     },
                     Type::Vec(elem) | Type::Slice(elem) => Type::Slice(elem),
+                    Type::Str => Type::Str,
                     _ => Type::I64,
                 }
+            }
+            ExprKind::Call { callee, args, .. }
+                if callee == "as_str"
+                    && !self.func_param_tys.contains_key("as_str")
+                    && args.len() == 1 =>
+            {
+                Type::Str
             }
             ExprKind::Call { callee, args, .. }
                 if callee == "is_empty"
