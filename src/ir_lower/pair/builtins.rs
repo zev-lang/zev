@@ -16,9 +16,13 @@ impl<'a> FuncLowerer<'a> {
                     Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
                     other => other,
                 };
-                let (base_ptr, base_len, is_u8) = match base_ty {
+                let (base_ptr, base_len, is_u8, is_pair) = match base_ty {
                     Type::Vec(elem) => {
                         let is_u8 = matches!(elem.as_ref(), Type::U8);
+                        let is_pair = matches!(
+                            elem.as_ref(),
+                            Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                        );
                         let vec_ptr = self.lower_expr(&args[0]);
                         let data_ptr = self.new_vreg();
                         self.emit(Inst::LoadMem {
@@ -26,14 +30,34 @@ impl<'a> FuncLowerer<'a> {
                             ptr: vec_ptr,
                             offset: 0,
                         });
-                        let len = self.new_vreg();
-                        self.emit(Inst::VecLen { dst: len, vec_ptr });
-                        (data_ptr, len, is_u8)
+                        let raw_len = self.new_vreg();
+                        self.emit(Inst::VecLen {
+                            dst: raw_len,
+                            vec_ptr,
+                        });
+                        let len = if is_pair {
+                            let one = self.new_vreg();
+                            self.emit(Inst::ConstInt { dst: one, val: 1 });
+                            let half = self.new_vreg();
+                            self.emit(Inst::Shr {
+                                dst: half,
+                                lhs: raw_len,
+                                rhs: one,
+                            });
+                            half
+                        } else {
+                            raw_len
+                        };
+                        (data_ptr, len, is_u8, is_pair)
                     }
                     Type::Slice(elem) => {
                         let is_u8 = matches!(elem.as_ref(), Type::U8);
+                        let is_pair = matches!(
+                            elem.as_ref(),
+                            Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                        );
                         let (ptr, len) = self.lower_pair_expr(&args[0]);
-                        (ptr, len, is_u8)
+                        (ptr, len, is_u8, is_pair)
                     }
                     Type::Str => {
                         let (ptr, len) = self.lower_pair_expr(&args[0]);
@@ -82,13 +106,16 @@ impl<'a> FuncLowerer<'a> {
                 let byte_off = if is_u8 {
                     start
                 } else {
-                    let three = self.new_vreg();
-                    self.emit(Inst::ConstInt { dst: three, val: 3 });
+                    let shift = self.new_vreg();
+                    self.emit(Inst::ConstInt {
+                        dst: shift,
+                        val: if is_pair { 4 } else { 3 },
+                    });
                     let off = self.new_vreg();
                     self.emit(Inst::Shl {
                         dst: off,
                         lhs: start,
-                        rhs: three,
+                        rhs: shift,
                     });
                     off
                 };
@@ -218,6 +245,44 @@ impl<'a> FuncLowerer<'a> {
                 (dst_tag, dst_val)
             }
             ExprKind::Call { callee, args, .. } if callee == "vec_get" => {
+                let a0_ty = self.infer_expr_type(&args[0]);
+                let base_ty = match &a0_ty {
+                    Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
+                    other => other,
+                };
+                if matches!(base_ty, Type::Slice(_)) {
+                    let (ptr, len) = self.lower_pair_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    self.emit(Inst::BoundsCheck { idx, len });
+                    let four = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: four, val: 4 });
+                    let byte_off = self.new_vreg();
+                    self.emit(Inst::Shl {
+                        dst: byte_off,
+                        lhs: idx,
+                        rhs: four,
+                    });
+                    let elem_ptr = self.new_vreg();
+                    self.emit(Inst::Add {
+                        dst: elem_ptr,
+                        lhs: ptr,
+                        rhs: byte_off,
+                        check_overflow: false,
+                    });
+                    let a = self.new_vreg();
+                    let b = self.new_vreg();
+                    self.emit(Inst::LoadMem {
+                        dst: a,
+                        ptr: elem_ptr,
+                        offset: 0,
+                    });
+                    self.emit(Inst::LoadMem {
+                        dst: b,
+                        ptr: elem_ptr,
+                        offset: 8,
+                    });
+                    return Some((a, b));
+                }
                 let vec_ptr = self.lower_expr(&args[0]);
                 let idx = self.lower_expr(&args[1]);
                 let one = self.new_vreg();

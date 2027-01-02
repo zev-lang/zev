@@ -460,3 +460,54 @@ fn main() -> i64 {
     assert_eq!(code, 0);
     assert_eq!(stdout, "1,0,5,5,3,1,ell,101\n");
 }
+
+#[test]
+fn bug_hunt_slice_enum_and_str() {
+    let src = r#"
+pub enum Op {
+    A,
+    B,
+    C(i64),
+}
+
+fn sum_ops(s: Slice[Op]) -> i64 {
+    var acc = 0
+    for i in 0..s.len() {
+        match s[i] {
+            Op.A => { acc += 1 }
+            Op.B => { acc += 10 }
+            Op.C(v) => { acc += v }
+        }
+    }
+    return acc
+}
+
+fn check_strs(s: Slice[str]) -> i64 {
+    if s.len() != 2 { return 1 }
+    if !s[0].eq("beta") { return 2 }
+    if !s[1].eq("gamma") { return 3 }
+    return 0
+}
+
+fn main() -> i64 {
+    region r {
+        var ops = Vec[Op].with_cap(r, 4)
+        ops.push(Op.A)
+        ops.push(Op.B)
+        ops.push(Op.C(100))
+        let all = ops.slice(0, 3)
+        let tail = all.slice(1, 3)
+        var words = Vec[str].with_cap(r, 4)
+        words.push("alpha")
+        words.push("beta")
+        words.push("gamma")
+        let ws = words.slice(1, 3)
+        println("${sum_ops(all)},${sum_ops(tail)},${check_strs(ws)}")
+    }
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "111,110,0\n");
+}

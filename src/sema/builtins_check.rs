@@ -72,11 +72,16 @@ impl Checker {
                     }
                     "slice" if args.len() == 3 => {
                         self.check_expr(&args[0]);
-                        if !elem.is_word_scalar() {
+                        if !elem.is_word_scalar()
+                            && !matches!(
+                                elem.as_ref(),
+                                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                            )
+                        {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "Slice[T] currently supports scalar element types, found '{}'",
+                                    "Slice[T] currently supports scalar and 2-word (str, Option, Result, enum) element types, found '{}'",
                                     elem.name()
                                 ),
                                 expr.span,

@@ -95,6 +95,12 @@ impl Checker {
                 if callee == "unwrap_or" && args.len() == 2 {
                     return self.peek_recv_type(&args[1]);
                 }
+                if matches!(callee.as_str(), "vec_get" | "vec_pop") && !args.is_empty() {
+                    return match self.peek_recv_type(&args[0])? {
+                        Type::Vec(elem) | Type::Slice(elem) => Some(*elem),
+                        _ => None,
+                    };
+                }
                 if let Some(a0) = args.first()
                     && let Some(rty) = self.peek_recv_type(a0)
                     && let Some(tname) = rty.method_type_name()
