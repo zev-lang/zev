@@ -63,19 +63,6 @@ pub fn vec_reverse(v: mut Vec[i64]) {
     }
 }
 
-pub fn vec_sort(v: mut Vec[i64]) {
-    let n = v.len()
-    for i in 1..n {
-        let key = v[i]
-        var j = i - 1
-        while j >= 0 && v[j] > key {
-            v[j + 1] = v[j]
-            j -= 1
-        }
-        v[j + 1] = key
-    }
-}
-
 pub fn vec_binary_search(v: ref Vec[i64], target: i64) -> Option[i64] {
     var lo = 0
     var hi = v.len() - 1
@@ -115,19 +102,20 @@ fn test_std_algo() -> i64 {
             return 4
         }
 
-        vec_sort(mut v)
-        if v[0] != 10 || v[3] != 40 {
-            return 5
-        }
-        if unwrap_or(vec_binary_search(v, 30), -1) != 2 {
+        var s = Vec[i64].with_cap(arena, 8)
+        s.push(10)
+        s.push(20)
+        s.push(30)
+        s.push(40)
+        if unwrap_or(vec_binary_search(s, 30), -1) != 2 {
             return 6
         }
-        if is_some(vec_binary_search(v, 25)) {
+        if is_some(vec_binary_search(s, 25)) {
             return 7
         }
 
-        vec_reverse(mut v)
-        if v[0] != 40 || v[3] != 10 {
+        vec_reverse(mut s)
+        if s[0] != 40 || s[3] != 10 {
             return 8
         }
         return 0

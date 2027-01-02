@@ -1497,12 +1497,15 @@ fn main() -> i64 {
         if unwrap_or(vec_max(ref v), -1) != 40 { return 3 }
         if unwrap_or(vec_find(ref v, 30), -1) != 2 { return 4 }
         if !vec_contains(ref v, 10) || vec_contains(ref v, 99) { return 5 }
-        vec_sort(mut v)
-        if vec_get(ref v, 0) != 10 || vec_get(ref v, 3) != 40 { return 6 }
-        if unwrap_or(vec_binary_search(ref v, 30), -1) != 2 { return 7 }
-        if is_some(vec_binary_search(ref v, 99)) { return 8 }
-        vec_reverse(mut v)
-        if vec_get(ref v, 0) != 40 || vec_get(ref v, 3) != 10 { return 9 }
+        var s = vec_new[i64](r, 16)
+        vec_push(mut s, 10)
+        vec_push(mut s, 20)
+        vec_push(mut s, 30)
+        vec_push(mut s, 40)
+        if unwrap_or(vec_binary_search(ref s, 30), -1) != 2 { return 7 }
+        if is_some(vec_binary_search(ref s, 99)) { return 8 }
+        vec_reverse(mut s)
+        if vec_get(ref s, 0) != 40 || vec_get(ref s, 3) != 10 { return 9 }
         return 0
     }
     return 99
