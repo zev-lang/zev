@@ -122,7 +122,10 @@ impl<'a> FuncLowerer<'a> {
                 type_args,
                 args,
             } if callee == "vec_new" || callee == "vec_filled" || callee == "vec_from" => {
-                let elem = type_args.first().cloned().unwrap_or(Type::I64);
+                let elem = type_args
+                    .first()
+                    .map(|t| super::norm_enum_ty(t, self.enums))
+                    .unwrap_or(Type::I64);
                 Type::Vec(Box::new(elem))
             }
             ExprKind::Call { callee, args, .. }
@@ -982,7 +985,7 @@ impl<'a> FuncLowerer<'a> {
                                                 Type::Struct(sname),
                                             );
                                         }
-                                        Type::Str => {
+                                        pty @ (Type::Str | Type::Enum(_)) => {
                                             let p = self.new_vreg();
                                             let l = self.new_vreg();
                                             self.emit(Inst::LoadMem {
@@ -1011,7 +1014,7 @@ impl<'a> FuncLowerer<'a> {
                                                 offset: 8,
                                                 src: l,
                                             });
-                                            self.define_var(bname.clone(), bslot, Type::Str);
+                                            self.define_var(bname.clone(), bslot, pty);
                                         }
                                         other => {
                                             let v = self.new_vreg();
@@ -1029,7 +1032,7 @@ impl<'a> FuncLowerer<'a> {
                                         }
                                     }
                                 } else if let Some(pv) = scrut_payload {
-                                    if effective_pty == Type::Str
+                                    if matches!(effective_pty, Type::Str | Type::Enum(_))
                                         && let Some(lv) = scrut_len
                                     {
                                         let bslot = self.new_slot(2);
@@ -1048,7 +1051,7 @@ impl<'a> FuncLowerer<'a> {
                                             offset: 8,
                                             src: lv,
                                         });
-                                        self.define_var(bname.clone(), bslot, Type::Str);
+                                        self.define_var(bname.clone(), bslot, effective_pty);
                                     } else {
                                         let bslot = self.new_slot(1);
                                         self.emit(Inst::StoreSlot {

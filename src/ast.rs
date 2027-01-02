@@ -143,7 +143,7 @@ impl Type {
     }
 
     pub fn is_option_result_payload(&self) -> bool {
-        self.is_word_scalar() || matches!(self, Type::Str | Type::Struct(_))
+        self.is_word_scalar() || matches!(self, Type::Str | Type::Struct(_) | Type::Enum(_))
     }
 
     pub fn is_triple_ty(&self) -> bool {
@@ -151,9 +151,10 @@ impl Type {
             return false;
         }
         match self {
-            Type::Option(inner) => matches!(inner.as_ref(), Type::Str),
+            Type::Option(inner) => matches!(inner.as_ref(), Type::Str | Type::Enum(_)),
             Type::Result(ok, err) => {
-                matches!(ok.as_ref(), Type::Str) || matches!(err.as_ref(), Type::Str)
+                matches!(ok.as_ref(), Type::Str | Type::Enum(_))
+                    || matches!(err.as_ref(), Type::Str | Type::Enum(_))
             }
             _ => false,
         }

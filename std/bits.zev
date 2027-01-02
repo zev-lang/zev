@@ -24,6 +24,59 @@ pub fn popcount(x: i64) -> i64 {
     return count
 }
 
+pub fn wrap_add_u32(a: i64, b: i64) -> i64 {
+    return (a + b) & 4294967295
+}
+
+pub fn wrap_sub_u32(a: i64, b: i64) -> i64 {
+    return (a - b) & 4294967295
+}
+
+pub fn wrap_mul_u32(a: i64, b: i64) -> i64 {
+    return (((a as u64) * (b as u64)) as i64) & 4294967295
+}
+
+pub fn rotl32(x: i64, n: i64) -> i64 {
+    let v = x & 4294967295
+    let s = n & 31
+    if s == 0 {
+        return v
+    }
+    return ((v << s) | (v >> (32 - s))) & 4294967295
+}
+
+pub fn rotr32(x: i64, n: i64) -> i64 {
+    let v = x & 4294967295
+    let s = n & 31
+    if s == 0 {
+        return v
+    }
+    return ((v >> s) | (v << (32 - s))) & 4294967295
+}
+
+@test
+fn test_std_bits_u32() -> i64 {
+    if wrap_add_u32(4294967295, 1) != 0 {
+        return 1
+    }
+    if wrap_sub_u32(0, 1) != 4294967295 {
+        return 2
+    }
+    if wrap_mul_u32(4294967295, 4294967295) != 1 {
+        return 3
+    }
+    if rotl32(0x12345678, 8) != 0x34567812 {
+        return 4
+    }
+    if rotr32(0x12345678, 8) != 0x78123456 {
+        return 5
+    }
+    if rotl32(0xdeadbeef, 0) != 0xdeadbeef || rotr32(0xdeadbeef, 32) != 0xdeadbeef {
+        return 6
+    }
+    return 0
+}
+
 @test
 fn test_std_bits() -> i64 {
     var flags = 0

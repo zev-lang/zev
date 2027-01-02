@@ -391,18 +391,45 @@ fn push_op(ops: mut Vec[VmOp], op: VmOp) {
     ops.push(op)
 }
 
+fn eval_opt_enum(o: Option[VmOp]) -> i64 {
+    match o {
+        Some(op) => {
+            match op {
+                VmOp.Push => { return 100 }
+                VmOp.Add => { return 200 }
+            }
+        }
+        None => { return -1 }
+    }
+}
+
+fn eval_res_enum(r: Result[VmOp, i64]) -> i64 {
+    match r {
+        Ok(op) => {
+            match op {
+                VmOp.Push => { return 1 }
+                VmOp.Add => { return 2 }
+            }
+        }
+        Err(e) => { return e }
+    }
+}
+
 fn main() -> i64 {
     region r {
         var ops = Vec[VmOp].with_cap(r, 4)
         push_op(mut ops, VmOp.Push)
         push_op(mut ops, VmOp.Add)
         let a = eval_ops(ref ops)
-        println("${a}")
+        let b = eval_opt_enum(Some(ops[0]))
+        let c = eval_res_enum(Ok(ops[1]))
+        let d = eval_opt_enum(None)
+        println("${a},${b},${c},${d}")
     }
     return 0
 }
 "#;
     let (code, stdout) = run_zev_output(src);
     assert_eq!(code, 0);
-    assert_eq!(stdout, "11\n");
+    assert_eq!(stdout, "11,100,2,-1\n");
 }

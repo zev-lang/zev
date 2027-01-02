@@ -10,6 +10,26 @@ use crate::ast::*;
 use crate::ir::*;
 use crate::sema::{EnumLayout, SemaResult, StructLayout};
 
+pub(super) fn norm_enum_ty<V>(ty: &Type, enums: &HashMap<String, V>) -> Type {
+    match ty {
+        Type::Struct(n) if enums.contains_key(n) => Type::Enum(n.clone()),
+        Type::Ref(inner) => Type::Ref(Box::new(norm_enum_ty(inner, enums))),
+        Type::Mut(inner) => Type::Mut(Box::new(norm_enum_ty(inner, enums))),
+        Type::Vec(inner) => Type::Vec(Box::new(norm_enum_ty(inner, enums))),
+        Type::Slice(inner) => Type::Slice(Box::new(norm_enum_ty(inner, enums))),
+        Type::Option(inner) => Type::Option(Box::new(norm_enum_ty(inner, enums))),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(norm_enum_ty(ok, enums)),
+            Box::new(norm_enum_ty(err, enums)),
+        ),
+        Type::Fn(params, ret) => Type::Fn(
+            params.iter().map(|p| norm_enum_ty(p, enums)).collect(),
+            Box::new(norm_enum_ty(ret, enums)),
+        ),
+        other => other.clone(),
+    }
+}
+
 pub fn lower(program: &Program, sema: &SemaResult, check_overflow: bool) -> IrModule {
     lower_with_lines(program, sema, check_overflow, false)
 }
@@ -53,26 +73,6 @@ pub fn lower_with_lines(
     for ef in &program.externs {
         func_ret_tys.insert(ef.name.clone(), lower_type(&ef.ret_ty));
     }
-fn norm_enum_ty<V>(ty: &Type, enums: &HashMap<String, V>) -> Type {
-    match ty {
-        Type::Struct(n) if enums.contains_key(n) => Type::Enum(n.clone()),
-        Type::Ref(inner) => Type::Ref(Box::new(norm_enum_ty(inner, enums))),
-        Type::Mut(inner) => Type::Mut(Box::new(norm_enum_ty(inner, enums))),
-        Type::Vec(inner) => Type::Vec(Box::new(norm_enum_ty(inner, enums))),
-        Type::Slice(inner) => Type::Slice(Box::new(norm_enum_ty(inner, enums))),
-        Type::Option(inner) => Type::Option(Box::new(norm_enum_ty(inner, enums))),
-        Type::Result(ok, err) => Type::Result(
-            Box::new(norm_enum_ty(ok, enums)),
-            Box::new(norm_enum_ty(err, enums)),
-        ),
-        Type::Fn(params, ret) => Type::Fn(
-            params.iter().map(|p| norm_enum_ty(p, enums)).collect(),
-            Box::new(norm_enum_ty(ret, enums)),
-        ),
-        other => other.clone(),
-    }
-}
-
     let mut func_ast_ret_tys: HashMap<String, Type> = program
         .functions
         .iter()

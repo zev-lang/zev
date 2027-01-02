@@ -83,6 +83,7 @@ impl<'a> FuncLowerer<'a> {
                         Type::Vec(elem) | Type::Slice(elem) => *elem,
                         other => other,
                     },
+                    Type::Vec(elem) | Type::Slice(elem) => *elem,
                     other => other,
                 }
             }

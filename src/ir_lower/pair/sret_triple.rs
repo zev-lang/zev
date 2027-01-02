@@ -238,7 +238,7 @@ impl<'a> FuncLowerer<'a> {
                 let tag = self.new_vreg();
                 self.emit(Inst::ConstInt { dst: tag, val: 1 });
                 let arg_ty = self.infer_pair_type(&args[0]);
-                if arg_ty == Type::Str {
+                if matches!(arg_ty, Type::Str | Type::Enum(_)) {
                     let (p, l) = self.lower_pair_expr(&args[0]);
                     (tag, p, l)
                 } else {
@@ -252,7 +252,7 @@ impl<'a> FuncLowerer<'a> {
                 let tag = self.new_vreg();
                 self.emit(Inst::ConstInt { dst: tag, val: 0 });
                 let arg_ty = self.infer_pair_type(&args[0]);
-                if arg_ty == Type::Str {
+                if matches!(arg_ty, Type::Str | Type::Enum(_)) {
                     let (p, l) = self.lower_pair_expr(&args[0]);
                     (tag, p, l)
                 } else {

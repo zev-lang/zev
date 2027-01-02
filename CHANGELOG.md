@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Features
+
+- **2-word `enum` payloads in `Option[T]` and `Result[T, E]`:** Added `Type::Enum(_)` to `is_option_result_payload()` and `is_triple_ty()` (`src/ast.rs`), updated `lower_triple_expr` (`src/ir_lower/pair/sret_triple.rs`) and `match` arm binding (`src/ir_lower/stmt.rs`), and fixed `infer_expr_type`/`infer_pair_type` for `vec_new`/`vec_get` on enum vectors (`src/ir_lower/stmt.rs`, `src/ir_lower/pair/mod.rs`). Extended `bug_hunt_norm_ty_enum_in_compound_types` to cover `Option[VmOp]` and `Result[VmOp, i64]`.
+- **Wrapping 32-bit helpers in `std.bits`:** Added `wrap_add_u32`, `wrap_sub_u32`, `wrap_mul_u32`, `rotl32`, and `rotr32` with unit tests (`test_std_bits_u32`).
+- **`std.sha256`:** Added pure-Zev FIPS 180-4 SHA-256 (`sha256_bytes`, `sha256_str`) with empty-string and `"abc"` test vectors (`test_std_sha256_vectors`).
+
 ### Fixes
 
 - **`?` payload preservation for `str`, `Slice`, and `struct` (`#3`, `a449f3f`):** Added a unified `emit_try_err_return` helper covering `sret`, `Triple`, and `Pair` enclosing return types (with LIFO `defer` and `RegionExit` unwinding), handled `Triple` and `sret` `ExprKind::Try` in `Stmt::Let`, and added `ExprKind::Try` support to `infer_pair_type`, `lower_pair_expr`, and `lower_triple_expr` (so `return Some(get()?)` and `str_len(get()?)` also preserve string payloads). Added regression tests in `tests/suite_bug_hunt.rs`.
