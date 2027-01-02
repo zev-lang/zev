@@ -56,6 +56,16 @@ impl Checker {
             Type::Struct(n) if self.enums.contains_key(n) => Type::Enum(n.clone()),
             Type::Ref(inner) => Type::Ref(Box::new(self.norm_ty(inner))),
             Type::Mut(inner) => Type::Mut(Box::new(self.norm_ty(inner))),
+            Type::Vec(inner) => Type::Vec(Box::new(self.norm_ty(inner))),
+            Type::Slice(inner) => Type::Slice(Box::new(self.norm_ty(inner))),
+            Type::Option(inner) => Type::Option(Box::new(self.norm_ty(inner))),
+            Type::Result(ok, err) => {
+                Type::Result(Box::new(self.norm_ty(ok)), Box::new(self.norm_ty(err)))
+            }
+            Type::Fn(params, ret) => Type::Fn(
+                params.iter().map(|p| self.norm_ty(p)).collect(),
+                Box::new(self.norm_ty(ret)),
+            ),
             other => other.clone(),
         }
     }

@@ -6,6 +6,7 @@
 
 - **`?` payload preservation for `str`, `Slice`, and `struct` (`#3`, `a449f3f`):** Added a unified `emit_try_err_return` helper covering `sret`, `Triple`, and `Pair` enclosing return types (with LIFO `defer` and `RegionExit` unwinding), handled `Triple` and `sret` `ExprKind::Try` in `Stmt::Let`, and added `ExprKind::Try` support to `infer_pair_type`, `lower_pair_expr`, and `lower_triple_expr` (so `return Some(get()?)` and `str_len(get()?)` also preserve string payloads). Added regression tests in `tests/suite_bug_hunt.rs`.
 - **Dot-method sugar on `?`:** Resolved receiver types for `ExprKind::Try` in `src/sema/builtins_check.rs` so expressions like `get_res_str(ok)?.len()` typecheck cleanly.
+- **Recursive enum normalization in `sema` & `ir_lower`:** Updated `Checker::norm_ty` (`src/sema/checker.rs`) and added `norm_enum_ty` (`src/ir_lower/mod.rs`) to recurse into `Vec[T]`, `Slice[T]`, `Option[T]`, `Result[T, E]`, and `Fn(...)` types so `ref Vec[MyEnum]` and `mut Vec[MyEnum]` typecheck and lower as 2-word pair elements (preventing single-word `VecPush` corruption and bounds traps). Added regression test `bug_hunt_norm_ty_enum_in_compound_types` in `tests/suite_bug_hunt.rs`.
 
 ## 0.2.0
 

@@ -53,16 +53,30 @@ pub fn lower_with_lines(
     for ef in &program.externs {
         func_ret_tys.insert(ef.name.clone(), lower_type(&ef.ret_ty));
     }
+fn norm_enum_ty<V>(ty: &Type, enums: &HashMap<String, V>) -> Type {
+    match ty {
+        Type::Struct(n) if enums.contains_key(n) => Type::Enum(n.clone()),
+        Type::Ref(inner) => Type::Ref(Box::new(norm_enum_ty(inner, enums))),
+        Type::Mut(inner) => Type::Mut(Box::new(norm_enum_ty(inner, enums))),
+        Type::Vec(inner) => Type::Vec(Box::new(norm_enum_ty(inner, enums))),
+        Type::Slice(inner) => Type::Slice(Box::new(norm_enum_ty(inner, enums))),
+        Type::Option(inner) => Type::Option(Box::new(norm_enum_ty(inner, enums))),
+        Type::Result(ok, err) => Type::Result(
+            Box::new(norm_enum_ty(ok, enums)),
+            Box::new(norm_enum_ty(err, enums)),
+        ),
+        Type::Fn(params, ret) => Type::Fn(
+            params.iter().map(|p| norm_enum_ty(p, enums)).collect(),
+            Box::new(norm_enum_ty(ret, enums)),
+        ),
+        other => other.clone(),
+    }
+}
+
     let mut func_ast_ret_tys: HashMap<String, Type> = program
         .functions
         .iter()
-        .map(|fd| {
-            let rt = match &fd.ret_ty {
-                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
-                other => other.clone(),
-            };
-            (fd.name.clone(), rt)
-        })
+        .map(|fd| (fd.name.clone(), norm_enum_ty(&fd.ret_ty, &sema.enums)))
         .collect();
     for ef in &program.externs {
         func_ast_ret_tys.insert(ef.name.clone(), ef.ret_ty.clone());
@@ -75,10 +89,7 @@ pub fn lower_with_lines(
             let pts = fd
                 .params
                 .iter()
-                .map(|p| match &p.ty {
-                    Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
-                    other => other.clone(),
-                })
+                .map(|p| norm_enum_ty(&p.ty, &sema.enums))
                 .collect();
             (fd.name.clone(), pts)
         })
@@ -120,10 +131,7 @@ pub fn lower_with_lines(
             } else {
                 Vec::new()
             },
-            ret_ty: match &f.ret_ty {
-                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
-                other => other.clone(),
-            },
+            ret_ty: norm_enum_ty(&f.ret_ty, &sema.enums),
             sret_slot: None,
             check_overflow,
             record_lines,
@@ -150,10 +158,7 @@ pub fn lower_with_lines(
         }
 
         for p in &f.params {
-            let pty = match &p.ty {
-                Type::Struct(n) if sema.enums.contains_key(n) => Type::Enum(n.clone()),
-                other => other.clone(),
-            };
+            let pty = norm_enum_ty(&p.ty, &sema.enums);
             if pty.is_triple_ty() {
                 let s0 = lb.new_slot(1);
                 let s1 = lb.new_slot(1);

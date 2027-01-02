@@ -366,3 +366,43 @@ fn main() -> i64 {
         "cleanup\nos:hello\ncleanup\nos:none\nrs:zev\nrs:err:9\nrp:42,-1\nop:42,-1\npp:10,32\nds:hello\ndl:3,-1\n"
     );
 }
+
+#[test]
+fn bug_hunt_norm_ty_enum_in_compound_types() {
+    let src = r#"
+pub enum VmOp {
+    Push,
+    Add,
+}
+
+fn eval_ops(ops: ref Vec[VmOp]) -> i64 {
+    var acc = 0
+    for i in 0..ops.len() {
+        let op = ops[i]
+        match op {
+            VmOp.Push => { acc = acc + 1 }
+            VmOp.Add => { acc = acc + 10 }
+        }
+    }
+    return acc
+}
+
+fn push_op(ops: mut Vec[VmOp], op: VmOp) {
+    ops.push(op)
+}
+
+fn main() -> i64 {
+    region r {
+        var ops = Vec[VmOp].with_cap(r, 4)
+        push_op(mut ops, VmOp.Push)
+        push_op(mut ops, VmOp.Add)
+        let a = eval_ops(ref ops)
+        println("${a}")
+    }
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "11\n");
+}
