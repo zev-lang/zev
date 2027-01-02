@@ -603,3 +603,82 @@ fn main() -> i64 {
         "mutating Vec after slice scope ends must succeed"
     );
 }
+
+#[test]
+fn adversarial_nested_region_escapes() {
+    // Escaping Vec from inner region into outer Vec via Option
+    assert_rejected(
+        "nested_region_escape_via_option",
+        r#"
+fn main() -> i64 {
+    region outer {
+        var holder: Option[Vec[i64]] = None
+        region inner {
+            var v = Vec[i64].with_cap(inner, 4)
+            v.push(42)
+            holder = Some(v)
+        }
+        match holder {
+            Some(x) => { return x[0] }
+            None => { return 0 }
+        }
+    }
+    return 0
+}
+"#,
+        "Z2006",
+    );
+
+    // Escaping StrBuf.as_str() from inner region via Result
+    assert_rejected(
+        "nested_region_escape_sbuf_str_via_result",
+        r#"
+fn main() -> i64 {
+    var out: Result[str, i64] = Err(1)
+    region r {
+        var sb = StrBuf.with_cap(r, 16)
+        sb.push_str("secret")
+        out = Ok(sb.as_str())
+    }
+    match out {
+        Ok(s) => { return s.len() }
+        Err(e) => { return e }
+    }
+}
+"#,
+        "Z2006",
+    );
+
+    // Escaping Slice[i64] from inner region to outer scope
+    assert_rejected(
+        "nested_region_escape_slice",
+        r#"
+fn main() -> i64 {
+    var leaked: Slice[i64] = Slice { ptr: 0, len: 0 }
+    region r {
+        var v = Vec[i64].with_cap(r, 4)
+        v.push(99)
+        leaked = v.slice(0, 1)
+    }
+    return leaked[0]
+}
+"#,
+        "Z2006",
+    );
+
+    // Escaping inner region StrBuf via returning from inside nested region
+    assert_rejected(
+        "nested_region_return_inner_strbuf_str",
+        r#"
+fn leak() -> str {
+    region r {
+        var sb = StrBuf.with_cap(r, 16)
+        sb.push_str("oops")
+        return sb.as_str()
+    }
+}
+fn main() -> i64 { return leak().len() }
+"#,
+        "Z2006",
+    );
+}
