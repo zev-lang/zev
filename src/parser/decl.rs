@@ -342,7 +342,7 @@ impl Parser {
                         if !inner.is_option_result_payload() {
                             self.error(
                                 "Z0103",
-                                format!("Option[T] currently supports 1-word types, str, and structs, found '{}'", inner.name()),
+                                format!("Option[T] currently supports 1-word types, str, enums, and structs, found '{}'", inner.name()),
                                 tok.span,
                             );
                             return Err(());
@@ -359,7 +359,7 @@ impl Parser {
                             self.error(
                                 "Z0103",
                                 format!(
-                                    "Result[T, E] currently supports 1-word types, str, and structs, found 'Result[{}, {}]'",
+                                    "Result[T, E] currently supports 1-word types, str, enums, and structs, found 'Result[{}, {}]'",
                                     ok_t.name(),
                                     err_t.name()
                                 ),

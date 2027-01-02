@@ -431,7 +431,7 @@ impl Checker {
                         if !t.is_option_result_payload() {
                             self.diags.push(Diagnostic::new(
                                 "Z0103",
-                                format!("'Some' currently supports 1-word types, str, and structs, found '{}'", t.name()),
+                                format!("'Some' currently supports 1-word types, str, enums, and structs, found '{}'", t.name()),
                                 args[0].span,
                             ));
                         }
@@ -453,7 +453,7 @@ impl Checker {
                         if !t.is_option_result_payload() {
                             self.diags.push(Diagnostic::new(
                                 "Z0103",
-                                format!("'Ok' currently supports 1-word types, str, and structs, found '{}'", t.name()),
+                                format!("'Ok' currently supports 1-word types, str, enums, and structs, found '{}'", t.name()),
                                 args[0].span,
                             ));
                         }
@@ -478,7 +478,7 @@ impl Checker {
                         if !t.is_option_result_payload() {
                             self.diags.push(Diagnostic::new(
                                 "Z0103",
-                                format!("'Err' currently supports 1-word types, str, and structs, found '{}'", t.name()),
+                                format!("'Err' currently supports 1-word types, str, enums, and structs, found '{}'", t.name()),
                                 args[0].span,
                             ));
                         }
