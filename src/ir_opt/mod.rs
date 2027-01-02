@@ -127,6 +127,11 @@ pub fn optimize(module: &mut IrModule) {
     // Pass 5: drop unreachable functions and unreferenced rodata string literals.
     prune_dead_functions(module);
     prune_dead_strings(module);
+
+    #[cfg(debug_assertions)]
+    if let Err(err) = crate::ir::verify_ir(module) {
+        panic!("IR verifier failed after optimization: {}", err);
+    }
 }
 
 /// Remove unreferenced `rodata` string literals left behind by dead-function elimination

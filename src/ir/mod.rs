@@ -1,5 +1,8 @@
 mod display;
+mod verify;
 mod visit;
+
+pub use verify::{verify_func, verify_ir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VReg(pub u32);
