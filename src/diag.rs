@@ -696,7 +696,7 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
 - Containers: `Vec[T]` (scalars, `str`, `Option`, `Result`, `enum`, `struct`), `Slice[T]` (zero-copy view for any `Vec[T]`: `v.slice(lo, hi)`, `s.len()`, `s[i]`), `StrBuf`, `Option[T]`, `Result[T, E]` (1-word, `str`, `enum`, `struct`), `fn(A) -> B`
 - Borrows (second-class): `ref x` (implicit on read calls), `mut x` (explicit on regular calls; auto-borrowed on `var`/`mut` method receivers). Never store refs in structs (`Z2002`) or return local refs (`Z2003`).
 - Arenas: `region r { var v = Vec[i64].with_cap(r, 8); v.push(42); return v[0] }` (escape is `Z2006`)
-- Errors: `Some(v)`/`None`, `Ok(v)`/`Err(e)`, `?` propagation, `if let Some(v) = x { ... } else { ... }`, exhaustive `match`
+- Errors: `Some(v)`/`None`, `Ok(v)`/`Err(e)`, `?` propagation (including `fn main() -> Result[i64, i64]`), `if let Some(v) = x { ... } else { ... }`, exhaustive `match` (`std.fs` provides `ErrorKind`, `error_kind(e)`, `error_msg(e)`)
 - Tests: `@test fn test_name() -> i64 { return 0 }` (0 = pass, non-zero = fail)
 
 ## CLI (Zero-Arg Defaults Inside Project Dirs)
@@ -723,14 +723,15 @@ Memory-safe systems language -> direct native x86-64-v3 / ARM64 (no LLVM, no C c
     out.push_str(r#"
 ## Method & Container Quick Reference
 - `Vec[T]`: `Vec[T].with_cap(r, cap)`, `Vec[T].filled(r, count, val)`, `Vec[T].from(r, [...])`, `v.push(val)`, `v.pop()`, `v.len()`, `v.cap()`, `v.is_empty()`, `v.clear()`, `v.slice(lo, hi)`, `v[i]`, `v[i] = val`
+- `Map[K, V]` / `Set[T]`: `Map[K, V].with_cap(r, cap)` / `Set[T].with_cap(r, cap)` (pass explicit defaults for non-primitive types), `m.insert(k, v)`, `m.get(k)`, `m.remove(k)`, `s.insert(k)`, `s.contains(k)`, `s.remove(k)`, `s.count()` (power-of-two capacity)
 - `StrBuf`: `StrBuf.with_cap(r, cap)`, `sb.push_str(s)`, `sb.push_byte(b)`, `sb.as_str()`, `sb.len()`, `sb.is_empty()`, `sb.clear()`
-- `str`: `s.len()`, `s.is_empty()`, `s.byte_at(i)` (`i64`), `s.slice(start, end)`, `s.eq(other)` (chaining works on calls, `s[i]`, `unwrap_or(...)`, and rvalue constructors like `Regex.new("...").is_match(s)`)
+- `str`: `s.len()`, `s.is_empty()`, `s.byte_at(i)` (`i64`), `s.slice(start, end)`, `s.eq(other)`, plus `std.str` UFCS (`s.trim()`, `s.starts_with(p)`, `s.ends_with(x)`, `s.contains(n)`). Chaining works on calls, `xs[i].method()`/`xs[i].field`, `unwrap_or(...)`, and rvalue constructors like `Regex.new("...").is_match(s)`. `impl` methods take priority over free functions of the same name.
 - Control flow: `if cond { ... } else { ... }`, `if c { a } else { b }`, `while cond { ... }`, `for i in 0..n { ... }`, `match x { ... }`
 - Known pitfalls: `as` binds tighter than unary `-`; signed `i64` traps on overflow (use `u64` or `std.bits.wrap_*_u32` for wrapping 32-bit math); `ptr_read_*`/`ptr_write_*`/`str_raw_ptr` require `unsafe { ... }` (`Z2007`); `sys_thread_spawn` rejects region-backed/raw-ptr args outside `unsafe` (`Z2009`); capturing closures (`|x: i64| x + k`) are stack-scoped and cannot escape (`Z2008`).
 
 ## Import Resolution Order
 1. Local project (`./<name>.zev`)
-2. Built-in SDK (`std/<name>.zev`): `algo`, `base64`, `bigint`, `bits`, `char`, `cli`, `core`, `csv` (`Csv`, `Field`), `env`, `fs`, `hash`, `io`, `json` (`JsonObj`), `map` (`Map`), `math`, `net`, `path` (`Path`), `process`, `regex` (`Regex`, `Match`), `set` (`Set`), `sha256`, `sort`, `str` (`Split`, `Lines`, `parse_i64`, `str_trim`), `time` (`Date`), `toml` (`Toml`), `url` (`Url`), `uuid`
+2. Built-in SDK (`std/<name>.zev`): `algo`, `base64`, `bigint`, `bits`, `char`, `cli`, `core`, `csv` (`Csv`, `Field`), `env`, `fs` (`ErrorKind`, `error_kind`, `error_msg`, `remove_file`, `rename`, `chmod`), `hash`, `io`, `json` (`JsonObj`, `JsonWriter`), `map` (`Map`), `math`, `net`, `path` (`Path`), `process`, `regex` (`Regex`, `Match`), `set` (`Set`), `sha256`, `sort` (`sort_i64`, `sort_by`), `str` (`Split`, `Lines`, `parse_i64`, `trim`, `starts_with`, `ends_with`, `contains`), `time` (`Date`), `toml` (`Toml`), `url` (`Url`), `uuid`
 3. First-party packages (`packages/<name>/src/main.zev`): `crypto`, `http`, `kv`, `redis`, `tls`, `ws` (superseded by `std/`: `csv`, `regex`; scaffolds/design: `gzip`, `sqlite`, `tar`, `zevui`)
 
 ## Diagnostic Codes (`zev explain <Zxxxx> [--json]`)
