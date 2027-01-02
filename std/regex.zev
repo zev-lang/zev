@@ -1,3 +1,5 @@
+import std.char
+
 // Pure-Zev linear-time Thompson NFA regex engine (zero dependencies, zero ReDoS).
 // Supports: literals, `.`, `^`, `$`, `*`, `+`, `?`, `|`, `(...)`, `[...]` classes/ranges/negation,
 // `\d`, `\w`, `\s`, `\D`, `\W`, `\S`, and backslash escapes.
@@ -55,9 +57,19 @@ impl Regex {
             st_o1[pair[1]] = acc
 
             let tlen = text.len()
+            let nstates = st_k.len()
+            var cur = Vec[i64].with_cap(r, nstates + 4)
+            var nxt = Vec[i64].with_cap(r, nstates + 4)
+            var seen = Vec[i64].filled(r, nstates + 4, 0)
+            var work = Vec[i64].with_cap(r, nstates + 4)
+            var gen_box = Vec[i64].from(r, [0])
             var start = start_at
             while start <= tlen {
-                let end_p = rx_nfa_match_from(self.pattern, text, start, pair[0], ref st_k, ref st_a, ref st_b, ref st_o1, ref st_o2)
+                let end_p = rx_nfa_match_from(
+                    self.pattern, text, start, pair[0],
+                    ref st_k, ref st_a, ref st_b, ref st_o1, ref st_o2,
+                    mut cur, mut nxt, mut seen, mut work, mut gen_box
+                )
                 if end_p >= 0 {
                     return Some(Match { start: start, end: end_p })
                 }
@@ -68,19 +80,17 @@ impl Regex {
     }
 }
 
-fn rx_is_digit(c: i64) -> bool { return c >= 48 && c <= 57 }
 fn rx_is_word(c: i64) -> bool {
-    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    return is_ascii_digit(c) || is_ascii_alpha(c) || c == 95
 }
-fn rx_is_space(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13 }
 
 fn rx_match_escape(e: i64, c: i64) -> bool {
-    if e == 100 { return rx_is_digit(c) }
-    if e == 68  { return !rx_is_digit(c) }
+    if e == 100 { return is_ascii_digit(c) }
+    if e == 68  { return !is_ascii_digit(c) }
     if e == 119 { return rx_is_word(c) }
     if e == 87  { return !rx_is_word(c) }
-    if e == 115 { return rx_is_space(c) }
-    if e == 83  { return !rx_is_space(c) }
+    if e == 115 { return is_ascii_space(c) }
+    if e == 83  { return !is_ascii_space(c) }
     if e == 110 { return c == 10 }
     if e == 114 { return c == 13 }
     if e == 116 { return c == 9 }
@@ -277,51 +287,47 @@ fn rx_nfa_match_from(
     pat: str, text: str, start_pos: i64,
     start_state: i64,
     st_k: ref Vec[i64], st_a: ref Vec[i64], st_b: ref Vec[i64],
-    st_o1: ref Vec[i64], st_o2: ref Vec[i64]
+    st_o1: ref Vec[i64], st_o2: ref Vec[i64],
+    cur: mut Vec[i64], nxt: mut Vec[i64], seen: mut Vec[i64], work: mut Vec[i64],
+    gen_box: mut Vec[i64]
 ) -> i64 {
-    let nstates = st_k.len()
     let tlen = text.len()
-    region r {
-        var cur = Vec[i64].with_cap(r, nstates + 4)
-        var nxt = Vec[i64].with_cap(r, nstates + 4)
-        var seen = Vec[i64].filled(r, nstates + 4, 0)
-        var work = Vec[i64].with_cap(r, nstates + 4)
-        var gen = 1
-        var last_end = -1
-        rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, start_pos, mut cur, mut seen, gen, start_state, mut work)
-        var ti = start_pos
-        while ti <= tlen {
-            var ci = 0
-            while ci < cur.len() {
-                if st_k[cur[ci]] == 5 { last_end = ti }
-                ci += 1
-            }
-            if ti == tlen || cur.len() == 0 { break }
-            let ch = text.byte_at(ti) & 255
-            gen += 1
-            nxt.clear()
-            ci = 0
-            while ci < cur.len() {
-                let s = cur[ci]
-                let k = st_k[s]
-                var hit = false
-                if k == 0 { hit = (ch == st_a[s]) }
-                else if k == 1 { hit = true }
-                else if k == 2 { hit = rx_match_class(pat, st_a[s], st_b[s], ch) }
-                else if k == 3 { hit = rx_match_escape(st_a[s], ch) }
-                if hit {
-                    rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, ti + 1, mut nxt, mut seen, gen, st_o1[s], mut work)
-                }
-                ci += 1
-            }
-            cur.clear()
-            var ni = 0
-            while ni < nxt.len() { cur.push(nxt[ni]); ni += 1 }
-            ti += 1
+    var gen = gen_box[0] + 1
+    var last_end = -1
+    cur.clear()
+    rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, start_pos, cur, seen, gen, start_state, work)
+    var ti = start_pos
+    while ti <= tlen {
+        var ci = 0
+        while ci < cur.len() {
+            if st_k[cur[ci]] == 5 { last_end = ti }
+            ci += 1
         }
-        return last_end
+        if ti == tlen || cur.len() == 0 { break }
+        let ch = text.byte_at(ti) & 255
+        gen += 1
+        nxt.clear()
+        ci = 0
+        while ci < cur.len() {
+            let s = cur[ci]
+            let k = st_k[s]
+            var hit = false
+            if k == 0 { hit = (ch == st_a[s]) }
+            else if k == 1 { hit = true }
+            else if k == 2 { hit = rx_match_class(pat, st_a[s], st_b[s], ch) }
+            else if k == 3 { hit = rx_match_escape(st_a[s], ch) }
+            if hit {
+                rx_add_eps(ref st_k, ref st_o1, ref st_o2, tlen, ti + 1, nxt, seen, gen, st_o1[s], work)
+            }
+            ci += 1
+        }
+        cur.clear()
+        var ni = 0
+        while ni < nxt.len() { cur.push(nxt[ni]); ni += 1 }
+        ti += 1
     }
-    return -1
+    gen_box[0] = gen
+    return last_end
 }
 
 @test

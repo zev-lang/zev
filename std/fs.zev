@@ -128,7 +128,7 @@ fn test_std_fs_write_file() -> i64 {
         if unwrap_or(rd, 0) != 19 {
             return 4
         }
-        if !str_eq(sbuf_as_str(ref buf), "hello from std/fs!\n") {
+        if !buf.as_str().eq("hello from std/fs!\n") {
             return 5
         }
     }
@@ -163,7 +163,7 @@ fn test_std_fs_write_file() -> i64 {
         if !is_ok(cnt) || unwrap_or(cnt, 0) < 1 {
             return 15
         }
-        if !str_eq(sbuf_as_str(ref dbuf), "item.txt\n") {
+        if !dbuf.as_str().eq("item.txt\n") {
             return 16
         }
     }
@@ -176,7 +176,7 @@ fn test_std_fs_write_file() -> i64 {
             payload.push_byte(65 + (bi % 26))
             bi += 1
         }
-        let bw = write_file(big_path, sbuf_as_str(ref payload))
+        let bw = write_file(big_path, payload.as_str())
         if !is_ok(bw) || unwrap_or(bw, 0) != 5000 {
             return 17
         }
@@ -186,7 +186,7 @@ fn test_std_fs_write_file() -> i64 {
         if !is_ok(brd) || unwrap_or(brd, 0) != 5000 {
             return 18
         }
-        if !str_eq(sbuf_as_str(ref back), sbuf_as_str(ref payload)) {
+        if !back.as_str().eq(payload.as_str()) {
             return 19
         }
     }

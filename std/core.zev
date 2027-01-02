@@ -69,7 +69,7 @@ impl Show for bool {
 
 impl Eq for str {
     fn eq(self, other: Self) -> bool {
-        return str_eq(self, other)
+        return self.eq(other)
     }
 }
 
@@ -118,7 +118,7 @@ fn test_std_core_traits() -> i64 {
         t.show(mut sb)
         sb.push_str(":")
         s1.show(mut sb)
-        if !str_eq(sbuf_as_str(sb), "42:true:zev") { return 10 }
+        if !sb.as_str().eq("42:true:zev") { return 10 }
     }
     return 0
 }

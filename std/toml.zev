@@ -25,10 +25,10 @@ fn toml_find_value(src: str, section: str, key: str) -> Option[str] {
                 while re < le && src.byte_at(re) != 93 {
                     re += 1
                 }
-                in_sec = str_eq(str_slice(src, ls + 1, re), section)
+                in_sec = src.slice(ls + 1, re).eq(section)
             } else if in_sec {
                 let klen = key.len()
-                if ls + klen <= le && str_eq(str_slice(src, ls, ls + klen), key) {
+                if ls + klen <= le && src.slice(ls, ls + klen).eq(key) {
                     var p = ls + klen
                     while p < le && toml_ws(src.byte_at(p)) {
                         p += 1
@@ -38,7 +38,7 @@ fn toml_find_value(src: str, section: str, key: str) -> Option[str] {
                         while p < le && toml_ws(src.byte_at(p)) {
                             p += 1
                         }
-                        return Some(str_slice(src, p, le))
+                        return Some(src.slice(p, le))
                     }
                 }
             }
@@ -62,7 +62,7 @@ pub fn toml_get_string(src: str, section: str, key: str, out: mut StrBuf) -> boo
                 while ve < n && val.byte_at(ve) != 34 {
                     ve += 1
                 }
-                out.push_str(str_slice(val, 1, ve))
+                out.push_str(val.slice(1, ve))
                 return true
             }
             return false
@@ -75,10 +75,10 @@ pub fn toml_get_bool(src: str, section: str, key: str) -> Option[bool] {
     match toml_find_value(src, section, key) {
         Some(val) => {
             let n = val.len()
-            if n >= 4 && str_eq(str_slice(val, 0, 4), "true") {
+            if n >= 4 && val.slice(0, 4).eq("true") {
                 return Some(true)
             }
-            if n >= 5 && str_eq(str_slice(val, 0, 5), "false") {
+            if n >= 5 && val.slice(0, 5).eq("false") {
                 return Some(false)
             }
             return None
@@ -92,11 +92,11 @@ fn test_toml_reader() -> i64 {
     let cfg = "# comment\n[package]\nname = \"kax\"\nversion = \"0.1.0\"\n\n[permissions]\nnet = true\nfs = false\n"
     region r {
         var name = StrBuf.with_cap(r, 64)
-        if !toml_get_string(cfg, "package", "name", mut name) || !str_eq(name.as_str(), "kax") {
+        if !toml_get_string(cfg, "package", "name", mut name) || !name.as_str().eq("kax") {
             return 1
         }
         var ver = StrBuf.with_cap(r, 64)
-        if !toml_get_string(cfg, "package", "version", mut ver) || !str_eq(ver.as_str(), "0.1.0") {
+        if !toml_get_string(cfg, "package", "version", mut ver) || !ver.as_str().eq("0.1.0") {
             return 2
         }
         if !unwrap_or(toml_get_bool(cfg, "permissions", "net"), false) {

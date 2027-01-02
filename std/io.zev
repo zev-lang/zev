@@ -45,19 +45,19 @@ fn test_std_io_read_line_fd() -> i64 {
     region r {
         var b1 = StrBuf.with_cap(r, 64)
         let n1 = unwrap_or(read_line_fd(rfd, mut b1), -1)
-        if n1 != 6 || !str_eq(sbuf_as_str(ref b1), "alpha") {
+        if n1 != 6 || !b1.as_str().eq("alpha") {
             sys_close(rfd)
             return 1
         }
         var b2 = StrBuf.with_cap(r, 64)
         let n2 = unwrap_or(read_line_fd(rfd, mut b2), -1)
-        if n2 != 5 || !str_eq(sbuf_as_str(ref b2), "beta") {
+        if n2 != 5 || !b2.as_str().eq("beta") {
             sys_close(rfd)
             return 2
         }
         var b3 = StrBuf.with_cap(r, 64)
         let n3 = unwrap_or(read_line_fd(rfd, mut b3), -1)
-        if n3 != 5 || !str_eq(sbuf_as_str(ref b3), "gamma") {
+        if n3 != 5 || !b3.as_str().eq("gamma") {
             sys_close(rfd)
             return 3
         }

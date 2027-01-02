@@ -18,7 +18,7 @@ pub fn hash_str(key: str) -> i64 {
     var h = 2166136261
     let n = key.len()
     for i in 0..n {
-        let b = key.byte_at(i) as i64
+        let b = key.byte_at(i)
         h = (h ^ b) * 16777619
         h &= 2147483647
     }

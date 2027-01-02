@@ -1,7 +1,7 @@
 // Minimal CLI flag and option helpers over `argc()` and `arg_at(i)`.
 
 pub fn cli_is_flag(arg: str) -> bool {
-    return arg.len() >= 2 && (arg.byte_at(0) as i64) == 45
+    return arg.len() >= 2 && arg.byte_at(0) == 45
 }
 
 pub fn cli_eq_opt_value(arg: str, flag: str, fallback: str) -> str {
@@ -10,21 +10,21 @@ pub fn cli_eq_opt_value(arg: str, flag: str, fallback: str) -> str {
     if alen <= flen + 1 {
         return fallback
     }
-    if (arg.byte_at(flen) as i64) != 61 {
+    if arg.byte_at(flen) != 61 {
         return fallback
     }
-    let prefix = str_slice(arg, 0, flen)
-    if !str_eq(prefix, flag) {
+    let prefix = arg.slice(0, flen)
+    if !prefix.eq(flag) {
         return fallback
     }
-    return str_slice(arg, flen + 1, alen)
+    return arg.slice(flen + 1, alen)
 }
 
 pub fn cli_has_flag(flag: str) -> bool {
     let n = argc()
     var i = 1
     while i < n {
-        if str_eq(arg_at(i), flag) {
+        if arg_at(i).eq(flag) {
             return true
         }
         i += 1
@@ -37,7 +37,7 @@ pub fn cli_get_opt(flag: str, fallback: str) -> str {
     var i = 1
     while i < n {
         let a = arg_at(i)
-        if str_eq(a, flag) && i + 1 < n {
+        if a.eq(flag) && i + 1 < n {
             return arg_at(i + 1)
         }
         let eq_v = cli_eq_opt_value(a, flag, "")
@@ -68,13 +68,13 @@ fn test_std_cli_helpers() -> i64 {
         return 1
     }
     let v1 = cli_eq_opt_value("--target=linux-x86_64", "--target", "")
-    if !str_eq(v1, "linux-x86_64") {
+    if !v1.eq("linux-x86_64") {
         return 2
     }
-    if !str_eq(cli_eq_opt_value("--target", "--target", "default"), "default") {
+    if !cli_eq_opt_value("--target", "--target", "default").eq("default") {
         return 3
     }
-    if !str_eq(cli_eq_opt_value("--other=123", "--target", "none"), "none") {
+    if !cli_eq_opt_value("--other=123", "--target", "none").eq("none") {
         return 4
     }
     return 0

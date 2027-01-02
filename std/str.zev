@@ -1,3 +1,5 @@
+import std.char
+
 pub fn str_is_empty(s: str) -> bool {
     return s.len() == 0
 }
@@ -99,18 +101,14 @@ pub fn str_line_end(s: str, start: i64) -> i64 {
     return unwrap_or(str_find_byte(s, 10, start), s.len())
 }
 
-fn is_ascii_ws(b: i64) -> bool {
-    return b == 32 || b == 9 || b == 10 || b == 13
-}
-
 pub fn str_trim(s: str) -> str {
     let n = s.len()
     var lo = 0
-    while lo < n && is_ascii_ws(s.byte_at(lo)) {
+    while lo < n && is_ascii_space(s.byte_at(lo)) {
         lo += 1
     }
     var hi = n
-    while hi > lo && is_ascii_ws(s.byte_at(hi - 1)) {
+    while hi > lo && is_ascii_space(s.byte_at(hi - 1)) {
         hi -= 1
     }
     return s.slice(lo, hi)
@@ -293,10 +291,10 @@ fn test_std_str_lines() -> i64 {
         if cnt != 3 {
             return 3
         }
-        let l0 = str_slice(s, starts[0], ends[0])
-        let l1 = str_slice(s, starts[1], ends[1])
-        let l2 = str_slice(s, starts[2], ends[2])
-        if !str_eq(l0, "alpha") || !str_eq(l1, "beta") || !str_eq(l2, "gamma") {
+        let l0 = s.slice(starts[0], ends[0])
+        let l1 = s.slice(starts[1], ends[1])
+        let l2 = s.slice(starts[2], ends[2])
+        if !l0.eq("alpha") || !l1.eq("beta") || !l2.eq("gamma") {
             return 4
         }
     }
@@ -320,17 +318,17 @@ fn test_std_str_basic() -> i64 {
     region r {
         var b1 = StrBuf.with_cap(r, 32)
         sbuf_push_i64(mut b1, 0)
-        if !str_eq(sbuf_as_str(b1), "0") {
+        if !b1.as_str().eq("0") {
             return 5
         }
         var b2 = StrBuf.with_cap(r, 32)
         sbuf_push_i64(mut b2, 42)
-        if !str_eq(sbuf_as_str(b2), "42") {
+        if !b2.as_str().eq("42") {
             return 6
         }
         var b3 = StrBuf.with_cap(r, 32)
         sbuf_push_i64(mut b3, -12345)
-        if !str_eq(sbuf_as_str(b3), "-12345") {
+        if !b3.as_str().eq("-12345") {
             return 7
         }
     }

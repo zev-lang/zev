@@ -20,7 +20,7 @@ pub fn proc_capture(cmd: str, out: mut StrBuf) -> Result[i64, i64] {
         full.push_str(cmd)
         full.push_str(" > ")
         full.push_str(tmp)
-        let rc = sys_spawn(sbuf_as_str(ref full))
+        let rc = sys_spawn(full.as_str())
         if !is_ok(rc) {
             let _ = sys_unlink(tmp)
             return rc
@@ -65,7 +65,7 @@ fn test_std_process() -> i64 {
         if !is_ok(res) {
             return 3
         }
-        if !str_eq(sbuf_as_str(ref buf), "hello") {
+        if !buf.as_str().eq("hello") {
             return 4
         }
     }

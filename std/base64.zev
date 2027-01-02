@@ -97,32 +97,32 @@ fn test_base64_rfc4648_vectors() -> i64 {
     region r {
         var e1 = StrBuf.with_cap(r, 32)
         base64_encode_str("", mut e1)
-        if !str_eq(sbuf_as_str(e1), "") { return 1 }
+        if !e1.as_str().eq("") { return 1 }
 
         var e2 = StrBuf.with_cap(r, 32)
         base64_encode_str("f", mut e2)
-        if !str_eq(sbuf_as_str(e2), "Zg==") { return 2 }
+        if !e2.as_str().eq("Zg==") { return 2 }
 
         var e3 = StrBuf.with_cap(r, 32)
         base64_encode_str("fo", mut e3)
-        if !str_eq(sbuf_as_str(e3), "Zm8=") { return 3 }
+        if !e3.as_str().eq("Zm8=") { return 3 }
 
         var e4 = StrBuf.with_cap(r, 32)
         base64_encode_str("foo", mut e4)
-        if !str_eq(sbuf_as_str(e4), "Zm9v") { return 4 }
+        if !e4.as_str().eq("Zm9v") { return 4 }
 
         var e5 = StrBuf.with_cap(r, 32)
         base64_encode_str("foobar", mut e5)
-        if !str_eq(sbuf_as_str(e5), "Zm9vYmFy") { return 5 }
+        if !e5.as_str().eq("Zm9vYmFy") { return 5 }
 
         var d1 = StrBuf.with_cap(r, 32)
         let r1 = base64_decode_str("Zm9vYmFy", mut d1)
-        if !is_ok(r1) || unwrap_or(r1, -1) != 6 || !str_eq(sbuf_as_str(d1), "foobar") {
+        if !is_ok(r1) || unwrap_or(r1, -1) != 6 || !d1.as_str().eq("foobar") {
             return 6
         }
         var d2 = StrBuf.with_cap(r, 32)
         let r2 = base64_decode_str("Zg==", mut d2)
-        if !is_ok(r2) || unwrap_or(r2, -1) != 1 || !str_eq(sbuf_as_str(d2), "f") {
+        if !is_ok(r2) || unwrap_or(r2, -1) != 1 || !d2.as_str().eq("f") {
             return 7
         }
         // Invalid length must fail.

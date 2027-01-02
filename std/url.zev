@@ -39,12 +39,12 @@ query_out: mut StrBuf,
     if i + 2 >= n || i == 0 {
         return -1
     }
-    let scheme = str_slice(url, 0, i)
+    let scheme = url.slice(0, i)
     scheme_out.push_str(scheme)
     var port = 0
-    if str_eq(scheme, "http") {
+    if scheme.eq("http") {
         port = 80
-    } else if str_eq(scheme, "https") {
+    } else if scheme.eq("https") {
         port = 443
     }
 
@@ -66,8 +66,8 @@ query_out: mut StrBuf,
         ai += 1
     }
     if colon >= 0 {
-        host_out.push_str(str_slice(url, auth_start, colon))
-        let parsed_res = url_parse_u64(str_slice(url, colon + 1, auth_end))
+        host_out.push_str(url.slice(auth_start, colon))
+        let parsed_res = url_parse_u64(url.slice(colon + 1, auth_end))
         if !is_ok(parsed_res) {
             return -1
         }
@@ -77,7 +77,7 @@ query_out: mut StrBuf,
         }
         port = parsed_port
     } else {
-        host_out.push_str(str_slice(url, auth_start, auth_end))
+        host_out.push_str(url.slice(auth_start, auth_end))
     }
 
     var path_start = p
@@ -85,7 +85,7 @@ query_out: mut StrBuf,
         while p < n && url.byte_at(p) != 63 && url.byte_at(p) != 35 {
             p += 1
         }
-        path_out.push_str(str_slice(url, path_start, p))
+        path_out.push_str(url.slice(path_start, p))
     } else {
         path_out.push_str("/")
     }
@@ -97,7 +97,7 @@ query_out: mut StrBuf,
             qe += 1
         }
         if qe > qs {
-            query_out.push_str(str_slice(url, qs, qe))
+            query_out.push_str(url.slice(qs, qe))
         }
     }
     return port
@@ -112,10 +112,10 @@ fn test_std_url() -> i64 {
         var qu = StrBuf.with_cap(r, 64)
         let port = url_parse("https://api.example.com:8443/v1/users?limit=10#top", mut sc, mut ho, mut pa, mut qu)
         if port != 8443 { return 1 }
-        if !str_eq(sbuf_as_str(sc), "https") { return 2 }
-        if !str_eq(sbuf_as_str(ho), "api.example.com") { return 3 }
-        if !str_eq(sbuf_as_str(pa), "/v1/users") { return 4 }
-        if !str_eq(sbuf_as_str(qu), "limit=10") { return 5 }
+        if !sc.as_str().eq("https") { return 2 }
+        if !ho.as_str().eq("api.example.com") { return 3 }
+        if !pa.as_str().eq("/v1/users") { return 4 }
+        if !qu.as_str().eq("limit=10") { return 5 }
 
         var sc2 = StrBuf.with_cap(r, 16)
         var ho2 = StrBuf.with_cap(r, 64)
@@ -123,8 +123,8 @@ fn test_std_url() -> i64 {
         var qu2 = StrBuf.with_cap(r, 64)
         let p2 = url_parse("http://localhost", mut sc2, mut ho2, mut pa2, mut qu2)
         if p2 != 80 { return 6 }
-        if !str_eq(sbuf_as_str(ho2), "localhost") { return 7 }
-        if !str_eq(sbuf_as_str(pa2), "/") { return 8 }
+        if !ho2.as_str().eq("localhost") { return 7 }
+        if !pa2.as_str().eq("/") { return 8 }
 
         var sc3 = StrBuf.with_cap(r, 16)
         var ho3 = StrBuf.with_cap(r, 64)

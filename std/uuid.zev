@@ -45,7 +45,7 @@ fn test_uuid_v7_format() -> i64 {
     region r {
         var u = StrBuf.with_cap(r, 40)
         uuid_v7_format(1645557742000, 3276, 12345678901234567, mut u)
-        let s = sbuf_as_str(ref u)
+        let s = u.as_str()
         if s.len() != 36 {
             return 1
         }

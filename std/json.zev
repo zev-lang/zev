@@ -36,7 +36,7 @@ pub fn json_push_str(out: mut StrBuf, s: str) {
     let n = s.len()
     var i = 0
     while i < n {
-        let b = s.byte_at(i) as i64
+        let b = s.byte_at(i)
         if b == 34 {
             out.push_byte(92)
             out.push_byte(34)
@@ -91,7 +91,7 @@ fn json_skip_ws(src: str, pos: i64) -> i64 {
     let n = src.len()
     var i = pos
     while i < n {
-        let b = src.byte_at(i) as i64
+        let b = src.byte_at(i)
         if b == 32 || b == 9 || b == 10 || b == 13 {
             i += 1
         } else {
@@ -106,19 +106,19 @@ fn json_find_value_pos(src: str, key: str) -> i64 {
     let n = src.len()
     var i = 0
     while i < n {
-        if (src.byte_at(i) as i64) == 34 {
+        if src.byte_at(i) == 34 {
             let kstart = i + 1
             var j = kstart
-            while j < n && (src.byte_at(j) as i64) != 34 {
-                if (src.byte_at(j) as i64) == 92 {
+            while j < n && src.byte_at(j) != 34 {
+                if src.byte_at(j) == 92 {
                     j += 2
                 } else {
                     j += 1
                 }
             }
             let after_key = json_skip_ws(src, j + 1)
-            if after_key < n && (src.byte_at(after_key) as i64) == 58 {
-                if str_eq(str_slice(src, kstart, j), key) {
+            if after_key < n && src.byte_at(after_key) == 58 {
+                if src.slice(kstart, j).eq(key) {
                     return json_skip_ws(src, after_key + 1)
                 }
             }
@@ -143,13 +143,13 @@ impl JsonObj {
     pub fn get_str(self, key: str) -> Option[str] {
         let vpos = json_find_value_pos(self.raw, key)
         let n = self.raw.len()
-        if vpos < 0 || vpos >= n || (self.raw.byte_at(vpos) as i64) != 34 {
+        if vpos < 0 || vpos >= n || self.raw.byte_at(vpos) != 34 {
             return None
         }
         let start = vpos + 1
         var j = start
-        while j < n && (self.raw.byte_at(j) as i64) != 34 {
-            if (self.raw.byte_at(j) as i64) == 92 {
+        while j < n && self.raw.byte_at(j) != 34 {
+            if self.raw.byte_at(j) == 92 {
                 j += 2
             } else {
                 j += 1
@@ -167,20 +167,20 @@ impl JsonObj {
         }
         var i = vpos
         var neg = false
-        if (self.raw.byte_at(i) as i64) == 45 {
+        if self.raw.byte_at(i) == 45 {
             neg = true
             i += 1
         }
         if i >= n {
             return None
         }
-        let d0 = self.raw.byte_at(i) as i64
+        let d0 = self.raw.byte_at(i)
         if d0 < 48 || d0 > 57 {
             return None
         }
         var acc = 0
         while i < n {
-            let b = self.raw.byte_at(i) as i64
+            let b = self.raw.byte_at(i)
             if b < 48 || b > 57 {
                 break
             }
