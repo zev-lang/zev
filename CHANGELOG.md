@@ -1,0 +1,36 @@
+# Changelog
+
+## 0.2.0 (2027-01-02)
+
+Pre-alpha release — expect breaking changes before `1.0`.
+
+### Safety & Correctness
+- **`defer` unwinding on `?` propagation (`#2`, `8814f9e`):** `ExprKind::Try` now saves `(tag, val)` into slots, runs pending `defer` blocks in LIFO order, reloads them, and then exits active regions — matching explicit `return`.
+- **`Vec` / `Slice` borrow exclusivity (`a339024`, `f792af8`):** Rejects `push`, `pop`, and `clear` (both method and free-function forms) and reassigning a `Vec` while a derived `Slice[T]` or sub-slice is live (`Z2004`).
+- **`Option` / `Result` region escapes (`f792af8`):** Propagates `expr_region_origin` through `Some`, `Ok`, and `Err` (`Z2006`).
+- **x86-64 pure-leaf register double-allocation (`3ffe895`):** Excludes registers already held in `vreg_regs` from caller-saved block allocation (`r9`–`r11`) and scratch reuse (`rdx`/`rsi`) (`seed=47936369`: `84` vs `gcc 182`).
+- **x86-64 `LoadSlot` `val_cache` aliasing (`8e55a3a`):** Checks `vreg_disps.contains_key(dst)` before aliasing a promoted `slot_reg` or `xmm_slot`, preventing a later `StoreSlot` in the same block from clobbering the loaded value (`seed=723173661`: `6` vs `gcc -447`).
+
+### Verification & Tooling
+- **Structural IR verifier (`32d9fa5`):** Added `src/ir/verify.rs` (`verify_ir` / `verify_func`) running after `ir_opt` under `#[cfg(debug_assertions)]`.
+- **Differential fuzzer (`3ffe895`):** Added `scripts/diff_fuzz.py` comparing Zev (debug and `--release`) against `gcc -O2 -fwrapv` (`550/550` cases matched across seeds `1` and `99`).
+- **Regression tests:** Added `tests/suite_bug_hunt.rs` and `tests_zev/bug_hunt_edge_cases.zev` (plus slice-borrow regression tests in `tests/suite_adversarial_safety.rs`).
+- **Manifest SDK enforcement (`ce95a54`):** Enforces `[environment] sdk` in `zev.toml` across `check`, `build`, `run`, `test`, `lock`, and `resolve_local_lock`.
+
+### Performance
+- **Cached region `end_ptr` (`5240709`):** Expanded region state slot from `[base_ptr, cursor_ptr]` to `[base_ptr, cursor_ptr, end_ptr]`, eliminating the `[base+8]` dereference on `RegionAlloc` and `VecNew` fast paths.
+- **Single-call-site leaf inlining (`23f36ae`):** Inlines non-exported leaf functions with exactly 1 call site up to `20 blocks / 180 insts` (callee removed by `prune_dead_functions`).
+- **5-round pinned core 15 measurements after both changes:**
+  - `lru cache`: `232.0 ms` → `211.3 ms` (`-8.9%`)
+  - `sha256`: `273.5 ms` → `255.0 ms` (`-6.8%`)
+  - `trees`: `236.6 ms` → `219.3 ms` (`-7.3%`)
+  - `floyd`: `306.2 ms` → `286.2 ms` (`-6.5%`)
+
+### Docs & Benchmarks
+- **Honest docs (`c420ed2`):** Added `SAFETY.md` and `docs/invariants.md`, tightened `AGENTS.md` with a required verification gate, and focused `README.md` on Zev's own design.
+- **Benchmark fairness (`1daf65b`, `4bed55a`):** Updated `trees` across the harness to use the same flat SoA index-pool algorithm, updated `zig/lists.zig` to reuse an `ArenaAllocator`, and refreshed `benchmarks/results.json` (`72/72` SHA-256 outputs verified).
+
+### Verification Summary
+- `cargo test`: all suites passing (with `verify_ir` active)
+- `zev test tests_zev/ --no-cache`: `69 passed; 0 failed` (debug and `--release`)
+- `scripts/diff_fuzz.py`: `550/550` matched `gcc -O2 -fwrapv`
