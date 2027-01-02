@@ -143,5 +143,12 @@ fn test_std_time() -> i64 {
         }
         None => { return 10 }
     }
+    var assigned = Date.new(1970, 1, 1)
+    match Date.parse("2027-01-02") {
+        Some(d) => { assigned = d }
+        None => { return 11 }
+    }
+    if assigned.year != 2027 || assigned.month != 1 || assigned.day != 2 { return 12 }
+    if assigned.iso_weekday() != 6 { return 13 }
     return 0
 }

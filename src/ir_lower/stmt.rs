@@ -608,10 +608,20 @@ impl<'a> FuncLowerer<'a> {
             }
             Stmt::Assign { target, value, .. } => match target {
                 AssignTarget::Var(name) => {
-                    let (slot, vty) = self.lookup_var(name);
+                    let (slot, vty, is_indirect) = self.lookup_var_ext(name);
                     if vty.is_sret_ty() {
                         let ptr = self.new_vreg();
                         self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.lower_sret_into(ptr, value, &vty);
+                    } else if let Type::Struct(ref sname) = vty
+                        && !self.enums.contains_key(sname)
+                    {
+                        let ptr = self.new_vreg();
+                        if is_indirect {
+                            self.emit(Inst::LoadSlot { dst: ptr, slot });
+                        } else {
+                            self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        }
                         self.lower_sret_into(ptr, value, &vty);
                     } else if vty.is_triple_ty() {
                         let (t, w1, w2) = self.lower_triple_expr(value);
