@@ -695,45 +695,43 @@ impl Checker {
 
                 let mut resolved_callee = callee.clone();
                 let mut is_method_call = false;
-                let sig = match self.funcs.get(callee).cloned() {
-                    Some(s) => {
-                        self.check_visible(s.is_pub, &s.file, "function", callee, expr.span);
-                        s
-                    }
-                    None => {
-                        let method_hit = args.first().and_then(|a0| {
-                            let recv_ty = self.peek_recv_type(a0)?;
-                            let tname = recv_ty.method_type_name()?;
-                            let mangled = format!("{}__{}", tname, callee);
-                            let s = self.funcs.get(&mangled)?.clone();
-                            Some((mangled, s))
-                        });
-                        if let Some((mangled, s)) = method_hit {
-                            self.check_visible(s.is_pub, &s.file, "method", &mangled, expr.span);
-                            resolved_callee = mangled;
-                            is_method_call = true;
+                let method_hit = args.first().and_then(|a0| {
+                    let recv_ty = self.peek_recv_type(a0)?;
+                    let tname = recv_ty.method_type_name()?;
+                    let mangled = format!("{}__{}", tname, callee);
+                    let s = self.funcs.get(&mangled)?.clone();
+                    Some((mangled, s))
+                });
+                let sig = if let Some((mangled, s)) = method_hit {
+                    self.check_visible(s.is_pub, &s.file, "method", &mangled, expr.span);
+                    resolved_callee = mangled;
+                    is_method_call = true;
+                    s
+                } else {
+                    match self.funcs.get(callee).cloned() {
+                        Some(s) => {
+                            self.check_visible(s.is_pub, &s.file, "function", callee, expr.span);
                             s
-                        } else {
-                            match self.lookup_var(callee).map(|v| v.ty.clone()) {
-                                Some(Type::Fn(params, ret_ty)) => super::FuncSig {
-                                    params,
-                                    ret_ty: *ret_ty,
-                                    is_pub: true,
-                                    file: None,
-                                },
-                                _ => {
-                                    self.diags.push(Diagnostic::new(
-                                        "Z1004",
-                                        format!("unknown function '{}'", callee),
-                                        expr.span,
-                                    ));
-                                    for a in args {
-                                        self.check_expr(a);
-                                    }
-                                    return None;
-                                }
-                            }
                         }
+                        None => match self.lookup_var(callee).map(|v| v.ty.clone()) {
+                            Some(Type::Fn(params, ret_ty)) => super::FuncSig {
+                                params,
+                                ret_ty: *ret_ty,
+                                is_pub: true,
+                                file: None,
+                            },
+                            _ => {
+                                self.diags.push(Diagnostic::new(
+                                    "Z1004",
+                                    format!("unknown function '{}'", callee),
+                                    expr.span,
+                                ));
+                                for a in args {
+                                    self.check_expr(a);
+                                }
+                                return None;
+                            }
+                        },
                     }
                 };
                 let callee = &resolved_callee;

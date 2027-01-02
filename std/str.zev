@@ -1,10 +1,6 @@
 import std.char
 
-pub fn str_is_empty(s: str) -> bool {
-    return s.len() == 0
-}
-
-pub fn str_starts_with(s: str, prefix: str) -> bool {
+pub fn starts_with(s: str, prefix: str) -> bool {
     let slen = s.len()
     let plen = prefix.len()
     if plen > slen {
@@ -18,7 +14,7 @@ pub fn str_starts_with(s: str, prefix: str) -> bool {
     return true
 }
 
-pub fn str_ends_with(s: str, suffix: str) -> bool {
+pub fn ends_with(s: str, suffix: str) -> bool {
     let slen = s.len()
     let xlen = suffix.len()
     if xlen > slen {
@@ -33,7 +29,7 @@ pub fn str_ends_with(s: str, suffix: str) -> bool {
     return true
 }
 
-pub fn str_contains(hay: str, needle: str) -> bool {
+pub fn contains(hay: str, needle: str) -> bool {
     let hlen = hay.len()
     let nlen = needle.len()
     if nlen == 0 {
@@ -101,7 +97,7 @@ pub fn str_line_end(s: str, start: i64) -> i64 {
     return unwrap_or(str_find_byte(s, 10, start), s.len())
 }
 
-pub fn str_trim(s: str) -> str {
+pub fn trim(s: str) -> str {
     let n = s.len()
     var lo = 0
     while lo < n && is_ascii_space(s.byte_at(lo)) {
@@ -115,7 +111,7 @@ pub fn str_trim(s: str) -> str {
 }
 
 pub fn parse_i64(s: str) -> Result[i64, i64] {
-    let t = str_trim(s)
+    let t = s.trim()
     let n = t.len()
     if n == 0 {
         return Err(1)
@@ -149,9 +145,10 @@ pub fn parse_i64(s: str) -> Result[i64, i64] {
 
 @test
 fn test_std_str_trim_and_parse_i64() -> i64 {
-    if !str_trim("  hello\t\r\n").eq("hello") { return 1 }
-    if !str_trim("   ").is_empty() { return 2 }
-    if !str_trim("abc").eq("abc") { return 3 }
+    if !"  hello\t\r\n".trim().eq("hello") { return 1 }
+    if !"   ".trim().is_empty() { return 2 }
+    if !"abc".trim().eq("abc") { return 3 }
+    if !"  zev-lang  ".trim().starts_with("zev") { return 9 }
     if unwrap_or(parse_i64("42"), -1) != 42 { return 4 }
     if unwrap_or(parse_i64("  -123\n"), 0) != -123 { return 5 }
     if unwrap_or(parse_i64("+7"), 0) != 7 { return 6 }
@@ -297,16 +294,16 @@ fn test_std_str_lines() -> i64 {
 
 @test
 fn test_std_str_basic() -> i64 {
-    if !str_is_empty("") || str_is_empty("zev") {
+    if !"".is_empty() || "zev".is_empty() {
         return 1
     }
-    if !str_starts_with("zev-lang", "zev") || str_starts_with("zev", "rust") {
+    if !"zev-lang".starts_with("zev") || "zev".starts_with("rust") {
         return 2
     }
-    if !str_ends_with("main.zev", ".zev") || str_ends_with("main.rs", ".zev") {
+    if !"main.zev".ends_with(".zev") || "main.rs".ends_with(".zev") {
         return 3
     }
-    if !str_contains("hello zev world", "zev") || str_contains("hello world", "rust") || !str_contains("abc", "") {
+    if !"hello zev world".contains("zev") || "hello world".contains("rust") || !"abc".contains("") {
         return 4
     }
     region r {

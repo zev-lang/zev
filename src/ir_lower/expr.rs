@@ -1107,9 +1107,7 @@ impl<'a> FuncLowerer<'a> {
     }
 
     pub(super) fn resolve_call_target(&self, callee: &str, args: &[Expr]) -> (String, bool) {
-        if !self.func_param_tys.contains_key(callee)
-            && let Some(a0) = args.first()
-        {
+        if let Some(a0) = args.first() {
             let recv_ty = self.infer_expr_type(a0);
             if let Some(tname) = recv_ty.method_type_name() {
                 let mangled = format!("{}__{}", tname, callee);
