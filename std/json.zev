@@ -130,74 +130,84 @@ fn json_find_value_pos(src: str, key: str) -> i64 {
     return -1
 }
 
-// Returns the zero-copy string value for `key`, or `None` if missing / not a string.
-pub fn json_get_str(src: str, key: str) -> Option[str] {
-    let vpos = json_find_value_pos(src, key)
-    let n = src.len()
-    if vpos < 0 || vpos >= n || (src.byte_at(vpos) as i64) != 34 {
-        return None
-    }
-    let start = vpos + 1
-    var j = start
-    while j < n && (src.byte_at(j) as i64) != 34 {
-        if (src.byte_at(j) as i64) == 92 {
-            j += 2
-        } else {
-            j += 1
-        }
-    }
-    return Some(str_slice(src, start, j))
+pub struct JsonObj {
+    pub raw: str,
 }
 
-// Parses a signed integer value for `key`, returning `None` if absent / invalid.
-pub fn json_get_i64(src: str, key: str) -> Option[i64] {
-    let vpos = json_find_value_pos(src, key)
-    let n = src.len()
-    if vpos < 0 || vpos >= n {
-        return None
+impl JsonObj {
+    pub fn new(raw: str) -> JsonObj {
+        return JsonObj { raw: raw }
     }
-    var i = vpos
-    var neg = false
-    if (src.byte_at(i) as i64) == 45 {
-        neg = true
-        i += 1
-    }
-    if i >= n {
-        return None
-    }
-    let d0 = src.byte_at(i) as i64
-    if d0 < 48 || d0 > 57 {
-        return None
-    }
-    var acc = 0
-    while i < n {
-        let b = src.byte_at(i) as i64
-        if b < 48 || b > 57 {
-            break
-        }
-        acc = acc * 10 + (b - 48)
-        i += 1
-    }
-    if neg {
-        return Some(0 - acc)
-    }
-    return Some(acc)
-}
 
-// Parses a boolean value for `key`, returning `None` if absent / invalid.
-pub fn json_get_bool(src: str, key: str) -> Option[bool] {
-    let vpos = json_find_value_pos(src, key)
-    let n = src.len()
-    if vpos < 0 || vpos >= n {
+    // Returns the zero-copy string value for `key`, or `None` if missing / not a string.
+    pub fn get_str(self, key: str) -> Option[str] {
+        let vpos = json_find_value_pos(self.raw, key)
+        let n = self.raw.len()
+        if vpos < 0 || vpos >= n || (self.raw.byte_at(vpos) as i64) != 34 {
+            return None
+        }
+        let start = vpos + 1
+        var j = start
+        while j < n && (self.raw.byte_at(j) as i64) != 34 {
+            if (self.raw.byte_at(j) as i64) == 92 {
+                j += 2
+            } else {
+                j += 1
+            }
+        }
+        return Some(self.raw.slice(start, j))
+    }
+
+    // Parses a signed integer value for `key`, returning `None` if absent / invalid.
+    pub fn get_i64(self, key: str) -> Option[i64] {
+        let vpos = json_find_value_pos(self.raw, key)
+        let n = self.raw.len()
+        if vpos < 0 || vpos >= n {
+            return None
+        }
+        var i = vpos
+        var neg = false
+        if (self.raw.byte_at(i) as i64) == 45 {
+            neg = true
+            i += 1
+        }
+        if i >= n {
+            return None
+        }
+        let d0 = self.raw.byte_at(i) as i64
+        if d0 < 48 || d0 > 57 {
+            return None
+        }
+        var acc = 0
+        while i < n {
+            let b = self.raw.byte_at(i) as i64
+            if b < 48 || b > 57 {
+                break
+            }
+            acc = acc * 10 + (b - 48)
+            i += 1
+        }
+        if neg {
+            return Some(0 - acc)
+        }
+        return Some(acc)
+    }
+
+    // Parses a boolean value for `key`, returning `None` if absent / invalid.
+    pub fn get_bool(self, key: str) -> Option[bool] {
+        let vpos = json_find_value_pos(self.raw, key)
+        let n = self.raw.len()
+        if vpos < 0 || vpos >= n {
+            return None
+        }
+        if vpos + 4 <= n && self.raw.slice(vpos, vpos + 4).eq("true") {
+            return Some(true)
+        }
+        if vpos + 5 <= n && self.raw.slice(vpos, vpos + 5).eq("false") {
+            return Some(false)
+        }
         return None
     }
-    if vpos + 4 <= n && str_eq(str_slice(src, vpos, vpos + 4), "true") {
-        return Some(true)
-    }
-    if vpos + 5 <= n && str_eq(str_slice(src, vpos, vpos + 5), "false") {
-        return Some(false)
-    }
-    return None
 }
 
 @test
@@ -210,30 +220,31 @@ fn test_std_json() -> i64 {
         json_kv_i64(mut out, "delta", -7, true)
         json_kv_bool(mut out, "ok", true, true)
         out.push_byte(125) // '}'
-        let doc = sbuf_as_str(out)
+        let doc = out.as_str()
 
-        if !str_eq(doc, "{\"runtime\":\"zev\",\"port\":3000,\"delta\":-7,\"ok\":true}") {
+        if !doc.eq("{\"runtime\":\"zev\",\"port\":3000,\"delta\":-7,\"ok\":true}") {
             return 1
         }
-        if !str_eq(unwrap_or(json_get_str(doc, "runtime"), ""), "zev") {
+        let j = JsonObj.new(doc)
+        if !unwrap_or(j.get_str("runtime"), "").eq("zev") {
             return 2
         }
-        if is_some(json_get_str(doc, "missing_str")) {
-            return 8
-        }
-        if unwrap_or(json_get_i64(doc, "port"), 0) != 3000 {
+        if is_some(j.get_str("missing_str")) {
             return 3
         }
-        if unwrap_or(json_get_i64(doc, "delta"), 0) != -7 {
+        if unwrap_or(j.get_i64("port"), 0) != 3000 {
             return 4
         }
-        if !unwrap_or(json_get_bool(doc, "ok"), false) {
+        if unwrap_or(j.get_i64("delta"), 0) != -7 {
             return 5
         }
-        if is_some(json_get_i64(doc, "missing")) {
+        if !unwrap_or(j.get_bool("ok"), false) {
             return 6
+        }
+        if is_some(j.get_i64("missing")) {
+            return 7
         }
         return 0
     }
-    return 7
+    return 8
 }

@@ -1,59 +1,74 @@
-// Planned built-in SDK module: path manipulation (join, dirname, basename, ext, normalize).
+// Built-in SDK module: path inspection (ext, basename, dirname, is_abs).
 fn path_is_sep(b: i64) -> bool {
     return b == 47
 }
 
-pub fn path_ext(p: str) -> str {
-    let n = p.len()
-    var i = n - 1
-    while i >= 0 {
-        let b = p.byte_at(i)
-        if b == 46 {
-            return str_slice(p, i, n)
-        }
-        if path_is_sep(b) {
-            return ""
-        }
-        i -= 1
-    }
-    return ""
+pub struct Path {
+    pub raw: str,
 }
 
-pub fn path_basename(p: str) -> str {
-    let n = p.len()
-    var i = n - 1
-    while i >= 0 {
-        if path_is_sep(p.byte_at(i)) {
-            return str_slice(p, i + 1, n)
-        }
-        i -= 1
+impl Path {
+    pub fn new(raw: str) -> Path {
+        return Path { raw: raw }
     }
-    return p
-}
 
-pub fn path_dirname(p: str) -> str {
-    let n = p.len()
-    var i = n - 1
-    while i >= 0 {
-        if path_is_sep(p.byte_at(i)) {
-            if i == 0 {
-                return "/"
+    pub fn ext(self) -> str {
+        let n = self.raw.len()
+        var i = n - 1
+        while i >= 0 {
+            let b = self.raw.byte_at(i)
+            if b == 46 {
+                return self.raw.slice(i, n)
             }
-            return str_slice(p, 0, i)
+            if path_is_sep(b) {
+                return ""
+            }
+            i -= 1
         }
-        i -= 1
+        return ""
     }
-    return "."
+
+    pub fn basename(self) -> str {
+        let n = self.raw.len()
+        var i = n - 1
+        while i >= 0 {
+            if path_is_sep(self.raw.byte_at(i)) {
+                return self.raw.slice(i + 1, n)
+            }
+            i -= 1
+        }
+        return self.raw
+    }
+
+    pub fn dirname(self) -> str {
+        let n = self.raw.len()
+        var i = n - 1
+        while i >= 0 {
+            if path_is_sep(self.raw.byte_at(i)) {
+                if i == 0 {
+                    return "/"
+                }
+                return self.raw.slice(0, i)
+            }
+            i -= 1
+        }
+        return "."
+    }
+
+    pub fn is_abs(self) -> bool {
+        return self.raw.len() > 0 && path_is_sep(self.raw.byte_at(0))
+    }
 }
 
 @test
 fn test_std_path() -> i64 {
-    if !str_eq(path_ext("src/main.zev"), ".zev") { return 1 }
-    if !str_eq(path_ext("a.b/file"), "") { return 2 }
-    if !str_eq(path_basename("src/main.zev"), "main.zev") { return 3 }
-    if !str_eq(path_basename("hello.zev"), "hello.zev") { return 4 }
-    if !str_eq(path_dirname("src/main.zev"), "src") { return 5 }
-    if !str_eq(path_dirname("/etc/hosts"), "/etc") { return 6 }
-    if !str_eq(path_dirname("hello.zev"), ".") { return 7 }
+    if !Path.new("src/main.zev").ext().eq(".zev") { return 1 }
+    if !Path.new("a.b/file").ext().eq("") { return 2 }
+    if !Path.new("src/main.zev").basename().eq("main.zev") { return 3 }
+    if !Path.new("hello.zev").basename().eq("hello.zev") { return 4 }
+    if !Path.new("src/main.zev").dirname().eq("src") { return 5 }
+    if !Path.new("/etc/hosts").dirname().eq("/etc") { return 6 }
+    if !Path.new("hello.zev").dirname().eq(".") { return 7 }
+    if !Path.new("/etc/hosts").is_abs() || Path.new("src/main.zev").is_abs() { return 8 }
     return 0
 }

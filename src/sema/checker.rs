@@ -92,6 +92,9 @@ impl Checker {
                 if callee == "slice" && args.len() == 3 {
                     return self.peek_recv_type(&args[0]);
                 }
+                if callee == "unwrap_or" && args.len() == 2 {
+                    return self.peek_recv_type(&args[1]);
+                }
                 if let Some(a0) = args.first()
                     && let Some(rty) = self.peek_recv_type(a0)
                     && let Some(tname) = rty.method_type_name()

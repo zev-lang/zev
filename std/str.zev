@@ -202,6 +202,81 @@ pub fn str_split_lines(s: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 
     return count
 }
 
+pub struct Split {
+    text: str,
+    delim: i64,
+    pos: i64,
+    done: bool,
+}
+
+impl Split {
+    pub fn new(text: str, delim: i64) -> Split {
+        return Split { text: text, delim: delim, pos: 0, done: false }
+    }
+
+    pub fn next(mut self) -> Option[str] {
+        if self.done {
+            return None
+        }
+        let n = self.text.len()
+        match str_find_byte(self.text, self.delim, self.pos) {
+            Some(idx) => {
+                let part = self.text.slice(self.pos, idx)
+                self.pos = idx + 1
+                return Some(part)
+            }
+            None => {
+                let part = self.text.slice(self.pos, n)
+                self.pos = n
+                self.done = true
+                return Some(part)
+            }
+        }
+    }
+}
+
+pub struct Lines {
+    text: str,
+    pos: i64,
+}
+
+impl Lines {
+    pub fn new(text: str) -> Lines {
+        return Lines { text: text, pos: 0 }
+    }
+
+    pub fn next(mut self) -> Option[str] {
+        let n = self.text.len()
+        if self.pos >= n {
+            return None
+        }
+        let start = self.pos
+        var end = str_line_end(self.text, start)
+        self.pos = if end < n { end + 1 } else { n }
+        if end > start && self.text.byte_at(end - 1) == 13 {
+            end -= 1
+        }
+        return Some(self.text.slice(start, end))
+    }
+}
+
+@test
+fn test_std_str_iterators() -> i64 {
+    var sp = Split.new("a,b,,c", 44)
+    if !unwrap_or(sp.next(), "").eq("a") { return 1 }
+    if !unwrap_or(sp.next(), "").eq("b") { return 2 }
+    if !unwrap_or(sp.next(), "x").eq("") { return 3 }
+    if !unwrap_or(sp.next(), "").eq("c") { return 4 }
+    if is_some(sp.next()) { return 5 }
+
+    var ln = Lines.new("one\r\ntwo\nthree\n")
+    if !unwrap_or(ln.next(), "").eq("one") { return 6 }
+    if !unwrap_or(ln.next(), "").eq("two") { return 7 }
+    if !unwrap_or(ln.next(), "").eq("three") { return 8 }
+    if is_some(ln.next()) { return 9 }
+    return 0
+}
+
 @test
 fn test_std_str_lines() -> i64 {
     let s = "alpha\nbeta\ngamma"
