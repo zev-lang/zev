@@ -55,7 +55,7 @@ impl<'a> FuncLowerer<'a> {
         }
     }
 
-    fn emit_div_words(&mut self, raw: VReg, words: u32) -> VReg {
+    pub(super) fn emit_div_words(&mut self, raw: VReg, words: u32) -> VReg {
         if words == 1 {
             return raw;
         }

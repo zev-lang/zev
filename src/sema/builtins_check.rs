@@ -75,13 +75,17 @@ impl Checker {
                         if !elem.is_word_scalar()
                             && !matches!(
                                 elem.as_ref(),
-                                Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
+                                Type::Str
+                                    | Type::Option(_)
+                                    | Type::Result(_, _)
+                                    | Type::Enum(_)
+                                    | Type::Struct(_)
                             )
                         {
                             self.diags.push(Diagnostic::new(
                                 "Z1005",
                                 format!(
-                                    "Slice[T] currently supports scalar and 2-word (str, Option, Result, enum) element types, found '{}'",
+                                    "Slice[T] currently supports scalar, 2-word (str, Option, Result, enum), and struct element types, found '{}'",
                                     elem.name()
                                 ),
                                 expr.span,

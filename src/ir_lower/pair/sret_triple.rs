@@ -149,40 +149,73 @@ impl<'a> FuncLowerer<'a> {
             }
             ExprKind::Call { callee, args, .. } if callee == "vec_get" && matches!(ty, Type::Struct(_)) => {
                 let words = self.payload_words(ty);
-                let vec_ptr = self.lower_expr(&args[0]);
-                let idx = self.lower_expr(&args[1]);
-                let base_idx = self.emit_mul_words(idx, words);
-                for w in 0..words {
-                    let w_idx = if w == 0 {
-                        base_idx
-                    } else {
-                        let c = self.new_vreg();
-                        self.emit(Inst::ConstInt {
-                            dst: c,
-                            val: w as i64,
-                        });
-                        let sum = self.new_vreg();
-                        self.emit(Inst::Add {
-                            dst: sum,
-                            lhs: base_idx,
-                            rhs: c,
-                            check_overflow: false,
-                        });
-                        sum
-                    };
-                    let val = self.new_vreg();
-                    self.emit(Inst::VecGet {
-                        dst: val,
-                        vec_ptr,
-                        idx: w_idx,
-                        is_u8: false,
-                        checked: true,
+                let a0_ty = self.infer_expr_type(&args[0]);
+                let base_ty = match &a0_ty {
+                    Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
+                    other => other,
+                };
+                if matches!(base_ty, Type::Slice(_)) {
+                    let (ptr, len) = self.lower_pair_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    self.emit(Inst::BoundsCheck { idx, len });
+                    let byte_off = self.emit_mul_words(idx, words * 8);
+                    let elem_ptr = self.new_vreg();
+                    self.emit(Inst::Add {
+                        dst: elem_ptr,
+                        lhs: ptr,
+                        rhs: byte_off,
+                        check_overflow: false,
                     });
-                    self.emit(Inst::StoreMem {
-                        ptr: dst_ptr,
-                        offset: (w * 8) as i32,
-                        src: val,
-                    });
+                    for w in 0..words {
+                        let off = (w * 8) as i32;
+                        let val = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: val,
+                            ptr: elem_ptr,
+                            offset: off,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr: dst_ptr,
+                            offset: off,
+                            src: val,
+                        });
+                    }
+                } else {
+                    let vec_ptr = self.lower_expr(&args[0]);
+                    let idx = self.lower_expr(&args[1]);
+                    let base_idx = self.emit_mul_words(idx, words);
+                    for w in 0..words {
+                        let w_idx = if w == 0 {
+                            base_idx
+                        } else {
+                            let c = self.new_vreg();
+                            self.emit(Inst::ConstInt {
+                                dst: c,
+                                val: w as i64,
+                            });
+                            let sum = self.new_vreg();
+                            self.emit(Inst::Add {
+                                dst: sum,
+                                lhs: base_idx,
+                                rhs: c,
+                                check_overflow: false,
+                            });
+                            sum
+                        };
+                        let val = self.new_vreg();
+                        self.emit(Inst::VecGet {
+                            dst: val,
+                            vec_ptr,
+                            idx: w_idx,
+                            is_u8: false,
+                            checked: true,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr: dst_ptr,
+                            offset: (w * 8) as i32,
+                            src: val,
+                        });
+                    }
                 }
             }
             ExprKind::Call { callee, args, .. }

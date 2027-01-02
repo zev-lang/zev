@@ -524,6 +524,14 @@ fn item_score(it: Item) -> i64 {
     return it.id + it.name.len()
 }
 
+fn sum_items(xs: Slice[Item]) -> i64 {
+    var acc = 0
+    for i in 0..xs.len() {
+        acc += item_score(xs[i])
+    }
+    return acc
+}
+
 fn main() -> i64 {
     region r {
         var items = Vec[Item].with_cap(r, 4)
@@ -534,15 +542,22 @@ fn main() -> i64 {
         items[1] = Item { id: 30, name: "gamma" }
         let s0 = item_score(items[0])
         let s1 = item_score(items[1])
+        var sum = 0
+        var tail_sum = 0
+        if true {
+            let sl = items.slice(0, 2)
+            sum = sum_items(sl)
+            tail_sum = sum_items(sl.slice(1, 2))
+        }
         let p = items[0]
         let popped = items.pop()
         let l2 = items.len()
-        println("${e0},${l1},${s0},${s1},${p.name},${popped.id},${popped.name},${l2}")
+        println("${e0},${l1},${s0},${s1},${sum},${tail_sum},${p.name},${popped.id},${popped.name},${l2}")
     }
     return 0
 }
 "#;
     let (code, stdout) = run_zev_output(src);
     assert_eq!(code, 0);
-    assert_eq!(stdout, "true,2,15,35,alpha,30,gamma,1\n");
+    assert_eq!(stdout, "true,2,15,35,50,35,alpha,30,gamma,1\n");
 }

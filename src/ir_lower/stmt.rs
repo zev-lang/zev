@@ -477,7 +477,7 @@ impl<'a> FuncLowerer<'a> {
                     self.emit(Inst::AddrOfSlot { dst: ptr, slot });
                     self.lower_struct_fields_into(ptr, 0, sname, fields);
                     self.define_var(name.clone(), slot, Type::Struct(sname.clone()));
-                } else if matches!(&init.kind, ExprKind::Call { .. })
+                } else if matches!(&init.kind, ExprKind::Call { callee, .. } if callee != "arena_new")
                     && let Type::Struct(sname) = self.infer_expr_type(init)
                     && !self.enums.contains_key(&sname)
                 {

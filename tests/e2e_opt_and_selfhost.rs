@@ -1372,8 +1372,61 @@ fn main() -> i64 {
     ];
 
     for (idx, (rel_path, driver)) in cases.iter().enumerate() {
-        let full = fs::read_to_string(manifest_dir.join(rel_path)).unwrap();
-        let src = full.split("@test").next().unwrap();
+        let src = if *rel_path == "std/str.zev" {
+            // stage1 bootstrap predates `import`, `Option`, `impl`, and dot-method sugar;
+            // keep verifying its codegen on the standalone string helper subset.
+            r#"
+pub fn str_is_empty(s: str) -> bool { return str_len(s) == 0 }
+pub fn str_starts_with(s: str, prefix: str) -> bool {
+    let slen = str_len(s)
+    let plen = str_len(prefix)
+    if plen > slen { return false }
+    for i in 0..plen {
+        if str_byte_at(s, i) != str_byte_at(prefix, i) { return false }
+    }
+    return true
+}
+pub fn str_ends_with(s: str, suffix: str) -> bool {
+    let slen = str_len(s)
+    let xlen = str_len(suffix)
+    if xlen > slen { return false }
+    let off = slen - xlen
+    for i in 0..xlen {
+        if str_byte_at(s, off + i) != str_byte_at(suffix, i) { return false }
+    }
+    return true
+}
+pub fn str_line_count(s: str) -> i64 {
+    let n = str_len(s)
+    if n == 0 { return 0 }
+    var count = 1
+    for i in 0..n {
+        if str_byte_at(s, i) == 10 && i + 1 < n { count += 1 }
+    }
+    return count
+}
+pub fn str_split_lines(s: str, starts: mut Vec[i64], ends: mut Vec[i64]) -> i64 {
+    let n = str_len(s)
+    var pos = 0
+    var count = 0
+    while pos <= n {
+        if pos == n && count > 0 { break }
+        var end = pos
+        while end < n && str_byte_at(s, end) != 10 { end += 1 }
+        vec_push(mut starts, pos)
+        vec_push(mut ends, end)
+        count += 1
+        if end >= n { break }
+        pos = end + 1
+    }
+    return count
+}
+"#
+            .to_string()
+        } else {
+            let full = fs::read_to_string(manifest_dir.join(rel_path)).unwrap();
+            full.split("@test").next().unwrap().to_string()
+        };
         let combined_src = env::temp_dir().join(format!("zev_bs_src_{}_{}_{}.zev", pid, id, idx));
         let stage2_bin = env::temp_dir().join(format!("zev_bs_bin_{}_{}_{}", pid, id, idx));
         fs::write(&combined_src, format!("{}\n{}", src, driver)).unwrap();

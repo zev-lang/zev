@@ -16,13 +16,26 @@ impl<'a> FuncLowerer<'a> {
                     Type::Ref(inner) | Type::Mut(inner) => inner.as_ref(),
                     other => other,
                 };
-                let (base_ptr, base_len, is_u8, is_pair) = match base_ty {
+                let (base_ptr, base_len, elem_bytes) = match base_ty {
                     Type::Vec(elem) => {
                         let is_u8 = matches!(elem.as_ref(), Type::U8);
-                        let is_pair = matches!(
+                        let words = if is_u8 {
+                            0u32
+                        } else if matches!(
                             elem.as_ref(),
                             Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
-                        );
+                        ) {
+                            2u32
+                        } else if let Type::Struct(sname) = elem.as_ref()
+                            && !self.enums.contains_key(sname)
+                        {
+                            self.structs
+                                .get(sname)
+                                .map(|l| (l.size as u32).div_ceil(8).max(1))
+                                .unwrap_or(1)
+                        } else {
+                            1u32
+                        };
                         let vec_ptr = self.lower_expr(&args[0]);
                         let data_ptr = self.new_vreg();
                         self.emit(Inst::LoadMem {
@@ -35,29 +48,36 @@ impl<'a> FuncLowerer<'a> {
                             dst: raw_len,
                             vec_ptr,
                         });
-                        let len = if is_pair {
-                            let one = self.new_vreg();
-                            self.emit(Inst::ConstInt { dst: one, val: 1 });
-                            let half = self.new_vreg();
-                            self.emit(Inst::Shr {
-                                dst: half,
-                                lhs: raw_len,
-                                rhs: one,
-                            });
-                            half
+                        let len = if words > 1 {
+                            self.emit_div_words(raw_len, words)
                         } else {
                             raw_len
                         };
-                        (data_ptr, len, is_u8, is_pair)
+                        let eb = if is_u8 { 1u32 } else { words * 8 };
+                        (data_ptr, len, eb)
                     }
                     Type::Slice(elem) => {
                         let is_u8 = matches!(elem.as_ref(), Type::U8);
-                        let is_pair = matches!(
+                        let words = if is_u8 {
+                            0u32
+                        } else if matches!(
                             elem.as_ref(),
                             Type::Str | Type::Option(_) | Type::Result(_, _) | Type::Enum(_)
-                        );
+                        ) {
+                            2u32
+                        } else if let Type::Struct(sname) = elem.as_ref()
+                            && !self.enums.contains_key(sname)
+                        {
+                            self.structs
+                                .get(sname)
+                                .map(|l| (l.size as u32).div_ceil(8).max(1))
+                                .unwrap_or(1)
+                        } else {
+                            1u32
+                        };
                         let (ptr, len) = self.lower_pair_expr(&args[0]);
-                        (ptr, len, is_u8, is_pair)
+                        let eb = if is_u8 { 1u32 } else { words * 8 };
+                        (ptr, len, eb)
                     }
                     Type::Str => {
                         let (ptr, len) = self.lower_pair_expr(&args[0]);
@@ -103,22 +123,7 @@ impl<'a> FuncLowerer<'a> {
                     idx: start,
                     len: end_p1,
                 });
-                let byte_off = if is_u8 {
-                    start
-                } else {
-                    let shift = self.new_vreg();
-                    self.emit(Inst::ConstInt {
-                        dst: shift,
-                        val: if is_pair { 4 } else { 3 },
-                    });
-                    let off = self.new_vreg();
-                    self.emit(Inst::Shl {
-                        dst: off,
-                        lhs: start,
-                        rhs: shift,
-                    });
-                    off
-                };
+                let byte_off = self.emit_mul_words(start, elem_bytes);
                 let dst_ptr = self.new_vreg();
                 self.emit(Inst::Add {
                     dst: dst_ptr,
