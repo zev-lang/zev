@@ -23,7 +23,7 @@ Zev compiles straight to standalone executables (ELF64, Mach-O 64, PE32+, and We
 - **Explicit `unsafe` boundary:** Raw pointer reads/writes and volatile MMIO require `unsafe { ... }` (`Z2007`); `sys_thread_spawn` rejects region-backed or raw-pointer arguments outside `unsafe` (`Z2009`).
 - **Optional C interop:** Relocatable `.o` / `.obj` emission via `extern "C"`, opt-in `[native]` C linking (`allow_ffi = true`), and `--emit-header`.
 
-> **Status:** Early `0.2.0-dev` (pre-alpha). Expect breaking changes and compiler bugs before `1.0`.
+> **Status:** `0.2.0` (pre-alpha). Expect breaking changes and compiler bugs before `1.0`.
 
 ---
 

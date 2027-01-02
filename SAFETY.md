@@ -1,6 +1,6 @@
 # Zev Safety Model
 
-> **Status:** `0.2.0-dev` (pre-alpha). Zev aims for explicit, predictable memory safety without `'a` lifetime annotations or a garbage collector, but the checker is not yet sound against all edge cases. Do not treat `0.2.0-dev` as production-audited.
+> **Status:** `0.2.0` (pre-alpha). Zev aims for explicit, predictable memory safety without `'a` lifetime annotations or a garbage collector, but the checker is not yet sound against all edge cases. Do not treat `0.2.0` as production-audited.
 
 ## 1. What Zev Enforces Today
 
