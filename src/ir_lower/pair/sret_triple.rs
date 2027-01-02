@@ -173,6 +173,20 @@ impl<'a> FuncLowerer<'a> {
     /// For 1-word payloads, `(w1, w2) = (val, 0)`. tag = 1 for Some/Ok, 0 for None/Err.
     pub(in crate::ir_lower) fn lower_triple_expr(&mut self, expr: &Expr) -> (VReg, VReg, VReg) {
         match &expr.kind {
+            ExprKind::Try(inner) => {
+                let (tag, w1, w2) = self.lower_triple_expr(inner);
+                let ok_bb = self.new_block();
+                let err_bb = self.new_block();
+                self.set_term(Terminator::CondBr {
+                    cond: tag,
+                    then_bb: ok_bb,
+                    else_bb: err_bb,
+                });
+                self.cur_bb = err_bb;
+                self.emit_try_err_return(tag, w1, Some(w2));
+                self.cur_bb = ok_bb;
+                (tag, w1, w2)
+            }
             ExprKind::Ident(name) if name == "None" => {
                 let tag = self.new_vreg();
                 let w1 = self.new_vreg();

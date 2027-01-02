@@ -234,6 +234,110 @@ impl<'a> FuncLowerer<'a> {
         }
     }
 
+    pub(super) fn emit_try_err_return(&mut self, tag: VReg, err_w1: VReg, err_w2: Option<VReg>) {
+        let has_defers = self.defers.iter().any(|d| !d.is_empty());
+        if self.ret_ty.is_sret_ty() || matches!(self.ret_ty, Type::Struct(_)) {
+            let (tag, err_w1) = if has_defers {
+                let ts = self.new_slot(1);
+                let ws = self.new_slot(1);
+                self.emit(Inst::StoreSlot { slot: ts, src: tag });
+                self.emit(Inst::StoreSlot {
+                    slot: ws,
+                    src: err_w1,
+                });
+                self.run_defers_from(0);
+                let t2 = self.new_vreg();
+                let w2 = self.new_vreg();
+                self.emit(Inst::LoadSlot { dst: t2, slot: ts });
+                self.emit(Inst::LoadSlot { dst: w2, slot: ws });
+                (t2, w2)
+            } else {
+                (tag, err_w1)
+            };
+            let sret_slot = self.sret_slot.expect("sret hidden param");
+            let dst_ptr = self.new_vreg();
+            self.emit(Inst::LoadSlot {
+                dst: dst_ptr,
+                slot: sret_slot,
+            });
+            self.emit(Inst::StoreMem {
+                ptr: dst_ptr,
+                offset: 0,
+                src: tag,
+            });
+            self.emit(Inst::StoreMem {
+                ptr: dst_ptr,
+                offset: 8,
+                src: err_w1,
+            });
+            let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
+            for state_slot in active {
+                self.emit(Inst::RegionExit { state_slot });
+            }
+            self.set_term(Terminator::Ret(None));
+            return;
+        }
+        if self.ret_ty.is_triple_ty() {
+            let w2 = match err_w2 {
+                Some(v) => v,
+                None => {
+                    let z = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: z, val: 0 });
+                    z
+                }
+            };
+            let (tag, err_w1, w2) = if has_defers {
+                let ts = self.new_slot(1);
+                let w1s = self.new_slot(1);
+                let w2s = self.new_slot(1);
+                self.emit(Inst::StoreSlot { slot: ts, src: tag });
+                self.emit(Inst::StoreSlot {
+                    slot: w1s,
+                    src: err_w1,
+                });
+                self.emit(Inst::StoreSlot { slot: w2s, src: w2 });
+                self.run_defers_from(0);
+                let t2 = self.new_vreg();
+                let a2 = self.new_vreg();
+                let b2 = self.new_vreg();
+                self.emit(Inst::LoadSlot { dst: t2, slot: ts });
+                self.emit(Inst::LoadSlot { dst: a2, slot: w1s });
+                self.emit(Inst::LoadSlot { dst: b2, slot: w2s });
+                (t2, a2, b2)
+            } else {
+                (tag, err_w1, w2)
+            };
+            let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
+            for state_slot in active {
+                self.emit(Inst::RegionExit { state_slot });
+            }
+            self.set_term(Terminator::Ret3(tag, err_w1, w2));
+            return;
+        }
+        let (tag, err_w1) = if has_defers {
+            let ts = self.new_slot(1);
+            let vs = self.new_slot(1);
+            self.emit(Inst::StoreSlot { slot: ts, src: tag });
+            self.emit(Inst::StoreSlot {
+                slot: vs,
+                src: err_w1,
+            });
+            self.run_defers_from(0);
+            let t2 = self.new_vreg();
+            let v2 = self.new_vreg();
+            self.emit(Inst::LoadSlot { dst: t2, slot: ts });
+            self.emit(Inst::LoadSlot { dst: v2, slot: vs });
+            (t2, v2)
+        } else {
+            (tag, err_w1)
+        };
+        let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
+        for state_slot in active {
+            self.emit(Inst::RegionExit { state_slot });
+        }
+        self.set_term(Terminator::Ret2(tag, err_w1));
+    }
+
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) {
         let stmt_span = match stmt {
             Stmt::Let { span, .. }
@@ -253,6 +357,99 @@ impl<'a> FuncLowerer<'a> {
         self.set_stmt_line(stmt_span);
         match stmt {
             Stmt::Let { name, init, ty, .. } => {
+                if let ExprKind::Try(inner) = &init.kind
+                    && {
+                        let inner_ty = self.infer_pair_type(inner);
+                        inner_ty.is_triple_ty() || inner_ty.is_sret_ty()
+                    }
+                {
+                    let inner_ty = self.infer_pair_type(inner);
+                    let ok_ty = match &inner_ty {
+                        Type::Option(t) => (**t).clone(),
+                        Type::Result(t, _) => (**t).clone(),
+                        _ => unreachable!(),
+                    };
+                    if inner_ty.is_triple_ty() {
+                        let (tag, w1, w2) = self.lower_triple_expr(inner);
+                        let ok_bb = self.new_block();
+                        let err_bb = self.new_block();
+                        self.set_term(Terminator::CondBr {
+                            cond: tag,
+                            then_bb: ok_bb,
+                            else_bb: err_bb,
+                        });
+                        self.cur_bb = err_bb;
+                        self.emit_try_err_return(tag, w1, Some(w2));
+                        self.cur_bb = ok_bb;
+                        let slot = self.new_slot(2);
+                        let ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot { dst: ptr, slot });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 0,
+                            src: w1,
+                        });
+                        self.emit(Inst::StoreMem {
+                            ptr,
+                            offset: 8,
+                            src: w2,
+                        });
+                        self.define_var(name.clone(), slot, ok_ty);
+                    } else {
+                        let total_words = self.option_result_words(&inner_ty);
+                        let tmp_slot = self.new_slot(total_words);
+                        let src_ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot {
+                            dst: src_ptr,
+                            slot: tmp_slot,
+                        });
+                        self.lower_sret_into(src_ptr, inner, &inner_ty);
+                        let tag = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: tag,
+                            ptr: src_ptr,
+                            offset: 0,
+                        });
+                        let ok_bb = self.new_block();
+                        let err_bb = self.new_block();
+                        self.set_term(Terminator::CondBr {
+                            cond: tag,
+                            then_bb: ok_bb,
+                            else_bb: err_bb,
+                        });
+                        self.cur_bb = err_bb;
+                        let err_val = self.new_vreg();
+                        self.emit(Inst::LoadMem {
+                            dst: err_val,
+                            ptr: src_ptr,
+                            offset: 8,
+                        });
+                        self.emit_try_err_return(tag, err_val, None);
+                        self.cur_bb = ok_bb;
+                        let payload_words = total_words.saturating_sub(1).max(1);
+                        let ok_slot = self.new_slot(payload_words);
+                        let dst_ptr = self.new_vreg();
+                        self.emit(Inst::AddrOfSlot {
+                            dst: dst_ptr,
+                            slot: ok_slot,
+                        });
+                        for w in 0..payload_words {
+                            let tmp = self.new_vreg();
+                            self.emit(Inst::LoadMem {
+                                dst: tmp,
+                                ptr: src_ptr,
+                                offset: ((w + 1) * 8) as i32,
+                            });
+                            self.emit(Inst::StoreMem {
+                                ptr: dst_ptr,
+                                offset: (w * 8) as i32,
+                                src: tmp,
+                            });
+                        }
+                        self.define_var_ext(name.clone(), ok_slot, ok_ty, false);
+                    }
+                    return;
+                }
                 if let ExprKind::StructInit {
                     name: sname,
                     fields,

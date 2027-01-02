@@ -1062,26 +1062,7 @@ impl<'a> FuncLowerer<'a> {
                     else_bb: err_bb,
                 });
                 self.cur_bb = err_bb;
-                let has_defers = self.defers.iter().any(|d| !d.is_empty());
-                let (tag, val) = if has_defers {
-                    let ts = self.new_slot(1);
-                    let vs = self.new_slot(1);
-                    self.emit(Inst::StoreSlot { slot: ts, src: tag });
-                    self.emit(Inst::StoreSlot { slot: vs, src: val });
-                    self.run_defers_from(0);
-                    let t2 = self.new_vreg();
-                    let v2 = self.new_vreg();
-                    self.emit(Inst::LoadSlot { dst: t2, slot: ts });
-                    self.emit(Inst::LoadSlot { dst: v2, slot: vs });
-                    (t2, v2)
-                } else {
-                    (tag, val)
-                };
-                let active: Vec<SlotId> = self.regions.iter().rev().map(|r| r.state_slot).collect();
-                for state_slot in active {
-                    self.emit(Inst::RegionExit { state_slot });
-                }
-                self.set_term(Terminator::Ret2(tag, val));
+                self.emit_try_err_return(tag, val, None);
                 self.cur_bb = ok_bb;
                 val
             }

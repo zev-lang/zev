@@ -265,3 +265,104 @@ fn main() -> i64 {
     assert_eq!(code, 0);
     assert_eq!(stdout, "-447\n");
 }
+
+#[test]
+fn bug_hunt_try_preserves_str_and_struct_payloads() {
+    // Regression test for GitHub issue #3:
+    // `?` previously called lower_pair_expr for all payloads, dropping str length
+    // and crashing on sret struct payloads.
+    let src = r#"
+struct Point { x: i64, y: i64 }
+
+fn get_opt_str(ok: bool) -> Option[str] {
+    if ok { return Some("hello") }
+    return None
+}
+
+fn run_opt_str(ok: bool) -> Option[str] {
+    defer { println("cleanup") }
+    let s = get_opt_str(ok)?
+    return Some(s)
+}
+
+fn get_res_str(ok: bool) -> Result[str, i64] {
+    if ok { return Ok("zev") }
+    return Err(9)
+}
+
+fn run_res_str(ok: bool) -> Result[str, i64] {
+    let s = get_res_str(ok)?
+    return Ok(s)
+}
+
+fn get_res_pt(ok: bool) -> Result[Point, i64] {
+    if ok { return Ok(Point { x: 19, y: 23 }) }
+    return Err(7)
+}
+
+fn run_res_pt(ok: bool) -> Result[i64, i64] {
+    let p = get_res_pt(ok)?
+    return Ok(p.x + p.y)
+}
+
+fn get_opt_pt(ok: bool) -> Option[Point] {
+    if ok { return Some(Point { x: 10, y: 32 }) }
+    return None
+}
+
+fn run_opt_pt(ok: bool) -> Option[i64] {
+    let p = get_opt_pt(ok)?
+    return Some(p.x + p.y)
+}
+
+fn prop_opt_pt(ok: bool) -> Option[Point] {
+    let p = get_opt_pt(ok)?
+    return Some(p)
+}
+
+fn direct_try_opt_str(ok: bool) -> Option[str] {
+    return Some(get_opt_str(ok)?)
+}
+
+fn direct_try_len(ok: bool) -> Result[i64, i64] {
+    return Ok(str_len(get_res_str(ok)?))
+}
+
+fn main() -> i64 {
+    match run_opt_str(true) {
+        Some(s) => { println("os:$s") }
+        None => { println("bad") }
+    }
+    match run_opt_str(false) {
+        Some(_) => { println("bad") }
+        None => { println("os:none") }
+    }
+    match run_res_str(true) {
+        Ok(s) => { println("rs:$s") }
+        Err(_) => { println("bad") }
+    }
+    match run_res_str(false) {
+        Ok(_) => { println("bad") }
+        Err(e) => { println("rs:err:$e") }
+    }
+    println("rp:${unwrap_or(run_res_pt(true), -1)},${unwrap_or(run_res_pt(false), -1)}")
+    println("op:${unwrap_or(run_opt_pt(true), -1)},${unwrap_or(run_opt_pt(false), -1)}")
+    match prop_opt_pt(true) {
+        Some(p) => { println("pp:${p.x},${p.y}") }
+        None => { println("bad") }
+    }
+    match direct_try_opt_str(true) {
+        Some(s) => { println("ds:$s") }
+        None => { println("bad") }
+    }
+    println("dl:${unwrap_or(direct_try_len(true), -1)},${unwrap_or(direct_try_len(false), -1)}")
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout,
+        "cleanup\nos:hello\ncleanup\nos:none\nrs:zev\nrs:err:9\nrp:42,-1\nop:42,-1\npp:10,32\nds:hello\ndl:3,-1\n"
+    );
+}

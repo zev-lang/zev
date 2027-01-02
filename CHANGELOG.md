@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.2.1)
+
+### Fixes
+- **`?` payload preservation for `str`, `Slice`, and `struct` (`#3`):** Added a unified `emit_try_err_return` helper covering `sret`, `Triple`, and `Pair` enclosing return types (with LIFO `defer` and `RegionExit` unwinding), handled `Triple` and `sret` `ExprKind::Try` in `Stmt::Let`, and added `ExprKind::Try` support to `infer_pair_type`, `lower_pair_expr`, and `lower_triple_expr` (so `return Some(get()?)` and `str_len(get()?)` also preserve string payloads). Added regression tests in `tests/suite_bug_hunt.rs`.
+
 ## 0.2.0 (2027-01-02)
 
 Pre-alpha release — expect breaking changes before `1.0`.

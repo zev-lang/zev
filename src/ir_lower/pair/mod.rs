@@ -9,6 +9,11 @@ use super::FuncLowerer;
 impl<'a> FuncLowerer<'a> {
     pub(super) fn infer_pair_type(&self, expr: &Expr) -> Type {
         match &expr.kind {
+            ExprKind::Try(inner) => match self.infer_pair_type(inner) {
+                Type::Option(t) => *t,
+                Type::Result(t, _) => *t,
+                _ => Type::I64,
+            },
             ExprKind::If { then_expr, .. } => self.infer_pair_type(then_expr),
             ExprKind::Field { .. } => self.infer_expr_type(expr),
             ExprKind::Str(_) | ExprKind::StrInterp(_) => Type::Str,
@@ -132,6 +137,37 @@ impl<'a> FuncLowerer<'a> {
     /// tag = 1 for Some/Ok, tag = 0 for None/Err.
     pub(super) fn lower_pair_expr(&mut self, expr: &Expr) -> (VReg, VReg) {
         match &expr.kind {
+            ExprKind::Try(inner) => {
+                if self.infer_pair_type(inner).is_triple_ty() {
+                    let (tag, w1, w2) = self.lower_triple_expr(inner);
+                    let ok_bb = self.new_block();
+                    let err_bb = self.new_block();
+                    self.set_term(Terminator::CondBr {
+                        cond: tag,
+                        then_bb: ok_bb,
+                        else_bb: err_bb,
+                    });
+                    self.cur_bb = err_bb;
+                    self.emit_try_err_return(tag, w1, Some(w2));
+                    self.cur_bb = ok_bb;
+                    (w1, w2)
+                } else {
+                    let (tag, val) = self.lower_pair_expr(inner);
+                    let ok_bb = self.new_block();
+                    let err_bb = self.new_block();
+                    self.set_term(Terminator::CondBr {
+                        cond: tag,
+                        then_bb: ok_bb,
+                        else_bb: err_bb,
+                    });
+                    self.cur_bb = err_bb;
+                    self.emit_try_err_return(tag, val, None);
+                    self.cur_bb = ok_bb;
+                    let z = self.new_vreg();
+                    self.emit(Inst::ConstInt { dst: z, val: 0 });
+                    (val, z)
+                }
+            }
             ExprKind::If {
                 cond,
                 then_expr,
