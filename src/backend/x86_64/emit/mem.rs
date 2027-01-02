@@ -82,6 +82,8 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit(&[0x48, 0xC7, 0x40, 0x08]);
                 self.enc.emit_i32(chunk_bytes);
                 self.enc.emit_store_rbp_rax(base_disp);
+                self.enc.emit_lea_rcx_rax(chunk_bytes); // end = base + chunk_size
+                self.enc.emit_store_rbp_rcx(base_disp + 16);
                 self.enc.emit(&[0x48, 0x83, 0xC0, 16]); // cursor = base + 16
                 self.enc.emit_store_rbp_rax(base_disp + 8);
             }
@@ -93,8 +95,7 @@ impl<'a> EmitCtx<'a> {
                 let base_disp = self.slot_disp(*state_slot);
                 self.enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
                 self.enc.emit_lea_rcx_rax(*size);
-                self.enc.emit_load_reg_rbp(Reg::Rdx, base_disp);
-                self.enc.emit(&[0x48, 0x03, 0x52, 0x08]);
+                self.enc.emit_load_reg_rbp(Reg::Rdx, base_disp + 16); // cached end_ptr
                 self.enc.emit_cmp_rr(Reg::Rcx, Reg::Rdx);
                 self.enc.emit(&[0x76, 0x00]); // jbe fast_ok
                 let jbe_fast = self.enc.len() - 1;
@@ -142,8 +143,7 @@ impl<'a> EmitCtx<'a> {
                 self.enc.emit_load_reg_rbp(Reg::Rax, base_disp + 8);
                 self.enc.emit_mov_rr(Reg::Rdx, Reg::Rax);
                 self.enc.emit_add_rr(Reg::Rdx, Reg::Rsi);
-                self.enc.emit_load_reg_rbp(Reg::R8, base_disp);
-                self.enc.emit(&[0x4D, 0x03, 0x40, 0x08]);
+                self.enc.emit_load_reg_rbp(Reg::R8, base_disp + 16); // cached end_ptr
                 self.enc.emit_cmp_rr(Reg::Rdx, Reg::R8);
                 self.enc.emit(&[0x76, 0x00]); // jbe fast_ok
                 let jbe_fast = self.enc.len() - 1;

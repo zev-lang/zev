@@ -970,7 +970,7 @@ impl<'a> FuncLowerer<'a> {
                 }
             }
             Stmt::Region { name, body, .. } => {
-                let state_slot = self.new_slot(2); // [base_ptr, cursor_ptr]
+                let state_slot = self.new_slot(3); // [base_ptr, cursor_ptr, end_ptr]
                 self.emit(Inst::RegionEnter { state_slot });
                 self.regions.push(ActiveRegion {
                     name: name.clone(),

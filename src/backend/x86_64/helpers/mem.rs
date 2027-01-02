@@ -221,6 +221,8 @@ pub(in crate::backend::x86_64) fn emit_region_grow_helper(
     enc.emit(&[0x48, 0x89, 0x10]); // [new + 0] = old_base
     enc.emit(&[0x48, 0x8B, 0x55, 0xE8]); // rdx = chunk_size
     enc.emit(&[0x48, 0x89, 0x50, 0x08]); // [new + 8] = chunk_size
+    enc.emit_add_rr(Reg::Rdx, Reg::Rax); // rdx = new + chunk_size (end)
+    enc.emit(&[0x48, 0x89, 0x51, 0x10]); // [state_ptr + 16] = end
 
     // Update state: base = new, cursor = new + 16 + need_bytes; return new + 16
     enc.emit(&[0x48, 0x89, 0x01]); // [state_ptr + 0] = new
