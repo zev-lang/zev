@@ -87,6 +87,40 @@ pub fn json_kv_bool(out: mut StrBuf, key: str, val: bool, comma: bool) {
     json_push_bool(out, val)
 }
 
+pub struct JsonWriter {
+    pub count: i64,
+}
+
+impl JsonWriter {
+    pub fn new() -> JsonWriter {
+        return JsonWriter { count: 0 }
+    }
+
+    pub fn begin(mut self, out: mut StrBuf) {
+        self.count = 0
+        out.push_byte(123) // '{'
+    }
+
+    pub fn end(ref self, out: mut StrBuf) {
+        out.push_byte(125) // '}'
+    }
+
+    pub fn kv_str(mut self, out: mut StrBuf, key: str, val: str) {
+        json_kv_str(out, key, val, self.count > 0)
+        self.count += 1
+    }
+
+    pub fn kv_i64(mut self, out: mut StrBuf, key: str, val: i64) {
+        json_kv_i64(out, key, val, self.count > 0)
+        self.count += 1
+    }
+
+    pub fn kv_bool(mut self, out: mut StrBuf, key: str, val: bool) {
+        json_kv_bool(out, key, val, self.count > 0)
+        self.count += 1
+    }
+}
+
 fn json_skip_ws(src: str, pos: i64) -> i64 {
     let n = src.len()
     var i = pos
@@ -214,12 +248,13 @@ impl JsonObj {
 fn test_std_json() -> i64 {
     region arena {
         var out = StrBuf.with_cap(arena, 256)
-        out.push_byte(123) // '{'
-        json_kv_str(mut out, "runtime", "zev", false)
-        json_kv_i64(mut out, "port", 3000, true)
-        json_kv_i64(mut out, "delta", -7, true)
-        json_kv_bool(mut out, "ok", true, true)
-        out.push_byte(125) // '}'
+        var w = JsonWriter.new()
+        w.begin(mut out)
+        w.kv_str(mut out, "runtime", "zev")
+        w.kv_i64(mut out, "port", 3000)
+        w.kv_i64(mut out, "delta", -7)
+        w.kv_bool(mut out, "ok", true)
+        w.end(mut out)
         let doc = out.as_str()
 
         if !doc.eq("{\"runtime\":\"zev\",\"port\":3000,\"delta\":-7,\"ok\":true}") {
