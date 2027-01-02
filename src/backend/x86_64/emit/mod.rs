@@ -882,14 +882,14 @@ impl<'a> EmitCtx<'a> {
             }
             Inst::LoadSlot { dst, slot } => {
                 if let Some(&xmm) = self.xmm_slots.get(slot) {
-                    if self.cross_block_vregs.contains(dst) {
+                    if self.cross_block_vregs.contains(dst) || self.vreg_disps.contains_key(dst) {
                         self.enc.emit_movq_gpr_xmm(Reg::Rax, xmm);
                         self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
                     } else {
                         self.val_cache.insert(*dst, ValLoc::Xmm(xmm));
                     }
                 } else if let Some(&r) = self.slot_regs.get(slot) {
-                    if self.cross_block_vregs.contains(dst) {
+                    if self.cross_block_vregs.contains(dst) || self.vreg_disps.contains_key(dst) {
                         self.enc.emit_mov_rr(Reg::Rax, r);
                         self.enc.emit_store_rbp_rax(self.vreg_disp(*dst));
                     } else {

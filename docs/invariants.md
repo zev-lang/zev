@@ -20,6 +20,7 @@ Hard rules distilled from real bugs in this repository. Before changing a subsys
 - **Pure-leaf `r9`–`r11` / scratch reuse:** Exclude registers already present in `vreg_regs` from `block_caller_regs` and `linear_scan_scratch_reg` (`rdx`/`rsi`) so overlapping VRegs cannot double-allocate the same register (`seed=47936369`).
 - **IEEE-754 `FCmp` NaN handling (`96f9564`):** Respect the unordered parity flag (`PF`) in `FCmp` and fused `CondBr` lowering.
 - **Cross-block `LoadSlot` forwarding (`150fad4`):** Never skip a cross-block `LoadSlot` in `val_cache` `rax` forwarding.
+- **Same-block `LoadSlot` before `StoreSlot`:** Before aliasing a promoted `slot_reg`/`xmm_slot` in `val_cache`, check `self.vreg_disps.contains_key(dst)` so a later `StoreSlot` to the same slot cannot clobber the loaded value (`seed=723173661`).
 - **Region emission (`src/backend/x86_64/emit/mem.rs`):** Keep `RegionEnter`, `RegionAlloc`, and `RegionExit` header layout (`[base+0] = prev`, `[base+8] = chunk_size`, cursor at `base + 16`) consistent with `__zev_region_grow` and `__zev_region_free`.
 
 ## Safety & Semantic Checks (`src/sema/`)

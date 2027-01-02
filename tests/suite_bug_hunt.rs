@@ -211,3 +211,57 @@ fn main() -> i64 {
     assert_eq!(code, 0);
     assert_eq!(stdout, "182\n");
 }
+
+#[test]
+fn bug_hunt_load_slot_before_store_same_slot() {
+    // Regression test from scripts/diff_fuzz.py (seed=723173661):
+    // LoadSlot(d) aliased slot_reg(d) in val_cache even though a subsequent
+    // StoreSlot(d) in the same block overwrote it before the loaded value was used.
+    let src = r#"
+fn run_case() -> i64 {
+    var a: i64 = -8
+    var b: i64 = 161
+    var c: i64 = 123
+    var d: i64 = 62
+    var i: i64 = 0
+    c = d
+    b = ((((c) ^ (-406))) + (((((a) >> 11)) + (((-689) / 49)))))
+    c = ((((862) + (b))) + (b))
+    if (d) >= (((-207) + ((((a) & 65535) << 4)))) {
+        b = ((((c) + (a))) + ((if (c) >= (805) { 1 } else { 0 })))
+    } else {
+        d = c
+    }
+    if (((((b) * -37)) & (((b) >> 10)))) != (((a) - (b))) {
+        d = 451
+    } else {
+        b = d
+    }
+    if (((((d) * -91)) / -1)) != (((((313) * -30)) >> 10)) {
+        b = b
+    } else {
+        a = ((((500) * -54)) - (((a) * 30)))
+    }
+    i = 0
+    while i < 1 {
+        b = ((((d) % -36)) + (-116))
+        i = i + 1
+    }
+    b = ((((78) + (a))) | (a))
+    if (630) >= ((if (-556) < (-322) { 1 } else { 0 })) {
+        c = d
+    } else {
+        b = ((-710) * -36)
+    }
+    d = a
+    return (a ^ b) + (c ^ d)
+}
+fn main() -> i64 {
+    println(run_case())
+    return 0
+}
+"#;
+    let (code, stdout) = run_zev_output(src);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "-447\n");
+}
