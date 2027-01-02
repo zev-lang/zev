@@ -111,10 +111,7 @@ impl[K: Hash + Eq, V] Map[K, V] {
 @test
 fn test_std_generic_map() -> i64 {
     region r {
-        var ks = Vec[i64].filled(r, 16, 0)
-        var vs = Vec[i64].filled(r, 16, 0)
-        var ss = Vec[i64].filled(r, 16, 0)
-        var m = Map[i64, i64] { keys: ks, vals: vs, states: ss }
+        var m = Map[i64, i64].with_cap(r, 16)
         if !m.insert(10, 100) { return 1 }
         if !m.insert(26, 260) { return 2 }
         if !m.insert(10, 999) { return 3 }
@@ -124,11 +121,7 @@ fn test_std_generic_map() -> i64 {
         if is_some(m.get(10)) { return 7 }
         if unwrap_or(m.get(26), -1) != 260 { return 8 }
 
-        var m2 = Map[i64, i64] {
-            keys: Vec[i64].filled(r, 32, 0),
-            vals: Vec[i64].filled(r, 32, 0),
-            states: Vec[i64].filled(r, 32, 0),
-        }
+        var m2 = Map[i64, i64].with_cap(r, 32)
         m.rehash(mut m2)
         if is_some(m2.get(10)) { return 10 }
         if unwrap_or(m2.get(26), -1) != 260 { return 11 }

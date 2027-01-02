@@ -116,9 +116,7 @@ impl[T: Hash + Eq] Set[T] {
 @test
 fn test_std_generic_set() -> i64 {
     region r {
-        var ks = Vec[i64].filled(r, 16, 0)
-        var ss = Vec[i64].filled(r, 16, 0)
-        var s = Set[i64] { keys: ks, states: ss }
+        var s = Set[i64].with_cap(r, 16)
         if !s.insert(10) { return 1 }
         if !s.insert(26) { return 2 }
         if !s.insert(10) { return 3 }
@@ -130,10 +128,7 @@ fn test_std_generic_set() -> i64 {
         if s.contains(10) { return 9 }
         if s.count() != 1 { return 10 }
 
-        var s2 = Set[i64] {
-            keys: Vec[i64].filled(r, 32, 0),
-            states: Vec[i64].filled(r, 32, 0),
-        }
+        var s2 = Set[i64].with_cap(r, 32)
         s.rehash(mut s2)
         if s2.contains(10) { return 12 }
         if !s2.contains(26) { return 13 }
